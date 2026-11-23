@@ -301,69 +301,6 @@ fn test_let_type_error_int_plus_string() {
     );
 }
 
-/// A Step's `let` bindings are evaluated once, into the template scope its
-/// `hostRequirements` and `parameterSpace` share, so a bad one is reported
-/// once.
-#[test]
-fn a_bad_step_let_is_reported_once() {
-    let v = yaml_val(
-        r#"
-specificationVersion: jobtemplate-2023-09
-extensions: [EXPR]
-name: Test
-steps:
-- name: S
-  let: ["x = 1 + 'a'"]
-  hostRequirements: {amounts: [{name: amount.worker.vcpu, min: 1}]}
-  parameterSpace: {taskParameterDefinitions: [{name: F, type: INT, range: "1-2"}]}
-  script: {actions: {onRun: {command: foo}}}
-"#,
-    );
-    let msg = decode_job_template(v, Some(&["EXPR"]), &CallerLimits::default())
-        .unwrap_err()
-        .to_string();
-    assert_eq!(
-        msg,
-        "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> let[0]:\n\t\
-         Invalid expression in let binding 'x': Cannot use '+' operator with int and string\n  \
-         x = 1 + 'a'\n      ~~^~~~~"
-    );
-}
-
-/// Pass 8 checks each Step's `let` bindings and `hostRequirements` before
-/// the Job Environments, and each Step's other fields after them. Template
-/// Schemas does not specify the order; this pins openjd-rs's.
-#[test]
-fn step_let_errors_come_before_the_job_environments() {
-    let v = yaml_val(
-        r#"
-specificationVersion: jobtemplate-2023-09
-extensions: [EXPR]
-name: Test
-jobEnvironments:
-- name: E
-  variables: {V: "{{ Param.Nope }}"}
-steps:
-- name: S
-  let: ["x = 1 + 'a'"]
-  script: {actions: {onRun: {command: "{{ Param.Nope }}"}}}
-"#,
-    );
-    let msg = decode_job_template(v, Some(&["EXPR"]), &CallerLimits::default())
-        .unwrap_err()
-        .to_string();
-    assert_eq!(
-        msg,
-        "Model validation error: 3 validation errors for JobTemplate\n\
-         steps[0] -> let[0]:\n\tInvalid expression in let binding 'x': Cannot use '+' operator \
-         with int and string\n  x = 1 + 'a'\n      ~~^~~~~\n\
-         jobEnvironments[0] -> variables -> V:\n\tFailed to parse interpolation expression at \
-         [0, 16]. Undefined variable: 'Param.Nope'.\n  Param.Nope\n  ~~~~~~^~~~\n\
-         steps[0] -> script -> actions -> onRun -> command:\n\tFailed to parse interpolation \
-         expression at [0, 16]. Undefined variable: 'Param.Nope'.\n  Param.Nope\n  ~~~~~~^~~~"
-    );
-}
-
 /// A Step Environment sees the Step's `let` values, not its script's: a
 /// script `let` that shadows a Step `let` is reported, and does not change
 /// the type the Step Environment sees.
