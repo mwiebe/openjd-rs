@@ -309,8 +309,9 @@ is an `<IntRangeExpr>` (Template Schemas §3.4.1.1.1), which needs no extension.
 
 ### Symbol Table Construction
 
-Pass 8 checks, in order, the Job Template's `name`, each Step's `let` bindings and
-`hostRequirements`, each Job Environment, and then each Step's other fields. It builds these
+Pass 8 checks, in order, the Job Template's `name`, the `let` bindings and `hostRequirements`
+of each Step that has `hostRequirements`, each Job Environment, and then each Step's other
+fields. It builds these
 symbol tables, all from the document's own `parameterDefinitions`. `Param.<name>` has the
 parameter type's expression type, and `RawParam.<name>` the same except `string` for PATH and
 `list[string]` for LIST[PATH]. A Job Parameter name defined twice is typed by its last
@@ -320,7 +321,8 @@ definition.
 2. **Job scope** — the template scope and, with EXPR, `Job.Name` (and `Job.EnvNames`, below).
    The action timing fields of a Job Environment or an Environment Template.
 3. **Step template scope** — the job scope and, with EXPR, `Step.Name` and the Step's `let`
-   bindings. Built once per Step, so a bad `let` is reported once. The Step's
+   bindings (see [Let Binding Validation](#let-binding-validation) for how often they are
+   evaluated and reported). The Step's
    `hostRequirements`, `parameterSpace` and action timing fields, the ENV_PARAMS fields of its
    `environment:` entries, and its Step Environments' timing fields and `enableIf`.
 4. **Session scope** — every `Param.*`, `Session.*`, with EXPR `Job.*`, the environment's
