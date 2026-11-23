@@ -20,7 +20,7 @@
 use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
-    assert_errors, doc_expect, limits, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
+    assert_errors, doc_expect, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
 };
 
 /// A row: its name, a template, and the errors its template validation gives.
@@ -530,7 +530,7 @@ fn an_exceeded_operation_budget_is_reported_in_a_value_that_may_not_be_evaluated
     // A caller's operation limit of 5 makes `len(range(10))` exceed it.
     let limits = CallerLimits {
         max_eval_operations: Some(5),
-        ..limits()
+        ..Default::default()
     };
     let message = "Expression operation count (6) exceeded limit (5)";
     let doc = entry_jt(
@@ -558,178 +558,6 @@ fn an_exceeded_operation_budget_is_reported_in_a_value_that_may_not_be_evaluated
             "environment -> envParameterDefinitions[0] -> default",
             20,
             message,
-        )],
-    );
-}
-
-/// An Environment that does not apply to the Step takes none of its
-/// values, even when its own `enableIf` reads a literal `default` that does
-/// not convert: the `ON_REQUEST` `Lic`, which the Step does not request,
-/// gets only the names-and-budgets check for its `default` of `N`, so the
-/// division by zero is not reported (§3.2 constraint 7, §3.2.2 item 2).
-/// The literal `default` of `A` is checked whatever applies (§4.5 item 2).
-#[test]
-fn an_environment_that_does_not_apply_takes_no_default() {
-    let doc = format!(
-        "{HEAD}jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  \
-         envParameterDefinitions:\n  - {{name: A, type: INT, default: x}}\n  \
-         - {{name: N, type: INT, default: \"{{{{ 1 // 0 }}}}\"}}\n  \
-         enableIf: \"Env.Param.A > 0\"\n  variables: {{V: x}}\nsteps:\n- name: S\n  {RUN}\n"
-    );
-    doc_expect(
-        &doc,
-        &[
-            "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid INT \
-           value: Cannot parse 'x' as integer"
-                .to_string(),
-        ],
-    );
-}
-
-/// An Environment whose own `enableIf` is not known may be disabled for
-/// the Step, so only the values that `enableIf` reads are certainly
-/// resolved, when the Step's Sessions would enter it (§3.2.2 item 2): `A`'s
-/// value is checked in full and `N`'s only for names and budgets (§7.4.2),
-/// whatever `A` turns out to be; `A`'s literal is checked against its type
-/// (constraint 6).
-#[test]
-fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
-    let doc = |a: &str| {
-        format!(
-            "{HEAD}parameterDefinitions: [{{name: F, type: BOOL, default: true}}]\n\
-             jobEnvironments:\n- name: E\n  \
-             envParameterDefinitions: [{{name: A, type: INT}}, {{name: N, type: INT}}]\n  \
-             enableIf: \"Param.F or Env.RawParam.A == 0\"\n  variables: {{V: x}}\n\
-             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{A: {a}, \
-             N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
-        )
-    };
-    let rows: Vec<(&str, (String, Vec<String>))> =
-        vec![
-        ("A converts", (doc("3"), vec![])),
-        (
-            "A is a literal that does not convert",
-            (
-                doc("x"),
-                vec!["steps[0] -> dependencies[0] -> parameters -> A:\n\tis not a valid INT value: \
-                      Cannot parse 'x' as integer"
-                    .to_string()],
-            ),
-        ),
-        (
-            "A is an expression that does not convert",
-            (
-                doc("\"{{ 'abc' }}\""),
-                vec![fs_err(
-                    "steps[0] -> dependencies[0] -> parameters -> A",
-                    11,
-                    "Cannot convert 'abc' to int: invalid digit found in string",
-                )],
-            ),
-        ),
-    ];
-    table(&rows, |(doc, expected)| doc_expect(doc, expected));
-}
-
-/// A Step Environment whose `enableIf` is known to be `false` is not a
-/// wrap layer, nor is a Job Environment with an `exclusiveGroup`, which an
-/// attached Environment of its group may supersede (§4 item 7); and an
-/// `ALWAYS` Environment Template whose `enableIf` is known to be `true` is
-/// valid (§7.6 rule 5).
-#[test]
-fn a_step_environment_known_disabled_is_not_a_layer() {
-    let wrap = "script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: {command: x}, \
-                onWrapEnvExit: {command: x}}}";
-    let doc = format!(
-        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\n\
-         name: J\nsteps:\n- name: S\n  stepEnvironments:\n  - {{name: A, {wrap}}}\n  \
-         - {{name: B, enableIf: false, {wrap}}}\n  {RUN}\n"
-    );
-    doc_expect(&doc, &[]);
-    let grouped = format!(
-        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\n\
-         name: J\njobEnvironments:\n- {{name: A, activation: ALWAYS, {wrap}}}\n\
-         - {{name: B, exclusiveGroup: G, {wrap}}}\nsteps:\n- name: S\n  {RUN}\n"
-    );
-    doc_expect(&grouped, &[]);
-    // A Step Environment whose `enableIf` is not known is not counted either.
-    let unknown = format!(
-        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\n\
-         name: J\nparameterDefinitions: [{{name: Mode, type: STRING, default: a}}]\n\
-         jobEnvironments:\n- {{name: A, activation: ALWAYS, {wrap}}}\nsteps:\n- name: S\n  \
-         stepEnvironments:\n  - {{name: B, enableIf: \"Param.Mode == 'x'\", {wrap}}}\n  {RUN}\n"
-    );
-    doc_expect(&unknown, &[]);
-    doc_expect(
-        &format!(
-            "{ENV_HEAD}environment: {{name: E, activation: ALWAYS, enableIf: \"true\", \
-             variables: {{V: x}}}}\n"
-        ),
-        &[],
-    );
-}
-
-/// What is known of each `environment:` entry is read at its own index in
-/// `dependencies`: a `dependsOn` entry before it does not shift it, and a
-/// second entry does not read the first's `enableIf` (§7.6 rule 5).
-#[test]
-fn each_entry_reads_its_own_enable_if() {
-    let lic = "- name: Lic\n  envParameterDefinitions: [{name: N, type: INT, default: 1}]\n  \
-               variables: {V: x}\n- name: Lic2\n  activation: ON_REQUEST\n  variables: {V: x}\n";
-    let n = "{N: \"{{ 1 // 0 }}\"}";
-    let rows: Vec<(&str, (String, Vec<String>))> = vec![
-        (
-            "a dependsOn entry before a disabled one",
-            (
-                jt_envs_steps(
-                    lic,
-                    &format!(
-                        "- name: S0\n  {RUN}\n- name: S\n  dependencies:\n  - {{dependsOn: S0}}\n  \
-                         - {{environment: Lic, enableIf: false, parameters: {n}}}\n  {RUN}\n"
-                    ),
-                ),
-                vec![],
-            ),
-        ),
-        (
-            "a second entry after a disabled one",
-            (
-                jt_envs_steps(
-                    lic,
-                    &format!(
-                        "- name: S\n  dependencies:\n  - {{environment: Lic2, enableIf: false}}\n  \
-                         - {{environment: Lic, parameters: {n}}}\n  {RUN}\n"
-                    ),
-                ),
-                vec![fs_err(
-                    "steps[0] -> dependencies[1] -> parameters -> N",
-                    12,
-                    "Division by zero",
-                )],
-            ),
-        ),
-    ];
-    table(&rows, |(doc, expected)| doc_expect(doc, expected));
-}
-
-/// A Step with no entry takes a `default`, even when another Step's entry
-/// for the Environment leaves it unknown (§4.5 item 2).
-#[test]
-fn a_step_without_an_entry_takes_the_default() {
-    let doc = jt_envs_steps(
-        "- name: Lic\n  envParameterDefinitions: [{name: N, type: INT, default: \"{{ 1 // 0 }}\"}]\n  \
-         variables: {V: x}\n",
-        &format!(
-            "- name: S1\n  dependencies: [{{environment: Lic, enableIf: \"Job.Name == 'J'\"}}]\n  \
-             {RUN}\n- name: S2\n  {RUN}\n"
-        ),
-    );
-    doc_expect(
-        &doc,
-        &[fs_err(
-            "jobEnvironments[0] -> envParameterDefinitions[0] -> default",
-            12,
-            "Division by zero",
         )],
     );
 }

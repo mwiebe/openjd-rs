@@ -862,6 +862,24 @@ fn static_standard_name_checks_single_valued_all_of_at_decode() {
     );
 }
 
+/// A static value of a standard attribute may be as long as the longest
+/// allowed value, and one character longer is reported from its length.
+#[test]
+fn a_static_standard_value_as_long_as_the_longest_allowed_one_is_checked_by_value() {
+    decode_expr(
+        &[],
+        r#"{"attributes": [{"name": "attr.worker.cpu.arch", "anyOf": ["{{ 'x86_64' }}"]}]}"#,
+    )
+    .unwrap();
+    assert_decode_err(
+        &[],
+        r#"{"attributes": [{"name": "attr.worker.os.family", "anyOf": ["{{ 'windowsX' }}"]}]}"#,
+        "steps[0] -> hostRequirements -> attributes[0] -> anyOf[0]",
+        "resolves to at least 8 characters; no valid value for attr.worker.os.family is longer \
+         than 7 characters.",
+    );
+}
+
 #[test]
 fn static_valid_names_pass_decode() {
     decode_expr(

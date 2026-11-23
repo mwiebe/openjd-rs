@@ -8,7 +8,7 @@ use openjd_model::{
     create_job, decode_job_template, preprocess_job_parameters, CallerLimits, PathParameterOptions,
 };
 
-use crate::env_params_common::{self, table};
+use crate::env_params_common::{job_ok, job_params_with, table, template_ctx, HEAD, RUN};
 
 fn yaml_val(s: &str) -> serde_json::Value {
     serde_saphyr::from_str(s).unwrap()
@@ -822,7 +822,7 @@ fn with_optional_entries(n: usize) -> serde_json::Value {
 fn step_env_entries_limits(max: Option<usize>) -> CallerLimits {
     CallerLimits {
         max_step_environment_entries: max,
-        ..env_params_common::limits()
+        ..Default::default()
     }
 }
 
@@ -1013,19 +1013,21 @@ fn max_step_environment_entries() {
             ),
         ),
         (
-            // An entry with no form names no Environment and does not
-            // count; §3.2 constraint 1 rejects it. (A present `null` is a
-            // decode error, so it never reaches the count.)
-            "a formless entry does not count",
+            // An entry whose `environment` is null, and one with no form
+            // at all, name no Environment and do not count; §3.2
+            // constraint 1 rejects both.
+            "a null or formless entry does not count",
             (
                 template_with_dependencies(&[
                     r#"{"environment": "E0", "required": false}"#,
+                    r#"{"environment": null}"#,
                     r#"{"required": false}"#,
                 ]),
                 Some(ENV_PARAMS),
                 Some(1),
                 Contains(&[
                     "steps[1] -> dependencies[1]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
+                    "steps[1] -> dependencies[2]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
                 ], &["exceeds caller limit"]),
             ),
         ),
@@ -1051,16 +1053,19 @@ fn max_step_environment_entries() {
 #[test]
 fn max_step_environment_entries_is_not_checked_after_decoding() {
     // The limit is checked only by template validation. A template decoded
-    // with no limit passes `create_job` even when its context sets it to 0.
+    // with no limit passes `check_environment_templates` and `create_job`
+    // even when their context sets it to 0.
     let jt = decode_job_template(
         with_optional_entries(2),
         Some(ENV_PARAMS),
-        &env_params_common::limits(),
+        &CallerLimits::default(),
     )
     .unwrap();
     let ctx = jt
         .default_validation_context()
         .with_caller_limits(step_env_entries_limits(Some(0)));
+    let checked = openjd_model::check_environment_templates(&jt, &[], &ctx);
+    assert!(checked.is_ok(), "{:?}", checked.err());
     let params = preprocess_job_parameters(
         &jt,
         &Default::default(),
@@ -1070,4 +1075,78 @@ fn max_step_environment_entries_is_not_checked_after_decoding() {
     .unwrap();
     let job = create_job(&jt, &params, &ctx);
     assert!(job.is_ok(), "{:?}", job.err());
+}
+
+// ══════════════════════════════════════════════════════════════
+// A value equal to a caller limit is within it
+// ══════════════════════════════════════════════════════════════
+
+#[test]
+fn a_value_equal_to_a_caller_limit_is_within_it() {
+    let jt = job_ok(&format!(
+        "{HEAD}jobEnvironments:\n- {{name: E, variables: {{V: e}}}}\nsteps:\n- name: S\n  \
+         stepEnvironments:\n  - {{name: SE, variables: {{V: s}}}}\n  parameterSpace:\n    \
+         taskParameterDefinitions: [{{name: T, type: INT, range: \"1-3\"}}]\n  {RUN}\n"
+    ));
+    let values = job_params_with(&jt, &[], &[]);
+    let with = |limits: openjd_model::CallerLimits| {
+        openjd_model::create_job(&jt, &values, &template_ctx(&jt).with_caller_limits(limits))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    // Each size, measured by a limit of 1.
+    let size = |message: Result<(), String>| -> usize {
+        let m = message.expect_err("expected an error");
+        let n = m.rsplit(" size (").next().unwrap();
+        n[..n.find(' ').unwrap()].parse().unwrap()
+    };
+    let script = size(with(openjd_model::CallerLimits {
+        max_step_script_size: Some(1),
+        ..Default::default()
+    }));
+    let se = size(with(openjd_model::CallerLimits {
+        max_environment_size: Some(1),
+        ..Default::default()
+    }));
+    // SE at its size is within the limit, so the larger E is reported.
+    let e_message = with(openjd_model::CallerLimits {
+        max_environment_size: Some(se),
+        ..Default::default()
+    });
+    assert!(e_message
+        .as_ref()
+        .unwrap_err()
+        .contains("Environment 'E' size"));
+    let e = size(e_message);
+    for limits in [
+        openjd_model::CallerLimits {
+            max_task_count: Some(3),
+            ..Default::default()
+        },
+        openjd_model::CallerLimits {
+            max_step_script_size: Some(script),
+            ..Default::default()
+        },
+        openjd_model::CallerLimits {
+            max_environment_size: Some(e),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(with(limits), Ok(()));
+    }
+    assert_eq!(
+        with(openjd_model::CallerLimits {
+            max_task_count: Some(2),
+            ..Default::default()
+        }),
+        Err("Model validation error: 1 validation error for Template\nTemplate: Total task count (3) exceeds caller limit of 2.".to_string())
+    );
+    // Both Environments exceed 1 byte: the Step Environment is reported.
+    assert_eq!(
+        with(openjd_model::CallerLimits {
+            max_environment_size: Some(1),
+            ..Default::default()
+        }),
+        Err(format!("Model validation error: 1 validation error for Template\nTemplate: Environment 'SE' size ({se} bytes) exceeds caller limit of 1 bytes."))
+    );
 }

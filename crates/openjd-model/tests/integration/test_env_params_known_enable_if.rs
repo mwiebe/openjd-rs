@@ -10,15 +10,14 @@
 //! operands give it a value (§7.6 rule 5, Expression Language §2.1.6).
 
 use crate::env_params_common::{
-    always_disabled, always_false, env, job_environment_without_default_and_plain_step,
-    missing_parameters_message, table, Stages, DISABLED_NOTE, HEAD, RUN,
+    always_disabled, always_false, c7, env, repro, table, Stages, DISABLED_NOTE, HEAD, RUN,
 };
 
-/// The constraint 7 error for Step 0, `A`, missing `names` of Job Environment `env`.
+/// The constraint 7 error for Step 0 missing `names` of Job Environment `env`.
 fn missing_job(names: &str, env: &str) -> String {
     format!(
         "steps[0]:\n\t{}",
-        missing_parameters_message("A", &format!("{names} of Environment '{env}'"))
+        c7(&format!("{names} of Environment '{env}'"))
     )
 }
 
@@ -55,45 +54,33 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
     let missing_x = missing_job("'X'", "E");
     let missing_product = missing_job("'Product'", "Lic");
     // An entry that supplies Product leaves nothing certain: enabled it is
-    // valid, and the disabled case is not reported here (§7.6 rule 6).
+    // valid, and the disabled case is the entry's own error at job
+    // creation.
     let supplied = entry("ALWAYS", "Param.F").replace(
         "enableIf: \"Param.F\"}",
         "enableIf: \"Param.F\", parameters: {Product: p}}",
     );
+    let disabled = always_disabled("steps[0] -> dependencies[0] -> enableIf", "A", "'Lic'");
     table(
         &[
             // JT-190, JT-191: the enableIf would be false or true whatever
             // X is, but A does not supply X.
             (
                 "Param.F and X",
-                Stages::of(job_environment_without_default_and_plain_step(
-                    "not Param.F and Env.Param.X == 'a'",
-                ))
-                .rejects(&[&missing_x]),
+                Stages::of(repro("not Param.F and Env.Param.X == 'a'")).rejects(&[&missing_x]),
             ),
             (
                 "X and false",
-                Stages::of(job_environment_without_default_and_plain_step(
-                    "Env.Param.X == 'a' and false",
-                ))
-                .rejects(&[&missing_x]),
+                Stages::of(repro("Env.Param.X == 'a' and false")).rejects(&[&missing_x]),
             ),
             (
                 "X or true",
-                Stages::of(job_environment_without_default_and_plain_step(
-                    "Env.Param.X == 'a' or true",
-                ))
-                .rejects(&[&missing_x]),
+                Stages::of(repro("Env.Param.X == 'a' or true")).rejects(&[&missing_x]),
             ),
-            (
-                "false",
-                Stages::of(job_environment_without_default_and_plain_step("false"))
-                    .rejects(&[&missing_x]),
-            ),
+            ("false", Stages::of(repro("false")).rejects(&[&missing_x])),
             (
                 "Param.F",
-                Stages::of(job_environment_without_default_and_plain_step("Param.F"))
-                    .rejects(&[&missing_x]),
+                Stages::of(repro("Param.F")).rejects(&[&missing_x]),
             ),
             // A's entry for the ALWAYS Lic has an enableIf that is not
             // known. If it is enabled, it leaves Product missing; if it is
@@ -104,7 +91,9 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
             ),
             (
                 "ALWAYS, entry not known, supplying Product",
-                Stages::of(supplied).valid(),
+                Stages::of(supplied)
+                    .creates(&[], vec![])
+                    .fails(&[("F", "false")], &[&disabled]),
             ),
         ],
         Stages::run,
@@ -118,7 +107,7 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
 /// nothing and declines a `BY_DEFAULT` one, and a `let` binding computed
 /// only from literals is known too. An Environment's own `enableIf` is
 /// known in its `hostRequirements` scope (§7.3.2), in a Job and an
-/// Environment Template. One not known is not checked here (§7.6 rule 6).
+/// Environment Template. One not known is left to job creation.
 #[test]
 fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operands() {
     let audit_false = always_false("jobEnvironments[0]", "Audit", "every Step");
@@ -127,7 +116,7 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
     let missing_product = missing_job("'Product'", "Lic");
     // §3.2 constraint 5: `w` makes the entry known to be enabled, so its
     // undeclared key is an error at template validation.
-    let let_bound = job_environment_without_default_and_plain_step("true").replace(
+    let let_bound = repro("true").replace(
         "  - name: A\n",
         "  - name: A\n    let: [\"w = 1 > 0\"]\n    \
          dependencies: [{environment: E, enableIf: w, parameters: {X: a, Nope: b}}]\n",
@@ -137,19 +126,15 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
     let lic_disabled = always_disabled("steps[0] -> dependencies[0] -> enableIf", "A", "'Lic'");
     let lic_c7 = format!(
         "steps[0]:\n\t{}",
-        missing_parameters_message(
-            "A",
-            &format!("'Product' of Environment 'Lic'{DISABLED_NOTE}")
-        )
+        c7(&format!("'Product' of Environment 'Lic'{DISABLED_NOTE}"))
     );
     table(
         &[
             (
                 "let from literals",
                 Stages::of(let_bound).rejects(&[
-                    "steps[0] -> dependencies[0] -> parameters -> Nope:\n\tStep 'A' supplies \
-                     parameter 'Nope' to Environment 'E', which declares no such parameter. \
-                     Declared: X.",
+                    "steps[0] -> dependencies[0] -> parameters -> Nope:\n\tEnvironment 'E' \
+                     declares no parameter 'Nope'. Declared: X.",
                 ]),
             ),
             // JT-194, JT-198, JT-200: known to be false, so rejected.
@@ -187,6 +172,15 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
                 not_known("true if Param.F else true"),
             ),
             ("true", not_known("true")),
+            // JB-185: not known at template validation, false at job
+            // creation.
+            (
+                "Param.F and true, false at job creation",
+                Stages::of(always("Param.F and true")).fails(
+                    &[("F", "false")],
+                    &[&always_false("jobEnvironments[0]", "Audit", "Step 'A'")],
+                ),
+            ),
             (
                 "own enableIf in the hostRequirements scope",
                 Stages::of(format!(

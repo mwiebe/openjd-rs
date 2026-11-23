@@ -106,13 +106,13 @@ Unrecognized versions produce `ModelError::UnsupportedSchema`.
 
 ### Pass 3: Serde Deserialization
 
-The value tree, a `serde_json::Value`, is deserialized into the appropriate struct with
-`serde_path_to_error::deserialize`.
+The value tree is deserialized into the appropriate struct via `serde_json::from_value`, through
+`serde_path_to_error`.
 All template types use `#[serde(deny_unknown_fields)]`, so unexpected fields produce errors.
 A failure is a `ModelError::DecodeValidation` naming where it is, with the path written as
 model validation errors write it: `'jobtemplate-2023-09' failed checks: steps[1] -> script ->
-actions -> onRun -> bogus: unknown field ...`. An unknown key's path ends at the key (`bogus: unknown field ...` for one at the top), and
-a missing key of the document itself has no path (``failed checks: missing field `steps` ``).
+actions -> onRun -> bogus: unknown field ...`. An unknown key's path ends at the key, and an
+error at the top level of the document has no path (``failed checks: missing field `steps` ``).
 A value that a custom deserializer below reads whole, such as a task parameter definition, is
 located at that value, not inside it.
 
@@ -121,7 +121,7 @@ Custom deserializers handle:
 - **`FormatString`** — Parses `{{...}}` interpolation syntax. It takes only a string: a
   format-string field such as the job `name`, an action's `command` and `args`, an
   environment variable value, or embedded-file `data` refuses a number or boolean
-  (``name: invalid type: integer `5`, expected a string`` for `name: 5`), as Template Schemas §7.3 makes a
+  (``invalid type: integer `5`, expected a string``), as Template Schemas §7.3 makes a
   format string a string. In YAML, a plain scalar is a number or a boolean when Pass 1
   resolves it as one, so `name: 1e3` and `name: 0o17` are refused, while `name: yes` is the
   string `yes`. A non-finite float reaches this pass as its lowercase text (Pass 1), so
@@ -153,8 +153,6 @@ Custom deserializers handle:
 - **`BoolValue`** — Accepts boolean, numeric, and string representations
 - **`EnvironmentParameterDefinition`**, **`EnvironmentParameterValue`** (ENV_PARAMS) — see
   [template-types.md](template-types.md#environment-parameters-45-env_params)
-- **`ExprField`** (ENV_PARAMS `enableIf`) — see
-  [template-types.md](template-types.md#expression-fields-76)
 
 ### Pass 4: Extension Resolution
 
@@ -165,10 +163,15 @@ defaults to an empty set — no extensions are supported.
 
 The resulting extension set is stored in a `ValidationContext`.
 
-`ENV_PARAMS` (RFC 0010) is accepted here only when the caller sets
-`CallerLimits::accept_unreleased_env_params` and `supported_extensions` lists it. Otherwise a
-template that lists it fails here with "Unsupported extension names: ENV_PARAMS", as for an
-unknown name (see [README.md](README.md#specification-version-coverage)).
+Once the extension set is known, pass 4 also applies §2's casing rule: without EXPR,
+parameter type names are case-sensitive, so `string` is not a spelling of `STRING`.
+Deserialization matches the `type` tag case-blind, so the names are read from the raw
+document before pass 3, from the top-level `parameterDefinitions` and each Step's
+`taskParameterDefinitions`, and checked here. Environment `envParameterDefinitions` are not
+read: template validation rejects them unless the document lists ENV_PARAMS, and so EXPR,
+under which names are case-insensitive (see [validation.md](validation.md#entry-points)). A name that matches no
+type is left to the deserializer's "unknown parameter type" error. These errors are returned
+before passes 5–11 run.
 
 An empty `extensions: []` list is rejected for both job and environment templates during
 pass 4 with a `DecodeValidation` error. If a template does not use any extensions, the

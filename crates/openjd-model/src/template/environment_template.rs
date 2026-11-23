@@ -38,14 +38,30 @@ impl EnvironmentTemplate {
     /// The template's own profile: its specification revision and the
     /// extensions it declares, as [`JobTemplate::profile`](super::JobTemplate::profile)
     /// gives a Job Template's. An extension applies to the document that
-    /// lists it (Template Schemas §1.2 item 3), so the merge of Job
-    /// Parameter definitions applies each template's own RANGE_EXPR length
-    /// rule (§2.10).
+    /// lists it (Template Schemas §1.2 item 3), so a submission evaluates
+    /// each attached Environment Template under its own profile.
     pub fn profile(&self) -> crate::ModelProfile {
-        crate::ModelProfile::of_document(
-            &self.specification_version,
-            self.extensions.iter().flatten().map(|e| e.as_str()),
-        )
+        use std::str::FromStr;
+        let revision =
+            crate::types::TemplateSpecificationVersion::from_str(&self.specification_version)
+                .map(|v| v.revision())
+                // A decoded template has a known version; fall back to the
+                // first revision as `JobTemplate::profile` does.
+                .unwrap_or(crate::types::SpecificationRevision::V2023_09);
+        let mut exts = crate::types::Extensions::new();
+        for e in self.extensions.iter().flatten() {
+            if let Ok(known) = crate::types::ModelExtension::from_str(e.as_str()) {
+                exts.insert(known);
+            }
+        }
+        crate::ModelProfile::new(revision).with_extensions(exts)
+    }
+
+    /// [`profile`](Self::profile) wrapped in a
+    /// [`ValidationContext`](crate::types::ValidationContext) with default
+    /// caller limits.
+    pub fn default_validation_context(&self) -> crate::types::ValidationContext {
+        crate::types::ValidationContext::from_profile(self.profile())
     }
 
     /// [`profile`](Self::profile) wrapped in a

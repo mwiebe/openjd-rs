@@ -11,16 +11,16 @@
 //! - Pass 8: Format strings (base or EXPR profile)
 //! - Pass 9: TASK_CHUNKING (validate or reject)
 //! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
-//! - Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
+//! - Pass 11: ENV_PARAMS (validate or reject, Environment Parameters RFC)
 
-mod env_params;
+pub(crate) mod env_params;
 mod feature_bundle_1;
 pub(crate) mod format_strings;
 pub(crate) mod helpers;
 mod limits;
 mod structure;
 mod task_chunking;
-mod wrap_actions;
+pub(crate) mod wrap_actions;
 
 use crate::error::{ModelError, ValidationErrors};
 use crate::template::*;
@@ -213,7 +213,7 @@ pub(crate) fn validate_job_template(
     // check below that depends on one reads.
     let known = format_strings::known_enable_ifs(jt, ctx);
     // The Job Environments that entries name, for passes 8 and 11.
-    let job_envs = env_params::index_job_environments(jt, ctx, &known);
+    let job_envs = env_params::job_env_index(jt, ctx, &known);
 
     // Pass 8: Format strings (base or EXPR profile)
     format_strings::validate_format_strings(jt, ctx, &known, &job_envs, &mut errors);
@@ -223,6 +223,9 @@ pub(crate) fn validate_job_template(
 
     // Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
     wrap_actions::validate_wrap_actions_job_template(jt, ctx, &known, &mut errors);
+
+    // Pass 11: ENV_PARAMS (validate or reject)
+    env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
 
     // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
     env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
@@ -292,7 +295,7 @@ pub fn validate_environment_template(
     // WRAP_ACTIONS gating (RFC 0008)
     wrap_actions::validate_wrap_actions_environment_template(et, ctx, &mut errors);
 
-    // ENV_PARAMS gating and Environment parameter definitions (RFC 0010)
+    // ENV_PARAMS gating and Environment parameter definitions
     env_params::validate_env_params_environment_template(et, ctx, &mut errors);
 
     errors.into_result("EnvironmentTemplate")

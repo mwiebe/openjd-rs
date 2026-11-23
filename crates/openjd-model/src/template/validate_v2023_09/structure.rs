@@ -66,16 +66,34 @@ pub fn validate_structure(
 
     // Parameter definitions
     if let Some(params) = &jt.parameter_definitions {
-        validate_parameter_definitions(
-            params,
-            &path_field(&root, "parameterDefinitions"),
-            limits.max_param_count,
-            JobParameterDefinition::name,
-            |p, p_path, errors| {
-                validate_job_parameter_definition(p, p_path, limits, rules, ctx, errors);
-            },
-            errors,
-        );
+        let pd_path = path_field(&root, "parameterDefinitions");
+        if params.is_empty() {
+            errors.add(&pd_path, "if provided, must contain at least one element.");
+        }
+        let mut names = HashSet::new();
+        for (i, p) in params.iter().enumerate() {
+            let p_path = path_index(&pd_path, i);
+            if !names.insert(p.name().to_string()) {
+                errors.add(&p_path, format!("duplicate parameter name: '{}'", p.name()));
+            }
+            // Check type is allowed
+            if !rules.allowed_job_param_types.contains(&p.job_param_type()) {
+                errors.add(
+                    &p_path,
+                    format!("parameter type '{}' is not allowed.", p.type_name()),
+                );
+            }
+            // A RANGE_EXPR `default` is checked in canonical form only in
+            // a document that lists ENV_PARAMS (§2.10).
+            if let Err(param_errors) = p.validate_definition_with(
+                limits,
+                crate::template::RangeExprLengthCheck::for_job_parameter(&ctx.profile),
+            ) {
+                for e in param_errors {
+                    errors.add(&p_path, e);
+                }
+            }
+        }
     }
 
     // Environment name uniqueness (spec 2023-09 §1, §3):
@@ -281,6 +299,7 @@ pub fn validate_structure(
     // Environments
     if let Some(envs) = &jt.job_environments {
         let envs_path = path_field(&root, "jobEnvironments");
+        let env_params_active = ctx.profile.has_extension(ModelExtension::EnvParams);
         for (i, env) in envs.iter().enumerate() {
             validate_single_environment(
                 env,

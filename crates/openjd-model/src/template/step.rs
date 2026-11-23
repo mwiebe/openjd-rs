@@ -303,9 +303,7 @@ impl StepTemplate {
 /// <EnvironmentName>` with optional `required`, `enableIf`, and
 /// `parameters`. Every key is optional here so that an entry with more
 /// than one form, or none, decodes and template validation reports it at
-/// the entry's path (§3.2 constraint 1). A key present with `null` is a
-/// decode error at the key, except `enableIf`, whose `null` decodes as
-/// [`ExprField::Null`]. Use [`step`](Self::step) and
+/// the entry's path (§3.2 constraint 1). Use [`step`](Self::step) and
 /// [`environment`](Self::environment) to read which form an entry has.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -315,27 +313,33 @@ impl StepTemplate {
 )]
 pub struct StepDependency {
     /// The name of a Step of the same Job Template.
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(default)]
     pub depends_on: Option<String>,
     /// The name of a Step of the same Job Template: the `ENV_PARAMS`
     /// synonym of [`depends_on`](Self::depends_on) (§3.2 item 2).
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(default)]
     pub step: Option<String>,
     /// The name of an Environment (`ENV_PARAMS`).
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(default)]
     pub environment: Option<String>,
     /// Whether the Environment must be present; absent means `true`
     /// (`ENV_PARAMS`). See [`is_required`](Self::is_required).
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(default)]
     pub required: Option<bool>,
     /// Whether the entry is in effect (`ENV_PARAMS`, §3.2 item 3.2): an
-    /// expression field of type `bool` (§7.6). Absent means enabled. A
-    /// present `null` decodes as [`ExprField::Null`], which template
-    /// validation rejects.
+    /// expression field of type `bool` (§7.6), resolved when the Job is
+    /// created. Absent means enabled. A disabled entry supplies nothing,
+    /// and its effect depends on the `activation` of the Environment it
+    /// names: it requests no `ON_REQUEST` Environment, declines a
+    /// `BY_DEFAULT` one, so the Step's Sessions do not enter it, is an
+    /// error for an `ALWAYS` one, and has no effect on an Environment from
+    /// a document that does not list `ENV_PARAMS`, which behaves as
+    /// `ALWAYS` (§4 item 4). A present `null` decodes as
+    /// [`ExprField::Null`], which template validation rejects.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
     /// The parameter values this Step supplies (`ENV_PARAMS`).
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(default)]
     pub parameters: Option<EnvironmentParameterValueMap>,
 }
 
