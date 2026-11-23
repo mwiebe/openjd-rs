@@ -4,10 +4,11 @@ The `job` module contains types produced by `create_job()`. These represent a fu
 job where template-scope format strings have been resolved to concrete values. Session-scope and
 task-scope fields remain as `FormatString` for evaluation at runtime.
 
-All types derive `Debug, Clone, Serialize` with `#[serde(rename_all = "camelCase")]`, except
-`CancelationMode`, whose serde impls are written by hand, and `TaskParameter`, whose
-`Serialize` is written by hand and whose `Deserialize` goes through a private wire type
-(see each below).
+All types derive `Debug, Clone, Serialize`, most with `#[serde(rename_all = "camelCase")]`.
+The exceptions: `CancelationMode`, whose serde impls are written by hand; `TaskParameter`, whose
+`Serialize` is written by hand and whose `Deserialize` goes through a private wire type (see
+each below); and `Document`, which is internally tagged (`{"kind": "JobTemplate"}`, with its
+variant fields in camelCase).
 
 ## Resolution Scopes
 
@@ -26,7 +27,7 @@ Session and task-scope fields remain as `FormatString` because they depend on ru
 
 One exception separates symbol scope from resolution time: action `timeout` and
 `notifyPeriodInSeconds` validate in TEMPLATE scope (only job-creation-stage symbols may be
-referenced — no `Session.*`/`Task.*`/`Env.File.*`), yet they remain `FormatString` in the
+referenced — no `Session.*`/`Task.*`/`Env.File.*`/`Env.Param.*`), yet they remain `FormatString` in the
 `job::*` types and resolve on the worker alongside the host-context fields.
 
 ## Type Definitions
@@ -82,9 +83,11 @@ pub struct Step {
     pub script: StepScript,
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
-    pub host_requirements: Option<HostRequirements>,
+    pub host_requirements: Option<HostRequirements>,     // Combined with ENV_PARAMS (§3.3.3)
     pub dependencies: Option<Vec<StepDependency>>,
     pub resolved_symtab: Option<SerializedSymbolTable>,
+    pub environment_parameters: Option<Vec<EnvironmentParameterValues>>, // ENV_PARAMS
+    pub environments: Option<Vec<EnvironmentRef>>,                        // ENV_PARAMS
 }
 ```
 
@@ -95,17 +98,88 @@ those format strings. For a Step, these are: the step script's actions (command,
 timeout, cancelation), embedded files, script-level let bindings, step-level let bindings,
 and any step-scoped environments' variables, actions, and embedded files. Most of these are
 host-context (SESSION and TASK scope); timeout and notifyPeriodInSeconds are template scope
-(validation rejects `Session.*`/`Task.*`/`Env.File.*` in them) but still resolve on the
+(validation rejects `Session.*`/`Task.*`/`Env.File.*`/`Env.Param.*` in them) but still resolve on the
 worker, referencing only the job-creation-stage symbols carried in `resolved_symtab`.
 
-Contents include `RawParam.*`, non-PATH `Param.*` values, `Job.Name`, `Step.Name`, and
-let bindings. PATH-typed `Param.*` entries and any `apply_path_mapping` results are excluded
+Contents include `RawParam.*`, non-PATH `Param.*` values, `Job.Name`, `Job.EnvNames`
+(ENV_PARAMS), `Step.Name`, and let bindings. PATH-typed `Param.*` entries and any `apply_path_mapping` results are excluded
 because path mapping rules aren't available until session time. The session layers these
 plus `Session.*` and `Task.*` values on top at runtime.
 
 The type is `SerializedSymbolTable` (not `SymbolTable`) — a wire-format type serialized as
 `[{"name": str, "value": ..., "type": str}]` for cross-host transfer in a Python-compatible
 format.
+
+### Environment parameter values (ENV_PARAMS)
+
+```rust
+pub enum Document {                       // serde: {"kind": "JobTemplate"} or
+    JobTemplate,                          //   {"kind": "EnvironmentTemplate", "index": 0, "label": ...}
+    EnvironmentTemplate { index: usize, label: Option<String> },
+}
+
+pub struct EnvironmentParameterValues {
+    pub document: Document,
+    pub environment: String,
+    pub values: SerializedSymbolTable,
+}
+
+pub struct EnvironmentRef {
+    pub document: Document,
+    pub environment: String,
+}
+```
+
+Environment names are unique only within a document (Template Schemas §3.2.1 item 4), so each
+of these keys an Environment by `(document, environment)`. `index` is the 0-based attachment
+index, and `Display` names the document as error paths do: `JobTemplate`, the label, or
+`EnvironmentTemplate[i]`.
+
+`Step::environment_parameters` holds the Step's effective values (§3.2.2): one
+`EnvironmentParameterValues` for each Environment its Sessions enter that declares
+`envParameterDefinitions`, in the order a Session enters them, the attached Environments first.
+`values` has one entry per parameter, keyed by the bare parameter name, with the parameter's own
+expression type in `type` (`path` for PATH, `list[path]` for LIST[PATH], `int`, ...), so a
+Session knows which values to path-map. A PATH value is the unmapped string, of any form, as
+resolved (§4.5 item 3); a RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was
+written with. A Session binds each value as `Env.Param.<name>` (path-mapped) and
+`Env.RawParam.<name>` (unmapped), with `bind_env_param`.
+
+`Step::environments` lists the Job Environments the Step's Sessions enter, in
+`Job::job_environments` order: those that apply to the Step by their `activation` and the Step's
+entries (§4 item 4, §3.2 item 3.2), less any whose own `enableIf` is `false` for the Step and any
+that an earlier member of its `exclusiveGroup` supersedes (§4 items 6 and 7). `None` means every
+Job Environment; a Job from `create_job` never holds `Some` of the full list, so the field can be
+compared directly (`Step::same_environments`). `Step::enters_environment(document, name)` answers
+for one Environment, and `Step::environment_parameters_for(document, name)` gives its values. The
+Step's own `step_environments` are entered after these and are not listed; one whose `enableIf` is
+`false` for the Step is left out of `step_environments` (`None` when none remain). Neither
+`activation` nor `enableIf` is copied to `job::Environment`. `openjd summary` shows each Step's
+set from this field.
+
+Both fields are `#[serde(default, skip_serializing_if = "Option::is_none")]`, so a Job whose Steps
+have no Environment parameter values and enter every Job Environment serializes with neither key.
+They take part in the derived `PartialEq` and `Hash` of `Step`.
+
+The Job records which Environments a Step enters, not why the others are left out. Job creation
+returns that beside the Job, in `CreatedJob::environment_statuses` (see
+[public-api.md](public-api.md#submission-results-env_params)), since it describes one submission's
+decisions and no Session needs it.
+
+**Equality.** A Session may run Tasks of two Steps without exiting and entering Job Environments
+between them only when they enter the same Job Environments (`Step::same_environments`) and their
+effective values are equal (§3.2.2; How Jobs Are Run, Environment Parameters).
+`Step::environment_values_equal` implements the §3.2.2 equality: both Steps have values for the
+same `(document, environment)` keys, and for each key the same parameter names, each with the same
+type and transport form. The transport form is the §3.2.2 string form, as job creation writes it,
+except that a RANGE_EXPR compares by the integers it denotes even in a deserialized Job that holds
+another spelling. A list that names one key twice is not one job creation produces, and compares
+unequal to every list, itself included. So for a Job from `create_job` it agrees with `==` on
+`environment_parameters` except for the order of the list. `EnvironmentParameterValues::values_equal`
+applies the rule to one Environment's values. A deserialized Job whose INT or BOOL values are
+spelled other than as job creation writes them (`"007"`, `"yes"`) compares them by that text, which
+can cost an exit and enter that was not needed, but never shares an Environment between values a
+Session can tell apart.
 
 ### StepScript, StepActions, Action
 
@@ -132,8 +206,8 @@ pub struct Action {
 variables that are only available at task execution time. `timeout` (and
 `notifyPeriodInSeconds` inside `cancelation`) also travel unresolved and are resolved by
 the session runtime, but validation restricts them to template-scope symbols (they are
-plain `@fmtstring` in the spec — job-creation stage), so no `Session.*`, `Task.*`, or
-`Env.File.*` references can appear in them.
+plain `@fmtstring` in the spec — job-creation stage), so no `Session.*`, `Task.*`,
+`Env.File.*`, or (ENV_PARAMS) `Env.Param.*` / `Env.RawParam.*` references can appear in them.
 
 `timeout` and `notifyPeriodInSeconds` deserialize from a number, a boolean or a string,
 like the template side; a number or boolean is kept as its `Display` text (`false` as
@@ -328,6 +402,18 @@ pub struct AttributeRequirement {
 }
 ```
 
+When an Environment a Step's Sessions enter has `hostRequirements` (ENV_PARAMS),
+`Step::host_requirements` holds the Step's **combined** host requirements (Template Schemas
+§3.3.3): its own and those of every Environment its Sessions enter, each resolved with the Step's
+effective values. The Environments' own requirements are not stored. The set has the shape of a
+Step's own, except that a name other than `attr.worker.os.family` and `attr.worker.cpu.arch` may
+appear more than once: an `allOf` entry, then `anyOf` entries of two or more values each (§3.3.3
+item 2.2). A Step none of whose entered Environments has requirements keeps its own. In a document
+that lists ENV_PARAMS, a requirement that resolves to nothing is discarded (§3.3), an empty
+`amounts` or `attributes` list is `None`, and a Step left with no requirements has
+`host_requirements: None`; `CreatedJob::discarded_host_requirements` lists what was discarded. See
+[job-creation.md](job-creation.md#step-8-combined-host-requirements).
+
 ### StepDependency
 
 ```rust
@@ -341,10 +427,10 @@ pub struct StepDependency {
 | Template Type | Job Type | Key Differences |
 |--------------|----------|----------------|
 | `template::JobTemplate` | `job::Job` | `name` is `String` not `FormatString`; parameters carry resolved values; `parameters` is `IndexMap` |
-| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved; carries `resolved_symtab: Option<SerializedSymbolTable>` |
+| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved and combined with the entered Environments' (§3.3.3); carries `resolved_symtab: Option<SerializedSymbolTable>`; `environment:` dependency entries become `environment_parameters` / `environments`; a Step Environment whose `enableIf` is `false` is dropped |
 | `template::StepScript` | `job::StepScript` | Structurally identical; action fields remain `FormatString` |
 | `template::Environment` | `job::Environment` | `variables` values remain `FormatString` (session-scope); adds `resolved_symtab` |
-| `template::HostRequirements` | `job::HostRequirements` | `min`/`max` are `f64`; `any_of`/`all_of` are `Vec<String>` |
+| `template::HostRequirements` | `job::HostRequirements` | `min`/`max` are `f64`; `any_of`/`all_of` are `Vec<String>`, from either `template::AttributeValues` form; with ENV_PARAMS a requirement that resolves to nothing is discarded (see above) |
 | `template::EmbeddedFile` | `job::EmbeddedFile` | `file_type` is `FileType` enum; `end_of_line` is `Option<EndOfLine>` enum |
 | `template::CancelationMode` | `job::CancelationMode` | Both are enums with `Terminate` and `NotifyThenTerminate` variants |
 | `template::StepParameterSpaceDefinition` | `job::StepParameterSpace` | Ranges resolved to concrete values; definitions keyed by name in `IndexMap` |

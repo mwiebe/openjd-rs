@@ -606,13 +606,13 @@ impl JobParameterDefinition {
         }
     }
 
-    /// Check a value against this definition's constraints. A RANGE_EXPR
-    /// string is checked against `minLength` and `maxLength` as written,
-    /// and a `range_expr` in canonical form. Template validation and job
-    /// creation check a Job Parameter's RANGE_EXPR lengths only in a
-    /// document that lists `ENV_PARAMS`, and then a string's canonical form
-    /// too (Template Schemas §2.10); an Environment parameter's are always
-    /// checked both ways (§4.5 item 4).
+    /// Check a value against this definition's constraints, with the rule
+    /// for a Job Parameter in a document that does not list `ENV_PARAMS`: a
+    /// RANGE_EXPR string is checked against `minLength` and `maxLength` as
+    /// written only (Template Schemas §2.10). Job creation and template
+    /// validation apply the rule of the declaring document instead, which
+    /// with `ENV_PARAMS`, and for every Environment parameter (§4.5 item 4),
+    /// also checks the string's canonical form.
     ///
     /// # Errors
     ///
@@ -663,25 +663,14 @@ impl JobParameterDefinition {
     /// creation and template validation also apply the 1024-character limit
     /// of §4.5 item 5 on a STRING or PATH value and each element of a
     /// `LIST[STRING]` or `LIST[PATH]` one, which this method does not.
-    pub(crate) fn check_environment_parameter_constraints(
+    pub(crate) fn check_constraints_and_canonical_form(
         &self,
         value: &openjd_expr::ExprValue,
     ) -> Result<(), String> {
-        match (self, value) {
-            (Self::RANGE_EXPR(p), openjd_expr::ExprValue::String(s)) => {
-                match s.parse::<openjd_expr::RangeExpr>() {
-                    Ok(r) => super::check_range_expr_lengths(
-                        p.name.as_str(),
-                        Some(s),
-                        &r,
-                        p.min_length,
-                        p.max_length,
-                    ),
-                    // Reported as not a range expression.
-                    Err(_) => self.check_constraints(value),
-                }
-            }
-            _ => self.check_constraints(value),
+        self.check_constraints(value)?;
+        match self {
+            Self::RANGE_EXPR(p) => p.check_canonical_length(value),
+            _ => Ok(()),
         }
     }
 
@@ -693,10 +682,10 @@ impl JobParameterDefinition {
     /// against those bounds, and INT does not). For BOOL, RANGE_EXPR and the
     /// LIST types it checks only `default` and `userInterface`, so, for
     /// example, a RANGE_EXPR with `minLength: 5` and `maxLength: 3` and no
-    /// `default` passes. A RANGE_EXPR `default` is not checked against
-    /// `minLength` and `maxLength`, the rule for a document that does not
-    /// list `ENV_PARAMS`; template validation applies the declaring
-    /// document's rule (§2.10, §4.5 item 4).
+    /// `default` passes. A RANGE_EXPR `default` is checked as
+    /// [`check_constraints`](Self::check_constraints) checks a value: as
+    /// written only. Template validation applies the declaring document's
+    /// rule instead (§2.10, §4.5 item 4).
     ///
     /// # Errors
     ///

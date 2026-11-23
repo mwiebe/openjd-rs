@@ -27,9 +27,9 @@ use crate::types::{
 /// Each template's own extensions apply to the definitions it declares
 /// (Template Schemas §1.2 item 3), and each of a merged RANGE_EXPR's
 /// definitions keeps the `minLength` and `maxLength` rule of the document
-/// that contains it (§1.2.1, §2.10): those from a template that lists
-/// `ENV_PARAMS` constrain the value as written and its canonical form, and
-/// those from any other template constrain neither.
+/// that contains it (§1.2.1, §2.10). Those from every template constrain the
+/// value as written; those from a template that lists `ENV_PARAMS` also
+/// constrain its canonical form.
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
     environment_templates: &[EnvironmentTemplate],
@@ -107,8 +107,8 @@ pub fn merge_job_parameter_definitions(
                     max_value_f64: None,
                     min_length: None,
                     max_length: None,
-                    env_params_min_length: None,
-                    env_params_max_length: None,
+                    canonical_min_length: None,
+                    canonical_max_length: None,
                     allowed_values_int: None,
                     allowed_values_float: None,
                     allowed_values_str: None,
@@ -175,12 +175,10 @@ pub struct MergedParameterDefinition {
     pub(crate) min_length: Option<usize>,
     pub(crate) max_length: Option<usize>,
     /// A RANGE_EXPR's `minLength` and `maxLength` merged from the
-    /// definitions whose document lists `ENV_PARAMS`, the only ones that
-    /// constrain its value, as written and in canonical form (§2.10).
-    /// `min_length` and `max_length` merge every definition's, for
-    /// `validate_satisfiable`.
-    pub(crate) env_params_min_length: Option<usize>,
-    pub(crate) env_params_max_length: Option<usize>,
+    /// definitions whose document lists `ENV_PARAMS`, which constrain its
+    /// canonical form as well as its value as written (§2.10).
+    pub(crate) canonical_min_length: Option<usize>,
+    pub(crate) canonical_max_length: Option<usize>,
     pub(crate) allowed_values_int: Option<Vec<i64>>,
     pub(crate) allowed_values_float: Option<Vec<f64>>,
     pub(crate) allowed_values_str: Option<Vec<String>>,
@@ -203,7 +201,7 @@ impl MergedParameterDefinition {
     /// Merge constraints from a parameter definition into this merged
     /// definition. `length_check` is the rule of the document that declares
     /// `def`; under `AsWrittenAndCanonical` a RANGE_EXPR's `minLength` and
-    /// `maxLength` also go into the bounds its values are checked against.
+    /// `maxLength` also bound its canonical form.
     fn merge_constraints(
         &mut self,
         def: &JobParameterDefinition,
@@ -227,14 +225,14 @@ impl MergedParameterDefinition {
         if let Some(v) = def.max_length() {
             self.max_length = Some(self.max_length.map_or(v, |cur| cur.min(v)));
         }
-        if length_check.checks_lengths() && self.param_type == JobParameterType::RangeExpr {
+        if length_check.checks_canonical() && self.param_type == JobParameterType::RangeExpr {
             if let Some(v) = def.min_length() {
-                self.env_params_min_length =
-                    Some(self.env_params_min_length.map_or(v, |cur| cur.max(v)));
+                self.canonical_min_length =
+                    Some(self.canonical_min_length.map_or(v, |cur| cur.max(v)));
             }
             if let Some(v) = def.max_length() {
-                self.env_params_max_length =
-                    Some(self.env_params_max_length.map_or(v, |cur| cur.min(v)));
+                self.canonical_max_length =
+                    Some(self.canonical_max_length.map_or(v, |cur| cur.min(v)));
             }
         }
         // allowedValues: intersect
@@ -386,7 +384,9 @@ impl MergedParameterDefinition {
     /// Check a coerced value against the merged constraints. A RANGE_EXPR
     /// `range_expr` is checked in canonical form against the lengths of the
     /// definitions whose document lists `ENV_PARAMS`, and against no lengths
-    /// when none does (§2.10).
+    /// when none does. So a submitted `range_expr` whose canonical form
+    /// breaks an EXPR-only definition's `minLength` or `maxLength`, which
+    /// [`preprocess_job_parameters`] rejects, is accepted here (§2.10).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
         match value {
             openjd_expr::ExprValue::Int(v) => {
@@ -688,25 +688,73 @@ impl MergedParameterDefinition {
                     }
                 }
             }
-            // A range_expr has no spelling but its canonical form (§2.10).
-            openjd_expr::ExprValue::RangeExpr(r) => self.check_range_expr(None, r)?,
+            // The canonical form of a range_expr is checked against the
+            // lengths of the definitions whose document lists ENV_PARAMS;
+            // the value as written is checked against every definition's by
+            // `check_range_expr_written` (§2.10).
+            openjd_expr::ExprValue::RangeExpr(r) => {
+                Self::check_range_expr_length(
+                    &self.name,
+                    "canonical form",
+                    &r.to_string(),
+                    self.canonical_min_length,
+                    self.canonical_max_length,
+                )?;
+            }
             _ => {} // BOOL — no cross-template mergeable constraints
         }
         Ok(())
     }
 
-    /// Check a RANGE_EXPR value `r`, and its spelling as `written` when it
-    /// has one (a submitted string or number, or a `default`), against the
-    /// merged `minLength` and `maxLength` of the definitions whose document
-    /// lists `ENV_PARAMS`, through
-    /// [`check_range_expr_lengths`](crate::template::check_range_expr_lengths)
-    /// (§2.10). With no such definition, no length is checked.
-    pub(crate) fn check_range_expr(
+    /// Check a RANGE_EXPR value as written against the merged `minLength`
+    /// and `maxLength` of every definition (§2.10): a submitted string or a
+    /// `default`, which `what` names "value", or the canonical form of a
+    /// submitted `range_expr`, its only spelling, which `what` names
+    /// "canonical form". The canonical form of a parsed string is checked by
+    /// [`check_constraints`](Self::check_constraints), against the
+    /// definitions whose document lists `ENV_PARAMS`.
+    pub(crate) fn check_range_expr_written(
         &self,
-        written: Option<&str>,
-        r: &openjd_expr::RangeExpr,
+        what: &str,
+        written: &str,
     ) -> Result<(), ModelError> {
-        crate::template::check_range_expr_lengths(
+        Self::check_range_expr_length(&self.name, what, written, self.min_length, self.max_length)
+    }
+
+    /// One spelling `s` of the RANGE_EXPR parameter `name` against `min`
+    /// and `max`, counted in characters. `what` names it in the message.
+    fn check_range_expr_length(
+        name: &str,
+        what: &str,
+        s: &str,
+        min: Option<usize>,
+        max: Option<usize>,
+    ) -> Result<(), ModelError> {
+        let len = s.chars().count();
+        if let Some(min) = min {
+            if len < min {
+                return Err(ModelError::DecodeValidation(format!(
+                    "Parameter '{name}': {what} '{s}' length {len} is less than minimum {min}"
+                )));
+            }
+        }
+        if let Some(max) = max {
+            if len > max {
+                return Err(ModelError::DecodeValidation(format!(
+                    "Parameter '{name}': {what} '{s}' length {len} exceeds maximum {max}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check a RANGE_EXPR value as written, a submitted string or number or
+    /// a `default`, against the merged `minLength` and `maxLength` of the
+    /// definitions whose document lists `ENV_PARAMS` (§2.10). Its canonical
+    /// form is checked by [`check_constraints`](Self::check_constraints),
+    /// against the same bounds.
+    pub(crate) fn check_range_expr_written(&self, written: &str) -> Result<(), ModelError> {
+        Self::check_range_expr_length(
             &self.name,
             written,
             r,
@@ -995,20 +1043,18 @@ pub fn preprocess_job_parameters(
                     Some(input_val.clone())
                 };
             let Some(coerced) = coerced_opt else { continue };
-            // With ENV_PARAMS, a RANGE_EXPR submitted as a string is checked
-            // as written too (§2.10), once it has parsed, so an invalid
-            // string is reported as one. A number is written as the string
-            // `coerce_to_job_parameter_type` parses it from, so `5` is
-            // checked as `'5'`. (A boolean never parses as one.) A
-            // `range_expr` has no spelling but its canonical form, which is
-            // checked below too.
+            // A RANGE_EXPR submitted as a string is checked as written too
+            // (§2.10), once it has parsed, so an invalid string is reported
+            // as one; a `range_expr` is written in its canonical form, its
+            // only spelling. The canonical form is checked with the other
+            // constraints below, against the definitions whose document
+            // lists ENV_PARAMS.
             let written = match (param_type, &coerced) {
-                (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => Some(s.clone()),
-                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Int(i)) => {
-                    Some(i.to_string())
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => {
+                    Some(("value", s.clone()))
                 }
-                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Float(f)) => {
-                    Some(f.to_string())
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::RangeExpr(r)) => {
+                    Some(("canonical form", r.to_string()))
                 }
                 _ => None,
             };
@@ -1019,12 +1065,10 @@ pub fn preprocess_job_parameters(
                 });
             match coerced {
                 Ok(expr_value) => {
-                    let checked = match &expr_value {
-                        openjd_expr::ExprValue::RangeExpr(r) => {
-                            param.check_range_expr(written.as_deref(), r)
-                        }
-                        _ => param.check_constraints(&expr_value),
-                    };
+                    let checked = written
+                        .as_ref()
+                        .map_or(Ok(()), |(what, w)| param.check_range_expr_written(what, w))
+                        .and_then(|()| param.check_constraints(&expr_value));
                     if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {
@@ -1064,14 +1108,13 @@ pub fn preprocess_job_parameters(
                 // re-checks job-template parameters, but only this pass sees parameters
                 // contributed by environment templates.
                 Ok(expr_value) => {
-                    // With ENV_PARAMS, a RANGE_EXPR default is checked as
-                    // written too (§2.10).
-                    let checked = match &expr_value {
-                        openjd_expr::ExprValue::RangeExpr(r) => {
-                            param.check_range_expr(Some(&value_str), r)
-                        }
-                        _ => param.check_constraints(&expr_value),
-                    };
+                    // A RANGE_EXPR default is checked as written too (§2.10).
+                    let checked = if param_type == JobParameterType::RangeExpr {
+                        param.check_range_expr_written("value", &value_str)
+                    } else {
+                        Ok(())
+                    }
+                    .and_then(|()| param.check_constraints(&expr_value));
                     if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {

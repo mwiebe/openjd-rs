@@ -21,8 +21,9 @@
 //!   sessions enter, by `activation` and its `environment:` entries, plus
 //!   its step environments, less any whose `enableIf` is `false`) may
 //!   define any wrap hook. With `ENV_PARAMS`, template validation counts
-//!   only the Environments certainly entered. It is reported with [`report_wrap_layers`], once for Steps
-//!   with the same layers.
+//!   only the Environments certainly entered, and job creation checks the
+//!   final set. All three stages report it with [`report_wrap_layers`],
+//!   once for Steps with the same layers.
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
@@ -102,7 +103,7 @@ pub(super) fn check_expr_prerequisite(ctx: &ValidationContext, errors: &mut Vali
 pub(crate) fn validate_wrap_actions_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
-    known: &KnownEnableIfs,
+    known: &super::format_strings::KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
     let active = ctx.profile.has_extension(ModelExtension::WrapActions);
@@ -124,8 +125,9 @@ pub(crate) fn validate_wrap_actions_job_template(
     // Job Environments by `activation`, own `enableIf` and the Step's entry
     // for each, as far as each is known (§7.6 rule 5), and its
     // `stepEnvironments` whose `enableIf` is known to be `true`. Anything
-    // not known is not counted, so only a violation that holds whatever the
-    // expressions resolve to is reported here.
+    // not known is decided at job creation, which checks the Step's final
+    // set, so only a violation that holds whatever the expressions resolve
+    // to is reported here.
     let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
     let job_layers: Vec<String> = if env_params {
         Vec::new()
@@ -158,7 +160,7 @@ pub(crate) fn validate_wrap_actions_job_template(
                     .enumerate()
                     .filter(|(k, env)| {
                         env.defines_wrap_hooks()
-                            && env.effective_exclusive_group().is_none()
+                            && env.group().is_none()
                             && env.certainly_entered(
                                 known.job_environment(*k),
                                 known.entry_in_step(i, step, &env.name),
@@ -188,13 +190,16 @@ pub(crate) fn validate_wrap_actions_job_template(
 /// The `WRAP_ACTIONS` single-layer rule (RFC 0008) over `steps`. Each Step
 /// enters the `shared` layers (named once for all of them), then its own:
 /// each Step's index, name and own layers. A layer names an Environment
-/// that defines a wrap hook, in the order a Session enters them (the Job
-/// Environments, then the Step's `stepEnvironments`). Two or more in all is
-/// an error. Steps with the same own layers get one, naming them, which
-/// goes to `report` with the index of the first. Memory is bounded by the
-/// names given, not by the Steps times the shared layers: Steps are grouped
-/// by their own layers, and a message lists at most what
-/// [`capped_name_list`](super::helpers::capped_name_list) shows.
+/// that defines a wrap hook, in the order a Session enters them (attached
+/// ones with their document, then the Job Template's Job Environments, then
+/// the Step's `stepEnvironments`). Two or more in all is an error. Steps
+/// with the same own layers get one, naming them, which goes to `report`
+/// with the index of the first. Memory is bounded by the names given, not
+/// by the Steps times the shared layers: Steps are grouped by their own
+/// layers, and a message lists at most what
+/// [`capped_name_list`](super::helpers::capped_name_list) shows. Template
+/// validation, job creation and `check_environment_templates` all report
+/// the rule with it.
 pub(crate) fn report_wrap_layers<'s>(
     shared: &[String],
     steps: impl IntoIterator<Item = (usize, &'s str, Vec<String>)>,

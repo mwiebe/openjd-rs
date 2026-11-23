@@ -227,7 +227,7 @@ steps:
 
 /// §4.5 item 1, §7.3.2: a `default` reads `RawParam.*`, non-PATH
 /// `Param.*`, and `Job.Name` (typed `unresolved[string]`) of its own
-/// document; `Job.EnvNames` is not in it (see test_env_params_selection_at_validation).
+/// document; `Job.EnvNames` is not in it (see test_env_params_selection).
 /// Also what a `default` may not read, and the form and target type of a
 /// single-expression `default` that a Step takes.
 #[test]
@@ -371,8 +371,8 @@ jobEnvironments:
         ),
         // A static type that can never convert is an error in a `default`
         // that a Step takes (C). A string that might parse as an INT (B) is
-        // not reported, and neither is a `default` that every Step supplies
-        // (A; §4.5 item 2).
+        // left to job creation, and so is a `default` that every Step
+        // supplies (A; §4.5 item 2).
         (
             "a single-expression default is type checked",
             decoding(
@@ -516,15 +516,10 @@ fn constraints_5_to_7() {
         .collect();
     let first_50: Vec<String> = (0..50).map(|i| format!("D{i}")).collect();
     let capped_c5 = format!(
-        "steps[0] -> dependencies[0] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' to Environment 'E', which declares no such parameter. Declared: {}, and 1 more.",
+        "steps[0] -> dependencies[0] -> parameters -> Q:\n\tEnvironment 'E' declares no parameter 'Q'. Declared: {}, and 1 more.",
         first_50.join(", ")
     );
-    let missing = |index: usize, step: &str, what: &str| {
-        format!(
-            "steps[{index}]:\n\t{}",
-            missing_parameters_message(step, what)
-        )
-    };
+    let missing = |step: usize, what: &str| format!("steps[{step}]:\n\t{}", c7(what));
     let twenty_each: Vec<String> = (0..3)
         .map(|e| {
             let defs: Vec<String> = (0..20)
@@ -571,8 +566,8 @@ steps:
 "#,
                 ),
                 &[
-                    &undeclared("steps[0] -> dependencies[0]", "S", "Zed", "'E'", "A, B"),
-                    "steps[0] -> dependencies[1] -> parameters:\n\tStep 'S' supplies parameters A, B to Environment 'Plain', which declares no parameters, so this entry must not supply any.",
+                    &undeclared("steps[0] -> dependencies[0]", "Zed", "'E'", "A, B"),
+                    "steps[0] -> dependencies[1] -> parameters:\n\tEnvironment 'Plain' declares no parameters, so this entry must not supply any; it supplies A, B.",
                 ],
             ),
         ),
@@ -606,9 +601,9 @@ steps:
 "#,
                 ),
                 &[
-                    &undeclared("steps[0] -> dependencies[0]", "S", "X", "'E'", "A, B"),
-                    "steps[0] -> dependencies[0] -> parameters -> Y:\n\tStep 'S' supplies parameter 'Y' to Environment 'E', which declares no such parameter.",
-                    "steps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'E', which declares no such parameter.",
+                    &undeclared("steps[0] -> dependencies[0]", "X", "'E'", "A, B"),
+                    "steps[0] -> dependencies[0] -> parameters -> Y:\n\tEnvironment 'E' declares no parameter 'Y'.",
+                    "steps[0] -> dependencies[0] -> parameters -> Z:\n\tEnvironment 'E' declares no parameter 'Z'.",
                 ],
             ),
         ),
@@ -664,8 +659,8 @@ steps:
 "#,
                 ),
                 &[
-                    &missing(1, "NoEntry", "'Product' of Environment 'L'"),
-                    &missing(2, "EntryWithoutIt", "'Product' of Environment 'L'"),
+                    &missing(1, "'Product' of Environment 'L'"),
+                    &missing(2, "'Product' of Environment 'L'"),
                 ],
             ),
         ),
@@ -686,7 +681,7 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#,
                 ),
-                &[&missing(0, "S", "'P' of Environment 'A'")],
+                &[&missing(0, "'P' of Environment 'A'")],
             ),
         ),
         // Two Environments with required parameters; the Step supplies one.
@@ -709,7 +704,6 @@ steps:
                 ),
                 &[&missing(
                     0,
-                    "S",
                     "'A' of Environment 'L'; 'C' of Environment 'M'",
                 )],
             ),
@@ -722,7 +716,7 @@ steps:
                     "jobEnvironments:\n{}\nsteps:\n- name: S\n  {RUN}\n- name: T\n  {RUN}\n",
                     twenty_each.join("\n")
                 )),
-                &[&missing(0, "S", &capped_c7), &missing(1, "T", &capped_c7)],
+                &[&missing(0, &capped_c7), &missing(1, &capped_c7)],
             ),
         ),
     ]);
@@ -751,8 +745,8 @@ steps:
                 ),
                 &[
                     "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'P'",
-                    &undeclared("steps[0] -> dependencies[0]", "S", "Q", "'E'", "P"),
-                    &format!("steps[0]:\n\t{}", missing_parameters_message("S", "'P' of Environment 'E'")),
+                    &undeclared("steps[0] -> dependencies[0]", "Q", "'E'", "P"),
+                    &format!("steps[0]:\n\t{}", c7("'P' of Environment 'E'")),
                 ],
             ),
         ),
@@ -934,10 +928,7 @@ fn spec_samples_and_rfc_examples() {
                 false,
                 vec![format!(
                     "steps[0]:\n\t{}",
-                    missing_parameters_message(
-                        "BeautyPass",
-                        "'Product' of Environment 'RenderLicense'"
-                    )
+                    c7("'Product' of Environment 'RenderLicense'")
                 )],
             ),
         ),
@@ -955,73 +946,4 @@ fn spec_samples_and_rfc_examples() {
             (false, false) => job_err(doc, &expected),
         }
     });
-}
-
-/// A Step Environment's `enableIf` is an expression field of type `bool`,
-/// checked in the Step template scope (§7.3.2, §7.6).
-#[test]
-fn a_step_environment_enable_if_is_checked() {
-    let doc = |enable_if: &str| {
-        format!(
-            "{HEAD}steps:\n- name: S\n  stepEnvironments: [{{name: SE, enableIf: {enable_if}, \
-             variables: {{V: v}}}}]\n  {RUN}\n"
-        )
-    };
-    let path = "steps[0] -> stepEnvironments[0] -> enableIf";
-    let rows: Vec<(&str, (String, Vec<String>))> = vec![
-        (
-            "Step.Name is in its scope",
-            (doc("\"Step.Name == 'S'\""), vec![]),
-        ),
-        (
-            "an undefined name",
-            (
-                doc("\"Param.Typo\""),
-                vec![format!(
-                    "{path}:\n\tInvalid expression: Undefined variable: 'Param.Typo'."
-                )],
-            ),
-        ),
-        (
-            "a string",
-            (
-                doc("\"'abc'\""),
-                vec![format!(
-                    "{path}:\n\thas type string, which does not fit type bool; an expression \
-                     field converts no type except int to float (Template Schemas §7.6)."
-                )],
-            ),
-        ),
-        (
-            "null",
-            (
-                doc("null"),
-                vec![format!(
-                    "{path}:\n\tmust not be null: an expression field of type bool takes a \
-                     boolean scalar or a string holding one expression (Template Schemas §7.6)."
-                )],
-            ),
-        ),
-    ];
-    table(&rows, |(doc, expected)| doc_expect(doc, expected));
-}
-
-/// An `enableIf` that reads a failed `let` binding gets only the binding's
-/// error: the binding has type `any`, which is not checked (§7.6 rule 2).
-#[test]
-fn an_enable_if_reading_a_failed_let_binding_gets_no_type_error() {
-    let let_err =
-        "steps[0] -> let[0]:\n\tInvalid expression in let binding 'bad': Undefined variable: 'nosuch'.";
-    for field in [
-        "dependencies: [{environment: E, enableIf: bad}]",
-        "stepEnvironments: [{name: SE, enableIf: bad, variables: {V: v}}]",
-    ] {
-        doc_expect(
-            &format!(
-                "{HEAD}jobEnvironments: [{{name: E, activation: ON_REQUEST, variables: {{V: v}}}}]\n\
-                 steps:\n- name: S\n  let: [\"bad = nosuch\"]\n  {field}\n  {RUN}\n"
-            ),
-            &[let_err.to_string()],
-        );
-    }
 }

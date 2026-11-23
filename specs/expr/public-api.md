@@ -52,7 +52,8 @@ openjd_expr                 — crate root; most commonly used items re-exported
 ├── profile                 — ExprProfile, ExprRevision, ExprExtension, HostContext
 ├── range_expr              — RangeExpr, IntRange, RangeExprError
 ├── symbol_table            — SymbolTable, SymbolTableEntry, SymbolTableError,
-│                             SerializedSymbolTable, MAX_SYMBOL_TABLE_ENTRIES
+│                             SerializedSymbolTable, TransportEntry,
+│                             TransportError, MAX_SYMBOL_TABLE_ENTRIES
 ├── types                   — ExprType, TypeCode, TypeFitError, MAX_TYPE_DEPTH
 ├── uri_path                — URI-aware path helpers (module-path-only)
 └── value                   — ExprValue, ValueFitError, Float64, ListIter, format_float
@@ -1060,13 +1061,46 @@ impl SerializedSymbolTable {
     pub fn from_json_str(s: &str) -> Result<Self, serde_json::Error>;
     pub fn from_symtab(st: &SymbolTable) -> Self;
 
+    /// The `{name, type, value}` entries, each with its name and type read.
+    /// Fails before reading any entry when the value is not an array or holds
+    /// more than `MAX_SYMBOL_TABLE_ENTRIES` entries.
+    pub fn entries(&self)
+        -> Result<impl Iterator<Item = Result<TransportEntry<'_>, TransportError>>, TransportError>;
+
     /// Deserialize with the given path format applied to PATH-typed entries.
+    /// Reads the entries with `entries`; its errors are reported as their
+    /// `Display` text.
     pub fn to_symtab(&self, path_format: PathFormat) -> Result<SymbolTable, String>;
 
     pub fn as_value(&self) -> &serde_json::Value;
 }
 
+pub struct TransportEntry<'a> {
+    pub name: &'a str,
+    pub ty: ExprType,
+    pub value: &'a serde_json::Value,
+}
+
+impl TransportEntry<'_> {
+    /// `ExprValue::from_transport_value(self.value, &self.ty, path_format)`.
+    pub fn decode(&self, path_format: PathFormat) -> Result<ExprValue, String>;
+}
+
+#[non_exhaustive]
+pub enum TransportError {
+    NotAnArray,
+    TooManyEntries(usize),
+    NoName(usize),
+    NoType(String),
+    BadType { name: String, type_str: String, reason: String },
+    NoValue(String),
+}
 ```
+
+Each item of `entries` is one entry read, or why it could not be: `NoName`
+carries the entry's index, and `NoType`, `BadType` and `NoValue` its name.
+`TransportError`'s `Display` is the message `to_symtab` reports
+(`SerializedSymbolTable: missing 'name' field`, ...).
 
 ### `symtab!` Macro
 
@@ -1711,7 +1745,7 @@ impl ExpressionError {
     pub fn kind(&self) -> &ExpressionErrorKind;
     pub fn message(&self) -> String;
     pub fn sub_errors(&self) -> &[ExpressionError];
-    #[must_use] pub fn is_independent_of_values(&self) -> bool;
+    #[must_use] pub fn is_reported_in_skippable_part(&self) -> bool;
     pub fn expr(&self) -> Option<&str>;
     pub fn col_offset(&self) -> Option<usize>;
     pub fn end_col_offset(&self) -> Option<usize>;
@@ -1736,8 +1770,8 @@ impl std::fmt::Display for ExpressionError;   // multi-line caret-annotated form
 impl std::error::Error for ExpressionError;   // source() returns &kind
 ```
 
-`is_independent_of_values` is true for an undefined symbol, an unknown function or member,
-an exceeded memory or operation budget, and a type deeper than `MAX_TYPE_DEPTH`, directly or in a sub-error at any depth: the errors
+`is_reported_in_skippable_part` is true for an undefined symbol, an unknown function or member,
+and an exceeded memory or operation budget, directly or in a sub-error at any depth: the errors
 static type checking reports from a part of an expression that a run may skip (see
 [error-formatting.md](error-formatting.md#expressionerrorkind)).
 
@@ -1824,7 +1858,8 @@ pub use path_mapping::{InvalidPathMappingRule, PathFormat, PathMapper, PathMappi
 pub use profile::{ExprExtension, ExprProfile, ExprRevision, HostContext};
 pub use range_expr::{RangeExpr, RangeExprError, MAX_RANGE_EXPR_CHUNKS, MAX_RANGE_EXPR_LEN};
 pub use symbol_table::{
-    SerializedSymbolTable, SymbolTable, SymbolTableError, MAX_SYMBOL_TABLE_ENTRIES,
+    SerializedSymbolTable, SymbolTable, SymbolTableError, TransportEntry, TransportError,
+    MAX_SYMBOL_TABLE_ENTRIES,
 };
 pub use types::{ExprType, TypeCode, TypeFitError, MAX_TYPE_DEPTH};
 pub use value::{ExprValue, ValueFitError};

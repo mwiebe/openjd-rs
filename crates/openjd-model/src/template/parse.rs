@@ -249,10 +249,8 @@ fn collect_written_type_names(
         return;
     };
     for (i, step) in steps.iter().enumerate() {
-        let space_path = path_field(
-            &path_index(&path_field(&root, "steps"), i),
-            "parameterSpace",
-        );
+        let step_path = path_index(&path_field(&root, "steps"), i);
+        let space_path = path_field(&step_path, "parameterSpace");
         collect_from(
             step.get("parameterSpace")
                 .and_then(|s| s.get("taskParameterDefinitions")),
@@ -313,8 +311,8 @@ fn canonical_case_message(kind: &str, written: &str, canonical: &str) -> String 
 /// Deserialize a template of version `version_str` as `T`. A decode error
 /// is a [`ModelError::DecodeValidation`] that names where in the document
 /// it is, as model validation errors write paths: `steps[1] -> bogus:
-/// unknown field ...` for an unknown key. A missing key of the document
-/// itself has no location: ``missing field `steps` ``.
+/// unknown field ...` for an unknown key. An error at the top level of the
+/// document has no location: ``missing field `steps` ``.
 fn decode_as<T: serde::de::DeserializeOwned>(
     template: serde_json::Value,
     version_str: &str,
@@ -441,8 +439,8 @@ pub fn decode_environment_template(
 
     // An environment template's `parameterDefinitions` is the same
     // `JobParameterDefinition` union a job template's is, so §2's casing rule
-    // applies here too. Collected before `template` is moved below. There are no
-    // steps on this document, so no task parameter names.
+    // applies here too. Collected before `template` is moved below. There are
+    // no steps on this document, so no task parameter names.
     let mut job_type_names = Vec::new();
     let mut task_type_names = Vec::new();
     collect_written_type_names(&template, &mut job_type_names, &mut task_type_names);
