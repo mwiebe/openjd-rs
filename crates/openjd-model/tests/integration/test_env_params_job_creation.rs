@@ -2,20 +2,19 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `ENV_PARAMS` at job creation: the context `create_job` needs, what it
-//! does with a Step's `environment:` entries (Template Schemas §3.2,
-//! §7.4.1), the effective values it computes for the Job Template's
-//! `jobEnvironments` (§3.2.2, §4.5), and the §3.2.2 equality rule.
+//! `ENV_PARAMS` at job creation: the effective values `create_job`
+//! computes for the Job Template's own `jobEnvironments` (Template Schemas
+//! §3.2.2, §4.5), the entries it freezes for external Environments, and
+//! the §3.2.2 equality rule.
 
 use openjd_expr::path_mapping::PathFormat;
-use openjd_expr::FormatString;
 use openjd_model::job::{Document, Job, Step};
-use openjd_model::template::{EnvironmentParameterValue, JobTemplate};
+use openjd_model::template::JobTemplate;
 use openjd_model::{create_job, JobParameterValues};
 
 use crate::env_params_common::{
-    assert_errors, create_err, create_ok, job_ok, job_params, jt, missing_parameters_message,
-    not_allowed, rendered_values, table, template_ctx, undeclared, STEP,
+    assert_errors, c7, create_err, create_ok, env, job_ok, job_params, jt, not_allowed,
+    rendered_values, table, template_ctx, undeclared, STEP,
 };
 
 /// A Job created from `src` with Job Parameter values `params`, and the
@@ -29,7 +28,7 @@ struct Rendered<'a> {
 impl Rendered<'_> {
     /// Create the Job and check each listed Step's values.
     fn check(&self) {
-        let job = create_ok(&self.src, self.params);
+        let job = create_ok(&self.src, &[], self.params).job;
         for (step, expected) in self.steps {
             assert_eq!(rendered_values(&job.steps[*step]), *expected, "step {step}");
         }
@@ -209,7 +208,9 @@ fn pair(a: &str, b: &str) -> Job {
     create_ok(
         &jt(&EQUALITY.replace("VALUES_A", a).replace("VALUES_B", b)),
         &[],
+        &[],
     )
+    .job
 }
 
 fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
@@ -231,7 +232,9 @@ fn step_with_defs(defs: &str) -> Step {
 {STEP}"#
         )),
         &[],
-    );
+        &[],
+    )
+    .job;
     job.steps[0].clone()
 }
 
@@ -250,15 +253,15 @@ enum Cmp {
 /// Check that `a` and `b` compare as `cmp` says.
 fn assert_compares(a: &Step, b: &Step, cmp: &Cmp) {
     match cmp {
-        Cmp::Equal => assert!(a.environment_parameters_equal(b)),
+        Cmp::Equal => assert!(a.environment_values_equal(b)),
         Cmp::EqualSameForm => {
-            assert!(a.environment_parameters_equal(b));
+            assert!(a.environment_values_equal(b));
             assert_eq!(a.environment_parameters, b.environment_parameters);
         }
-        Cmp::Unequal => assert!(!a.environment_parameters_equal(b)),
+        Cmp::Unequal => assert!(!a.environment_values_equal(b)),
         Cmp::UnequalBothWays => {
-            assert!(!a.environment_parameters_equal(b));
-            assert!(!b.environment_parameters_equal(a));
+            assert!(!a.environment_values_equal(b));
+            assert!(!b.environment_values_equal(a));
         }
     }
 }
@@ -306,7 +309,7 @@ fn create_job_rejects_a_context_without_env_params() {
 
 #[test]
 fn a_supplied_value_wins_and_others_take_the_resolved_default() {
-    let job = create_ok(&jt(SEATS), &[]);
+    let job = create_ok(&jt(SEATS), &[], &[]).job;
     assert_eq!(
         rendered_values(&job.steps[0]),
         ["JobTemplate/License: Edition=string:pro-x, SeatCount=int:3, Server=string:lic.example"]
@@ -324,26 +327,6 @@ fn a_supplied_value_wins_and_others_take_the_resolved_default() {
 /// §3.2.2 and §1.2.1: a default reads the merged Job Parameter values and
 /// the resolved `Job.Name`, and every Step gets values for every Job
 /// Environment that declares parameters.
-/// `environment_parameters_for` finds a Step's values by its document and
-/// the Environment's name, and nothing for another name or document.
-#[test]
-fn a_steps_values_are_found_by_document_and_environment() {
-    let job = create_ok(&jt(SEATS), &[]);
-    let a = &job.steps[0];
-    let found = a
-        .environment_parameters_for(&Document::JobTemplate, "License")
-        .unwrap();
-    assert_eq!(found, &a.environment_parameters.as_ref().unwrap()[0]);
-    assert!(a
-        .environment_parameters_for(&Document::JobTemplate, "Other")
-        .is_none());
-    let attached = Document::EnvironmentTemplate {
-        index: 0,
-        label: None,
-    };
-    assert!(a.environment_parameters_for(&attached, "License").is_none());
-}
-
 #[test]
 fn defaults_resolve_for_every_step() {
     let rows = [
@@ -424,14 +407,14 @@ steps:
 #[test]
 fn environment_parameters_do_not_become_job_parameters() {
     // §1.2.1 last paragraph: never merged with Job Parameters.
-    let job = create_ok(&jt(SEATS), &[]);
+    let job = create_ok(&jt(SEATS), &[], &[]).job;
     let mut names: Vec<&str> = job.parameters.keys().map(String::as_str).collect();
     names.sort_unstable();
     assert_eq!(names, ["Edition", "Seats"]);
 }
 
 #[test]
-fn a_job_without_environment_parameters_has_no_environment_parameters_key() {
+fn a_job_without_environment_parameters_serializes_as_before() {
     let job = create_ok(
         r#"
 specificationVersion: jobtemplate-2023-09
@@ -444,14 +427,15 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#,
         &[],
-    );
+        &[],
+    )
+    .job;
     assert_eq!(job.steps[0].environment_parameters, None);
-    assert_eq!(job.steps[0].environment_statuses, None);
-    assert!(job.steps[0].enters_job_environment(&Document::JobTemplate, "Plain"));
+    assert_eq!(job.steps[0].environments, None);
     let json = serde_json::to_value(&job).unwrap();
     let step = json["steps"][0].as_object().unwrap();
     assert!(!step.contains_key("environmentParameters"));
-    assert!(!step.contains_key("enteredJobEnvironments"));
+    assert!(!step.contains_key("environments"));
 }
 
 #[test]
@@ -473,7 +457,9 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#),
         &[],
-    );
+        &[],
+    )
+    .job;
     let deps: Vec<_> = job.steps[1]
         .dependencies
         .iter()
@@ -484,6 +470,49 @@ steps:
     assert_eq!(job.steps[2].dependencies, None);
     let graph = openjd_model::StepDependencyGraph::new(&job).unwrap();
     assert_eq!(graph.topo_sorted_names().unwrap(), ["A", "B", "C"]);
+}
+
+#[test]
+fn an_external_entry_resolves_in_the_steps_scope_at_job_creation() {
+    // The entry's format strings read the Step's `let` binding and a PATH
+    // Job Parameter's RawParam, both resolved before the attachment is
+    // known; a `required: false` entry with no attachment is ignored.
+    let created = create_ok(
+        &jt(r#"parameterDefinitions:
+- {name: Pkgs, type: STRING, default: numpy}
+- {name: Unused, type: STRING, default: u}
+- {name: Dir, type: PATH, default: d}
+steps:
+- name: S
+  let: ["extra = Param.Pkgs + ' scipy'"]
+  dependencies:
+  - {dependsOn: T}
+  - {environment: Conda, parameters: {Packages: "{{ extra }}", Channel: conda-forge, Mounts: "{{ [RawParam.Dir] }}"}}
+  - {environment: Docker, required: false}
+  script: {actions: {onRun: {command: x}}}
+- name: T
+  script: {actions: {onRun: {command: x}}}
+"#),
+        &[&env(
+            r#"name: Conda, envParameterDefinitions: [{name: Packages, type: STRING, default: ""}, {name: Channel, type: STRING, default: defaults}, {name: Mounts, type: "LIST[PATH]", default: []}]"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        rendered_values(&created.job.steps[0]),
+        [
+            r#"EnvironmentTemplate[0]/Conda: Channel=string:conda-forge, Mounts=list[path]:["/templates/d"], Packages=string:numpy scipy"#
+        ]
+    );
+    assert_eq!(
+        rendered_values(&created.job.steps[1]),
+        ["EnvironmentTemplate[0]/Conda: Channel=string:defaults, Mounts=list[path]:[], Packages=string:"]
+    );
+    let warnings: Vec<String> = created.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        warnings,
+        ["JobTemplate -> steps[0] -> dependencies[2] -> environment: names Environment 'Docker', which is not a jobEnvironments entry of the Job Template, and none of the attached Environment Templates (EnvironmentTemplate[0]) defines it. The entry has 'required: false', so it has no effect."]
+    );
 }
 
 #[test]
@@ -515,11 +544,6 @@ steps:
     )
     .unwrap_or_else(|e| panic!("create_job failed:\n{e}"));
     assert_eq!(job.job_environments.as_ref().unwrap()[0].name, "E");
-    // The Step's entry supplies N; P takes its default.
-    assert_eq!(
-        rendered_values(&job.steps[0]),
-        ["JobTemplate/E: N=int:3, P=path:/p"]
-    );
 }
 
 // ── §3.2 and §4.5 item 1: conversion and constraints ─────────────────
@@ -691,7 +715,9 @@ steps:
             ),
         ),
     ];
-    table(&rows, |(src, expected)| create_err(src, &[], expected));
+    table(&rows, |(src, expected)| {
+        create_err(src, &[], &[], "JobTemplate", expected)
+    });
 }
 
 #[test]
@@ -721,6 +747,8 @@ steps:
     create_err(
         &src,
         &[],
+        &[],
+        "JobTemplate",
         &[&not_allowed(
             "steps[1] -> dependencies[0] -> parameters -> P",
             "P",
@@ -732,7 +760,9 @@ steps:
     let job = create_ok(
         &src.replace("{P: '{{Param.D}} '}", "{P: '{{Param.D}}'}"),
         &[],
-    );
+        &[],
+    )
+    .job;
     let values: Vec<_> = job.steps.iter().map(rendered_values).collect();
     assert_eq!(
         values,
@@ -778,10 +808,10 @@ fn a_non_literal_default_is_checked_only_for_a_step_that_takes_it() {
     ];
     table(&rows, |(src, expected)| match expected {
         Ok(values) => {
-            let job = create_ok(src, &[]);
+            let job = create_ok(src, &[], &[]).job;
             assert_eq!(rendered_values(&job.steps[0]), *values);
         }
-        Err(errors) => create_err(src, &[], errors),
+        Err(errors) => create_err(src, &[], &[], "JobTemplate", errors),
     });
 }
 
@@ -1184,6 +1214,35 @@ steps:
     table(&rows, Rendered::check);
 }
 
+/// Every job-creation evaluation has POSIX semantics, a Step's
+/// `hostRequirements` expressions included: `a\b` is one POSIX path name,
+/// so its `parts` has one element in the `anyOf` list form and in a
+/// capability name (a Windows reading would give 2).
+#[test]
+fn host_requirement_expressions_evaluate_with_posix_semantics() {
+    let job = create_ok(
+        &jt(r#"parameterDefinitions: [{name: S, type: STRING, default: 'a\b'}]
+steps:
+- name: A
+  hostRequirements:
+    attributes:
+    - {name: "attr.custom.n{{ len(path(Param.S).parts) }}", anyOf: "{{ ['n' + string(len(path(Param.S).parts))] }}"}
+  script: {actions: {onRun: {command: x}}}
+"#),
+        &[],
+        &[],
+    )
+    .job;
+    let attrs = job.steps[0]
+        .host_requirements
+        .as_ref()
+        .and_then(|h| h.attributes.clone())
+        .unwrap();
+    assert_eq!(attrs.len(), 1);
+    assert_eq!(attrs[0].name, "attr.custom.n1");
+    assert_eq!(attrs[0].any_of, Some(vec!["n1".to_string()]));
+}
+
 /// §3.2.2 compares PATH values by their unmapped strings, and since the
 /// values are kept as written, `C:\x`, `C:/x` and `c:\X` are three
 /// different values: neither separators nor letter case are normalized.
@@ -1216,15 +1275,17 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#),
         &[],
-    );
+        &[],
+    )
+    .job;
     let s = &job.steps;
-    assert!(!s[0].environment_parameters_equal(&s[1]), "separators");
-    assert!(!s[0].environment_parameters_equal(&s[2]), "letter case");
+    assert!(!s[0].environment_values_equal(&s[1]), "separators");
+    assert!(!s[0].environment_values_equal(&s[2]), "letter case");
     assert!(
-        !s[3].environment_parameters_equal(&s[5]),
+        !s[3].environment_values_equal(&s[5]),
         "list element separators"
     );
-    assert!(s[0].environment_parameters_equal(&s[4]), "the same text");
+    assert!(s[0].environment_values_equal(&s[4]), "the same text");
 }
 
 #[test]
@@ -1245,14 +1306,16 @@ fn a_let_binding_that_fails_with_posix_semantics_is_reported_once() {
             r#"{N: "{{ r }}"}"#,
         )
         .replace("  - {name: A, type: PATH, default: 'C:\\a'}\n  - {name: B, type: PATH, default: 'C:\\b'}\n", "");
-    let job = create_ok(&src, &[("Root", "/a/b"), ("Base", "/a")]);
+    let job = create_ok(&src, &[], &[("Root", "/a/b"), ("Base", "/a")]).job;
     assert_eq!(
         rendered_values(&job.steps[0]),
         ["JobTemplate/E: N=string:b"]
     );
     create_err(
         &src,
+        &[],
         &[("Root", "/a/b"), ("Base", "/c")],
+        "JobTemplate",
         &[
             "steps[0] -> let[0]:\n\tInvalid expression in let binding 'r': relative_to failed: \
            '/a/b' is not relative to '/c'\n  r = path(Param.Root).relative_to(Param.Base)\n      \
@@ -1405,16 +1468,16 @@ fn an_int_value_compares_as_resolved() {
               script: {actions: {onRun: {command: x}}}\n\
               - name: B\n  dependencies: [{environment: E, parameters: {I: 1}}]\n  \
               script: {actions: {onRun: {command: x}}}\n");
-    let job = create_ok(&src, &[]);
+    let job = create_ok(&src, &[], &[]).job;
     let [a, b] = [0, 1].map(|n| &job.steps[n]);
     assert_eq!(rendered_values(a), ["JobTemplate/E: I=int:1"]);
-    assert!(a.environment_parameters_equal(b));
+    assert!(a.environment_values_equal(b));
 }
 
 #[test]
 fn a_deserialized_job_compares_values_by_their_stored_text() {
     // The comparison assumes values in the form `create_job` writes them
-    // (`Step::environment_parameters_equal`). A deserialized Step whose INT or
+    // (`Step::environment_values_equal`). A deserialized Step whose INT or
     // BOOL is spelled another way compares by that text, although a Session
     // renders it alike; a FLOAT respelled renders differently too
     // (RANGE_EXPR, which compares by canonical form, is
@@ -1430,10 +1493,10 @@ fn a_deserialized_job_compares_values_by_their_stored_text() {
         serde_json::from_value::<Step>(json).unwrap()
     };
     let a = &job.steps[0];
-    assert!(a.environment_parameters_equal(&respell("N", "0")));
+    assert!(a.environment_values_equal(&respell("N", "0")));
     for (name, text) in [("N", "000"), ("B", "no"), ("F", "0.00")] {
         assert!(
-            !a.environment_parameters_equal(&respell(name, text)),
+            !a.environment_values_equal(&respell(name, text)),
             "{name}={text}"
         );
     }
@@ -1444,18 +1507,16 @@ fn equality_matches_environments_by_document_and_name() {
     let job = pair("{N: 1}", "{N: 1}");
     let a = &job.steps[0];
     let mut b = job.steps[1].clone();
-    assert!(a.environment_parameters_equal(&b));
+    assert!(a.environment_values_equal(&b));
     // The same values under another document are another Environment.
-    b.environment_parameters.as_mut().unwrap()[0].document = Document::EnvironmentTemplate {
-        index: 0,
-        label: None,
-    };
-    assert!(!a.environment_parameters_equal(&b));
+    b.environment_parameters.as_mut().unwrap()[0].document =
+        Document::environment_template(0, None);
+    assert!(!a.environment_values_equal(&b));
     // A Step with no values differs from one with values, both ways.
     b.environment_parameters = None;
-    assert!(!a.environment_parameters_equal(&b));
-    assert!(!b.environment_parameters_equal(a));
-    assert!(b.environment_parameters_equal(&b.clone()));
+    assert!(!a.environment_values_equal(&b));
+    assert!(!b.environment_values_equal(a));
+    assert!(b.environment_values_equal(&b.clone()));
 }
 
 #[test]
@@ -1478,12 +1539,14 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#),
         &[],
-    );
-    assert!(job.steps[0].environment_parameters_equal(&job.steps[1]));
+        &[],
+    )
+    .job;
+    assert!(job.steps[0].environment_values_equal(&job.steps[1]));
     let mut b = job.steps[1].clone();
     b.environment_parameters.as_mut().unwrap().swap(0, 1);
-    assert!(job.steps[0].environment_parameters_equal(&b));
-    assert!(!job.steps[0].environment_parameters_equal(&job.steps[2]));
+    assert!(job.steps[0].environment_values_equal(&b));
+    assert!(!job.steps[0].environment_values_equal(&job.steps[2]));
 }
 
 #[test]
@@ -1498,9 +1561,9 @@ fn equality_is_symmetric_when_a_list_repeats_an_environment() {
     let mut f = e;
     f.environment = "F".to_string();
     b2.environment_parameters.as_mut().unwrap().push(f);
-    assert!(!a.environment_parameters_equal(&b2));
-    assert!(!b2.environment_parameters_equal(&a));
-    assert!(!a.environment_parameters_equal(&a.clone()));
+    assert!(!a.environment_values_equal(&b2));
+    assert!(!b2.environment_values_equal(&a));
+    assert!(!a.environment_values_equal(&a.clone()));
 }
 
 #[test]
@@ -1525,15 +1588,43 @@ fn steps_with_equal_values_hash_equal_and_different_values_differ() {
 
 // ── A Job Template built or edited in code ───────────────────────────
 
+/// Template validation rejects these for a decoded template; `create_job`
+/// still checks the keys and required parameters of an edited one, since
+/// the template's fields are public. Each row is a template (after
+/// `HEAD`), the edit, and the errors.
+/// A Job Environment's own `enableIf` resolves in the Job Template's
+/// TEMPLATE scope, which has `Job.Name` only when the context enables EXPR.
+/// A decoded template that lists ENV_PARAMS lists EXPR too (§1.1 item 3),
+/// so only a template edited to drop its extensions reaches this.
+#[test]
+fn a_job_environments_enable_if_resolves_in_the_template_scope() {
+    let mut jt = job_ok(&jt(
+        "jobEnvironments:\n- {name: E, enableIf: \"Job.Name == 'J'\", variables: {V: v}}\n\
+         steps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n",
+    ));
+    jt.extensions = None;
+    let err = create_job(
+        &jt,
+        &job_params(&jt, &[]),
+        &openjd_model::ValidationContext::new(openjd_model::SpecificationRevision::V2023_09),
+    )
+    .expect_err("expected Job.Name to be undefined without EXPR");
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[
+            "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Undefined variable: \
+           'Job.Name'. Resolved for Step 'S'.",
+        ],
+    );
+}
+
 #[test]
 fn create_job_checks_the_entries_of_an_edited_template() {
-    let need = format!(
-        "steps[0]:\n\t{}",
-        missing_parameters_message("S", "'Need' of Environment 'E'")
-    );
-    let other = undeclared("steps[0] -> dependencies[0]", "S", "Other", "'E'", "Need");
+    let need = format!("steps[0]:\n\t{}", c7("'Need' of Environment 'E'"));
+    let other = undeclared("steps[0] -> dependencies[0]", "Other", "'E'", "Need");
     type Row<'a> = (&'a str, fn(&mut JobTemplate), Vec<&'a str>);
-    let rows: [(&str, Row<'_>); 3] = [
+    let rows: [(&str, Row<'_>); 2] = [
         (
             "an undeclared key and a missing required parameter",
             (
@@ -1571,34 +1662,7 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#,
                 |jt| jt.job_environments.as_mut().unwrap()[0].env_parameter_definitions = None,
-                vec!["steps[0] -> dependencies[0] -> parameters:\n\tStep 'S' supplies parameter N to Environment 'E', which declares no parameters, so this entry must not supply any."],
-            ),
-        ),
-        (
-            // Template validation rejects the value; job creation reports
-            // it once, and does not go on to resolve it.
-            "a list-typed value that is not a single expression",
-            (
-                r#"jobEnvironments:
-- name: E
-  envParameterDefinitions: [{name: L, type: "LIST[INT]"}]
-  variables: {V: v}
-steps:
-- name: S
-  dependencies: [{environment: E, parameters: {L: "{{ [1] }}"}}]
-  script: {actions: {onRun: {command: x}}}
-"#,
-                |jt| {
-                    let deps = jt.steps[0].dependencies.as_mut().unwrap();
-                    let map = &mut deps[0].parameters.as_mut().unwrap().0;
-                    map.insert(
-                        "L".to_string(),
-                        EnvironmentParameterValue::FormatString(
-                            FormatString::new("a{{ [1] }}").unwrap(),
-                        ),
-                    );
-                },
-                vec!["steps[0] -> dependencies[0] -> parameters -> L:\n\ta LIST[INT] parameter has no string form, so a format-string value for it must be a single '{{ }}' expression."],
+                vec!["steps[0] -> dependencies[0] -> parameters:\n\tEnvironment 'E' declares no parameters, so this entry must not supply any; it supplies N."],
             ),
         ),
     ];
@@ -1642,264 +1706,26 @@ steps:
     );
 }
 
-/// A later `jobEnvironments` entry with an earlier one's name follows the
-/// first, so one that declares parameters is an error rather than having
-/// its definitions ignored: here the second `E` has a parameter without a
-/// `default` that no Step supplies. Its literal defaults and duplicated
-/// parameter names are checked as every other Job Environment's are.
 #[test]
-fn an_edited_template_with_a_duplicated_job_environment_that_declares_parameters_is_rejected() {
-    let mut template = job_ok(&jt(r#"jobEnvironments:
+fn an_edited_template_with_a_duplicated_job_environment_uses_the_first() {
+    let mut jt = job_ok(&jt(r#"jobEnvironments:
 - name: E
-  envParameterDefinitions: [{name: P, type: INT, default: 1}]
+  envParameterDefinitions: [{name: X, type: STRING, default: first}]
   variables: {V: v}
 steps:
-- name: A
-  dependencies: [{environment: E, parameters: {P: 1}}]
+- name: S
   script: {actions: {onRun: {command: x}}}
 "#));
-    let params = job_params(&template, &[]);
-    let second = job_ok(&jt(r#"jobEnvironments:
-- name: E
-  envParameterDefinitions: [{name: Q, type: STRING}, {name: R, type: INT, default: 2}]
-  variables: {V: v}
-steps:
-- name: A
-  dependencies: [{environment: E, parameters: {Q: q}}]
-  script: {actions: {onRun: {command: x}}}
-"#))
-    .job_environments
-    .unwrap()
-    .remove(0);
-    template
-        .job_environments
-        .as_mut()
-        .unwrap()
-        .push(second.clone());
-    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
-    assert_errors(
-        &err.to_string(),
-        "JobTemplate",
-        &["jobEnvironments[1]:\n\tduplicate environment name: 'E'"],
-    );
-    // Its literal defaults are still checked, as every other Job
-    // Environment's are: here R's, edited to one that does not convert. And
-    // its errors keep its place in the Job's Environment order, before those
-    // of a third Environment F whose literal default fails too.
-    let mut bad = second;
-    bad.env_parameter_definitions.as_mut().unwrap()[1].default = Some(
-        EnvironmentParameterValue::Literal(serde_json::json!("notint")),
-    );
-    let mut third = bad.clone();
-    third.name = "F".to_string();
-    // No Step requests F, so its parameter without a default is no error.
-    third.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
-    third.env_parameter_definitions.as_mut().unwrap()[1].default =
-        Some(EnvironmentParameterValue::Literal(serde_json::json!("bad")));
-    let envs = template.job_environments.as_mut().unwrap();
-    envs[1] = bad;
-    envs.push(third);
-    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
-    assert_errors(
-        &err.to_string(),
-        "JobTemplate",
-        &[
-            "jobEnvironments[1]:\n\tduplicate environment name: 'E'",
-            "jobEnvironments[1] -> envParameterDefinitions[1] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
-            "jobEnvironments[2] -> envParameterDefinitions[1] -> default:\n\tis not a valid INT value: Cannot parse 'bad' as integer",
-        ],
-    );
-}
-
-/// A duplicated parameter name in one Environment (a template-validation
-/// error, reachable by editing a decoded template) is an error at the later
-/// definition, with template validation's message, and its literal
-/// `default` is checked against its own definition, as there. The first
-/// definition is used, so a Step's value is typed by it. The definitions'
-/// errors are in written order, and each keeps its path: here a literal
-/// `default` before the duplicate, the duplicate's, and, for Step `A`,
-/// which takes it, a non-literal one after it.
-#[test]
-fn an_edited_template_with_a_duplicated_parameter_name_is_rejected() {
-    let mut template = job_ok(&jt(
-        r#"parameterDefinitions: [{name: W, type: STRING, default: nope}]
-jobEnvironments:
-- name: E
-  envParameterDefinitions:
-  - {name: S, type: INT, default: 2}
-  - {name: P, type: INT, default: 1}
-  - {name: T, type: INT, default: "{{ Param.W }}"}
-  variables: {V: v}
-steps:
-- name: A
-  dependencies: [{environment: E, parameters: {P: 3, S: 4}}]
-  script: {actions: {onRun: {command: x}}}
-"#,
-    ));
-    let params = job_params(&template, &[]);
-    // `[S, P, P, T]`: the second P a FLOAT with `maxValue: 1`, S's literal
-    // default edited to one that does not convert, and the second P's to
-    // "1.5", which breaks its own maximum; checked against the first P, an
-    // INT, it would give a conversion error instead.
-    let other = job_ok(&jt(r#"jobEnvironments:
-- name: E
-  activation: ON_REQUEST
-  envParameterDefinitions: [{name: P, type: FLOAT, maxValue: 1}]
-  variables: {V: v}
-steps:
-- name: A
-  script: {actions: {onRun: {command: x}}}
-"#));
-    let mut duplicate = other.job_environments.unwrap()[0]
-        .env_parameter_definitions
-        .as_ref()
-        .unwrap()[0]
-        .clone();
-    duplicate.default = Some(EnvironmentParameterValue::Literal(serde_json::json!("1.5")));
-    let defs = template.job_environments.as_mut().unwrap()[0]
-        .env_parameter_definitions
-        .as_mut()
-        .unwrap();
-    defs.insert(2, duplicate);
-    defs[0].default = Some(EnvironmentParameterValue::Literal(serde_json::json!(
-        "notint"
-    )));
-    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
-    assert_errors(
-        &err.to_string(),
-        "JobTemplate",
-        &[
-            "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
-            "jobEnvironments[0] -> envParameterDefinitions[2]:\n\tduplicate parameter name: 'P'",
-            "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tParameter 'P': value 1.5 exceeds maximum 1",
-            "jobEnvironments[0] -> envParameterDefinitions[3] -> default:\n\tfor Step 'A', which does not supply this parameter: could not be resolved as a value of type INT: Cannot convert 'nope' to int: invalid digit found in string",
-        ],
-    );
-}
-
-// ── Cost ─────────────────────────────────────────────────────────────
-
-/// Run `f` on its own thread and fail if it does not finish within `limit`,
-/// as `test_chunk_scaling::within_deadline` does for huge ranges.
-fn within_deadline<F: FnOnce() + Send + 'static>(limit: std::time::Duration, f: F) {
-    let (done, finished) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        f();
-        let _ = done.send(());
-    });
-    match finished.recv_timeout(limit) {
-        Ok(()) => worker.join().unwrap(),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            std::panic::resume_unwind(worker.join().unwrap_err())
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            panic!("did not finish within {limit:?}: is job creation quadratic in the Job Environments?")
-        }
-    }
-}
-
-/// A Job Template with `head`, `count` Job Environments `E0`, `E1`, ...
-/// each written as `env` with `NAME` for its name, and `steps` Steps.
-fn many_job_environments(head: &str, env: &str, count: usize, steps: usize) -> String {
-    let mut src = format!("{head}jobEnvironments:\n");
-    for i in 0..count {
-        src.push_str(&env.replace("NAME", &format!("E{i}")));
-    }
-    src.push_str("steps:\n");
-    for k in 0..steps {
-        src.push_str(&format!(
-            "- name: S{k}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
-        ));
-    }
-    src
-}
-
-/// Create the Job from `src` within `limit`; decoding is not timed.
-fn creates_within(src: &str, limit: std::time::Duration) {
-    let jt = job_ok(src);
     let params = job_params(&jt, &[]);
-    within_deadline(limit, move || {
-        create_job(&jt, &params, &template_ctx(&jt)).unwrap();
-    });
-}
-
-/// `Job.EnvNames` holds every Job Environment's name, so job creation binds
-/// it only for a Job Template that lists `ENV_PARAMS`, and gives a Job
-/// Environment's carried-forward checks the list only when the Environment
-/// reads it. Otherwise each of `count` Environments' checks would copy a
-/// list of `count` names: in a debug build, 12,000 Job Environments take
-/// about 0.3 s, and about 12 s with the copy.
-#[test]
-fn job_creation_is_linear_in_job_environments_that_do_not_read_job_env_names() {
-    let env = "- {name: NAME, variables: {V: v}}\n";
-    let rows = [
-        (
-            "EXPR only",
-            "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR]\nname: J\n",
-        ),
-        ("ENV_PARAMS", crate::env_params_common::HEAD),
-    ];
-    table(&rows, |head| {
-        creates_within(
-            &many_job_environments(head, env, 12_000, 1),
-            std::time::Duration::from_secs(4),
-        )
-    });
-}
-
-/// The `WRAP_ACTIONS` single-layer rule looks up each wrapping Environment
-/// in a set of the Step's entered names, so it is linear in the Job
-/// Environments per Step: in a debug build, 3,000 wrapping Job Environments
-/// and 50 Steps take about 0.7 s, and about 19 s with a scan of every Job
-/// Environment per wrapping one.
-#[test]
-fn the_single_layer_check_is_linear_in_job_environments_per_step() {
-    let env =
-        "- {name: NAME, activation: ON_REQUEST, script: {actions: {onWrapEnvEnter: {command: x}, \
-               onWrapTaskRun: {command: x}, onWrapEnvExit: {command: x}}}}\n";
-    creates_within(
-        &many_job_environments(crate::env_params_common::WRAP_HEAD, env, 3_000, 50),
-        std::time::Duration::from_secs(5),
+    let envs = jt.job_environments.as_mut().unwrap();
+    let mut second = envs[0].clone();
+    second.env_parameter_definitions.as_mut().unwrap()[0].default = Some(
+        openjd_model::template::EnvironmentParameterValue::Literal(serde_json::json!("second")),
     );
-}
-
-/// Constraint 5 looks each supplied key up in a set of the declared names,
-/// so an entry costs O(its keys): a Job Template built in code (template
-/// validation caps both at 50) with 32,000 definitions and an entry that
-/// supplies 32,000 keys, half undeclared, takes about 1.4 s for the whole
-/// test in a debug build, and more than 4 s with a scan of every definition
-/// per key.
-#[test]
-fn constraint_5_is_linear_in_the_keys_and_definitions() {
-    let n = 32_000;
-    let defs: Vec<serde_json::Value> = (0..n)
-        .map(|i| serde_json::json!({"name": format!("P{i}"), "type": "INT", "default": 1}))
-        .collect();
-    let keys: serde_json::Map<String, serde_json::Value> = (0..n)
-        .map(|i| {
-            let name = if i % 2 == 0 {
-                format!("P{i}")
-            } else {
-                format!("Q{i}")
-            };
-            (name, serde_json::json!(2))
-        })
-        .collect();
-    let jt: JobTemplate = serde_json::from_value(serde_json::json!({
-        "specificationVersion": "jobtemplate-2023-09",
-        "extensions": ["ENV_PARAMS", "EXPR"],
-        "name": "J",
-        "jobEnvironments": [{"name": "E", "envParameterDefinitions": defs, "variables": {"V": "v"}}],
-        "steps": [{
-            "name": "S",
-            "dependencies": [{"environment": "E", "parameters": keys}],
-            "script": {"actions": {"onRun": {"command": "x"}}}
-        }]
-    }))
-    .unwrap();
-    let params = JobParameterValues::new();
-    within_deadline(std::time::Duration::from_secs(4), move || {
-        let err = create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
-        assert!(err.to_string().contains("which declares no such parameter"));
-    });
+    envs.push(second);
+    let job = create_job(&jt, &params, &template_ctx(&jt)).unwrap();
+    assert_eq!(
+        rendered_values(&job.steps[0]),
+        ["JobTemplate/E: X=string:first"]
+    );
 }

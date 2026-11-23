@@ -1206,8 +1206,10 @@ impl ExprType {
             TypeCode::List if self.params.len() == 1 => {
                 ExprType::list(self.params[0].widen_int()).expect(SAME_DEPTH)
             }
-            TypeCode::Union => ExprType::union(self.params.iter().map(|p| p.widen_int()).collect())
-                .expect(SAME_DEPTH),
+            TypeCode::Union => {
+                ExprType::union(self.params.iter().map(|p| p.widen_int()).collect())
+                    .expect(SAME_DEPTH)
+            }
             _ => self.clone(),
         }
     }
@@ -2828,27 +2830,19 @@ mod tests {
     #[test]
     fn static_fit_reads_unresolved_as_its_type() {
         assert_eq!(
-            ExprType::unresolved(ExprType::BOOL)
-                .unwrap()
-                .fit_with_int_widening(&ExprType::BOOL),
+            ExprType::unresolved(ExprType::BOOL).unwrap().fit_with_int_widening(&ExprType::BOOL),
             Ok(())
         );
         assert_eq!(
-            ExprType::unresolved(ty("bool?"))
-                .unwrap()
-                .fit_with_int_widening(&ExprType::BOOL),
+            ExprType::unresolved(ty("bool?")).unwrap().fit_with_int_widening(&ExprType::BOOL),
             Ok(())
         );
         assert_eq!(
-            ExprType::unresolved(ExprType::STRING)
-                .unwrap()
-                .fit_with_int_widening(&ExprType::BOOL),
+            ExprType::unresolved(ExprType::STRING).unwrap().fit_with_int_widening(&ExprType::BOOL),
             Err(TypeFitError::Mismatch(ExprType::STRING))
         );
         assert_eq!(
-            ExprType::unresolved(ExprType::INT)
-                .unwrap()
-                .fit_with_int_widening(&ExprType::FLOAT),
+            ExprType::unresolved(ExprType::INT).unwrap().fit_with_int_widening(&ExprType::FLOAT),
             Ok(())
         );
     }

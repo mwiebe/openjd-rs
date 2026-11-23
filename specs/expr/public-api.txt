@@ -56,7 +56,7 @@ pub fn openjd_expr::error::ExpressionError::float_error(impl core::convert::Into
 pub fn openjd_expr::error::ExpressionError::from_kind(openjd_expr::error::ExpressionErrorKind) -> Self
 pub fn openjd_expr::error::ExpressionError::index_out_of_bounds(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_expr::error::ExpressionError::integer_overflow() -> Self
-pub fn openjd_expr::error::ExpressionError::is_independent_of_values(&self) -> bool
+pub fn openjd_expr::error::ExpressionError::is_reported_in_skippable_part(&self) -> bool
 pub fn openjd_expr::error::ExpressionError::kind(&self) -> &openjd_expr::error::ExpressionErrorKind
 pub fn openjd_expr::error::ExpressionError::message(&self) -> alloc::string::String
 pub fn openjd_expr::error::ExpressionError::message_with_expr_prefix(&self, &str) -> alloc::string::String
@@ -629,9 +629,31 @@ impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableEntry
 pub fn openjd_expr::symbol_table::SymbolTableEntry::clone(&self) -> openjd_expr::symbol_table::SymbolTableEntry
 impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableEntry
 pub fn openjd_expr::symbol_table::SymbolTableEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum openjd_expr::symbol_table::TransportError
+pub openjd_expr::symbol_table::TransportError::BadType
+pub openjd_expr::symbol_table::TransportError::BadType::name: alloc::string::String
+pub openjd_expr::symbol_table::TransportError::BadType::reason: alloc::string::String
+pub openjd_expr::symbol_table::TransportError::BadType::type_str: alloc::string::String
+pub openjd_expr::symbol_table::TransportError::NoName(usize)
+pub openjd_expr::symbol_table::TransportError::NoType(alloc::string::String)
+pub openjd_expr::symbol_table::TransportError::NoValue(alloc::string::String)
+pub openjd_expr::symbol_table::TransportError::NotAnArray
+pub openjd_expr::symbol_table::TransportError::TooManyEntries(usize)
+impl core::clone::Clone for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::clone(&self) -> openjd_expr::symbol_table::TransportError
+impl core::cmp::Eq for openjd_expr::symbol_table::TransportError
+impl core::cmp::PartialEq for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::eq(&self, &openjd_expr::symbol_table::TransportError) -> bool
+impl core::error::Error for openjd_expr::symbol_table::TransportError
+impl core::fmt::Debug for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::TransportError
 pub struct openjd_expr::symbol_table::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::entries(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<openjd_expr::symbol_table::TransportEntry<'_>, openjd_expr::symbol_table::TransportError>>, openjd_expr::symbol_table::TransportError>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> core::result::Result<Self, serde_json::error::Error>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
@@ -689,6 +711,19 @@ impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableError
 pub fn openjd_expr::symbol_table::SymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for openjd_expr::symbol_table::SymbolTableError
 pub fn openjd_expr::symbol_table::SymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct openjd_expr::symbol_table::TransportEntry<'a>
+pub openjd_expr::symbol_table::TransportEntry::name: &'a str
+pub openjd_expr::symbol_table::TransportEntry::ty: openjd_expr::types::ExprType
+pub openjd_expr::symbol_table::TransportEntry::value: &'a serde_json::value::Value
+impl openjd_expr::symbol_table::TransportEntry<'_>
+pub fn openjd_expr::symbol_table::TransportEntry<'_>::decode(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::value::ExprValue, alloc::string::String>
+impl<'a> core::clone::Clone for openjd_expr::symbol_table::TransportEntry<'a>
+pub fn openjd_expr::symbol_table::TransportEntry<'a>::clone(&self) -> openjd_expr::symbol_table::TransportEntry<'a>
+impl<'a> core::cmp::PartialEq for openjd_expr::symbol_table::TransportEntry<'a>
+pub fn openjd_expr::symbol_table::TransportEntry<'a>::eq(&self, &openjd_expr::symbol_table::TransportEntry<'a>) -> bool
+impl<'a> core::fmt::Debug for openjd_expr::symbol_table::TransportEntry<'a>
+pub fn openjd_expr::symbol_table::TransportEntry<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for openjd_expr::symbol_table::TransportEntry<'a>
 pub const openjd_expr::symbol_table::MAX_SYMBOL_TABLE_ENTRIES: usize
 pub mod openjd_expr::types
 #[non_exhaustive] pub enum openjd_expr::types::TypeCode
@@ -1112,6 +1147,27 @@ impl serde_core::ser::Serialize for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_expr::TransportError
+pub openjd_expr::TransportError::BadType
+pub openjd_expr::TransportError::BadType::name: alloc::string::String
+pub openjd_expr::TransportError::BadType::reason: alloc::string::String
+pub openjd_expr::TransportError::BadType::type_str: alloc::string::String
+pub openjd_expr::TransportError::NoName(usize)
+pub openjd_expr::TransportError::NoType(alloc::string::String)
+pub openjd_expr::TransportError::NoValue(alloc::string::String)
+pub openjd_expr::TransportError::NotAnArray
+pub openjd_expr::TransportError::TooManyEntries(usize)
+impl core::clone::Clone for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::clone(&self) -> openjd_expr::symbol_table::TransportError
+impl core::cmp::Eq for openjd_expr::symbol_table::TransportError
+impl core::cmp::PartialEq for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::eq(&self, &openjd_expr::symbol_table::TransportError) -> bool
+impl core::error::Error for openjd_expr::symbol_table::TransportError
+impl core::fmt::Debug for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::symbol_table::TransportError
+pub fn openjd_expr::symbol_table::TransportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::TransportError
 #[non_exhaustive] pub enum openjd_expr::TypeCode
 pub openjd_expr::TypeCode::Any
 pub openjd_expr::TypeCode::Bool
@@ -1266,7 +1322,7 @@ pub fn openjd_expr::error::ExpressionError::float_error(impl core::convert::Into
 pub fn openjd_expr::error::ExpressionError::from_kind(openjd_expr::error::ExpressionErrorKind) -> Self
 pub fn openjd_expr::error::ExpressionError::index_out_of_bounds(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_expr::error::ExpressionError::integer_overflow() -> Self
-pub fn openjd_expr::error::ExpressionError::is_independent_of_values(&self) -> bool
+pub fn openjd_expr::error::ExpressionError::is_reported_in_skippable_part(&self) -> bool
 pub fn openjd_expr::error::ExpressionError::kind(&self) -> &openjd_expr::error::ExpressionErrorKind
 pub fn openjd_expr::error::ExpressionError::message(&self) -> alloc::string::String
 pub fn openjd_expr::error::ExpressionError::message_with_expr_prefix(&self, &str) -> alloc::string::String
@@ -1490,6 +1546,7 @@ pub fn openjd_expr::range_expr::RangeExprError::fmt(&self, &mut core::fmt::Forma
 pub struct openjd_expr::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::entries(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<openjd_expr::symbol_table::TransportEntry<'_>, openjd_expr::symbol_table::TransportError>>, openjd_expr::symbol_table::TransportError>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> core::result::Result<Self, serde_json::error::Error>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
@@ -1555,6 +1612,19 @@ impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableError
 pub fn openjd_expr::symbol_table::SymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for openjd_expr::symbol_table::SymbolTableError
 pub fn openjd_expr::symbol_table::SymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct openjd_expr::TransportEntry<'a>
+pub openjd_expr::TransportEntry::name: &'a str
+pub openjd_expr::TransportEntry::ty: openjd_expr::types::ExprType
+pub openjd_expr::TransportEntry::value: &'a serde_json::value::Value
+impl openjd_expr::symbol_table::TransportEntry<'_>
+pub fn openjd_expr::symbol_table::TransportEntry<'_>::decode(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::value::ExprValue, alloc::string::String>
+impl<'a> core::clone::Clone for openjd_expr::symbol_table::TransportEntry<'a>
+pub fn openjd_expr::symbol_table::TransportEntry<'a>::clone(&self) -> openjd_expr::symbol_table::TransportEntry<'a>
+impl<'a> core::cmp::PartialEq for openjd_expr::symbol_table::TransportEntry<'a>
+pub fn openjd_expr::symbol_table::TransportEntry<'a>::eq(&self, &openjd_expr::symbol_table::TransportEntry<'a>) -> bool
+impl<'a> core::fmt::Debug for openjd_expr::symbol_table::TransportEntry<'a>
+pub fn openjd_expr::symbol_table::TransportEntry<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for openjd_expr::symbol_table::TransportEntry<'a>
 pub const openjd_expr::DEFAULT_MEMORY_LIMIT: usize
 pub const openjd_expr::DEFAULT_OPERATION_LIMIT: usize
 pub const openjd_expr::MAX_EXPRESSION_DEPTH: usize

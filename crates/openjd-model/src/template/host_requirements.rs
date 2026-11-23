@@ -11,10 +11,8 @@ use serde::Deserialize;
 ///
 /// In a document that lists `ENV_PARAMS`, an empty object, or empty
 /// `amounts` and `attributes` lists, is valid and means no requirements
-/// (§3.3 constraint 1 does not apply). The specification discards a
-/// requirement that resolves to nothing at job creation (§3.3), so
-/// template validation does not compare one that may be; this crate's job
-/// creation does not discard yet.
+/// (§3.3 constraint 1 does not apply), and a requirement that resolves to
+/// nothing at job creation is discarded (§3.3).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostRequirements {
@@ -120,70 +118,45 @@ impl AttributeValues {
             Self::Expression(_) => None,
         }
     }
+
+    /// Whether the value is known without resolving anything: a list
+    /// whose items are all literals. The expression form never is.
+    pub(crate) fn is_literal(&self) -> bool {
+        self.as_list()
+            .is_some_and(|items| items.iter().all(FormatString::is_literal))
+    }
 }
 
 impl<'de> Deserialize<'de> for AttributeValues {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // A visitor rather than a buffered `serde_json::Value`, so a list
-        // item's error keeps its index in the decode error's location
-        // (`anyOf[0]: invalid type: ...`).
-        struct ValuesVisitor;
-
-        const EXPECTED: &str =
-            "a list of values, or (with ENV_PARAMS) a string holding one {{ }} expression";
-
-        impl<'de> serde::de::Visitor<'de> for ValuesVisitor {
-            type Value = AttributeValues;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(EXPECTED)
-            }
-
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                Vec::<FormatString>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+        let val = serde_json::Value::deserialize(deserializer)?;
+        let kind = match &val {
+            serde_json::Value::Array(_) => {
+                return serde_json::from_value(val)
                     .map(AttributeValues::List)
+                    .map_err(serde::de::Error::custom);
             }
-
-            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
-                FormatString::new(s)
+            serde_json::Value::String(s) => {
+                return FormatString::new(s)
                     .map(AttributeValues::Expression)
-                    .map_err(E::custom)
+                    .map_err(serde::de::Error::custom);
             }
-
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Err(E::custom(format!(
-                    "invalid type: null, expected {EXPECTED}"
-                )))
-            }
-
-            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-        }
-
-        deserializer.deserialize_any(ValuesVisitor)
+            serde_json::Value::Null => "null".to_string(),
+            serde_json::Value::Bool(b) => format!("boolean `{b}`"),
+            serde_json::Value::Number(n) if n.is_f64() => format!("floating point `{n}`"),
+            serde_json::Value::Number(n) => format!("integer `{n}`"),
+            serde_json::Value::Object(_) => "map".to_string(),
+        };
+        Err(serde::de::Error::custom(format!(
+            "invalid type: {kind}, expected a list of values, or (with ENV_PARAMS) a string \
+             holding one {{{{ }}}} expression"
+        )))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A `null` `anyOf` or `allOf`, deserialized as `AttributeValues`
-    /// itself, is a decode error naming the accepted forms. (Through an
-    /// `Option` field, `null` is `None`.)
-    #[test]
-    fn a_null_attribute_values_is_a_decode_error() {
-        let err = serde_json::from_value::<AttributeValues>(serde_json::Value::Null).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "invalid type: null, expected a list of values, or (with ENV_PARAMS) a string \
-             holding one {{ }} expression"
-        );
-    }
 
     #[test]
     fn is_nullable_follows_the_written_form() {

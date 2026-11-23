@@ -7,15 +7,13 @@
 //! form, is the canonical form wherever it is read, and two values are equal
 //! when they denote the same integers (§3.2.2).
 
-use crate::env_params_common::{
-    create_err, create_ok, entered_own, job_err, job_ok, jt, rendered_values, HEAD,
-};
+use crate::env_params_common::{create_err, create_ok, job_err, job_ok, jt, rendered_values, HEAD};
 
 /// The text after [`HEAD`] of a Job Template whose Job Environment `Cache`
 /// has the RANGE_EXPR parameter `Frames`, supplied by Steps A, B and C.
 const RANGES: &str = "jobEnvironments:\n- name: Cache\n  envParameterDefinitions: \
-                      [{name: Frames, type: RANGE_EXPR, default: '1-10'}]\n  \
-                      variables: {F: \"{{Env.Param.Frames}}\"}\n\
+                      [{name: Frames, type: RANGE_EXPR, default: '1-10'}]\n  enableIf: \
+                      \"len(Env.Param.Frames) > 3\"\n  variables: {F: \"{{Env.Param.Frames}}\"}\n\
                       steps:\n\
                       - name: A\n  dependencies: [{environment: Cache, parameters: {Frames: '1-3'}}]\n  \
                       script: {actions: {onRun: {command: x}}}\n\
@@ -74,6 +72,8 @@ fn a_computed_range_expr_value_meets_its_length_constraints_as_written_and_canon
         create_err(
             &jt(r, "maxLength: 8"),
             &[],
+            &[],
+            "JobTemplate",
             &[&format!(
                 "{at}Parameter 'R': value '{written}' length {len} exceeds maximum 8"
             )],
@@ -84,16 +84,20 @@ fn a_computed_range_expr_value_meets_its_length_constraints_as_written_and_canon
     create_err(
         &jt("{{ Param.S }}", "minLength: 6"),
         &[],
+        &[],
+        "JobTemplate",
         &[&format!(
             "{at}Parameter 'R': canonical form '1-9:2' length 5 is less than minimum 6"
         )],
     );
     // A range_expr result has only its canonical form, `1-9:2`, 5
     // characters: within maxLength 8, below minLength 6.
-    create_ok(&jt("{{ Param.P }}", "maxLength: 8"), &[]);
+    create_ok(&jt("{{ Param.P }}", "maxLength: 8"), &[], &[]);
     create_err(
         &jt("{{ Param.P }}", "minLength: 6"),
         &[],
+        &[],
+        "JobTemplate",
         &[&format!(
             "{at}Parameter 'R': canonical form '1-9:2' length 5 is less than minimum 6"
         )],
@@ -103,18 +107,22 @@ fn a_computed_range_expr_value_meets_its_length_constraints_as_written_and_canon
     create_err(
         &jt("{{ Param.N }},2,3", "maxLength: 3"),
         &[],
+        &[],
+        "JobTemplate",
         &[&format!(
             "{at}Parameter 'R': value '1,2,3' length 5 exceeds maximum 3"
         )],
     );
-    let created = create_ok(&jt("{{ Param.N }},2,3", "maxLength: 5"), &[]);
+    let created = create_ok(&jt("{{ Param.N }},2,3", "maxLength: 5"), &[], &[]);
     assert_eq!(
-        rendered_values(&created.steps[0]),
+        rendered_values(&created.job.steps[0]),
         ["JobTemplate/E: R=range_expr:1-3"]
     );
     create_err(
         &jt("{{ Param.One[1:] }}", "minLength: 1"),
         &[],
+        &[],
+        "JobTemplate",
         &[&format!(
             "{at}could not be resolved as a value of type RANGE_EXPR: Value '' is not a valid \
              range expression: Empty expression"
@@ -127,10 +135,27 @@ fn a_range_expr_value_that_does_not_parse_is_rejected() {
     let bad = "is not a valid RANGE_EXPR value: Value '1-' is not a valid range expression: \
                Unexpected end of expression: '1-'";
     let at = format!("steps[1] -> dependencies[0] -> parameters -> Frames:\n\t{bad}");
-    // Template validation rejects the literal (§4.5 item 2).
+    // Cache's enableIf reads Frames, which does not convert for B, so it is
+    // not evaluated for B and Cache is not disabled for B: template
+    // validation rejects the literal (§3.2.2 item 2).
     let src = jt(RANGES).replace("'1,3,5,7,9'", "'1-'");
     job_err(&src, &[&at]);
-    // A constant format string is checked in full at template validation.
+    // So it does without the enableIf.
+    job_err(
+        &src.replace("  enableIf: \"len(Env.Param.Frames) > 3\"\n", ""),
+        &[&at],
+    );
+    // An enableIf that also reads Job.Name still reads Frames, so Cache is
+    // certainly not disabled for B either, and template validation rejects
+    // the literal (§3.2.2 item 2).
+    let src = src.replace(
+        "\"len(Env.Param.Frames) > 3\"",
+        "\"len(Env.Param.Frames) > 3 and Job.Name != ''\"",
+    );
+    job_err(&src, &[&at]);
+    // A format string that Cache's enableIf reads is resolved for B at job
+    // creation whatever the enableIf gives, so a constant one is checked
+    // in full at template validation.
     job_err(
         &jt(RANGES).replace("'1,3,5,7,9'", "\"{{ '1-' }}\""),
         &[
@@ -143,6 +168,8 @@ fn a_range_expr_value_that_does_not_parse_is_rejected() {
     create_err(
         &jt(RANGES).replace("'1,3,5,7,9'", "\"{{ Job.Name[0:0] + '1-' }}\""),
         &[],
+        &[],
+        "JobTemplate",
         &[
             "steps[1] -> dependencies[0] -> parameters -> Frames:\n\tcould not be resolved as a \
            value of type RANGE_EXPR: Cannot convert '1-' to range_expr: Unexpected end of \
@@ -183,15 +210,11 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
         "name: J\nparameterDefinitions:\n- {name: R, type: RANGE_EXPR, default: '9,7,5,3,1'}\n\
          - {name: N, type: INT, default: 1}\n- {name: S, type: STRING, default: '1,2,3,4'}\n",
     );
-    let created = create_ok(&src, &[]);
-    let job = &created;
-    let [a, b, c, e, f, g, h, i, k, l, d] =
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|n| &job.steps[n]);
-    // A's three frames.
-    assert_eq!(
-        rendered_values(a),
-        ["JobTemplate/Cache: Frames=range_expr:1-3"]
-    );
+    let created = create_ok(&src, &[], &[]);
+    let job = &created.job;
+    // A's three frames: the enableIf reads the range_expr and is false.
+    assert_eq!(job.steps[0].environments, Some(vec![]));
+    let [b, c, e, f, g, h, i, k, l, d] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|n| &job.steps[n]);
     // B, C, E, F, G, and H all denote 1, 3, 5, 7, 9.
     for step in [b, c, e, f, g, h] {
         assert_eq!(
@@ -200,7 +223,7 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
             "{}",
             step.name
         );
-        assert!(b.environment_parameters_equal(step), "{}", step.name);
+        assert!(b.environment_values_equal(step), "{}", step.name);
     }
     // I, K, and L denote 1 to 4.
     for step in [i, k, l] {
@@ -210,16 +233,16 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
             "{}",
             step.name
         );
-        assert!(i.environment_parameters_equal(step), "{}", step.name);
+        assert!(i.environment_values_equal(step), "{}", step.name);
     }
-    assert!(!b.environment_parameters_equal(i));
+    assert!(!b.environment_values_equal(i));
     // D takes the default.
     assert_eq!(
         rendered_values(d),
         ["JobTemplate/Cache: Frames=range_expr:1-10"]
     );
-    assert!(!b.environment_parameters_equal(d));
-    assert!(b.enters_same_job_environments(c));
+    assert!(!b.environment_values_equal(d));
+    assert!(b.same_environments(c));
 }
 
 #[test]
@@ -241,8 +264,8 @@ fn a_range_expr_default_is_its_canonical_form() {
               script: {actions: {onRun: {command: x}}}\n\
               - name: D\n  dependencies: [{environment: E, parameters: {R: '07'}}]\n  \
               script: {actions: {onRun: {command: x}}}\n");
-    let created = create_ok(&src, &[]);
-    let [a, b, c, d] = [0, 1, 2, 3].map(|n| &created.steps[n]);
+    let created = create_ok(&src, &[], &[]);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|n| &created.job.steps[n]);
     for step in [a, b] {
         assert_eq!(
             rendered_values(step),
@@ -251,43 +274,120 @@ fn a_range_expr_default_is_its_canonical_form() {
             step.name
         );
     }
-    assert!(a.environment_parameters_equal(b));
+    assert!(a.environment_values_equal(b));
     assert_eq!(
         rendered_values(d),
         ["JobTemplate/E: I=int:5, R=range_expr:7, S=range_expr:1-4"]
     );
-    assert!(c.environment_parameters_equal(d));
+    assert!(c.environment_values_equal(d));
 }
 
 #[test]
 fn an_expression_valued_range_expr_is_its_canonical_form() {
     // A single expression whose result is a string converts to its target
     // type, range_expr, and the value every reader sees is that range_expr:
-    // its canonical form, `13-19`, as for a literal that denotes the same
-    // integers.
+    // the Environment's enableIf and hostRequirements read its canonical
+    // form, `13-19`, as for a literal that denotes the same integers.
     let src = jt("parameterDefinitions: [{name: S, type: STRING, default: '19-18:-5,13-18'}]\n\
               jobEnvironments:\n- name: E\n  envParameterDefinitions: [{name: R, type: RANGE_EXPR}]\n  \
+              enableIf: \"string(Env.Param.R) == '13-19'\"\n  hostRequirements:\n    \
+              attributes: [{name: attr.custom.r, allOf: [\"r{{ string(Env.Param.R) }}\"]}]\n  \
               variables: {V: x}\n\
               steps:\n\
               - name: X\n  dependencies: [{environment: E, parameters: {R: \"{{ Param.S }}\"}}]\n  \
               script: {actions: {onRun: {command: x}}}\n\
               - name: L\n  dependencies: [{environment: E, parameters: {R: '13-18,19'}}]\n  \
               script: {actions: {onRun: {command: x}}}\n");
-    let created = create_ok(&src, &[]);
-    let [x, l] = [0, 1].map(|n| &created.steps[n]);
+    let created = create_ok(&src, &[], &[]);
+    let [x, l] = [0, 1].map(|n| &created.job.steps[n]);
     assert_eq!(rendered_values(x), ["JobTemplate/E: R=range_expr:13-19"]);
-    assert!(x.environment_parameters_equal(l));
-    for n in [0, 1] {
-        assert_eq!(entered_own(&created, n), ["E"], "Step {n}");
+    assert!(x.environment_values_equal(l));
+    for step in [x, l] {
+        assert_eq!(step.environments, None, "{}", step.name);
+        let attrs = step
+            .host_requirements
+            .as_ref()
+            .and_then(|h| h.attributes.clone())
+            .unwrap();
+        assert_eq!(
+            attrs[0].all_of,
+            Some(vec!["r13-19".to_string()]),
+            "{}",
+            step.name
+        );
     }
+}
+
+#[test]
+fn range_expr_spellings_share_an_enable_if_and_a_host_requirements_resolution() {
+    // `1-3` and `1,2,3` are equal values (§3.2.2), so the two Steps share
+    // one `enableIf` evaluation and one `hostRequirements` resolution, and
+    // each error names both.
+    let jt = |enable_if: &str, min: &str| {
+        format!(
+            "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]\n\
+             name: J\njobEnvironments:\n- name: E\n  envParameterDefinitions: [{{name: F, type: RANGE_EXPR}}]\n  \
+             enableIf: \"{enable_if}\"\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: \"{min}\"}}]\n  \
+             variables: {{V: x}}\n\
+             steps:\n\
+             - name: A\n  dependencies: [{{environment: E, parameters: {{F: '1-3'}}}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n\
+             - name: B\n  dependencies: [{{environment: E, parameters: {{F: '1,2,3'}}}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    create_err(
+        &jt("Env.Param.F[10] == 1", "1"),
+        &[],
+        &[],
+        "JobTemplate",
+        &["jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 10 out of bounds for \
+           range_expr of length 3. Resolved for Steps 'A' and 'B'.\n  Env.Param.F[10] == 1\n  \
+           ~~~~~~~~~~~^~~~"],
+    );
+    create_err(
+        &jt("true", "{{ Env.Param.F[10] }}"),
+        &[],
+        &[],
+        "JobTemplate",
+        &["jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFormat \
+          string error: hostRequirements amount min: Index 10 out of bounds for range_expr of length \
+          3. Resolved for Steps 'A' and 'B'.\n  Env.Param.F[10]\n  ~~~~~~~~~~~^~~~"],
+    );
+}
+
+#[test]
+fn an_enable_if_reads_a_range_expr_literal_in_canonical_form() {
+    // `19-18:-5,13-18` denotes 13 to 19, canonical form `13-19`. Job
+    // creation reads that range_expr, so the enableIf is `false`: E is
+    // disabled, and the INT N it does not read, which does not convert, is
+    // not checked (§7.4.1 step 6). Template validation leaves the enableIf,
+    // which reads R and U, to job creation (§7.6 rule 5), and does not
+    // check N either. U is supplied, since E applies to X whatever its
+    // enableIf is (§3.2 constraint 7).
+    let src = jt("jobEnvironments:\n- name: E\n  \
+              enableIf: \"string(Env.Param.R) != '13-19' and Env.Param.U == 1\"\n  \
+              envParameterDefinitions:\n  - {name: R, type: RANGE_EXPR}\n  \
+              - {name: U, type: INT}\n  - {name: N, type: INT}\n  variables: {V: x}\n\
+              steps:\n- name: X\n  dependencies: [{environment: E, parameters: \
+              {R: '19-18:-5,13-18', U: 1, N: 'x'}}]\n  script: {actions: {onRun: {command: x}}}\n");
+    job_ok(&src);
+    assert_eq!(
+        create_ok(&src, &[], &[]).job.steps[0].environments,
+        Some(vec![])
+    );
 }
 
 #[test]
 fn range_expr_values_compare_by_value() {
     // `values_equal` compares RANGE_EXPR values by the integers they denote
     // (§3.2.2), as stored or as found in a deserialized Job.
-    let created = create_ok(&jt(RANGES), &[]);
-    let stored = created.steps[1].environment_parameters.as_ref().unwrap()[0].clone();
+    let created = create_ok(&jt(RANGES), &[], &[]);
+    let stored = created.job.steps[1]
+        .environment_parameters
+        .as_ref()
+        .unwrap()[0]
+        .clone();
     let with_value = |value: &str| {
         let mut json = serde_json::to_value(&stored).unwrap();
         json["values"][0]["value"] = serde_json::Value::String(value.to_string());

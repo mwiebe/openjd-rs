@@ -168,11 +168,6 @@ pub struct StepDependency {
 }
 ```
 
-A key present with `null` is a decode error at the key ("invalid type: null, expected a
-string"), so a `null` cannot hide a key that pass 11 rejects or a form that constraint 1
-counts; `enableIf` is the exception, kept as `ExprField::Null`. The same holds for the
-ENV_PARAMS keys of an `Environment`.
-
 An entry has one of the forms of §3.2: `dependsOn`, or with ENV_PARAMS its synonym `step`
 (§3.2 item 2), or `environment` with optional `required`, `enableIf` and `parameters`. Every
 key is optional in the struct, so an entry with more than one form or none decodes, and pass 6
@@ -224,7 +219,7 @@ scope with POSIX paths (§7.6, the paragraph after its rules). It is used at thr
 
 - **Template validation** (rules 1, 2 and 4). A scalar must fit the target type, and a `null`
   is an error. An expression must parse, its names must be in the scope, and its static type
-  must fit; a static type of `any`, which a failed `let` binding has, is not checked. Fit is openjd-expr's `ExprType::fit_with_int_widening`
+  must fit. Fit is openjd-expr's `ExprType::fit_with_int_widening`
   ([type-system.md](../expr/type-system.md#fitting-with-int-widening)), so an optional type
   `T?` fits a target `T` and only `int` widens to `float`. The messages, as for an
   `enableIf`:
@@ -277,9 +272,9 @@ constraint check of the Job Parameter of the same type, `userInterface`, `object
 `EnvironmentParameterValue` holds a `default` and an `environment:` entry value, which §3.2
 and §4.5 split the same way. A string containing `{{` is parsed as a `FormatString`, so a
 brace mismatch fails decode. Anything else is kept as written, since which literals are valid
-depends on the parameter's type: pass 11 checks it. The `parameters` map is a `BTreeMap` keyed
-by plain strings, so pass 11 can report a key that is not an `<Identifier>` at its own path;
-the workspace's `serde_json` has no
+depends on the parameter's type: pass 11 checks it, or job creation for an external
+Environment. The `parameters` map is a `BTreeMap` keyed by plain strings, so pass 11 can report
+a key that is not an `<Identifier>` at its own path; the workspace's `serde_json` has no
 `preserve_order` feature, so written order is not available to keep.
 
 ## Environment (§4)
@@ -305,25 +300,42 @@ pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
 ```
 
 The ENV_PARAMS fields have the meaning §4 items 3–7 give them. Pass 11 rejects each without
-ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks them (see
-[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads `activation` and
-`envParameterDefinitions` (see
-[job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
-the others.
+ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry (see
+[validation.md](validation.md#pass-11-env_params-gating)).
 
-`activation()` applies the default `BY_DEFAULT` (§4 item 4). An unrecognized value, another
-case (`always`) included, is a decode error naming the three values.
-`EnvironmentActivation::as_str` gives the value as written.
+`activation()` applies the default `BY_DEFAULT` (§4 item 4). It does not know the document,
+so job creation itself treats an Environment from an Environment Template that does not list
+ENV_PARAMS as `ALWAYS` with no `enableIf`, on which a disabled entry has no effect (§4 item 4;
+see [job-creation.md](job-creation.md#environments-and-their-values-env_params)). In a Job
+Template without ENV_PARAMS the two readings agree, since it has no `environment:` entries and
+no `enableIf`. An unrecognized value, another case (`always`) included, is a decode error
+naming the three values. `EnvironmentActivation::as_str` gives the value as written.
 
 `host_requirements` is the Step's [`HostRequirements`](#host-requirements-33) type, with pass
 6's checks and its own format-string scope in pass 8 (see
-[validation.md](validation.md#environment-parameter-scopes-env_params)).
+[validation.md](validation.md#environment-parameter-scopes-env_params)). Job creation
+resolves it once for each Step that enters the Environment and combines it with the Step's
+own.
 
 `enable_if` is an [expression field](#expression-fields-76) of type `bool`. Pass 8 checks it
-in its scope (see [validation.md](validation.md#environment-parameter-scopes-env_params)).
+in its scope (see [validation.md](validation.md#environment-parameter-scopes-env_params)), and job
+creation evaluates it for each Step that the Environment applies to and that no earlier
+Environment of its group supersedes it for. No job type records it: a disabled Environment is
+left out of the Step's sets.
 
 `exclusive_group` is a plain `String`, so pass 11 reports a value that is not an
-`<Identifier>` at its own path.
+`<Identifier>` at its own path. The superseding rule (§4 item 7) ignores the group of an
+`ALWAYS` Environment, so a template that breaks §4 item 7 constraint 1 and reaches job
+creation anyway never has its `ALWAYS` Environment superseded. No job type records the group
+either; job creation reports it in each `StepEnvironmentStatus::exclusive_group` of
+`CreatedJob::environment_statuses`, with `superseded_by` naming the Environment that won (see
+[public-api.md](public-api.md)).
+
+Template validation, job creation and `check_environment_templates` share one crate-private
+reading of §4 item 4 and §3.2 item 3.2: whether an Environment applies to a Step, given the
+Step's entry for it and whether its document lists ENV_PARAMS; what a disabled entry does to
+it (nothing, declines it, or an error); and, before the Job is created, whether a Step
+certainly enters it (the bullets after §4 item 10, without the `exclusiveGroup` bullet).
 
 Template validation reads §4 item 4 and §3.2 item 3.2 through one crate-private reading:
 whether an Environment applies to a Step, given the Step's entry for it and whether its
@@ -499,9 +511,8 @@ only when it is exactly one `{{ }}` expression with no other text (a `<ListExpre
 ENV_PARAMS) a string holding one {{ }} expression").
 
 In a document that lists ENV_PARAMS an empty `HostRequirements`, or empty lists, mean no
-requirements, and the specification discards at job creation a requirement that resolves to
-nothing (§3.3; this crate's `create_job` does not discard yet), so for the duplicate-name
-checks of template validation, an amount whose every bound is a format string
+requirements, and job creation discards a requirement that resolves to nothing (§3.3). For
+the duplicate-name checks before job creation, an amount whose every bound is a format string
 with expressions, and an attribute whose every field is the expression form, may be discarded
 (see [validation.md](validation.md#pass-6-structural-validation)).
 

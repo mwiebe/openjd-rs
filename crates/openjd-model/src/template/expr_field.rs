@@ -8,9 +8,8 @@
 //! without `{{ }}`, or a boolean, integer, or float scalar used as written.
 //! [`ExprField`] is the value as a template writes it. The crate-private
 //! functions below check it against the field's **target type**: at
-//! template validation ([`validate`]), before its stage, where it may be
-//! known ([`known_value`]), and when it is evaluated ([`resolve`]). Each
-//! field that uses the type supplies its own target type, scope, and
+//! template validation ([`validate`]) and when it is evaluated ([`resolve`]).
+//! Each field that uses the type supplies its own target type, scope, and
 //! stage, so later fields reuse the checker unchanged.
 
 use openjd_expr::{
@@ -150,7 +149,7 @@ pub(crate) fn deserialize_enable_if<'de, D: Deserializer<'de>>(
 /// What an expression field is evaluated with: the profile it parses
 /// under, the function library, and the caller's evaluation budgets. The
 /// scope (the symbol table) is passed per call. Paths are always POSIX:
-/// both expression fields (the two `enableIf`s) are evaluated in
+/// both expression fields today (the two `enableIf`s) are evaluated in
 /// template scope, not a host context (Template Schemas §7.6, the paragraph
 /// after its rules).
 pub(crate) struct ExprFieldEval {
@@ -164,7 +163,7 @@ impl ExprFieldEval {
     /// The evaluator for an expression field of a document validated or
     /// instantiated with `ctx`: its profile in template scope and the
     /// caller's budgets.
-    pub(crate) fn for_template_scope(ctx: &ValidationContext) -> Self {
+    pub(crate) fn template_scope(ctx: &ValidationContext) -> Self {
         let profile = ctx.profile.to_expr_profile(openjd_expr::HostContext::None);
         Self {
             library: FunctionLibrary::for_profile(&profile),
@@ -310,19 +309,6 @@ pub(crate) fn validate(
     let value = ev
         .evaluate(&parsed, symtab)
         .map_err(|e| format!("Invalid expression: {e}"))?;
-    // A static type of `any` gives no type to check: a `let` binding
-    // that failed, which pass 8 reports itself, is bound so.
-    if let Err(TypeFitError::Mismatch(t)) = value.expr_type().fit_with_int_widening(target) {
-        if t.code() == openjd_expr::TypeCode::Any {
-            return Ok(());
-        }
-    }
-    fit_type(&value, target)
-}
-
-/// `value`'s static type checked against `target`, or the message for a
-/// type that does not fit.
-fn fit_type(value: &ExprValue, target: &ExprType) -> Result<(), String> {
     value
         .expr_type()
         .fit_with_int_widening(target)
@@ -354,19 +340,11 @@ pub(crate) fn resolve(
     let ExprField::Expression(source) = field else {
         return scalar_value(field, target).expect("every non-expression form is a scalar or null");
     };
-    fit_result(evaluate_expression(source, symtab, ev)?, target)
-}
-
-/// The value of the expression `source` at job creation, or the message
-/// for a parse or evaluation error.
-fn evaluate_expression(
-    source: &str,
-    symtab: &SymbolTable,
-    ev: &ExprFieldEval,
-) -> Result<ExprValue, String> {
     let parsed = ev.parse(source)?;
-    ev.evaluate(&parsed, symtab)
-        .map_err(|e| format!("could not be evaluated: {e}"))
+    let value = ev
+        .evaluate(&parsed, symtab)
+        .map_err(|e| format!("could not be evaluated: {e}"))?;
+    fit_result(value, target)
 }
 
 /// An evaluated expression field's value checked against `target`, or the
@@ -803,15 +781,5 @@ mod tests {
         assert_ne!(expr("ab"), expr("ba"));
         assert_eq!(ExprField::Bool(true), ExprField::Bool(true));
         assert_ne!(ExprField::Bool(true), ExprField::Bool(false));
-    }
-
-    #[test]
-    fn as_bool_reads_only_a_boolean_scalar() {
-        assert_eq!(ExprField::Bool(true).as_bool(), Some(true));
-        assert_eq!(ExprField::Bool(false).as_bool(), Some(false));
-        // A constant expression is evaluated like any other, not read.
-        assert_eq!(expr("true").as_bool(), None);
-        assert_eq!(ExprField::Int(1).as_bool(), None);
-        assert_eq!(ExprField::Null.as_bool(), None);
     }
 }

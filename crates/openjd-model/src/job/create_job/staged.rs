@@ -9,12 +9,10 @@
 //! the Step it is about (by index), then a position within the Step (the
 //! Environment's place in the Job's Environment order, or an entry's place
 //! in the Step's `dependencies`). [`StagedErrors::finish`] reports them in
-//! key order, and in the order they were filed within a key. An error
-//! about no single position within its Step, such as the single-layer
-//! rule's, is filed after the Step's other errors of its step
-//! ([`NO_SINGLE_INDEX`]); an error that names several Steps, such as the
-//! single-layer rule's for Steps with the same layers or a failed `enableIf`
-//! of an Environment, is filed under the first.
+//! key order, and in the order they were filed within a key. An error that
+//! is not about one Step, such as an unreachable attachment's, is filed
+//! after the Steps' errors of its step ([`ANY`]); an error that names
+//! several Steps, such as a failed `enableIf`, is filed under the first.
 //!
 //! The checks job creation makes in the template-validation style before
 //! §7.4.1's steps (the carried-forward resolved-value checks and the
@@ -22,9 +20,9 @@
 //! order they were made.
 //!
 //! A Step with an error from steps 1–4 has no fixed set of Environments,
-//! so the later steps are not taken for it ([`StagedErrors::stopped`]); the
+//! so steps 5–8 are not taken for it ([`StagedErrors::stopped`]); the
 //! other Steps go on. [`StagedErrors::finish`] also leaves out anything
-//! filed for a stopped Step under the later steps, so no check needs to test
+//! filed for a stopped Step under steps 5–8, so no check needs to test
 //! whether its Step is stopped before filing.
 
 use std::collections::BTreeMap;
@@ -39,7 +37,8 @@ pub(crate) enum Stage {
     Validation,
     /// Step 2: each entry's `enableIf`.
     Step2,
-    /// Step 3: the enabled entries that name no Job Environment.
+    /// Step 3: the entries that name no Job Environment, resolved against
+    /// the attached Environments.
     Step3,
     /// Step 4: the Step's set of Environments from `activation` and its
     /// entries (a disabled entry for an `ALWAYS` Environment).
@@ -47,15 +46,17 @@ pub(crate) enum Stage {
     /// Step 5: the Step's effective values (the entries' keys) and
     /// constraint 7 over the Environments that apply to it.
     Step5,
-    /// Step 6: each Environment's own `enableIf`.
+    /// Step 6: each Environment's own `enableIf`, and the groups.
     Step6,
     /// Step 7: the checks of the values (constraint 6), and the checks
     /// over the Step's set, such as the single-layer rule.
     Step7,
+    /// Step 8: the Environments' `hostRequirements` and their combination.
+    Step8,
 }
 
 /// The Step or position of an error that is about no single one.
-pub(crate) const NO_SINGLE_INDEX: usize = usize::MAX;
+pub(crate) const ANY: usize = usize::MAX;
 
 /// A job creation's errors, filed by [`Stage`], Step, and position.
 #[derive(Default)]
@@ -71,7 +72,7 @@ impl StagedErrors {
     }
 
     /// Whether Step `step` has an error from §7.4.1 steps 1–4, so that
-    /// the later steps are not taken for it.
+    /// steps 5–8 are not taken for it.
     pub(crate) fn stopped(&self, step: usize) -> bool {
         [Stage::Step2, Stage::Step3, Stage::Step4]
             .iter()
@@ -102,7 +103,13 @@ impl StagedErrors {
         self.report(model, &stopped)
     }
 
-    /// Every error in key order, less those under the later steps of the Steps
+    /// [`finish`](Self::finish), keeping every error: before the Job is
+    /// created no Step is stopped.
+    pub(crate) fn finish_all(self, model: &str) -> Result<(), crate::error::ModelError> {
+        self.report(model, &std::collections::HashSet::new())
+    }
+
+    /// Every error in key order, less those under steps 5–8 of the Steps
     /// in `stopped`.
     fn report(
         self,
@@ -111,7 +118,7 @@ impl StagedErrors {
     ) -> Result<(), crate::error::ModelError> {
         let mut all = ValidationErrors::default();
         for ((stage, step, _), errors) in self.buckets {
-            if stage > Stage::Step4 && stopped.contains(&step) {
+            if stage >= Stage::Step5 && stopped.contains(&step) {
                 continue;
             }
             all.errors.extend(errors.errors);
@@ -134,17 +141,14 @@ mod tests {
         staged.at(Stage::Step7, 0, 1).add(&[], "7/0/1 a");
         staged.at(Stage::Step3, 1, 0).add(&[], "3/1/0");
         staged.at(Stage::Step7, 0, 0).add(&[], "7/0/0");
-        staged
-            .at(Stage::Step7, NO_SINGLE_INDEX, 0)
-            .add(&[], "7/any");
+        staged.at(Stage::Step7, ANY, 0).add(&[], "7/any");
         staged.at(Stage::Step7, 0, 1).add(&[], "7/0/1 b");
         staged.at(Stage::Step7, 2, 0).add(&[], "7/2/0");
-        staged.at(Stage::Step5, 2, 0).add(&[], "5/2/0");
         staged.at(Stage::Validation, 0, 0).add(&[], "validation");
         assert_eq!(
             messages(staged, "M"),
-            "Model validation error: 8 validation errors for M\nM: validation\nM: 3/1/0\n\
-             M: 5/2/0\nM: 7/0/0\nM: 7/0/1 a\nM: 7/0/1 b\nM: 7/2/0\nM: 7/any"
+            "Model validation error: 7 validation errors for M\nM: validation\nM: 3/1/0\n\
+             M: 7/0/0\nM: 7/0/1 a\nM: 7/0/1 b\nM: 7/2/0\nM: 7/any"
         );
     }
 
@@ -153,7 +157,6 @@ mod tests {
         let mut staged = StagedErrors::default();
         staged.at(Stage::Validation, 0, 0).add(&[], "v");
         staged.at(Stage::Step5, 0, 0).add(&[], "5");
-        staged.at(Stage::Step7, 0, 0).add(&[], "7");
         // An empty bucket stops nothing.
         staged.at(Stage::Step2, 0, 0);
         assert!(!staged.stopped(0));
@@ -173,9 +176,7 @@ mod tests {
         let mut staged = StagedErrors::default();
         staged.at(Stage::Step3, 0, 0).add(&[], "3");
         staged.at(Stage::Step2, 1, 0).add(&[], "2");
-        staged
-            .at(Stage::Validation, NO_SINGLE_INDEX, 0)
-            .add(&[], "v");
+        staged.at(Stage::Validation, ANY, 0).add(&[], "v");
         staged.discard_after(Stage::Step2);
         assert_eq!(
             messages(staged, "M"),
@@ -187,18 +188,15 @@ mod tests {
     fn a_stopped_steps_errors_from_steps_5_to_8_are_left_out() {
         let mut staged = StagedErrors::default();
         staged
-            .at(Stage::Step5, 0, 0)
-            .add(&[], "5/0 filed before the stop");
+            .at(Stage::Step6, 0, 0)
+            .add(&[], "6/0 filed before the stop");
         staged.at(Stage::Step2, 0, 0).add(&[], "2/0");
-        staged.at(Stage::Step7, 0, NO_SINGLE_INDEX).add(&[], "7/0");
+        staged.at(Stage::Step8, 0, ANY).add(&[], "8/0");
         staged.at(Stage::Step5, 1, 0).add(&[], "5/1");
-        staged.at(Stage::Step7, 1, 0).add(&[], "7/1");
-        staged
-            .at(Stage::Step7, NO_SINGLE_INDEX, 0)
-            .add(&[], "7/any");
+        staged.at(Stage::Step7, ANY, 0).add(&[], "7/any");
         assert_eq!(
             messages(staged, "M"),
-            "Model validation error: 4 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/1\nM: 7/any"
+            "Model validation error: 3 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/any"
         );
     }
 }

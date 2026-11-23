@@ -27,7 +27,7 @@ use super::ranges;
 /// as `Err` and abort job creation immediately.
 ///
 /// Returns the Step, with its Step Environments and its symbol table left
-/// for [`finish_step`] once its Environments are decided, and its
+/// for [`finish_step`] once their `enableIf`s are decided, and its
 /// [`StepState`](super::env_params::StepState) for §7.4.1's steps.
 ///
 /// Returns `Ok(None)` when a step-level `let` binding failed: the
@@ -45,7 +45,7 @@ pub(super) fn instantiate_step<'a>(
     let mut step_symtab = sub.symtab.clone();
 
     let step_name = st.name.clone();
-    let step_path = path_index(&path_field(&[], "steps"), step_index);
+    let step_path = path_index(&path_field(&sub.job_path, "steps"), step_index);
 
     if has_expr {
         step_symtab.set(
@@ -152,19 +152,31 @@ pub(super) fn instantiate_step<'a>(
         return Ok(None);
     }
 
-    let host_requirements = st
-        .host_requirements
-        .as_ref()
-        .map(|hr| {
-            super::host_requirements::resolve_host_requirements(
+    // With ENV_PARAMS, requirements that resolve to nothing are discarded,
+    // and a Step left with none has none (§3.3).
+    let (host_requirements, discarded_host_requirements) = match &st.host_requirements {
+        None => (None, Vec::new()),
+        Some(hr) => {
+            let resolved = super::host_requirements::resolve_host_requirements(
                 hr,
                 &step_symtab,
                 ctx,
-                step_index,
+                &super::host_requirements::Site::step(step_index, &st.name),
                 budgets,
-            )
-        })
-        .transpose()?;
+                sub.lists_env_params,
+            )?;
+            let discarded = resolved
+                .discarded
+                .into_iter()
+                .map(|(kind, name)| super::DiscardedHostRequirement {
+                    environment: None,
+                    kind: kind.into(),
+                    name,
+                })
+                .collect();
+            (resolved.requirements, discarded)
+        }
+    };
 
     let parameter_space = st
         .parameter_space
@@ -222,26 +234,33 @@ pub(super) fn instantiate_step<'a>(
         resolved_symtab: None,
         // Set once the Environments are decided.
         environment_parameters: None,
-        environment_statuses: None,
+        environments: None,
     };
-    let state = super::env_params::StepState::new(sub, step_index, st, step_symtab);
+    let state = super::env_params::StepState::new(
+        sub,
+        step_index,
+        st,
+        step_symtab,
+        discarded_host_requirements,
+    );
     Ok(Some((step, state)))
 }
 
-/// Finish a Step that [`instantiate_step`] built, once its Environments
-/// are decided (`state`): a Step Environment whose own `enableIf` is
-/// `false` (§4 item 6) is not entered by the Step's Sessions, so it is left
-/// out of the Job (with none left the Step has none), and the Step keeps
-/// the symbols of its template scope that its script, `let` bindings and
-/// remaining Step Environments reference. The scope itself is dropped.
+/// Finish a Step that [`instantiate_step`] built, once each Step
+/// Environment's own `enableIf` (§4 item 6) is decided (`state`): one whose
+/// `enableIf` is `false` is not entered by the Step's Sessions, so it is
+/// left out of the Job (with none left the Step has none), and the Step
+/// keeps the symbols of its template scope that its script, `let` bindings
+/// and remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
-    let enabled = &state.step_environments_enabled;
-    if enabled.contains(&false) {
+    let enabled = &state.step_environments;
+    if enabled.contains(&Some(false)) {
         step.step_environments = step.step_environments.take().and_then(|envs| {
             let kept: Vec<_> = envs
                 .into_iter()
                 .zip(enabled)
-                .filter_map(|(env, &enabled)| enabled.then_some(env))
+                .filter(|(_, e)| **e != Some(false))
+                .map(|(env, _)| env)
                 .collect();
             (!kept.is_empty()).then_some(kept)
         });
@@ -409,12 +428,7 @@ pub(super) fn build_env_check_symtab(
     // Session enters the Environment, so they stay unresolved here.
     {
         use crate::template::validate_v2023_09::format_strings as tvfs;
-        tvfs::add_params(
-            &mut symtab,
-            "Env.",
-            tvfs::env_param_names_and_types(env),
-            true,
-        );
+        tvfs::add_params(&mut symtab, "Env.", tvfs::env_params(env), true);
     }
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
