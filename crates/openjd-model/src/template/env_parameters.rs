@@ -19,13 +19,13 @@ use serde::Deserialize;
 /// `environment:` entry's `parameters` (§3.2, §4.5).
 ///
 /// Both positions are `@fmtstring`, and the spec splits them the same way:
-/// a string containing `{{` is a format string, which the spec resolves at
-/// job creation,
+/// a string containing `{{` is a format string, resolved at job creation,
 /// and anything else is a literal written as the `default` of a
 /// `<JobParameterDefinition>` of the parameter's type is written. Which
 /// literals are valid depends on the parameter's type, which is not known
 /// when the value is decoded, so a literal is kept as written and checked
-/// by template validation.
+/// by template validation (or, for an external Environment, at job
+/// creation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentParameterValue {
     /// A string containing `{{`, parsed as a format string.
@@ -97,8 +97,7 @@ impl EnvironmentParameterValueMap {
 /// §4.5 `<EnvironmentParameterDefinition>` (`ENV_PARAMS` extension).
 ///
 /// It has the shape of a `<JobParameterDefinition>` of the same `type`,
-/// except that `default` is a format string, which the spec resolves at
-/// job creation, so
+/// except that `default` is a format string resolved at job creation, so
 /// it cannot be held by the Job Parameter type's typed `default` field
 /// (an INT `default` of `"{{Param.Seats}}"` is not an integer). The
 /// definition is decoded by removing `default`, decoding the rest as a
@@ -114,9 +113,9 @@ impl EnvironmentParameterValueMap {
 #[derive(Debug, Clone)]
 pub struct EnvironmentParameterDefinition {
     /// The definition without its `default`. Decode leaves its typed
-    /// `default` field `None`; template validation checks this definition
-    /// and not its typed `default`, which belongs in
-    /// [`default`](Self::default).
+    /// `default` field `None`; validation and job creation read only
+    /// [`default`](Self::default), so a value built in code with a typed
+    /// `default` here has that value ignored.
     pub definition: JobParameterDefinition,
     /// The `default`, as written.
     pub default: Option<EnvironmentParameterValue>,
@@ -152,7 +151,7 @@ impl EnvironmentParameterDefinition {
         value: &openjd_expr::ExprValue,
     ) -> Result<(), String> {
         self.definition
-            .check_environment_parameter_constraints(value)?;
+            .check_constraints_and_canonical_form(value)?;
         check_value_length(self.name(), self.job_param_type(), value)
     }
 }

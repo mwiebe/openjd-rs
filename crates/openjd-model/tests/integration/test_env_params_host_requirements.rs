@@ -8,17 +8,32 @@
 //! §7.3.2, resolution per entering Step at job creation, and the
 //! §3.3.3 normalization and conflicts.
 
-use openjd_model::job::{AttributeRequirement, HostRequirementKind, HostRequirements, Job};
+use openjd_model::job::{AttributeRequirement, HostRequirements, Job};
+use openjd_model::HostRequirementKind;
 
 use crate::env_params_common::{
-    all_of, amount, amount_conflict, any_of, assert_errors, at, attribute_conflict, create_err,
-    create_ok, decode_table, decoding, decoding_with, discarded, gate, jt, jt_with, reqs,
-    submission, table, template_ctx, ENV_HEAD, PLAIN_HEAD, RUN, VARS,
+    all_of, amount, amount_conflict, any_of, assert_errors, at, attribute_conflict, c7_attached,
+    create_err, create_ok, decode_table, decoding, decoding_with, discarded, gate, jt, jt_with,
+    reqs, submission, table, template_ctx, Submission, DOCKER, ENV_HEAD, PLAIN_HEAD, RUN, VARS,
+    VIDEO,
 };
 
-/// Create the Job from `jt_src`.
+/// Create the Job from `s`, and check that `check_environment_templates`,
+/// which combines the literal requirements with the same `combine`,
+/// accepts what job creation accepts.
+fn job_checked(s: &Submission) -> Job {
+    let job = s
+        .create()
+        .unwrap_or_else(|e| panic!("job creation failed:\n{e}"))
+        .job;
+    s.check()
+        .unwrap_or_else(|e| panic!("check_environment_templates failed:\n{e}"));
+    job
+}
+
+/// [`job_checked`] for `jt_src` with nothing attached.
 fn job(jt_src: &str) -> Job {
-    create_ok(jt_src, &[])
+    job_checked(&submission(jt_src, &[], &[]))
 }
 
 /// An Environment Template with `ENV_PARAMS` and `EXPR` whose Environment
@@ -27,42 +42,54 @@ fn et(name: &str, body: &str) -> String {
     format!("{ENV_HEAD}environment:\n  name: {name}\n  {VARS}\n{body}")
 }
 
-/// A [`combine_table`] row: a Job Template and the combined host
-/// requirements of each Step from the first.
-type Combines = (String, Vec<Option<HostRequirements>>);
+/// A [`combine_table`] row: a Job Template, its attachments, and the
+/// combined host requirements of each Step from the first.
+type Combines = (String, Vec<String>, Vec<Option<HostRequirements>>);
 
 /// A [`Combines`] row.
-fn combines(jt_src: &str, steps: Vec<Option<HostRequirements>>) -> Combines {
-    (jt_src.to_string(), steps)
+fn combines(jt_src: &str, envs: &[&str], steps: Vec<Option<HostRequirements>>) -> Combines {
+    let envs = envs.iter().map(|e| e.to_string()).collect();
+    (jt_src.to_string(), envs, steps)
 }
 
-/// [`table`] of [`Combines`] rows.
+/// [`table`] of [`Combines`] rows, each Job created by [`job_checked`].
 fn combine_table(rows: &[(&str, Combines)]) {
-    table(rows, |(jt_src, steps)| {
-        let job = job(jt_src);
+    table(rows, |(jt_src, envs, steps)| {
+        let envs: Vec<&str> = envs.iter().map(String::as_str).collect();
+        let job = job_checked(&submission(jt_src, &envs, &[]));
         for (i, expected) in steps.iter().enumerate() {
             assert_eq!(&job.steps[i].host_requirements, expected, "Step {i}");
         }
     });
 }
 
-/// A [`reject_table`] row: a Job Template and job creation's errors.
-type Rejected = (String, Vec<String>);
+/// A [`reject_table`] row: a Job Template, its attachments, their labels,
+/// and job creation's errors.
+type Rejected = (String, Vec<String>, Vec<&'static str>, Vec<String>);
 
 /// A [`Rejected`] row.
-fn rejected(jt_src: &str, expected: &[&str]) -> Rejected {
+fn rejected(jt_src: &str, envs: &[&str], labels: &[&'static str], expected: &[&str]) -> Rejected {
+    let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
     (
         jt_src.to_string(),
-        expected.iter().map(|s| s.to_string()).collect(),
+        own(envs),
+        labels.to_vec(),
+        own(expected),
     )
 }
 
-/// [`table`] of [`Rejected`] rows: job creation fails with exactly the
-/// errors.
+/// [`table`] of [`Rejected`] rows: job creation, attachment `i` labelled
+/// `labels[i]` when given, fails with exactly the errors. Paths start with
+/// their document only when Environment Templates are attached.
 fn reject_table(rows: &[(&str, Rejected)]) {
-    table(rows, |(jt_src, expected)| {
+    table(rows, |(jt_src, envs, labels, expected)| {
+        let envs: Vec<&str> = envs.iter().map(String::as_str).collect();
+        let s = submission(jt_src, &envs, &[]);
+        let err = s
+            .create_with(labels, &template_ctx(&s.jt))
+            .expect_err("expected the submission to be rejected");
         let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-        create_err(jt_src, &[], &expected);
+        assert_errors(&err.to_string(), s.model(), &expected);
     });
 }
 
@@ -163,6 +190,17 @@ fn per_step_template(step_any_of: bool) -> String {
          - name: B\n  {RUN}{own}\n\
          - name: C\n  {RUN}{own}\n"
     ))
+}
+
+/// An attached Environment `Gpu` whose amount `min` reads its INT
+/// parameter `N` (no default when `required`).
+fn gpu_template(required: bool) -> String {
+    let default = if required { "" } else { ", default: 1" };
+    format!(
+        "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]\nenvironment:\n  \
+         name: Gpu\n  {VARS}\n  envParameterDefinitions:\n  - {{name: N, type: INT{default}}}\n  \
+         hostRequirements:\n    amounts: [{{name: amount.custom, min: \"{{{{Env.Param.N}}}}\"}}]\n"
+    )
 }
 
 /// A Job Template whose Job Environment `E`'s amount has `min` its INT
@@ -386,6 +424,10 @@ fn requirements_combine() {
          steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    \
          attributes: [{{name: custom:attr.f, anyOf: [c, d]}}]\n"
     ));
+    let w = et(
+        "W",
+        "  hostRequirements:\n    attributes: [{name: custom:attr.f, anyOf: [e, f]}]\n",
+    );
     combine_table(&[
         (
             "greatest min and least max, not added",
@@ -400,6 +442,7 @@ fn requirements_combine() {
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    amounts:\n    \
                      - {{name: amount.worker.gpu, min: 1}}\n    - {{name: amount.custom.b, min: 3}}\n"
                 )),
+                &[],
                 vec![reqs(
                     vec![
                         // One GPU from the Step and one from E1 reserve one.
@@ -421,6 +464,7 @@ fn requirements_combine() {
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    amounts:\n    \
                      - {{name: amount.custom.a, min: 4, max: 6}}\n    - {{name: amount.custom.b, max: 4}}\n"
                 )),
+                &[],
                 vec![reqs(
                     vec![
                         amount("amount.custom.a", Some(4.0), Some(6.0)),
@@ -437,6 +481,7 @@ fn requirements_combine() {
                     "jobEnvironments:\n- name: E\n  {VARS}\n  hostRequirements:\n    amounts: [{{name: amount.custom, max: 4}}]\n\
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: 4}}]\n"
                 )),
+                &[],
                 vec![reqs(vec![amount("amount.custom", Some(4.0), Some(4.0))], vec![])],
             ),
         ),
@@ -447,6 +492,7 @@ fn requirements_combine() {
                     "jobEnvironments:\n- name: E\n  {VARS}\n  hostRequirements:\n    amounts: [{{name: amount.custom, max: 8}}]\n\
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    amounts: [{{name: amount.custom, max: 4}}]\n"
                 )),
+                &[],
                 vec![reqs(vec![amount("amount.custom", None, Some(4.0))], vec![])],
             ),
         ),
@@ -465,6 +511,7 @@ fn requirements_combine() {
                      - {{name: Custom:Attr.Any, anyOf: [a, b, C]}}\n    - {{name: custom:attr.all, allOf: [x, y]}}\n    \
                      - {{name: custom:attr.mixed, anyOf: [m, n]}}\n"
                 )),
+                &[],
                 vec![reqs(
                     vec![],
                     vec![
@@ -512,6 +559,7 @@ fn requirements_combine() {
                      - {{name: custom:attr.both, anyOf: [q], allOf: [r]}}\n    \
                      - {{name: custom:attr.implied, allOf: [x]}}\n"
                 )),
+                &[],
                 vec![reqs(
                     vec![],
                     vec![
@@ -550,6 +598,7 @@ fn requirements_combine() {
                      - name: E3\n  {VARS}\n  hostRequirements:\n    attributes: [{{name: custom:attr.f, anyOf: [a, b]}}]\n\
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    attributes: [{{name: custom:attr.f, anyOf: [a, b]}}]\n"
                 )),
+                &[],
                 vec![reqs(
                     vec![],
                     vec![
@@ -572,19 +621,24 @@ fn requirements_combine() {
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    \
                      attributes: [{{name: custom:attr.f, anyOf: [a]}}]\n"
                 )),
+                &[],
                 vec![reqs(vec![], vec![all_of("custom:attr.f", &["a", "b"])])],
             ),
         ),
         (
-            // Nor are anyOfs of two or more values with no value in common:
-            // each is kept, in source order.
-            "disjoint anyOfs from the Step and a Job Environment",
+            // Nor are anyOfs of two or more values with no value in common,
+            // from a Job Environment and an attachment: each is kept, in
+            // source order (the attachment before the Job Environment), at
+            // job creation and at check.
+            "disjoint anyOfs from a Job Environment and an attachment",
             combines(
                 &disjoint,
+                &[&w],
                 vec![reqs(
                     vec![],
                     vec![
                         any_of("custom:attr.f", &["c", "d"]),
+                        any_of("custom:attr.f", &["e", "f"]),
                         any_of("custom:attr.f", &["a", "b"]),
                     ],
                 )],
@@ -601,6 +655,7 @@ fn requirements_combine() {
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    \
                      attributes: [{{name: attr.worker.os.family, anyOf: [linux, macos], allOf: [linux]}}]\n"
                 )),
+                &[],
                 vec![reqs(
                     vec![amount("amount.custom", Some(1.0), None)],
                     vec![AttributeRequirement {
@@ -626,6 +681,7 @@ fn requirements_combine() {
                      - {{name: attr.worker.cpu.arch, allOf: [x86_64]}}\n\
                      - name: B\n  {RUN}\n"
                 )),
+                &[],
                 vec![
                     reqs(
                         vec![],
@@ -655,6 +711,7 @@ fn requirements_combine() {
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    \
                      attributes: [{{name: attr.worker.os.family, anyOf: [linux, windows], allOf: [LINUX]}}]\n"
                 )),
+                &[],
                 vec![reqs(vec![], vec![any_of("attr.worker.os.family", &["linux"])])],
             ),
         ),
@@ -663,6 +720,7 @@ fn requirements_combine() {
             "a custom attribute's allOf and an anyOf without its value",
             combines(
                 &linux_and_windows_or_macos("custom:attr.os"),
+                &[],
                 vec![reqs(
                     vec![],
                     vec![
@@ -713,6 +771,8 @@ fn the_combination_does_not_depend_on_the_order_of_the_sources() {
         create_err(
             &three_sources("attr.worker.os.family", order),
             &[],
+            &[],
+            "JobTemplate",
             &[&attribute_conflict(
                 "steps[0]",
                 "A",
@@ -741,6 +801,7 @@ fn which_environments_contribute() {
                      - name: A\n  {RUN}\n  dependencies: [{{environment: E}}]\n\
                      - name: B\n  {RUN}\n  hostRequirements:\n    amounts: [{{name: amount.custom, max: 1}}]\n"
                 )),
+                &[],
                 vec![
                     reqs(vec![amount("amount.Custom", Some(2.0), None)], vec![]),
                     reqs(vec![amount("amount.custom", None, Some(1.0))], vec![]),
@@ -757,6 +818,7 @@ fn which_environments_contribute() {
                      steps:\n- name: A\n  {RUN}\n  dependencies: [{{environment: E, enableIf: \"'X' in Job.EnvNames\"}}]\n  \
                      hostRequirements:\n    attributes: [{{name: custom:attr.f, anyOf: [a]}}]\n"
                 )),
+                &[],
                 vec![reqs(vec![], vec![any_of("custom:attr.f", &["a"])])],
             ),
         ),
@@ -767,10 +829,46 @@ fn which_environments_contribute() {
                     "steps:\n- name: A\n  {RUN}\n  dependencies: [{{environment: Missing, required: false}}]\n  \
                      hostRequirements:\n    amounts: [{{name: amount.custom, max: 1}}]\n"
                 )),
+                &[],
                 vec![reqs(vec![amount("amount.custom", None, Some(1.0))], vec![])],
             ),
         ),
     ]);
+}
+
+#[test]
+fn the_sample_docker_requirements_combine_per_step() {
+    // The spec sample's Docker Environment requires Linux, and a GPU only
+    // for Steps whose Gpus value is non-empty (SolveSfM, which also has its
+    // own `min: 1`); every Step of the video sample requests it.
+    let created = create_ok(VIDEO, &[DOCKER], &[]);
+    // For a Step with no Gpus value the GPU amount's min resolves to None,
+    // so the amount is discarded (Template Schemas §3.3).
+    let gpu_min = |step: &str| {
+        let s = created.job.steps.iter().find(|s| s.name == step).unwrap();
+        let hr = s.host_requirements.as_ref().unwrap();
+        let attrs = hr.attributes.as_ref().unwrap();
+        assert_eq!(attrs[0].name, "attr.worker.os.family", "{step}");
+        assert_eq!(attrs[0].any_of, Some(vec!["linux".to_string()]), "{step}");
+        let amounts = hr.amounts.as_ref()?;
+        assert_eq!(amounts[0].name, "amount.worker.gpu", "{step}");
+        amounts[0].min
+    };
+    assert_eq!(gpu_min("DecodeFrames"), None);
+    assert_eq!(gpu_min("SolveSfM"), Some(1.0));
+    let decode = created
+        .job
+        .steps
+        .iter()
+        .position(|s| s.name == "DecodeFrames")
+        .unwrap();
+    assert_eq!(
+        created.discarded_host_requirements[decode]
+            .iter()
+            .map(|d| (d.kind, d.name.as_str()))
+            .collect::<Vec<_>>(),
+        [(HostRequirementKind::Amount, "amount.worker.gpu")]
+    );
 }
 
 // ── §3.3.3: conflicts ────────────────────────────────────────────────
@@ -779,6 +877,17 @@ fn which_environments_contribute() {
 /// attachment by its label, a long list capped) and the capability.
 #[test]
 fn conflict_messages() {
+    let os_linux = jt(&format!(
+        "steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    attributes: [{{name: attr.worker.os.family, anyOf: [linux]}}]\n"
+    ));
+    let hw = |value: &str| {
+        et(
+            "Hw",
+            &format!(
+                "  hostRequirements:\n    attributes: [{{name: attr.worker.OS.family, anyOf: [{value}]}}]\n"
+            ),
+        )
+    };
     let ten_envs: String = (0..10)
         .map(|i| {
             let value = if i == 0 { "linux" } else { "windows" };
@@ -801,6 +910,8 @@ fn conflict_messages() {
                      - name: E2\n  {VARS}\n  hostRequirements:\n    amounts: [{{name: Amount.Custom, max: 2}}]\n\
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: 1, max: 3}}]\n"
                 )),
+                &[],
+                &[],
                 &[&amount_conflict(
                     "steps[0]",
                     "A",
@@ -822,11 +933,46 @@ fn conflict_messages() {
                      steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    attributes: [{{name: attr.worker.os.family, anyOf: [linux, windows]}}]\n\
                      - name: B\n  {RUN}\n"
                 )),
+                &[],
+                &[],
                 &[&attribute_conflict(
                     "steps[0]",
                     "A",
                     "attr.worker.os.family",
                     THREE_SOURCES,
+                )],
+            ),
+        ),
+        (
+            "an attachment by its label",
+            rejected(
+                &os_linux,
+                &[&hw("Windows")],
+                &["hw.yaml"],
+                &[&attribute_conflict(
+                    "JobTemplate -> steps[0]",
+                    "A",
+                    "attr.worker.os.family",
+                    "JobTemplate -> steps[0] -> hostRequirements and hw.yaml -> environment -> \
+                     hostRequirements (Environment 'Hw')",
+                )],
+            ),
+        ),
+        (
+            // Two attachments with one label are still two sources, each
+            // listed.
+            "two attachments with one label",
+            rejected(
+                &os_linux,
+                &[&hw("Windows"), &hw("macos")],
+                &["hw.yaml", "hw.yaml"],
+                &[&attribute_conflict(
+                    "JobTemplate -> steps[0]",
+                    "A",
+                    "attr.worker.os.family",
+                    "JobTemplate -> steps[0] -> hostRequirements, hw.yaml -> environment -> \
+                     hostRequirements (Environment 'Hw'), hw.yaml -> environment -> \
+                     hostRequirements (Environment 'Hw')",
                 )],
             ),
         ),
@@ -840,6 +986,8 @@ fn conflict_messages() {
                 &jt(&format!(
                     "jobEnvironments:\n{ten_envs}steps:\n- name: A\n  {RUN}\n"
                 )),
+                &[],
+                &[],
                 &[&attribute_conflict(
                     "steps[0]",
                     "A",
@@ -861,6 +1009,8 @@ fn conflict_messages() {
                      - name: E4\n  {VARS}\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: 8}}]\n\
                      steps:\n- name: A\n  {RUN}\n"
                 )),
+                &[],
+                &[],
                 &[&amount_conflict(
                     "steps[0]",
                     "A",
@@ -876,6 +1026,8 @@ fn conflict_messages() {
             "a single-valued allOf and an anyOf without its value",
             rejected(
                 &linux_and_windows_or_macos("attr.worker.os.family"),
+                &[],
+                &[],
                 &[&attribute_conflict(
                     "steps[0]",
                     "A",
@@ -906,10 +1058,22 @@ fn requirements_resolve_with_each_steps_values() {
             "each Step's effective values",
             combines(
                 &per_step_template(false),
+                &[],
                 vec![
                     reqs(vec![], vec![any_of("attr.worker.os.family", &["windows"])]),
                     reqs(vec![], vec![any_of("attr.worker.os.family", &["linux"])]),
                 ],
+            ),
+        ),
+        (
+            "an attachment reads its document's Job names",
+            combines(
+                &jt(&format!("steps:\n- name: A\n  {RUN}\n")),
+                &[&et(
+                    "Hw",
+                    "  hostRequirements:\n    attributes: [{name: custom:attr.n, anyOf: [\"{{Job.Name}}\", \"{{Job.EnvNames[0]}}\"]}]\n",
+                )],
+                vec![reqs(vec![], vec![any_of("custom:attr.n", &["J", "Hw"])])],
             ),
         ),
         (
@@ -923,9 +1087,14 @@ fn requirements_resolve_with_each_steps_values() {
                      - \"{{{{ 'dir' if len(RawParam.Dir) > 0 else 'none' }}}}\"\n      - \"{{{{Env.RawParam.P}}}}\"\n\
                      steps:\n- name: A\n  {RUN}\n"
                 )),
+                &[&format!(
+                    "{ENV_HEAD}parameterDefinitions:\n- {{name: T, type: STRING, default: t}}\nenvironment:\n  name: Hw\n  {VARS}\n  \
+                     hostRequirements:\n    attributes: [{{name: custom:attr.t, anyOf: [\"{{{{Param.T}}}}\"]}}]\n"
+                )],
                 vec![reqs(
                     vec![],
                     vec![
+                        any_of("custom:attr.t", &["t"]),
                         any_of("custom:attr.x", &["n", "rn", "dir", "p"]),
                     ],
                 )],
@@ -944,6 +1113,7 @@ fn requirements_resolve_with_each_steps_values() {
                      - name: A\n  {RUN}\n  dependencies: [{{environment: E, parameters: {{F: \"1.0\"}}}}]\n\
                      - name: B\n  {RUN}\n  dependencies: [{{environment: E, parameters: {{F: \"1.00\"}}}}]\n"
                 )),
+                &[],
                 vec![
                     reqs(vec![], vec![any_of("custom:attr.f", &["v1_0"])]),
                     reqs(vec![], vec![any_of("custom:attr.f", &["v1_00"])]),
@@ -958,6 +1128,7 @@ fn requirements_resolve_with_each_steps_values() {
                      attributes: [{{name: custom:attr.n, anyOf: [\"{{{{Job.Name}}}}\", \"{{{{Job.EnvNames[0]}}}}\"]}}]\n\
                      steps:\n- name: A\n  {RUN}\n"
                 )),
+                &[],
                 vec![reqs(vec![], vec![any_of("custom:attr.n", &["J", "E"])])],
             ),
         ),
@@ -972,10 +1143,36 @@ fn requirements_resolve_with_each_steps_values() {
                         je_n("E2", "7", "b")
                     ),
                 ),
+                &[],
                 vec![reqs(
                     vec![
                         amount("amount.custom.a", Some(2.0), None),
                         amount("amount.custom.b", Some(7.0), None),
+                    ],
+                    vec![],
+                )],
+            ),
+        ),
+        (
+            // Matched by document and name.
+            "a Job Environment and an attachment of one name read their own",
+            combines(
+                &jt_with(
+                    "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
+                    &format!(
+                        "jobEnvironments:\n{}steps:\n- name: A\n  {RUN}\n",
+                        je_n("E", "2", "a")
+                    ),
+                ),
+                &[&format!(
+                    "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]\nenvironment:\n  \
+                     name: E\n  {VARS}\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: 7}}\n  \
+                     hostRequirements:\n    amounts: [{{name: amount.custom.b, min: \"{{{{Env.Param.N}}}}\"}}]\n"
+                )],
+                vec![reqs(
+                    vec![
+                        amount("amount.custom.b", Some(7.0), None),
+                        amount("amount.custom.a", Some(2.0), None),
                     ],
                     vec![],
                 )],
@@ -995,6 +1192,7 @@ fn requirements_resolve_with_each_steps_values() {
                          steps:\n- name: A\n  {RUN}\n"
                     ),
                 ),
+                &[],
                 vec![reqs(
                     vec![
                         amount("amount.custom.a", Some(2.0), None),
@@ -1008,6 +1206,7 @@ fn requirements_resolve_with_each_steps_values() {
             "a resolved min equal to its own max",
             combines(
                 &min_from_n_max_2(2),
+                &[],
                 vec![reqs(vec![amount("amount.custom", Some(2.0), Some(2.0))], vec![])],
             ),
         ),
@@ -1027,6 +1226,7 @@ fn resolved_requirements_are_checked() {
         ))
     };
     let fifty_one: Vec<String> = (0..51).map(|i| format!("v{i}")).collect();
+    let step = |deps: &str| jt(&format!("steps:\n- name: A\n  {RUN}{deps}\n"));
     let bad_name = |hr: &str| {
         jt(&format!(
             "jobEnvironments:\n- name: E\n  {VARS}\n  envParameterDefinitions:\n  - {{name: N, type: STRING, default: \"bad name!\"}}\n  \
@@ -1046,6 +1246,8 @@ fn resolved_requirements_are_checked() {
             "a conflict only resolution reveals, for each Step",
             rejected(
                 &per_step_template(true),
+                &[],
+                &[],
                 &[
                     &attribute_conflict(
                         "steps[1]",
@@ -1073,6 +1275,8 @@ fn resolved_requirements_are_checked() {
                      - {{name: custom:attr.X, anyOf: [b]}}\n\
                      steps:\n- name: A\n  {RUN}\n"
                 )),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> attributes[1]:\n\tduplicate attribute name 'custom:attr.X'. Resolved for Step 'A'."],
             ),
         ),
@@ -1085,6 +1289,8 @@ fn resolved_requirements_are_checked() {
                      - {{name: amount.custom.X, min: 2}}\n\
                      steps:\n- name: A\n  {RUN}\n"
                 )),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> amounts[1]:\n\tduplicate amount name 'amount.custom.X'. Resolved for Step 'A'."],
             ),
         ),
@@ -1096,6 +1302,8 @@ fn resolved_requirements_are_checked() {
                     "    amounts: [{name: \"amount.custom.{{Env.Param.N}}\", min: 1}]\n    \
                      attributes: [{name: \"attr.custom.{{Env.Param.N}}\", anyOf: [a]}]\n",
                 ),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> amounts[0]:\n\tname 'amount.custom.bad name!' does not match capability name pattern. Resolved for Step 'A'."],
             ),
         ),
@@ -1103,7 +1311,47 @@ fn resolved_requirements_are_checked() {
             "resolved attribute name pattern",
             rejected(
                 &bad_name("    attributes: [{name: \"attr.custom.{{Env.Param.N}}\", anyOf: [a]}]\n"),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> attributes[0]:\n\tname 'attr.custom.bad name!' does not match capability name pattern. Resolved for Step 'A'."],
+            ),
+        ),
+        (
+            "an attachment's resolution error names its document",
+            rejected(
+                &jt(&format!(
+                    "steps:\n- name: A\n  {RUN}\n  dependencies: [{{environment: Gpu, parameters: {{V: \"-x\"}}}}]\n"
+                )),
+                &[&et(
+                    "Gpu",
+                    "  envParameterDefinitions:\n  - {name: V, type: STRING, default: a}\n  \
+                     hostRequirements:\n    attributes: [{name: custom:attr.v, anyOf: [\"{{Env.Param.V}}\"]}]\n",
+                )],
+                &["gpu.yaml"],
+                &["gpu.yaml -> environment -> hostRequirements -> attributes[0] -> anyOf[0]:\n\tvalue '-x' contains invalid characters. Resolved for Step 'A'."],
+            ),
+        ),
+        (
+            // A rejected or missing value yields one error, not also an
+            // undefined one in the requirements.
+            "a rejected value is not also undefined",
+            rejected(
+                &step("\n  dependencies: [{environment: Gpu, parameters: {N: abc}}]"),
+                &[&gpu_template(false)],
+                &[],
+                &["JobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tis not a valid INT value: Cannot parse 'abc' as integer"],
+            ),
+        ),
+        (
+            "a missing value is not also undefined",
+            rejected(
+                &step(""),
+                &[&gpu_template(true)],
+                &[],
+                &[&at(
+                    "JobTemplate -> steps[0]",
+                    &c7_attached("'N' of Environment 'Gpu' (EnvironmentTemplate[0])"),
+                )],
             ),
         ),
         (
@@ -1113,6 +1361,8 @@ fn resolved_requirements_are_checked() {
                     "{name: L, type: \"LIST[STRING]\", default: [linux, windows]}",
                     "{name: attr.worker.os.family, allOf: [\"{{Env.Param.L}}\"]}",
                 ),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> attributes[0] -> allOf:\n\tsingle-valued attribute cannot have more than 1 element after resolution. Resolved for Step 'A'."],
             ),
         ),
@@ -1126,6 +1376,8 @@ fn resolved_requirements_are_checked() {
                     ),
                     "{name: custom:attr.e, anyOf: [\"{{Env.Param.L}}\"]}",
                 ),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute 'custom:attr.e' of Environment 'E' has more than 50 anyOf values after resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). Resolved for Step 'A'."],
             ),
         ),
@@ -1136,6 +1388,8 @@ fn resolved_requirements_are_checked() {
                     "{name: L, type: \"LIST[STRING]\", default: [x]}",
                     "{name: custom:attr.e, anyOf: [\"{{ Env.Param.L[1:] }}\"]}",
                 ),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute 'custom:attr.e' of Environment 'E' has no anyOf values after resolution. An empty list is not allowed (Template Schemas §3.3.2); to have no requirement, write the field as one expression that resolves to null. Resolved for Step 'A'."],
             ),
         ),
@@ -1149,6 +1403,8 @@ fn resolved_requirements_are_checked() {
                          hostRequirements:\n    amounts: [{{name: amount.custom, min: \"{{{{Env.Param.N}}}}\"}}]\nsteps:\n{steps}"
                     ),
                 ),
+                &[],
+                &[],
                 &[&format!(
                     "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative. Resolved for Steps {}, and 10 more.",
                     names.join(", ")
@@ -1159,6 +1415,8 @@ fn resolved_requirements_are_checked() {
             "a resolved min above its own max",
             rejected(
                 &min_from_n_max_2(5),
+                &[],
+                &[],
                 &["jobEnvironments[0] -> hostRequirements -> amounts[0]:\n\tmin (5) > max (2). Resolved for Step 'A'."],
             ),
         ),
@@ -1218,22 +1476,25 @@ fn an_environments_resolved_amount_needs_a_positive_max_or_is_discarded() {
     create_err(
         &template("max: \"{{Env.Param.M}}\""),
         &[],
+        &[],
+        "JobTemplate",
         &["jobEnvironments[0] -> hostRequirements -> amounts[0] -> max:\n\tmust be positive. Resolved for Step 'A'."],
     );
     // An amount with no bound left is discarded, not an error (§3.3), and
     // the Environment then adds no requirements.
-    let job = create_ok(
+    let created = create_ok(
         &template("min: \"{{None if Env.Param.M == 0 else Env.Param.M}}\""),
         &[],
+        &[],
     );
-    assert_eq!(job.steps[0].host_requirements, None);
+    assert_eq!(created.job.steps[0].host_requirements, None);
     assert_eq!(
-        job.steps[0].discarded_host_requirements,
-        [discarded(
+        created.discarded_host_requirements,
+        [vec![discarded(
             Some("E"),
             HostRequirementKind::Amount,
             "amount.custom"
-        )]
+        )]]
     );
 }
 
@@ -1249,13 +1510,14 @@ fn an_environments_host_requirements_resolve_under_the_caller_limits() {
              steps:\n- name: S\n  {RUN}\n"
         )),
         &[],
+        &[],
     );
     let limits = openjd_model::CallerLimits {
         max_eval_operations: Some(50),
         ..Default::default()
     };
     let err = s
-        .create_with(&template_ctx(&s.jt).with_caller_limits(limits))
+        .create_with(&[], &template_ctx(&s.jt).with_caller_limits(limits))
         .unwrap_err();
     assert_errors(
         &err.to_string(),
@@ -1265,214 +1527,5 @@ fn an_environments_host_requirements_resolve_under_the_caller_limits() {
             "Format string error: Expression operation count (1003) exceeded limit (50). Resolved \
              for Step 'S'.\n  sum([1] * Param.N)\n      ~~~~^~~~~~~~~",
         )],
-    );
-}
-
-// ── §3.3.3: conflicts ────────────────────────────────────────────────
-
-/// A Step's discarded requirements are part of its JSON, as
-/// `discardedHostRequirements`, which a Step with none leaves out.
-#[test]
-fn discarded_requirements_survive_a_json_round_trip() {
-    let job = create_ok(
-        &jt_with(
-            "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
-            &format!(
-                "jobEnvironments:\n- name: E\n  {VARS}\n  hostRequirements:\n    \
-                 amounts: [{{name: amount.custom, min: \"{{{{ None }}}}\"}}]\n\
-                 steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    \
-                 attributes: [{{name: custom:attr.a, anyOf: \"{{{{ None }}}}\"}}]\n\
-                 - name: B\n  {RUN}\n  dependencies: [{{environment: E, enableIf: false}}]\n"
-            ),
-        ),
-        &[],
-    );
-    let json = serde_json::to_value(&job).unwrap();
-    assert_eq!(
-        json["steps"][0]["discardedHostRequirements"],
-        serde_json::json!([
-            {"kind": "ATTRIBUTE", "name": "custom:attr.a"},
-            {"environment": {"document": {"kind": "JobTemplate"}, "environment": "E"},
-             "kind": "AMOUNT", "name": "amount.custom"},
-        ])
-    );
-    assert!(json["steps"][1].get("discardedHostRequirements").is_none());
-    for (step, step_json) in job.steps.iter().zip(json["steps"].as_array().unwrap()) {
-        let round_tripped: openjd_model::job::Step =
-            serde_json::from_value(step_json.clone()).unwrap();
-        assert_eq!(&round_tripped, step);
-    }
-}
-
-/// Without `ENV_PARAMS` an Environment has no `hostRequirements` (§4), so
-/// one that a template edited in code carries is not read: it is not
-/// combined, so it does not conflict with the Step's own, which it keeps.
-#[test]
-fn without_env_params_an_environments_host_requirements_are_not_read() {
-    let mut jt = crate::env_params_common::job_ok(&jt(&format!(
-        "jobEnvironments:\n- name: E\n  {VARS}\n  hostRequirements:\n    \
-         amounts: [{{name: amount.other, min: 4}}]\n\
-         steps:\n- name: A\n  {RUN}\n  hostRequirements:\n    \
-         amounts: [{{name: amount.other, max: 2}}]\n"
-    )));
-    jt.extensions
-        .as_mut()
-        .unwrap()
-        .retain(|x| x.as_str() != "ENV_PARAMS");
-    let job = crate::env_params_common::Submission::of(jt, &[])
-        .create()
-        .unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
-    assert_eq!(
-        job.steps[0].host_requirements,
-        reqs(vec![amount("amount.other", None, Some(2.0))], vec![])
-    );
-    assert!(job.steps[0].discarded_host_requirements.is_empty());
-}
-
-/// An Environment's requirements that fail to resolve for some Steps, by
-/// their values, are reported for those Steps alone, and the other Steps
-/// get their combined set; a Step that is stopped resolves nothing, so an
-/// Environment only stopped Steps enter is checked once for the Job.
-#[test]
-fn requirements_that_fail_for_some_steps_are_reported_for_those() {
-    let jt_src = jt(&format!(
-        "jobEnvironments:\n- name: E\n  {VARS}\n  envParameterDefinitions:\n  \
-         - {{name: I, type: INT, default: 0}}\n  hostRequirements:\n    \
-         attributes: [{{name: custom:attr.f, anyOf: [\"{{{{ ['a', 'b'][Env.Param.I] }}}}\"]}}]\n\
-         steps:\n\
-         - name: A\n  {RUN}\n  dependencies: [{{environment: E, parameters: {{I: 5}}}}]\n\
-         - name: B\n  {RUN}\n  dependencies: [{{environment: E, parameters: {{I: 1}}}}]\n\
-         - name: C\n  {RUN}\n"
-    ));
-    create_err(
-        &jt_src,
-        &[],
-        &[
-            "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tFormat string \
-           error: Index 5 out of bounds for list of length 2. Resolved for Step 'A'.",
-        ],
-    );
-    let fixed = jt_src.replace("parameters: {I: 5}", "parameters: {I: 0}");
-    let job = job(&fixed);
-    assert_eq!(
-        [0, 1, 2].map(|s| job.steps[s].host_requirements.clone()),
-        [
-            reqs(vec![], vec![any_of("custom:attr.f", &["a"])]),
-            reqs(vec![], vec![any_of("custom:attr.f", &["b"])]),
-            reqs(vec![], vec![any_of("custom:attr.f", &["a"])]),
-        ]
-    );
-    // The only Step that enters E is stopped by a missing entry, so E's
-    // requirements are checked for the Job, where `I` is unresolved and
-    // only an error that holds whatever it is is reported.
-    let stopped = jt(&format!(
-        "parameterDefinitions: [{{name: J, type: INT, default: 5}}]\n\
-         jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  {VARS}\n  envParameterDefinitions:\n  \
-         - {{name: I, type: INT, default: 0}}\n  hostRequirements:\n    \
-         attributes: [{{name: custom:attr.f, anyOf: [\"{{{{ ['a'][Env.Param.I] }}}}\", \
-         \"{{{{ ['a'][Param.J] }}}}\"]}}]\n\
-         steps:\n- name: A\n  {RUN}\n  dependencies: [{{environment: E}}, {{environment: Missing}}]\n"
-    ));
-    let err = create_err_message(&stopped);
-    assert!(
-        err.contains("steps[0] -> dependencies[1] -> environment:"),
-        "{err}"
-    );
-    assert!(
-        err.contains(
-            "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf[1]:\n\tFormat \
-             string error: Index 5 out of bounds for list of length 1. Resolved once for the Job"
-        ),
-        "{err}"
-    );
-    assert!(!err.contains("anyOf[0]"), "{err}");
-}
-
-/// The message of job creation's error for `jt_src`.
-fn create_err_message(jt_src: &str) -> String {
-    crate::env_params_common::create(jt_src, &[])
-        .expect_err("expected job creation to fail")
-        .to_string()
-}
-
-/// Each field of an Environment's requirements that reads `Job.EnvNames`
-/// resolves it, whichever field it is: a name, a bound, a list item, or an
-/// `anyOf` or `allOf` written as one expression.
-#[test]
-fn every_field_that_reads_job_env_names_resolves_it() {
-    let jt_with_hr = |hr: &str| {
-        jt_with(
-            "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
-            &format!(
-                "jobEnvironments:\n- name: E\n  {VARS}\n  hostRequirements:\n    {hr}\n\
-                 - name: Another\n  {VARS}\n\
-                 steps:\n- name: A\n  {RUN}\n"
-            ),
-        )
-    };
-    let n = "len(Job.EnvNames)";
-    let rows: Vec<(&str, (String, Option<HostRequirements>))> = vec![
-        (
-            "an amount's name",
-            (
-                jt_with_hr(&format!(
-                    "amounts: [{{name: \"amount.custom.n{{{{{n}}}}}\", min: 1}}]"
-                )),
-                reqs(vec![amount("amount.custom.n2", Some(1.0), None)], vec![]),
-            ),
-        ),
-        (
-            "an amount's min",
-            (
-                jt_with_hr(&format!(
-                    "amounts: [{{name: amount.custom, min: \"{{{{{n}}}}}\"}}]"
-                )),
-                reqs(vec![amount("amount.custom", Some(2.0), None)], vec![]),
-            ),
-        ),
-        (
-            "an amount's max",
-            (
-                jt_with_hr(&format!(
-                    "amounts: [{{name: amount.custom, max: \"{{{{{n}}}}}\"}}]"
-                )),
-                reqs(vec![amount("amount.custom", None, Some(2.0))], vec![]),
-            ),
-        ),
-        (
-            "an attribute's name",
-            (
-                jt_with_hr(&format!(
-                    "attributes: [{{name: \"custom:attr.n{{{{{n}}}}}\", anyOf: [x]}}]"
-                )),
-                reqs(vec![], vec![any_of("custom:attr.n2", &["x"])]),
-            ),
-        ),
-        (
-            "an allOf written as one expression",
-            (
-                jt_with_hr("attributes: [{name: custom:attr.n, allOf: \"{{Job.EnvNames}}\"}]"),
-                reqs(vec![], vec![all_of("custom:attr.n", &["E", "Another"])]),
-            ),
-        ),
-    ];
-    table(&rows, |(jt_src, expected)| {
-        assert_eq!(&job(jt_src).steps[0].host_requirements, expected);
-    });
-}
-
-/// An Environment's requirements read each of its parameters, not only
-/// the first, in the Step's effective values.
-#[test]
-fn requirements_read_every_parameter_of_their_environment() {
-    let job = job(&jt(&format!(
-        "jobEnvironments:\n- name: E\n  {VARS}\n  envParameterDefinitions:\n  \
-         - {{name: M, type: STRING}}\n  - {{name: N, type: STRING}}\n  hostRequirements:\n    \
-         attributes: [{{name: custom:attr.f, anyOf: [\"{{{{Env.Param.M}}}}\", \"{{{{Env.Param.N}}}}\"]}}]\n\
-         steps:\n- name: S\n  {RUN}\n  dependencies: [{{environment: E, parameters: {{M: m, N: n}}}}]\n"
-    )));
-    assert_eq!(
-        job.steps[0].host_requirements,
-        reqs(vec![], vec![any_of("custom:attr.f", &["m", "n"])])
     );
 }

@@ -517,14 +517,12 @@ pub enum ModelExtension {
     /// `WRAP_ACTIONS` — enables `onWrapEnvEnter`, `onWrapTaskRun`, and
     /// `onWrapEnvExit` on `<EnvironmentActions>`. See RFC 0008.
     WrapActions,
-    /// `ENV_PARAMS` (RFC 0010), not yet fully implemented. Decoding
-    /// accepts a template that lists it only when the caller sets
-    /// [`CallerLimits::accept_unreleased_env_params`]; otherwise the name
-    /// is reported as unsupported, as for an unknown extension. It is not
-    /// in [`ALL`](Self::ALL), and [`FromStr`](std::str::FromStr) does not
-    /// parse it. A document that lists it must also list
-    /// [`Expr`](Self::Expr) (Template Schemas §1.1 item 3).
-    #[doc(hidden)]
+    /// `ENV_PARAMS` — enables `envParameterDefinitions`, `activation`,
+    /// `hostRequirements`, and `enableIf` on `<Environment>`, the `step:`
+    /// and `environment:` forms of `<StepDependency>`, `Job.EnvNames`, and
+    /// the `Env.Param.*` / `Env.RawParam.*` value references. A document
+    /// that lists it must also list [`Expr`](Self::Expr) (Template Schemas
+    /// §1.1 item 3). See RFC 0010.
     EnvParams,
 }
 
@@ -538,6 +536,7 @@ impl ModelExtension {
         Self::FeatureBundle1,
         Self::Expr,
         Self::WrapActions,
+        Self::EnvParams,
     ];
 
     #[allow(
@@ -565,6 +564,7 @@ impl std::str::FromStr for ModelExtension {
             "FEATURE_BUNDLE_1" => Ok(Self::FeatureBundle1),
             "EXPR" => Ok(Self::Expr),
             "WRAP_ACTIONS" => Ok(Self::WrapActions),
+            "ENV_PARAMS" => Ok(Self::EnvParams),
             _ => Err(format!("Unknown extension: {s}")),
         }
     }
@@ -645,23 +645,20 @@ pub struct CallerLimits {
     /// Step's `dependencies`. Template Schemas §3 sets no maximum on
     /// `dependencies` but lets an implementation constrain it.
     ///
-    /// Any value is accepted, including one below the 50 entries that §3
-    /// item 4 requires an implementation that constrains `dependencies` to
-    /// accept.
-    ///
-    /// Every entry with an `environment` key counts as written,
+    /// Every entry with a non-null `environment` counts as written,
     /// whatever its `enableIf` or `required`: a disabled entry counts
     /// (whether `enableIf` is `false` or an expression), and so does a
-    /// `required: false` entry that names no Environment, and so does an
-    /// entry that also has another form, or one in a document that does not
-    /// list `ENV_PARAMS`, beside the error for it. `dependsOn` and `step`
-    /// entries do not count. Checked per Step at template validation, where
-    /// the count is literal, and reported at the Step's `dependencies` path.
-    /// Job creation does not check it again, since Job Parameter values do
-    /// not change how many entries a Step has, so set it in the limits
-    /// passed to template decoding: setting it only on a later stage's
-    /// context has no effect, as for [`max_step_count`](Self::max_step_count)
-    /// and [`max_env_count`](Self::max_env_count).
+    /// `required: false` entry that names no Environment. `dependsOn` and
+    /// `step` entries do not count. Checked per Step at template
+    /// validation, where the count is literal, and reported at the Step's
+    /// `dependencies` path. Job creation and
+    /// [`check_environment_templates`](crate::check_environment_templates)
+    /// do not check it again, since neither Job Parameter values nor
+    /// attached Environment Templates change how many entries a Step has,
+    /// so set it in the limits passed to template decoding: setting it only
+    /// on a later stage's context has no effect, as for
+    /// [`max_step_count`](Self::max_step_count) and
+    /// [`max_env_count`](Self::max_env_count).
     pub max_step_environment_entries: Option<usize>,
     /// Maximum total task count across all steps in a job template.
     /// Checked after parameter space ranges are resolved in `create_job`.
@@ -769,8 +766,8 @@ impl ModelProfile {
         Self::new(SpecificationRevision::CURRENT)
     }
 
-    /// Build a profile at the current revision *with every known extension
-    /// enabled*.
+    /// Build a profile at the current revision *with every extension in
+    /// [`ModelExtension::ALL`] enabled*.
     ///
     /// **This profile is intentionally unstable across crate versions.** As
     /// new variants are added to [`ModelExtension::ALL`] and new revisions
@@ -861,6 +858,19 @@ impl Default for ModelProfile {
 /// Use this type when a function needs both the profile (revision +
 /// extensions) and the caller's policy overrides. When only the
 /// profile is needed, take `&ModelProfile` directly.
+///
+/// It has no path policy. Job creation evaluates every TEMPLATE-scope
+/// field, `ENV_PARAMS` Environment parameter values and the Step `let`
+/// bindings they read included, with POSIX semantics on every host
+/// (Expression Language §1.2.1; Template Schemas §7.4, the Job creation
+/// row, with §7.3.2 for the scope of these values), and uses
+/// a PATH or LIST\[PATH\] Environment parameter value as given, with no
+/// check of its form (§4.5 item 3). Job Parameter paths have their own
+/// policy, [`PathParameterOptions`](crate::PathParameterOptions).
+/// The same context applies to the
+/// Environment Templates
+/// [`create_job_with_environment_templates`](crate::create_job_with_environment_templates)
+/// attaches.
 #[derive(Debug, Clone)]
 #[allow(
     missing_docs,
@@ -875,19 +885,13 @@ impl ValidationContext {
     /// Build a context for the given revision with no extensions and
     /// default caller limits.
     pub fn new(revision: SpecificationRevision) -> Self {
-        Self {
-            profile: ModelProfile::new(revision),
-            caller_limits: CallerLimits::default(),
-        }
+        Self::from_profile(ModelProfile::new(revision))
     }
 
     /// Build a context with the given revision + extensions and
     /// default caller limits.
     pub fn with_extensions(revision: SpecificationRevision, extensions: Extensions) -> Self {
-        Self {
-            profile: ModelProfile::new(revision).with_extensions(extensions),
-            caller_limits: CallerLimits::default(),
-        }
+        Self::from_profile(ModelProfile::new(revision).with_extensions(extensions))
     }
 
     /// Build a context from an existing [`ModelProfile`], with default

@@ -1377,13 +1377,10 @@ impl<'a> Evaluator<'a> {
                 // Both branches give the same known value, which is then
                 // the result whichever branch a run takes (2026-02
                 // "Conditional Expressions with Unknown Conditions"):
-                // `c if U else c` is `c` for an `unresolved[bool]` `U`. The
-                // value is kept, so the other branch's is released.
+                // `c if U else c` is `c`. The value is kept, so the other
+                // branch's is released.
                 (Speculative::Value(b), Speculative::Value(o))
-                    if test_is_bool
-                        && !b.is_unresolved()
-                        && !o.is_unresolved()
-                        && identical(&b, &o) =>
+                    if !b.is_unresolved() && !o.is_unresolved() && identical(&b, &o) =>
                 {
                     self.release(&o);
                     Ok(b)
@@ -2052,7 +2049,7 @@ impl<'a> Evaluator<'a> {
     ///   no type to absorb.
     /// - A name that resolves nowhere (an undefined symbol, an unknown
     ///   function, or a method or property that no type has;
-    ///   [`ExpressionError::is_independent_of_values`]) is returned as `Err`
+    ///   [`ExpressionError::is_reported_in_skippable_part`]) is returned as `Err`
     ///   too: it does not depend on any value, so every run that evaluates
     ///   the sub-expression fails on it.
     /// - Any other value error is returned as `Absorbed`, and the live footprint
@@ -2082,7 +2079,7 @@ impl<'a> Evaluator<'a> {
         let baseline = self.footprint_baseline();
         match f(self) {
             Ok(v) => Ok(Speculative::Value(v)),
-            Err(e) if e.is_independent_of_values() => Err(e),
+            Err(e) if e.is_reported_in_skippable_part() => Err(e),
             Err(e) => {
                 self.reset_footprint(baseline);
                 Ok(Speculative::Absorbed(e))

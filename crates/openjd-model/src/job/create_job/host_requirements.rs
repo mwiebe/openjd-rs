@@ -12,13 +12,12 @@
 //! ([`Site`]).
 //!
 //! [`combine_step_host_requirements`] is the last stage of §7.4.1 Job
-//! creation with `ENV_PARAMS`: it resolves each Job Environment's
-//! requirements once for each distinct set of values among the Steps whose
-//! Sessions enter it, and combines them with each Step's own into the
-//! Step's combined host requirements (§3.3.3), which replace
-//! `job::Step::host_requirements`. It also checks, only for their errors, a
-//! superseded Environment's requirements and those no Step resolves (§4
-//! items 5 and 7).
+//! creation with `ENV_PARAMS`: it resolves each Environment's requirements
+//! once for each Step whose Sessions enter it, with that Step's effective
+//! values, and combines them with the Step's own into the Step's combined
+//! host requirements (§3.3.3), which replace `job::Step::host_requirements`.
+
+use std::collections::HashMap;
 
 use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::symbol_table::SymbolTable;
@@ -29,9 +28,9 @@ use crate::error::{
 };
 use crate::job;
 use crate::template;
+use crate::template::validate_v2023_09::env_params::capped_name_list;
 use crate::template::validate_v2023_09::helpers::{
-    check_capability_name, is_single_valued_attribute as is_single_valued, name_list,
-    single_value_element_count, steps_phrase, ByValues, CapabilityKind,
+    check_capability_name, is_single_valued_attribute as is_single_valued, CapabilityKind,
 };
 use crate::types::ValidationContext;
 
@@ -66,9 +65,9 @@ impl Site {
         }
     }
 
-    /// The `hostRequirements` of Job Environment `env_name` at `path`
-    /// (`jobEnvironments[k] -> hostRequirements`), resolved for the Steps
-    /// named in `resolved_for`.
+    /// The `hostRequirements` of Environment `env_name` at `path`
+    /// (starting with its document), resolved for the Steps named in
+    /// `resolved_for`.
     fn environment(path: Vec<PathElement>, env_name: &str, resolved_for: String) -> Self {
         Self {
             path,
@@ -96,8 +95,8 @@ impl Site {
     /// The error for `failure` at `path`. A Step's own keeps its base form:
     /// a violation is a `DecodeValidation` error naming the path, and a
     /// resolution failure is returned as it is, with the path added to the
-    /// message of an `anyOf` or `allOf` expression's failure, which does not
-    /// name its field. An Environment's is an error of the submission at `path`.
+    /// message of an `anyOf` or `allOf` failure, which does not name its
+    /// field. An Environment's is an error of the submission at `path`.
     fn err(&self, path: &[PathElement], failure: Failure) -> ModelError {
         if self.resolved_for.is_none() {
             return match failure {
@@ -130,9 +129,23 @@ enum Failure {
     Violation(String),
     /// A resolution failure whose message names the field.
     Resolution(ModelError),
-    /// A resolution failure of an attribute's `anyOf` or `allOf` written
-    /// as one expression, whose message does not name the field.
+    /// A resolution failure of an attribute's `anyOf` or `allOf`.
     ValuesResolution(ModelError),
+}
+
+/// `message` with the sentence `note` (such as "Resolved for Step 'A'.")
+/// appended to its first line, so that an expression error's source and
+/// caret lines stay last.
+pub(super) fn with_note(message: &str, note: &str) -> String {
+    let (first, rest) = match message.split_once('\n') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (message, None),
+    };
+    let sep = if first.ends_with('.') { " " } else { ". " };
+    match rest {
+        Some(rest) => format!("{first}{sep}{note}\n{rest}"),
+        None => format!("{first}{sep}{note}"),
+    }
 }
 
 /// One requirement that resolved to nothing and was discarded
@@ -140,7 +153,7 @@ enum Failure {
 pub(super) type Discarded = (CapabilityKind, String);
 
 /// The requirements of an Environment discarded for a Step.
-type Discards = Vec<crate::job::DiscardedHostRequirement>;
+type Discards = Vec<super::DiscardedHostRequirement>;
 
 /// One `hostRequirements` object, resolved.
 pub(super) struct Resolved {
@@ -198,15 +211,6 @@ pub(super) fn resolve_host_requirements(
                     )
                 })
                 .collect::<Result<Vec<_>, ModelError>>()?;
-            // Without ENV_PARAMS nothing is discarded, and the names are
-            // compared before any other check of the resolved values.
-            if !env_params {
-                check_resolved_names_unique(
-                    names.iter().map(String::as_str).enumerate(),
-                    CapabilityKind::Amount,
-                    site,
-                )?;
-            }
             let mut kept = Vec::with_capacity(amts.len());
             for (amount_index, (a, name)) in amts.iter().zip(names).enumerate() {
                 let amount_path = site.item("amounts", amount_index);
@@ -235,13 +239,11 @@ pub(super) fn resolve_host_requirements(
                 check_resolved_amount_bounds(min, max, site, amount_index)?;
                 kept.push((amount_index, job::AmountRequirement { name, min, max }));
             }
-            if env_params {
-                check_resolved_names_unique(
-                    kept.iter().map(|(i, a)| (*i, a.name.as_str())),
-                    CapabilityKind::Amount,
-                    site,
-                )?;
-            }
+            check_resolved_names_unique(
+                kept.iter().map(|(i, a)| (*i, a.name.as_str())),
+                CapabilityKind::Amount,
+                site,
+            )?;
             Ok::<_, ModelError>(kept.into_iter().map(|(_, a)| a).collect::<Vec<_>>())
         })
         .transpose()?;
@@ -271,46 +273,26 @@ pub(super) fn resolve_host_requirements(
                     )
                 })
                 .collect::<Result<Vec<_>, ModelError>>()?;
-            // Without ENV_PARAMS nothing is discarded, and the names are
-            // compared before any other check of the resolved values.
-            if !env_params {
-                check_resolved_names_unique(
-                    names.iter().map(String::as_str).enumerate(),
-                    CapabilityKind::Attribute,
-                    site,
-                )?;
-            }
             let mut kept = Vec::with_capacity(attrs.len());
             for (attr_index, (a, name)) in attrs.iter().zip(names).enumerate() {
                 let attr_path = site.item("attributes", attr_index);
                 let resolve = |field: &str, vals: &Option<template::AttributeValues>| {
                     let field_path = path_field(&attr_path, field);
                     let Some(vals) = vals else { return Ok(None) };
-                    // A list item's failure names its field already; an
-                    // expression's does not.
-                    let failure = match vals {
-                        template::AttributeValues::List(_) => Failure::Resolution,
-                        template::AttributeValues::Expression(_) => Failure::ValuesResolution,
-                    };
                     match resolve_attribute_values(vals, symtab, budgets)
-                        .map_err(|e| site.err(&field_path, failure(e)))?
+                        .map_err(|e| site.err(&field_path, Failure::ValuesResolution(e)))?
                     {
                         AttributeValuesResolved::Omitted => Ok(None),
                         AttributeValuesResolved::Values(values) => Ok(Some(values)),
                         AttributeValuesResolved::TooMany => Err(site.err(
                             &field_path,
-                            Failure::Violation(
-                                attribute_count_violation(
-                                    &name,
-                                    &site.owner,
-                                    field,
-                                    ValueCount::AtLeast(MAX_ATTRIBUTE_VALUES + 1),
-                                    is_expression(vals),
-                                    env_params,
-                                    false,
-                                )
-                                .expect("more than the maximum violates the maximum"),
-                            ),
+                            Failure::Violation(format!(
+                                "attribute '{name}' of {} has more than \
+                                 {MAX_ATTRIBUTE_VALUES} {field} values after resolution, \
+                                 exceeding the maximum of {MAX_ATTRIBUTE_VALUES} (Template \
+                                 Schemas §3.3.2)",
+                                site.owner
+                            )),
                         )),
                     }
                 };
@@ -318,18 +300,7 @@ pub(super) fn resolve_host_requirements(
                 let all_of = resolve("allOf", &a.all_of)?;
                 // Only the expression form resolves to `null`, which needs
                 // ENV_PARAMS; an attribute left with neither is discarded.
-                // Without it (a template edited in code), it keeps the base
-                // rule that one of the two is present.
                 if any_of.is_none() && all_of.is_none() {
-                    if !env_params {
-                        return Err(site.err(
-                            &attr_path,
-                            Failure::Violation(
-                                "must have at least one of anyOf or allOf after resolution."
-                                    .to_string(),
-                            ),
-                        ));
-                    }
                     discarded.push((CapabilityKind::Attribute, name));
                     continue;
                 }
@@ -337,34 +308,59 @@ pub(super) fn resolve_host_requirements(
                 for (field, values, written) in
                     [("anyOf", &any_of, &a.any_of), ("allOf", &all_of, &a.all_of)]
                 {
-                    if let (Some(values), Some(written)) = (values, written) {
+                    if let Some(values) = values {
                         let field_path = path_field(&attr_path, field);
+                        let violation = |message: String| {
+                            Err(site.err(&field_path, Failure::Violation(message)))
+                        };
                         // Decode checks these counts on the template's
                         // element list, but a whole-field expression
                         // flattens a list inline (Expression Language
                         // §1.3.2), and the expression form is a list of
                         // any length, so the resolved count is unrelated
                         // to the count decode saw. Re-apply the rules on
-                        // the resolved list.
-                        if let Some(message) = attribute_count_violation(
-                            &name,
-                            &site.owner,
-                            field,
-                            ValueCount::Exactly(values.len()),
-                            is_expression(written),
-                            env_params,
-                            is_single_valued,
-                        ) {
-                            return Err(site.err(&field_path, Failure::Violation(message)));
+                        // the resolved list. The list form stops at the
+                        // 50-value maximum while resolving (above); this
+                        // check is for the expression form.
+                        if values.is_empty() {
+                            let hint = match written {
+                                Some(template::AttributeValues::Expression(_)) => {
+                                    "; an expression that resolves to null omits the field \
+                                     instead"
+                                }
+                                _ if env_params => {
+                                    "; to have no requirement, write the field as one \
+                                     expression that resolves to null"
+                                }
+                                _ => "",
+                            };
+                            return violation(format!(
+                                "attribute '{name}' of {} has no {field} values after \
+                                     resolution. An empty list is not allowed (Template \
+                                     Schemas §3.3.2){hint}",
+                                site.owner
+                            ));
                         }
+                        if values.len() > MAX_ATTRIBUTE_VALUES {
+                            return violation(format!(
+                                "attribute '{name}' of {} has {} {field} values after \
+                                     resolution, exceeding the maximum of \
+                                     {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)",
+                                site.owner,
+                                values.len()
+                            ));
+                        }
+                        if is_single_valued && field == "allOf" && values.len() > 1 {
+                            return violation(
+                                "single-valued attribute cannot have more than 1 element \
+                                     after resolution"
+                                    .to_string(),
+                            );
+                        }
+                        let expression =
+                            matches!(written, Some(template::AttributeValues::Expression(_)));
                         check_resolved_attribute_values(
-                            &name,
-                            field,
-                            values,
-                            is_expression(written),
-                            standard,
-                            site,
-                            attr_index,
+                            &name, field, values, expression, standard, site, attr_index,
                         )?;
                     }
                 }
@@ -377,13 +373,11 @@ pub(super) fn resolve_host_requirements(
                     },
                 ));
             }
-            if env_params {
-                check_resolved_names_unique(
-                    kept.iter().map(|(i, a)| (*i, a.name.as_str())),
-                    CapabilityKind::Attribute,
-                    site,
-                )?;
-            }
+            check_resolved_names_unique(
+                kept.iter().map(|(i, a)| (*i, a.name.as_str())),
+                CapabilityKind::Attribute,
+                site,
+            )?;
             Ok::<_, ModelError>(kept.into_iter().map(|(_, a)| a).collect::<Vec<_>>())
         })
         .transpose()?;
@@ -568,95 +562,678 @@ fn check_resolved_attribute_values(
     site.finish(errors)
 }
 
-/// How many values an attribute's `anyOf` or `allOf` resolved to, for
-/// [`attribute_count_violation`].
-#[derive(Clone, Copy)]
-enum ValueCount {
-    /// Exactly this many. A list form past [`MAX_ATTRIBUTE_VALUES`] is
-    /// [`AtLeast`](Self::AtLeast) instead, since it stops resolving there.
-    Exactly(usize),
-    /// At least this many: a list form that stopped past
-    /// [`MAX_ATTRIBUTE_VALUES`] while resolving, or one with an element whose
-    /// contribution depends on a value not known.
-    AtLeast(usize),
+/// What an attribute's `anyOf` or `allOf` resolved to.
+enum AttributeValuesResolved {
+    /// The expression form resolved to `null`, which omits the field.
+    Omitted,
+    /// The resolved values.
+    Values(Vec<String>),
+    /// The list form resolved to more than [`MAX_ATTRIBUTE_VALUES`]
+    /// values. Resolution stopped there, so the count is not known.
+    TooMany,
 }
 
-/// The §3.3.2 count rules on what attribute `name`'s `field` (`anyOf` or
-/// `allOf`, written as one expression when `expression`) of `owner`
-/// resolved to, `count` values:
-/// the resolved list may not be empty or hold more than
-/// [`MAX_ATTRIBUTE_VALUES`] values, and the `allOf` of a single-valued
-/// attribute (`single_valued`) may not hold more than one. A rule is
-/// reported only when it holds for every list `count` allows. Returns the
-/// rule violated, as a sentence without its period.
-///
-/// `env_params` says the document lists `ENV_PARAMS` (§3.3 item 3): the
-/// messages then name the owner and the attribute, and an empty list's
-/// says how to have no requirement. Without it the rules keep their base
-/// messages, `has no elements after resolution` and `exceeds 50 elements
-/// after resolution`. [`resolve_host_requirements`] applies the rules
-/// through this function, and so does [`check_partially_resolved`] for a
-/// list form whose elements resolve with a value unresolved; an expression
-/// form there is checked by template validation's pass 8, whose message
-/// [`count_wording`] rewords through this function.
-fn attribute_count_violation(
-    name: &str,
-    owner: &str,
-    field: &str,
-    count: ValueCount,
-    expression: bool,
-    env_params: bool,
-    single_valued: bool,
-) -> Option<String> {
-    let (n, exact) = match count {
-        ValueCount::Exactly(n) => (n, true),
-        ValueCount::AtLeast(n) => (n, false),
+/// Resolve an attribute's `anyOf` or `allOf` (§3.3.2) to its values:
+/// the list form item by item ([`ranges::resolve_string_list`], so a
+/// `null` item is skipped and a list flattens, stopping as soon as the
+/// list would hold more than [`MAX_ATTRIBUTE_VALUES`] values), or the
+/// expression form (`ENV_PARAMS`) with the target type `list[string]?`,
+/// whose `null` result omits the field.
+fn resolve_attribute_values(
+    vals: &template::AttributeValues,
+    symtab: &SymbolTable,
+    budgets: super::EvalBudgets,
+) -> Result<AttributeValuesResolved, ModelError> {
+    let fs = match vals {
+        template::AttributeValues::List(items) => {
+            return Ok(
+                match ranges::resolve_string_list(items, symtab, budgets, MAX_ATTRIBUTE_VALUES)? {
+                    Some(values) => AttributeValuesResolved::Values(values),
+                    None => AttributeValuesResolved::TooMany,
+                },
+            );
+        }
+        template::AttributeValues::Expression(fs) => fs,
     };
-    if !env_params {
-        if exact && n == 0 {
-            return Some("has no elements after resolution".to_string());
+    let target = crate::types::fixed_type(openjd_expr::ExprType::union(vec![
+        crate::types::fixed_type(openjd_expr::ExprType::list(openjd_expr::ExprType::STRING)),
+        openjd_expr::ExprType::NULLTYPE,
+    ]));
+    let value = fs
+        .resolve_with(symtab, &budgets.fs_options().with_target_type(&target))
+        .map_err(|e| ModelError::FormatStringError {
+            message: e.to_string(),
+            input: Some(fs.raw().to_string()),
+            start: None,
+            end: None,
+            source: Some(e),
+        })?;
+    match value {
+        ExprValue::Null => Ok(AttributeValuesResolved::Omitted),
+        // The target type makes any other value an error above.
+        v => Ok(AttributeValuesResolved::Values(
+            v.list_elements()
+                .unwrap_or_default()
+                .iter()
+                .map(ExprValue::to_display_string)
+                .collect(),
+        )),
+    }
+}
+
+/// One source of a Step's combined host requirements, for messages.
+struct Source {
+    /// `<path> -> hostRequirements`, with the Environment's name for an
+    /// Environment.
+    label: String,
+    requirements: job::HostRequirements,
+}
+
+/// §7.4.1 step 8: give every Step of `job` its combined host requirements
+/// (§3.3.3), in place of its own.
+///
+/// Each Environment of `sub.candidates` with requirements is resolved once
+/// for each distinct set of values among the Steps that `states` says enter
+/// it ([`resolve_for_group`]), skipping a Step whose values for it were
+/// rejected (already reported). A requirement that resolves to nothing is
+/// added to each such Step's `discarded_host_requirements`. A Step's own
+/// requirements and its Environments', in Job order, are then [`combine`]d;
+/// a Step none of whose Environments has requirements keeps its own. Errors
+/// are filed in `staged` under step 8. See `specs/model/job-creation.md`,
+/// "Step 8: combined host requirements".
+pub(super) fn combine_step_host_requirements(
+    job: &mut job::Job,
+    sub: &super::Submission<'_>,
+    states: &mut [super::env_params::StepState<'_>],
+    staged: &mut super::staged::StagedErrors,
+) {
+    use super::staged::{Stage, ANY};
+    let environments = &sub.candidates;
+    // resolved[s][e]: Environment e's requirements for Step s, when Step s
+    // enters it, it has requirements, and they resolved.
+    let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
+        vec![vec![None; environments.len()]; job.steps.len()];
+    for (e, source) in environments.iter().enumerate() {
+        let Some(hr) = &source.environment.host_requirements else {
+            continue;
+        };
+        let declares = source
+            .environment
+            .env_parameter_definitions
+            .as_ref()
+            .is_some_and(|d| !d.is_empty());
+        // The entering Steps, grouped by their values for this
+        // Environment (§3.2.2 equality), in Step order.
+        let mut groups: ByValues<Option<&job::EnvironmentParameterValues>, usize> =
+            ByValues::default();
+        for (s, step) in job.steps.iter().enumerate() {
+            if !states[s].enters(e) {
+                continue;
+            }
+            let values =
+                step.environment_parameters_for(&source.document, &source.environment.name);
+            // An Environment that declares parameters but has no values for
+            // this Step had them rejected (a failed or missing value, or an
+            // ambiguous entry), which is already reported; resolving without
+            // them would only add an "Undefined variable" error.
+            if declares && values.is_none() {
+                continue;
+            }
+            // `None` (no values) keys apart from every table, which is an
+            // array.
+            let key = values.map_or_else(String::new, |v| v.equality_key());
+            groups.add(key, s, || values);
         }
-        if n > MAX_ATTRIBUTE_VALUES {
-            return Some(format!(
-                "exceeds {MAX_ATTRIBUTE_VALUES} elements after resolution"
-            ));
+        for (values, steps) in groups.groups() {
+            let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
+            match resolve_for_group(sub, source, hr, *values, &names) {
+                Ok((requirements, discarded)) => {
+                    for &s in steps {
+                        resolved[s][e] = requirements.clone();
+                        states[s]
+                            .discarded_host_requirements
+                            .extend(discarded.iter().cloned());
+                    }
+                }
+                // §7.4.1 step 8, filed under the first Step it was resolved
+                // for, at the Environment's place in the Job's order.
+                Err(ve) => staged
+                    .at(Stage::Step8, steps[0], e)
+                    .errors
+                    .extend(ve.errors),
+            }
         }
     }
-    if exact && n == 0 {
-        let hint = if expression {
-            "; an expression that resolves to null omits the field instead"
-        } else {
-            "; to have no requirement, write the field as one expression that resolves to null"
-        };
-        return Some(format!(
-            "attribute '{name}' of {owner} has no {field} values after resolution. An empty \
-             list is not allowed (Template Schemas §3.3.2){hint}"
+
+    for (s, step) in job.steps.iter_mut().enumerate() {
+        let mut sources = Vec::new();
+        for (e, requirements) in resolved[s].iter_mut().enumerate() {
+            if let Some(requirements) = requirements.take() {
+                sources.push(environment_source(&environments[e], requirements));
+            }
+        }
+        if sources.is_empty() {
+            continue;
+        }
+        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
+        if let Some(own) = step.host_requirements.take() {
+            sources.insert(0, step_source(&step_path, own));
+        }
+        step.host_requirements = Some(combine(
+            &step.name,
+            &step_path,
+            &sources,
+            staged.at(Stage::Step8, s, ANY),
         ));
     }
-    if n > MAX_ATTRIBUTE_VALUES {
-        // A list form stops resolving past the maximum, so only an exact
-        // count, which only the expression form has there, is stated.
-        let count = if exact {
-            n.to_string()
-        } else {
-            format!("more than {MAX_ATTRIBUTE_VALUES}")
-        };
-        return Some(format!(
-            "attribute '{name}' of {owner} has {count} {field} values after resolution, \
-             exceeding the maximum of {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)"
-        ));
+}
+
+/// Environment `source`'s requirements `hr` resolved for the Steps named
+/// `steps`, which share the values `values`, in the scope §7.3.2 gives,
+/// with the requirements discarded; or the errors, each naming the Steps.
+fn resolve_for_group(
+    sub: &super::Submission<'_>,
+    source: &super::Candidate<'_>,
+    hr: &template::HostRequirements,
+    values: Option<&job::EnvironmentParameterValues>,
+    steps: &[&str],
+) -> Result<(Option<job::HostRequirements>, Discards), ValidationErrors> {
+    let site = Site::environment(
+        path_field(&source.path, "hostRequirements"),
+        &source.environment.name,
+        steps_note(steps),
+    );
+    let resolved = environment_symtab(sub, source, values)
+        .map_err(|e| site.err(&site.path, Failure::Resolution(e)))
+        .and_then(|symtab| {
+            resolve_host_requirements(hr, &symtab, &source.ctx, &site, sub.budgets, true)
+        })
+        .map_err(|e| match e {
+            ModelError::ModelValidation(ve) => ve,
+            // Every error exit of `resolve_host_requirements` and its
+            // callees goes through `Site::err` or `Site::finish` (as does
+            // `environment_symtab`'s, above), and for an Environment's site
+            // both give a `ModelValidation`. A new exit must too.
+            other => unreachable!("an Environment's site gave {other:?}"),
+        })?;
+    let environment = Some(job::EnvironmentRef {
+        document: source.document.clone(),
+        environment: source.environment.name.clone(),
+    });
+    let discarded = resolved.discarded.into_iter().map(|(kind, name)| {
+        let environment = environment.clone();
+        let kind = kind.into();
+        super::DiscardedHostRequirement {
+            environment,
+            kind,
+            name,
+        }
+    });
+    Ok((resolved.requirements, discarded.collect()))
+}
+
+/// An Environment's resolved requirements as a source of a combination.
+fn environment_source(env: &super::Candidate<'_>, requirements: job::HostRequirements) -> Source {
+    Source {
+        label: format!(
+            "{} -> hostRequirements (Environment '{}')",
+            path_to_string(&env.path),
+            env.environment.name
+        ),
+        requirements,
     }
-    if single_valued && field == "allOf" && n > 1 {
-        return Some(
-            "single-valued attribute cannot have more than 1 element after resolution".to_string(),
+}
+
+/// A Step's own resolved requirements as a source of a combination.
+fn step_source(step_path: &[PathElement], requirements: job::HostRequirements) -> Source {
+    Source {
+        label: format!("{} -> hostRequirements", path_to_string(step_path)),
+        requirements,
+    }
+}
+
+/// The requirements of `hr` whose format strings are all literals, so they
+/// resolve the same whatever the Job Parameter and Environment parameter
+/// values are; `None` when there are none.
+fn literal_part(hr: &template::HostRequirements) -> Option<template::HostRequirements> {
+    let amounts: Vec<template::AmountRequirement> = hr
+        .amounts
+        .iter()
+        .flatten()
+        .filter(|a| {
+            a.name.is_literal()
+                && a.min.as_ref().is_none_or(|f| f.is_literal())
+                && a.max.as_ref().is_none_or(|f| f.is_literal())
+        })
+        .cloned()
+        .collect();
+    let attributes: Vec<template::AttributeRequirement> = hr
+        .attributes
+        .iter()
+        .flatten()
+        .filter(|a| {
+            a.name.is_literal()
+                && a.any_of
+                    .as_ref()
+                    .is_none_or(template::AttributeValues::is_literal)
+                && a.all_of
+                    .as_ref()
+                    .is_none_or(template::AttributeValues::is_literal)
+        })
+        .cloned()
+        .collect();
+    (!amounts.is_empty() || !attributes.is_empty()).then(|| template::HostRequirements {
+        amounts: (!amounts.is_empty()).then_some(amounts),
+        attributes: (!attributes.is_empty()).then_some(attributes),
+    })
+}
+
+/// §7.4.1 step 8 for `check_environment_templates`, before the Job
+/// Parameter values are known: per Step, the literal requirements
+/// ([`literal_part`]) of its own `hostRequirements` (under `step_ctx`) and
+/// of each Environment `entered(s, c)` says it enters are [`combine`]d, and
+/// each conflict is added to `errors`. More sources can only raise a `min`,
+/// lower a `max` or narrow the common values, so each conflict found is one
+/// job creation finds too, unless a Step's values for an Environment fail,
+/// which job creation then skips. A conflict that needs a non-literal
+/// requirement is found only at job creation. See
+/// `specs/model/job-creation.md`, "check_environment_templates".
+pub(super) fn check_literal_combinations(
+    job_template: &template::JobTemplate,
+    environments: &[super::Candidate<'_>],
+    entered: impl Fn(usize, usize) -> bool,
+    job_path: &[PathElement],
+    step_ctx: &ValidationContext,
+    budgets: super::EvalBudgets,
+    errors: &mut ValidationErrors,
+) {
+    let no_symbols = SymbolTable::new();
+    // Each literal Environment's requirements, resolved once.
+    let env_requirements: Vec<Option<job::HostRequirements>> = environments
+        .iter()
+        .map(|source| {
+            let hr = literal_part(source.environment.host_requirements.as_ref()?)?;
+            let site = Site::environment(
+                path_field(&source.path, "hostRequirements"),
+                &source.environment.name,
+                String::new(),
+            );
+            resolve_host_requirements(&hr, &no_symbols, &source.ctx, &site, budgets, true)
+                .ok()
+                .and_then(|r| r.requirements)
+        })
+        .collect();
+    for (s, step) in job_template.steps.iter().enumerate() {
+        let mut sources: Vec<Source> = environments
+            .iter()
+            .zip(&env_requirements)
+            .enumerate()
+            .filter(|(e, _)| entered(s, *e))
+            .filter_map(|(_, (env, hr))| hr.clone().map(|hr| environment_source(env, hr)))
+            .collect();
+        if sources.is_empty() {
+            continue;
+        }
+        let step_path = path_index(&path_field(job_path, "steps"), s);
+        if let Some(own) = step.host_requirements.as_ref().and_then(literal_part) {
+            let lists_env_params = job_template
+                .profile()
+                .has_extension(crate::types::ModelExtension::EnvParams);
+            if let Some(own) = resolve_host_requirements(
+                &own,
+                &no_symbols,
+                step_ctx,
+                &Site::step(s, &step.name),
+                budgets,
+                lists_env_params,
+            )
+            .ok()
+            .and_then(|r| r.requirements)
+            {
+                sources.insert(0, step_source(&step_path, own));
+            }
+        }
+        combine(&step.name, &step_path, &sources, errors);
+    }
+}
+
+/// The scope of Environment `source`'s `hostRequirements` for a Step with
+/// effective values `values` (§7.3.2): [`Submission::expr_symtab`](super::Submission::expr_symtab)
+/// and the Environment's `Env.RawParam.*` of any type (a path as its
+/// unmapped string) and `Env.Param.*` of types other than PATH and
+/// LIST[PATH]. Template validation has rejected every other reference, so
+/// binding more of the Job Parameters than the document's non-PATH ones
+/// changes nothing.
+fn environment_symtab(
+    sub: &super::Submission<'_>,
+    source: &super::Candidate<'_>,
+    values: Option<&job::EnvironmentParameterValues>,
+) -> Result<SymbolTable, ModelError> {
+    let mut symtab = sub.expr_symtab.clone();
+    let Some(values) = values else {
+        return Ok(symtab);
+    };
+    let table = values
+        .values
+        .to_symtab(PathFormat::Posix)
+        .map_err(ModelError::DecodeValidation)?;
+    for def in source
+        .environment
+        .env_parameter_definitions
+        .iter()
+        .flatten()
+    {
+        if let Some(value) = table.get_value(def.name()) {
+            // Before a host is known: a path type has no `Env.Param.*`.
+            job::bind_env_param(
+                &mut symtab,
+                def.name(),
+                value,
+                None,
+                ModelError::DecodeValidation,
+            )?;
+        }
+    }
+    Ok(symtab)
+}
+
+/// Values computed once per distinct key, with the members that share
+/// each, in the order they were added: "evaluate once per distinct set of
+/// values, report once naming the Steps" (§3.2.2) for an Environment's
+/// `enableIf` and `hostRequirements`, keyed by
+/// [`job::equality_key`](crate::job::equality_key)s; Steps by layer list
+/// for the `WRAP_ACTIONS` single-layer rule; and requirements by
+/// capability in [`group_by_capability`].
+pub(crate) struct ByValues<T, M> {
+    by_key: HashMap<String, usize>,
+    groups: Vec<(T, Vec<M>)>,
+}
+
+impl<T, M> Default for ByValues<T, M> {
+    fn default() -> Self {
+        Self {
+            by_key: HashMap::new(),
+            groups: Vec::new(),
+        }
+    }
+}
+
+impl<T, M> ByValues<T, M> {
+    /// Add `member` to the group of `key`, computing its value with `value`
+    /// when the key is new; the group's value.
+    pub(crate) fn add(&mut self, key: String, member: M, value: impl FnOnce() -> T) -> &T {
+        let index = *self.by_key.entry(key).or_insert_with(|| {
+            self.groups.push((value(), Vec::new()));
+            self.groups.len() - 1
+        });
+        let (value, members) = &mut self.groups[index];
+        members.push(member);
+        value
+    }
+
+    /// Each group's value and members, in the order the keys were first
+    /// added.
+    pub(crate) fn groups(&self) -> &[(T, Vec<M>)] {
+        &self.groups
+    }
+}
+
+/// `Step 'A'`, or `Steps 'A' and 'B'`, for the Step names `names` (one or
+/// more), quoted and listed as [`name_list`] lists them.
+pub(crate) fn steps_phrase<S: AsRef<str>>(names: &[S]) -> String {
+    let noun = if names.len() == 1 { "Step" } else { "Steps" };
+    let quoted: Vec<String> = names.iter().map(|s| format!("'{}'", s.as_ref())).collect();
+    format!(
+        "{noun} {}",
+        name_list(&quoted.iter().map(String::as_str).collect::<Vec<_>>())
+    )
+}
+
+/// The note an error resolved for the Steps `names` carries: `Resolved for
+/// Step 'A'.` or `Resolved for Steps 'A' and 'B'.`.
+pub(super) fn steps_note<S: AsRef<str>>(names: &[S]) -> String {
+    format!("Resolved for {}.", steps_phrase(names))
+}
+
+/// `labels` for a message: `a and b` for two, else a capped
+/// comma-separated list.
+pub(super) fn name_list(labels: &[&str]) -> String {
+    match labels {
+        [a, b] => format!("{a} and {b}"),
+        _ => capped_name_list(labels.iter().copied(), labels.len()),
+    }
+}
+
+/// Every source's requirements on one capability, each with its source's
+/// index into the sources.
+type Group<'s, T> = Vec<(usize, &'s T)>;
+
+/// The requirements `of` each source, grouped by capability `name`
+/// (compared ignoring case), in order of first appearance, each group with
+/// the name as its first source spells it.
+fn group_by_capability<'s, T>(
+    sources: &'s [Source],
+    of: impl Fn(&'s job::HostRequirements) -> Option<&'s Vec<T>>,
+    name: impl Fn(&T) -> &str,
+) -> Vec<(String, Group<'s, T>)> {
+    let mut groups: ByValues<String, (usize, &'s T)> = ByValues::default();
+    for (k, source) in sources.iter().enumerate() {
+        for r in of(&source.requirements).into_iter().flatten() {
+            groups.add(name(r).to_lowercase(), (k, r), || name(r).to_string());
+        }
+    }
+    groups.groups().to_vec()
+}
+
+/// §3.3.3 item 2.1: the values in every `anyOf` and every `allOf` list of
+/// `group`, compared ignoring case, in the order and spelling of their first
+/// appearance (a source's `anyOf` before its `allOf`); `None` when there
+/// are none.
+fn common_values(group: &Group<'_, job::AttributeRequirement>) -> Option<Vec<String>> {
+    use std::collections::HashSet;
+    let lists: Vec<&[String]> = group
+        .iter()
+        .flat_map(|(_, a)| [a.any_of.as_deref(), a.all_of.as_deref()])
+        .flatten()
+        .collect();
+    let sets: Vec<HashSet<String>> = lists
+        .iter()
+        .map(|l| l.iter().map(|v| v.to_lowercase()).collect())
+        .collect();
+    let mut seen = HashSet::new();
+    let common: Vec<String> = lists
+        .iter()
+        .flat_map(|l| l.iter())
+        .filter(|v| {
+            let lower = v.to_lowercase();
+            seen.insert(lower.clone()) && sets.iter().all(|s| s.contains(&lower))
+        })
+        .cloned()
+        .collect();
+    (!common.is_empty()).then_some(common)
+}
+
+/// §3.3.3 item 2.2: the requirements of `group` on attribute `name`, of
+/// which a host may have any set of values. *B*, the values a host must
+/// have, is the union of every `allOf` list and the value of every
+/// one-value `anyOf` (values compared ignoring case), in the order and
+/// spelling of first appearance (a source's `anyOf` before its `allOf`);
+/// the result is the `allOf` of *B*, when *B* is not empty, followed by
+/// each `anyOf` that has no value in *B*, as written and in source order.
+fn multi_valued_conjunction(
+    name: &str,
+    group: &Group<'_, job::AttributeRequirement>,
+) -> Vec<job::AttributeRequirement> {
+    let mut must = Vec::new();
+    let mut must_lower = std::collections::HashSet::new();
+    for (_, a) in group {
+        // The value of an `anyOf` of one value, so `[q, Q]` has one value.
+        let one = a.any_of.as_deref().filter(|values| {
+            values
+                .iter()
+                .all(|v| v.to_lowercase() == values[0].to_lowercase())
+        });
+        let one = one.and_then(<[String]>::first);
+        for v in one.into_iter().chain(a.all_of.iter().flatten()) {
+            if must_lower.insert(v.to_lowercase()) {
+                must.push(v.clone());
+            }
+        }
+    }
+    let requirement = |any_of, all_of| job::AttributeRequirement {
+        name: name.to_string(),
+        any_of,
+        all_of,
+    };
+    let mut combined = Vec::new();
+    if !must.is_empty() {
+        combined.push(requirement(None, Some(must)));
+    }
+    // An `anyOf` with a value in B is implied by the `allOf`, so it is
+    // dropped, as a one-value `anyOf` always is.
+    for (_, a) in group {
+        if let Some(values) = &a.any_of {
+            if !values
+                .iter()
+                .any(|v| must_lower.contains(&v.to_lowercase()))
+            {
+                combined.push(requirement(Some(values.clone()), None));
+            }
+        }
+    }
+    combined
+}
+
+/// The combined host requirements of Step `step_name` from `sources`
+/// (§3.3.3): per capability, over all the sources at once, item 1 for
+/// amounts and items 2.1 and 2.2 for attributes. A capability that one
+/// source names keeps its requirement as written. Requirements keep the
+/// order in which their capability first appears, with the name spelling
+/// of its first source. Each conflict is added to `errors` at `step_path`,
+/// naming the sources: for an amount, the first with the greatest `min`
+/// and the first with the least `max`; for an attribute, every source that
+/// names it.
+fn combine(
+    step_name: &str,
+    step_path: &[PathElement],
+    sources: &[Source],
+    errors: &mut ValidationErrors,
+) -> job::HostRequirements {
+    let mut conflict = |what: String, detail: String| {
+        errors.add(
+            step_path,
+            format!(
+                "Step '{step_name}': no host can satisfy the combined host requirements for \
+                 {what}: {detail}. Template Schemas §3.3.3."
+            ),
+        );
+    };
+    // Item 1: the greatest `min` and the least `max`, each with the first
+    // source that gives it.
+    let amounts: Vec<job::AmountRequirement> =
+        group_by_capability(sources, |hr| hr.amounts.as_ref(), |a| &a.name)
+            .into_iter()
+            .map(|(name, group)| {
+                let bound = |of: fn(&job::AmountRequirement) -> Option<f64>,
+                             better: fn(f64, f64) -> bool| {
+                    group
+                        .iter()
+                        .filter_map(|(k, a)| of(a).map(|v| (v, *k)))
+                        .reduce(|best, x| if better(x.0, best.0) { x } else { best })
+                };
+                let min = bound(|a| a.min, |x, best| x > best);
+                let max = bound(|a| a.max, |x, best| x < best);
+                if let (Some((min, min_k)), Some((max, max_k))) = (min, max) {
+                    // Each source has `min` <= `max` (checked per source),
+                    // so the two bounds come from different sources.
+                    if min > max {
+                        conflict(
+                            format!("amount '{name}'"),
+                            format!(
+                                "{} requires min {min}, and {} requires max {max}",
+                                sources[min_k].label, sources[max_k].label
+                            ),
+                        );
+                    }
+                }
+                job::AmountRequirement {
+                    name,
+                    min: min.map(|(v, _)| v),
+                    max: max.map(|(v, _)| v),
+                }
+            })
+            .collect();
+    let attributes: Vec<job::AttributeRequirement> =
+        group_by_capability(sources, |hr| hr.attributes.as_ref(), |a| &a.name)
+            .into_iter()
+            .flat_map(|(name, group)| match group.as_slice() {
+                [(_, a)] => vec![(*a).clone()],
+                // Item 2.1.
+                _ if is_single_valued(&name) => match common_values(&group) {
+                    Some(values) => vec![job::AttributeRequirement {
+                        name,
+                        any_of: Some(values),
+                        all_of: None,
+                    }],
+                    None => {
+                        let labels: Vec<&str> = group
+                            .iter()
+                            .map(|(k, _)| sources[*k].label.as_str())
+                            .collect();
+                        conflict(
+                            format!("attribute '{name}', of which a host has exactly one value"),
+                            format!(
+                                "the anyOf and allOf values of {} have no value in common",
+                                name_list(&labels)
+                            ),
+                        );
+                        Vec::new()
+                    }
+                },
+                // Item 2.2.
+                _ => multi_valued_conjunction(&name, &group),
+            })
+            .collect();
+    job::HostRequirements {
+        amounts: (!amounts.is_empty()).then_some(amounts),
+        attributes: (!attributes.is_empty()).then_some(attributes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{steps_note, steps_phrase, ByValues};
+
+    /// Each value is computed once per key, and each group lists its
+    /// members in the order they were added, the groups in first-key order.
+    #[test]
+    fn by_values_computes_once_per_key_and_keeps_order() {
+        let mut computed = 0;
+        let mut by: ByValues<usize, &str> = ByValues::default();
+        for (key, member) in [("x", "A"), ("y", "B"), ("x", "C"), ("y", "D"), ("z", "E")] {
+            let value = *by.add(key.to_string(), member, || {
+                computed += 1;
+                computed
+            });
+            assert_eq!(value, (key.as_bytes()[0] - b'w') as usize);
+        }
+        assert_eq!(computed, 3);
+        assert_eq!(
+            by.groups(),
+            [(1, vec!["A", "C"]), (2, vec!["B", "D"]), (3, vec!["E"])]
         );
     }
-    None
-}
 
-/// Whether `vals` is written as one expression (`ENV_PARAMS`).
-fn is_expression(vals: &template::AttributeValues) -> bool {
-    matches!(vals, template::AttributeValues::Expression(_))
+    #[test]
+    fn steps_note_names_one_two_or_many_steps() {
+        assert_eq!(steps_note(&["A"]), "Resolved for Step 'A'.");
+        assert_eq!(steps_note(&["A", "B"]), "Resolved for Steps 'A' and 'B'.");
+        assert_eq!(
+            steps_note(&["A", "B", "C"]),
+            "Resolved for Steps 'A', 'B', 'C'."
+        );
+        assert_eq!(steps_phrase(&["A".to_string()]), "Step 'A'");
+    }
 }
 
 /// What an attribute's `anyOf` or `allOf` resolved to.

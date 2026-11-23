@@ -222,17 +222,6 @@ fn ifelse_unknown_condition_equal_branches_is_that_value() {
     );
 }
 
-/// A condition of type `any` may be no boolean, which a run rejects, so
-/// equal branches give only their type.
-#[test]
-fn ifelse_any_condition_equal_branches_stay_unresolved() {
-    let st = st_unresolved(vec![("cond", "any")]);
-    assert_eq!(
-        eval_u("1 if cond else 1", &st).expr_type(),
-        tp("unresolved[int]")
-    );
-}
-
 #[test]
 fn ifelse_unknown_condition_different_branches_stay_unresolved() {
     let st = st_unresolved(vec![("cond", "bool")]);
@@ -287,15 +276,6 @@ fn ifelse_equal_path_branches_need_the_same_text() {
         st
     };
     let posix = |v: &str| ExprValue::new_path(v, PathFormat::Posix);
-    // The paths are POSIX, so evaluate in the POSIX format on every host:
-    // the default format is Windows on Windows, which rejects each read.
-    let eval_u = |e: &str, st: &SymbolTable| {
-        ParsedExpression::new(e)
-            .unwrap()
-            .with_path_format(PathFormat::Posix)
-            .evaluate(&[st])
-            .unwrap()
-    };
     // The same path: known.
     let same = st(posix("/a/b"), posix("/a/b"));
     assert_eq!(eval_u("A if cond else B", &same), posix("/a/b"));

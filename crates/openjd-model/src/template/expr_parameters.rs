@@ -210,14 +210,18 @@ impl JobBoolParameterDefinition {
     }
 }
 
-/// Whether template validation and job creation check a RANGE_EXPR Job
-/// Parameter's `minLength` and `maxLength`. The rule depends on the
-/// document that declares the definition (Template Schemas §1.2 item 3).
+/// Which spellings of a RANGE_EXPR value as written (a string) `minLength`
+/// and `maxLength` constrain. The rule depends on the document that
+/// declares the definition.
+///
+/// A `range_expr` value has no spelling but its canonical form, so its
+/// canonical form is checked under either variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RangeExprLengthCheck {
-    /// Check no length. This is the rule for a RANGE_EXPR Job Parameter in a
-    /// document that does not list the `ENV_PARAMS` extension.
-    Unchecked,
+    /// Check the value as written only. This is the rule for a RANGE_EXPR
+    /// Job Parameter in a document that does not list the `ENV_PARAMS`
+    /// extension (Template Schemas §2.10).
+    AsWritten,
     /// Check the value as written and its canonical form. This is the rule
     /// for a RANGE_EXPR Job Parameter in a document that lists
     /// `ENV_PARAMS` (§2.10), and for every Environment parameter of type
@@ -228,68 +232,19 @@ pub(crate) enum RangeExprLengthCheck {
 impl RangeExprLengthCheck {
     /// The rule for a Job Parameter declared in a document with `profile`:
     /// [`AsWrittenAndCanonical`](Self::AsWrittenAndCanonical) when the
-    /// profile lists `ENV_PARAMS`, else [`Unchecked`](Self::Unchecked).
+    /// profile lists `ENV_PARAMS`, else [`AsWritten`](Self::AsWritten).
     pub(crate) fn for_job_parameter(profile: &crate::types::ModelProfile) -> Self {
         if profile.has_extension(crate::types::ModelExtension::EnvParams) {
             Self::AsWrittenAndCanonical
         } else {
-            Self::Unchecked
+            Self::AsWritten
         }
     }
 
     /// True for [`AsWrittenAndCanonical`](Self::AsWrittenAndCanonical).
-    pub(crate) fn checks_lengths(self) -> bool {
+    pub(crate) fn checks_canonical(self) -> bool {
         self == Self::AsWrittenAndCanonical
     }
-}
-
-/// The §2.10 length rule for a RANGE_EXPR value `r` of the parameter `name`,
-/// in a document that lists `ENV_PARAMS`: the value as `written`, when it has
-/// a spelling (a submitted string or number, or a `default`), then its
-/// canonical form, each at least `min` and at most `max` characters. The
-/// first spelling that breaks a bound is reported, "Parameter 'R': value
-/// '1,2,3' length 5 exceeds maximum 3" or "Parameter 'R': canonical form
-/// '1,3' length 3 is less than minimum 4". A definition's `default`
-/// ([`JobRangeExprParameterDefinition::validate_definition_with`]), a
-/// merged definition's values (`MergedParameterDefinition::check_range_expr`)
-/// and an Environment parameter's value
-/// (`JobParameterDefinition::check_environment_parameter_constraints`) all apply
-/// it.
-pub(crate) fn check_range_expr_lengths(
-    name: &str,
-    written: Option<&str>,
-    r: &openjd_expr::RangeExpr,
-    min: Option<usize>,
-    max: Option<usize>,
-) -> Result<(), String> {
-    if let Some(written) = written {
-        check_range_expr_length(name, "value", written, min, max)?;
-    }
-    check_range_expr_length(name, "canonical form", &r.to_string(), min, max)
-}
-
-/// The §2.10 length rule for one spelling `s` of the RANGE_EXPR parameter
-/// `name`: at least `min` and at most `max` characters. `what` names the
-/// spelling ("value" or "canonical form") in the message.
-fn check_range_expr_length(
-    name: &str,
-    what: &str,
-    s: &str,
-    min: Option<usize>,
-    max: Option<usize>,
-) -> Result<(), String> {
-    let len = s.chars().count();
-    if let Some(min) = min.filter(|&min| len < min) {
-        return Err(format!(
-            "Parameter '{name}': {what} '{s}' length {len} is less than minimum {min}"
-        ));
-    }
-    if let Some(max) = max.filter(|&max| len > max) {
-        return Err(format!(
-            "Parameter '{name}': {what} '{s}' length {len} exceeds maximum {max}"
-        ));
-    }
-    Ok(())
 }
 
 /// §2.10 JobRangeExprParameterDefinition
@@ -309,13 +264,14 @@ pub struct JobRangeExprParameterDefinition {
 }
 
 impl JobRangeExprParameterDefinition {
-    /// Check a value against `minLength` and `maxLength`. A string must
-    /// parse as a range expression and satisfy them as written. A
-    /// `range_expr` has no spelling but its canonical form, which is
-    /// checked. Template validation and job creation do not call this for
-    /// a Job Parameter: they check its lengths only in a document that
-    /// lists `ENV_PARAMS`, and then a string's canonical form too (§2.10),
-    /// as they do for every Environment parameter (§4.5 item 4).
+    /// Check a value against `minLength` and `maxLength` (§2.10), with the
+    /// rule for a document that does not list `ENV_PARAMS`. A string is a
+    /// value as written: it must parse as a range expression and satisfy
+    /// them as written. A `range_expr` has no spelling but its canonical
+    /// form, which is checked. Job creation and template validation apply
+    /// the declaring document's rule instead, which with `ENV_PARAMS`, and
+    /// for every Environment parameter (§4.5 item 4), also checks a
+    /// string's canonical form.
     ///
     /// # Errors
     ///
@@ -323,7 +279,9 @@ impl JobRangeExprParameterDefinition {
     /// expression or breaks a length constraint.
     pub fn check_value_constraints(&self, value: &ExprValue) -> Result<(), String> {
         match value {
-            ExprValue::RangeExpr(r) => self.check_length("canonical form", &r.to_string()),
+            ExprValue::RangeExpr(r) => {
+                self.check_length(&format!("canonical form '{r}'"), &r.to_string())
+            }
             ExprValue::String(s) => {
                 s.parse::<openjd_expr::RangeExpr>().map_err(|_| {
                     format!(
@@ -331,7 +289,7 @@ impl JobRangeExprParameterDefinition {
                         self.name, s
                     )
                 })?;
-                self.check_length("value", s)
+                self.check_length(&format!("value '{s}'"), s)
             }
             _ => Err(format!(
                 "Parameter '{}': expected range_expr, got {}",
@@ -341,18 +299,57 @@ impl JobRangeExprParameterDefinition {
         }
     }
 
-    /// Check one spelling of a value against `minLength` and `maxLength`;
-    /// see [`check_range_expr_length`].
+    /// The check that [`RangeExprLengthCheck::AsWrittenAndCanonical`] adds to
+    /// [`check_value_constraints`](Self::check_value_constraints): a range
+    /// expression string's canonical form, where it differs from the
+    /// string, against `minLength` and `maxLength`. Any other value passes,
+    /// since `check_value_constraints` checks it.
+    pub(crate) fn check_canonical_length(&self, value: &ExprValue) -> Result<(), String> {
+        let ExprValue::String(s) = value else {
+            return Ok(());
+        };
+        let Ok(r) = s.parse::<openjd_expr::RangeExpr>() else {
+            return Ok(());
+        };
+        let canonical = r.to_string();
+        if canonical == *s {
+            return Ok(());
+        }
+        self.check_length(&format!("canonical form '{canonical}'"), &canonical)
+    }
+
+    /// Check one spelling of a value against `minLength` and `maxLength`,
+    /// counted in characters. `what` names the spelling in the message.
     fn check_length(&self, what: &str, s: &str) -> Result<(), String> {
-        check_range_expr_length(&self.name.0, what, s, self.min_length, self.max_length)
+        let char_len = s.chars().count();
+        if let Some(min) = self.min_length {
+            if char_len < min {
+                return Err(format!(
+                    "Parameter '{}': {what} length {char_len} is less than minimum {min}",
+                    self.name
+                ));
+            }
+            _ => Err(format!(
+                "Parameter '{}': expected range_expr, got {}",
+                self.name,
+                value.type_name()
+            )),
+        }
+        if let Some(max) = self.max_length {
+            if char_len > max {
+                return Err(format!(
+                    "Parameter '{}': {what} length {char_len} exceeds maximum {max}",
+                    self.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Check the definition at template validation: its `default` must be
-    /// a valid range expression, and its `userInterface` control must be
-    /// one this type allows. It does not check the `default` against
-    /// `minLength` and `maxLength`, the rule for a document that does not
-    /// list `ENV_PARAMS`. Template validation checks them in a document
-    /// that lists it (Template Schemas §2.10).
+    /// a valid range expression that satisfies `minLength` and `maxLength`,
+    /// as [`check_value_constraints`](Self::check_value_constraints) checks
+    /// it, and its `userInterface` control must be one this type allows.
     ///
     /// # Errors
     ///
@@ -377,19 +374,10 @@ impl JobRangeExprParameterDefinition {
                 Err(_) => errors.push(format!(
                     "Parameter '{}': default '{}' is not a valid range expression.",
                     self.name, default
-                )),
-                Ok(r) if length_check.checks_lengths() => {
-                    if let Err(e) = check_range_expr_lengths(
-                        &self.name.0,
-                        Some(default),
-                        &r,
-                        self.min_length,
-                        self.max_length,
-                    ) {
-                        errors.push(format!("{e} (default)"));
-                    }
-                }
-                Ok(_) => {}
+                ));
+            } else if let Err(e) = self.check_value_constraints(&ExprValue::String(default.clone()))
+            {
+                errors.push(format!("{e} (default)"));
             }
         }
         if let Some(ui) = &self.user_interface {
@@ -406,6 +394,35 @@ impl JobRangeExprParameterDefinition {
             Ok(())
         } else {
             Err(errors)
+        }
+    }
+
+    /// [`validate_definition`](Self::validate_definition) with the length
+    /// rule `length_check`: under
+    /// [`RangeExprLengthCheck::AsWrittenAndCanonical`] a `default` that
+    /// passes `validate_definition`'s check must also have its canonical form
+    /// satisfy `minLength` and `maxLength` (§2.10, §4.5 item 4).
+    pub(crate) fn validate_definition_with(
+        &self,
+        length_check: RangeExprLengthCheck,
+    ) -> Result<(), Vec<String>> {
+        let result = self.validate_definition();
+        let Some(default) = &self.default else {
+            return result;
+        };
+        let default = ExprValue::String(default.clone());
+        if !length_check.checks_canonical() || self.check_value_constraints(&default).is_err() {
+            return result;
+        }
+        match self.check_canonical_length(&default) {
+            Ok(()) => result,
+            Err(e) => {
+                // The message about the default comes first, as when
+                // `validate_definition` reports one.
+                let mut errors = vec![format!("{e} (default)")];
+                errors.extend(result.err().into_iter().flatten());
+                Err(errors)
+            }
         }
     }
 }
