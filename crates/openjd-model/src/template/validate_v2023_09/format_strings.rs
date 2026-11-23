@@ -174,6 +174,92 @@ fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &Sy
     unresolve_template_paths(symtab);
 }
 
+/// A step's template-scope symtab with its step-level `let` bindings
+/// evaluated in, built by [`FsCtx::step_let_scope`] (or from [`RetainedBindings`])
+/// and shared by the sites of one step when evaluating them reported
+/// nothing.
+struct StepLetScope {
+    symtab: SymbolTable,
+    names: HashSet<String>,
+}
+
+/// Most bytes [`RetainedBindings`] may hold across all steps at once. This
+/// is the extra peak memory sharing with host requirements costs; real
+/// templates keep a few kilobytes.
+const RETAINED_SCOPE_BUDGET: usize = 4 * 1024 * 1024;
+
+/// A step's clean `let` values, kept from the host-requirements loop for the
+/// step's ranges and body. Only the bindings are kept, not the symtab, and
+/// only values whose heap size is known exactly, so [`Self::bytes`] plus
+/// [`Self::DEQUE_MIN_BYTES`] is at least the bytes their allocations request
+/// (allocator rounding is not counted).
+struct RetainedBindings {
+    step: usize,
+    bindings: Vec<(String, ExprValue)>,
+    bytes: usize,
+}
+
+impl RetainedBindings {
+    /// The deque's smallest nonzero buffer (four entries) less what the
+    /// first entry's charge covers, charged before anything is kept.
+    const DEQUE_MIN_BYTES: usize = 2 * std::mem::size_of::<Self>();
+
+    /// The scope's bindings, or `None` when there are none (nothing to save)
+    /// or a value's heap size is not known exactly.
+    fn from_scope(step: usize, scope: StepLetScope) -> Option<Self> {
+        if scope.names.is_empty() {
+            return None;
+        }
+        // The deque holding entries may have twice the capacity it uses
+        // (its smallest buffer is charged up front, see `DEQUE_MIN_BYTES`).
+        let mut bytes = 2 * std::mem::size_of::<Self>()
+            + scope.names.len() * std::mem::size_of::<(String, ExprValue)>();
+        let mut bindings = Vec::with_capacity(scope.names.len());
+        for name in scope.names {
+            let value = scope.symtab.get_value(&name)?.clone();
+            bytes += name.capacity() + exact_heap_size(&value)?;
+            bindings.push((name, value));
+        }
+        Some(Self {
+            step,
+            bindings,
+            bytes,
+        })
+    }
+
+    /// Bytes charged: twice this entry's deque slot (for spare capacity),
+    /// the bindings vector, and each name's and value's allocation.
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// The step's scope again: the base symtab with the bindings set in.
+    fn into_scope(self, base: SymbolTable) -> StepLetScope {
+        let mut symtab = base;
+        let mut names = HashSet::with_capacity(self.bindings.len());
+        for (name, value) in self.bindings {
+            let _ = symtab.set(&name, value);
+            names.insert(name);
+        }
+        StepLetScope { symtab, names }
+    }
+}
+
+/// Heap bytes a scalar value owns, or `None` for lists, ranges, unresolved
+/// types with parameters, and any variant added later, whose allocation this
+/// crate cannot measure.
+fn exact_heap_size(value: &ExprValue) -> Option<usize> {
+    match value {
+        ExprValue::Null | ExprValue::Bool(_) | ExprValue::Int(_) => Some(0),
+        // A parameterless type (`unresolved[int]`) owns no heap.
+        ExprValue::Unresolved(t) if t.params().is_empty() => Some(0),
+        // `memory_size` counts a float's preserved spelling exactly.
+        ExprValue::Float(_) => Some(value.memory_size() - std::mem::size_of::<ExprValue>()),
+        ExprValue::String(s) | ExprValue::Path { value: s, .. } => Some(s.capacity()),
+        _ => None,
+    }
+}
+
 /// What pass 8 uses throughout one document: the validation context, the
 /// document's own Job Parameters, the extensions that change a scope, the
 /// evaluators, the limits and the standard capabilities. Its methods build
@@ -254,32 +340,81 @@ impl<'a> FsCtx<'a> {
         symtab
     }
 
-    /// A Step's template scope: [`job_scope`](Self::job_scope) with, under
-    /// `EXPR`, `Step.Name` and the Step's `let` bindings evaluated in. The
-    /// scope of the Step's `hostRequirements`, `parameterSpace`,
-    /// `environment:` entries, `timeout`s, and Step Environment
-    /// `enableIf`s. Reports the `let` bindings' errors, so call it once per
-    /// Step.
-    fn step_template_scope(
-        &self,
-        step: &StepTemplate,
-        step_path: &[PathElement],
-        errors: &mut ValidationErrors,
-    ) -> SymbolTable {
+    /// A Step's template scope before its `let` bindings: the job scope
+    /// and, with `EXPR`, `Step.Name`.
+    fn step_base_scope(&self) -> SymbolTable {
         let mut symtab = self.job_scope();
         if self.expr {
             symtab
                 .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
                 .expect("symtab");
         }
-        self.validate_lets(
-            step.let_bindings.as_deref(),
-            &path_field(step_path, "let"),
-            &HashSet::new(),
-            &mut symtab,
-            &self.template,
-            errors,
-        );
+        symtab
+    }
+
+    /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
+    /// with, under `EXPR`, the Step's `let` bindings evaluated in by
+    /// `validate_let_bindings`, which reports into `errors`. The scope of
+    /// the Step's `hostRequirements`, `parameterSpace`, `environment:`
+    /// entries, `timeout`s, and Step Environment `enableIf`s. Without
+    /// `EXPR` it evaluates nothing, and the Step body reports the `let`.
+    fn step_let_scope(
+        &self,
+        step: &StepTemplate,
+        step_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> StepLetScope {
+        let mut symtab = self.step_base_scope();
+        let mut names = HashSet::new();
+        if let (true, Some(bindings)) = (self.expr, &step.let_bindings) {
+            validate_let_bindings(
+                bindings,
+                &path_field(step_path, "let"),
+                &HashSet::new(),
+                &mut symtab,
+                &self.template,
+                errors,
+            );
+            names = let_names(Some(bindings));
+        }
+        StepLetScope { symtab, names }
+    }
+
+    /// The `parameterSpace` range scope of a Step whose `let` bindings are
+    /// not clean. A range sees a failed binding as unbound, and the failure
+    /// is reported at the Step as `let binding '<name>': <error>`. For
+    /// clean bindings the result equals [`StepLetScope::symtab`], so this
+    /// runs only for the others, to keep their diagnostics. Bindings are
+    /// only evaluated, and so only fail to be clean, with `EXPR`, so the
+    /// scope always has `Job.Name` and `Step.Name`.
+    fn range_scope_for_unclean_lets(
+        &self,
+        step: &StepTemplate,
+        step_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> SymbolTable {
+        let mut symtab = self.step_base_scope();
+        let ev = &self.template;
+        for binding in step.let_bindings.iter().flatten() {
+            let Some(eq_pos) = binding.find('=') else {
+                continue;
+            };
+            let name = binding[..eq_pos].trim();
+            let expr_str = binding[eq_pos + 1..].trim();
+            if name.is_empty() || expr_str.is_empty() {
+                continue;
+            }
+            let result = ParsedExpression::with_profile(expr_str, &ev.profile).and_then(|parsed| {
+                ev.budgeted(parsed.with_library(&ev.lib))
+                    .evaluate(&[&symtab as &SymbolTable])
+            });
+            match result {
+                Ok(val) => {
+                    let _ = symtab.set(name, val);
+                }
+                Err(e) => errors.add(step_path, format!("let binding '{name}': {e}")),
+            }
+        }
         symtab
     }
 
@@ -508,7 +643,8 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
         // The Step's template scope, built only when an expression needs
         // it. Pass 8 reports its `let` errors.
         let symtab = if has_expression {
-            f.step_template_scope(step, &[], &mut ValidationErrors::default())
+            f.step_let_scope(step, &[], &mut ValidationErrors::default())
+                .symtab
         } else {
             SymbolTable::new()
         };
@@ -1790,8 +1926,9 @@ fn add_fs_validation_error(
 /// script-level `let` bindings (evaluated into `task_symtab`, the Step's
 /// task scope), the body ([`validate_step_script_body`]), and
 /// comprehension-variable rules against the Step and script `let` names.
-/// `step_lets` are the Step's `let` names and `step_template_symtab` its
-/// template scope.
+/// `step_lets` are the Step's `let` bindings and `step_template_symtab` its
+/// template scope. The names are taken from the bindings where they are
+/// needed and dropped, so they are not held while the body is checked.
 ///
 /// Shared by the authored `script` field and the desugared SimpleAction
 /// forms (§8); the latter run it into a scratch collection rooted at `[]`
@@ -1801,21 +1938,24 @@ fn validate_step_script(
     f: &FsCtx<'_>,
     script: &StepScript,
     script_path: &[PathElement],
-    step_lets: &HashSet<String>,
+    step_lets: Option<&[String]>,
     task_symtab: &mut SymbolTable,
     step_template_symtab: &SymbolTable,
     errors: &mut ValidationErrors,
 ) {
     // Script-level `let` bindings are in task scope. `Task.File.*` is in
-    // it: a Session allocates the files before it evaluates `let`.
-    f.validate_lets(
-        script.let_bindings.as_deref(),
-        &path_field(script_path, "let"),
-        step_lets,
-        task_symtab,
-        &f.host,
-        errors,
-    );
+    // it: a Session allocates the files before it evaluates `let`. The
+    // enclosing names are collected only when there are bindings to check.
+    if let Some(bindings) = &script.let_bindings {
+        f.validate_lets(
+            Some(bindings),
+            &path_field(script_path, "let"),
+            &let_names(step_lets),
+            task_symtab,
+            &f.host,
+            errors,
+        );
+    }
     validate_step_script_body(
         f,
         script,
@@ -1828,7 +1968,7 @@ fn validate_step_script(
         return;
     }
     let action_path = path_field(&path_field(script_path, "actions"), "onRun");
-    let mut all_let_names = step_lets.clone();
+    let mut all_let_names = let_names(step_lets);
     all_let_names.extend(let_names(script.let_bindings.as_deref()));
     if all_let_names.is_empty() {
         return;
@@ -2439,22 +2579,33 @@ pub fn validate_format_strings(
         }),
         errors,
     );
-    // Each Step's template scope, built once, which reports its `let`
-    // errors once, and its `hostRequirements`.
-    let step_scopes: Vec<SymbolTable> = jt
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, step)| {
-            let step_path = path_index(&path_field(&[], "steps"), i);
-            let symtab = f.step_template_scope(step, &step_path, errors);
-            if let Some(hr) = &step.host_requirements {
-                let hr_path = path_field(&step_path, "hostRequirements");
-                validate_host_requirements_fs(&f, hr, &symtab, &hr_path, f.env_params, errors);
+    // Each Step's `let` bindings and `hostRequirements`. A clean scope's
+    // bindings are kept for the Step's ranges and body while all kept
+    // bindings stay within `RETAINED_SCOPE_BUDGET`; past it, those sites
+    // evaluate the bindings again.
+    let mut retained = std::collections::VecDeque::new();
+    let mut retained_bytes = RetainedBindings::DEQUE_MIN_BYTES;
+    for (i, step) in jt.steps.iter().enumerate() {
+        let Some(hr) = &step.host_requirements else {
+            continue;
+        };
+        let step_path = path_index(&path_field(&[], "steps"), i);
+        let before = errors.len();
+        let scope = f.step_let_scope(step, &step_path, errors);
+        let clean = errors.len() == before;
+        let hr_path = path_field(&step_path, "hostRequirements");
+        validate_host_requirements_fs(&f, hr, &scope.symtab, &hr_path, f.env_params, errors);
+        if let Some(kept) = clean
+            .then(|| RetainedBindings::from_scope(i, scope))
+            .flatten()
+        {
+            let bytes = kept.bytes();
+            if retained_bytes + bytes <= RETAINED_SCOPE_BUDGET {
+                retained_bytes += bytes;
+                retained.push_back(kept);
             }
-            symtab
-        })
-        .collect();
+        }
+    }
     let job_scope = f.job_scope();
     let default_scope = f.env_default_scope();
     let envs_path = path_field(&[], "jobEnvironments");
@@ -2476,9 +2627,13 @@ pub fn validate_format_strings(
             errors,
         );
     }
-    for (i, (step, step_scope)) in jt.steps.iter().zip(&step_scopes).enumerate() {
+    for (i, step) in jt.steps.iter().enumerate() {
         let step_path = path_index(&path_field(&[], "steps"), i);
-        validate_step(&f, step, i, step_scope, known, job_envs, &step_path, errors);
+        let kept = match retained.front() {
+            Some(kept) if kept.step == i => retained.pop_front(),
+            _ => None,
+        };
+        validate_step(&f, step, i, kept, known, job_envs, &step_path, errors);
     }
     if f.expr {
         let envs = jt
@@ -2528,25 +2683,57 @@ fn validate_environment(
     validate_env_body(f, env, &symtab, job_scope, env_path, errors);
 }
 
-/// Pass-8 checks of a Step after its `hostRequirements`, against
-/// `step_scope`, its template scope: the `parameterSpace`, with
-/// `ENV_PARAMS` its `environment:` entries' values and `enableIf`s, its
-/// script or SimpleAction (§8) in its task scope, and its Step
-/// Environments.
+/// Pass-8 checks of a Step after its `hostRequirements`: its
+/// `parameterSpace`, its `let` bindings, with `ENV_PARAMS` its
+/// `environment:` entries' values and `enableIf`s, its script or
+/// SimpleAction (§8) in its task scope, and its Step Environments. `kept`
+/// holds the Step's clean `let` values from its `hostRequirements`, if
+/// they were kept.
 #[allow(clippy::too_many_arguments)]
 fn validate_step(
     f: &FsCtx<'_>,
     step: &StepTemplate,
     step_index: usize,
-    step_scope: &SymbolTable,
+    kept: Option<RetainedBindings>,
     known: &KnownEnableIfs,
     job_envs: &JobEnvs<'_>,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
+    // The ranges and the body share one evaluation of the Step's `let`
+    // bindings when it is clean.
+    let mut shared = kept.map(|kept| kept.into_scope(f.step_base_scope()));
     if let Some(ps) = &step.parameter_space {
         let ps_path = path_field(step_path, "parameterSpace");
-        validate_parameter_space(f, ps, step_scope, &ps_path, errors);
+        // Shared only when evaluating them reported nothing (also when it
+        // did not run: no EXPR, or no bindings).
+        if shared.is_none() {
+            let mut let_errors = ValidationErrors::default();
+            let scope = f.step_let_scope(step, step_path, &mut let_errors);
+            shared = let_errors.is_empty().then_some(scope);
+        }
+        match &shared {
+            Some(scope) => validate_parameter_space(f, ps, &scope.symtab, &ps_path, errors),
+            None => {
+                let range_scope = f.range_scope_for_unclean_lets(step, step_path, errors);
+                validate_parameter_space(f, ps, &range_scope, &ps_path, errors);
+            }
+        }
+    }
+    let StepLetScope {
+        symtab: step_scope,
+        names,
+    } = match shared {
+        Some(scope) => scope,
+        None => f.step_let_scope(step, step_path, errors),
+    };
+    drop(names);
+    let step_scope = &step_scope;
+    if step.let_bindings.is_some() && !f.expr {
+        errors.add(
+            &path_field(step_path, "let"),
+            "'let' requires the EXPR extension.",
+        );
     }
     if f.env_params {
         validate_env_entry_values(
@@ -2555,7 +2742,7 @@ fn validate_step(
         // `enableIf` has the same scope (§7.3.2).
         validate_enable_if(f, step, step_scope, step_path, errors);
     }
-    let step_lets = let_names(step.let_bindings.as_deref());
+    let step_lets = step.let_bindings.as_deref();
     let mut task_scope = f.task_scope(step, step_scope);
     if let Some(script) = &step.script {
         let script_path = path_field(step_path, "script");
@@ -2563,7 +2750,7 @@ fn validate_step(
             f,
             script,
             &script_path,
-            &step_lets,
+            step_lets,
             &mut task_scope,
             step_scope,
             errors,
@@ -2588,7 +2775,7 @@ fn validate_step(
                 f,
                 &script,
                 &[],
-                &step_lets,
+                step_lets,
                 &mut symtab,
                 step_scope,
                 &mut scratch,
@@ -2612,7 +2799,7 @@ fn validate_step(
         f.validate_lets(
             env.script.as_ref().and_then(|s| s.let_bindings.as_deref()),
             &path_field(&path_field(&env_path, "script"), "let"),
-            &step_lets,
+            &let_names(step_lets),
             &mut symtab,
             &f.host,
             errors,
