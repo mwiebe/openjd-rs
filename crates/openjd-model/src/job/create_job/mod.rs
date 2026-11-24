@@ -184,10 +184,9 @@ pub fn create_job_with_environment_templates(
     external::created_job(&sub, job, states, staged, warnings)
 }
 
-/// §7.4.1 steps 2–7 for one Step. At job creation, a Step with an error
-/// from steps 1–4 has no fixed set of Environments, so steps 5–8 are not
-/// taken for it; before it ([`Submission::known`]), every step is taken, so
-/// every violation that is certain is reported.
+/// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 1–4 has
+/// no fixed set of Environments, so steps 5–8 are not taken for it, at job
+/// creation and before it ([`Submission::known`]) alike.
 pub(super) fn take_steps<'a>(
     sub: &Submission<'_>,
     envs: &env_params::Environments<'a>,
@@ -198,7 +197,7 @@ pub(super) fn take_steps<'a>(
     env_params::step2_entry_enable_ifs(sub, state, staged);
     env_params::step3_resolve_entries(envs, state, staged, warnings);
     env_params::step4_environment_set(envs, state, staged);
-    state.stopped = sub.known.is_none() && staged.stopped(state.index);
+    state.stopped = staged.stopped(state.index);
     if !state.stopped {
         env_params::step5_effective_values(sub, envs, state, staged);
         env_params::step6_enable_ifs_groups(sub, envs, state, staged);
