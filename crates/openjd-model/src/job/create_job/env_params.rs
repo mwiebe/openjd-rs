@@ -1277,7 +1277,7 @@ pub(crate) fn step4_environment_set(
 /// attachments' missing parameters and one the Job Environments', each
 /// filed under the first Environment it lists
 /// ([`Attachments::sort_missing`] sorts out the attachments no entry of the
-/// Step can reach), noting each one a disabled entry names.
+/// Step can reach).
 pub(crate) fn step5_effective_values<'a>(
     sub: &Submission<'_>,
     envs: &Environments<'a>,
