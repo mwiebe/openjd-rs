@@ -485,7 +485,7 @@ impl<'a> DeclaringEnvironment<'a> {
         policy: ResolvePolicy<'_>,
     ) -> EnableIf {
         let decision = self.decide_enable_if(pending, step_name, base, policy);
-        if self.activation != template::EnvironmentActivation::Always {
+        if self.activation.can_be_disabled() {
             return decision;
         }
         match decision {
@@ -657,14 +657,14 @@ impl<'a> DeclaringEnvironment<'a> {
 /// capped as template validation caps it
 /// ([`tv::missing_parameters_message`]). `missing` holds each
 /// Environment's label with its missing names; `why` says which
-/// Environments apply to the Step, and cites the rule. `disabled` holds the
-/// labels whose groups get the disabled-entry note (see
-/// [`tv::missing_parameters_message`]).
+/// Environments apply to the Step, and cites the rule. No group gets the
+/// disabled-entry note: a disabled entry for an Environment with
+/// parameters that applies to the Step is one for an `ALWAYS` one, which
+/// stops the Step at step 4.
 pub(crate) fn report_missing(
     step_path: &[PathElement],
     missing: &[(String, Vec<&str>)],
     why: &str,
-    disabled: &HashSet<&str>,
     errors: &mut ValidationErrors,
 ) {
     if missing.iter().all(|(_, names)| names.is_empty()) {
@@ -672,7 +672,7 @@ pub(crate) fn report_missing(
     }
     errors.add(
         step_path,
-        tv::missing_parameters_message(missing, why, disabled),
+        tv::missing_parameters_message(missing, why, &HashSet::new()),
     );
 }
 
@@ -976,9 +976,8 @@ pub(crate) struct StepState<'a> {
     /// discarded (§3.3), in written order with amounts first, then each
     /// entered Environment's (step 8).
     pub(crate) discarded_host_requirements: Vec<DiscardedHostRequirement>,
-    /// At job creation, whether it has an error from steps 2–4, so that it
-    /// has no fixed set of Environments and steps 5–8 are not taken for it;
-    /// never before the Job is created, when every step is taken.
+    /// Whether it has an error from steps 2–4, so that it has no fixed set
+    /// of Environments and steps 5–8 are not taken for it.
     pub(crate) stopped: bool,
 }
 
@@ -1293,12 +1292,6 @@ pub(crate) fn step5_effective_values<'a>(
         .flatten()
         .map(|e| e.name.as_str())
         .collect();
-    let disabled: HashSet<&str> = state
-        .entries
-        .iter()
-        .filter(|e| e.enabled == Some(false))
-        .flat_map(|e| e.targets().iter().map(|&c| envs.get(c).label.as_str()))
-        .collect();
     let attached = envs.attached.declaring.len();
     let mode = match sub.known {
         Some(_) => Mode::Static,
@@ -1346,7 +1339,6 @@ pub(crate) fn step5_effective_values<'a>(
             &state.path,
             &list,
             why,
-            &disabled,
             staged.at(Stage::Step5, state.index, first.unwrap_or(ANY)),
         );
     }
@@ -1476,7 +1468,7 @@ impl KnownInputs {
         c: usize,
     ) -> (Option<bool>, bool) {
         let de = envs.get(c);
-        if de.activation == template::EnvironmentActivation::Always {
+        if !de.activation.can_be_disabled() {
             return (Some(true), false);
         }
         let none = BTreeMap::new();

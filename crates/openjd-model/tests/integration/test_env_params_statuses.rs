@@ -955,8 +955,9 @@ fn known_statuses_are_undetermined_where_job_creation_decides() {
 /// ALWAYS` is entered whatever an entry whose `enableIf` is not known
 /// says; a `BY_DEFAULT` one that such an entry may decline is
 /// undetermined, also when two attachments define its name (§3.2.1 item
-/// 3), and one an enabled entry names ambiguously is entered by its
-/// `activation`. An attachment's own `enableIf`, known to be `false`, that
+/// 3). An enabled entry that names an attachment ambiguously stops its
+/// Step (§7.4.1 step 3), which then has no fixed set, so every
+/// Environment it considers is undetermined. An attachment's own `enableIf`, known to be `false`, that
 /// reads its `N` (§3.2.2 item 2): not evaluated, so entered, when `N` has
 /// no value or a literal that does not convert; disabled when `N` is a
 /// literal default that converts; undetermined when `N` is a format
@@ -1009,9 +1010,9 @@ fn known_statuses_of_attachments() {
                             "attached By@EnvironmentTemplate[2]: undetermined",
                         ],
                         &[
-                            "attached Al@EnvironmentTemplate[0]: entered",
-                            "attached By@EnvironmentTemplate[1]: entered",
-                            "attached By@EnvironmentTemplate[2]: entered",
+                            "attached Al@EnvironmentTemplate[0]: undetermined",
+                            "attached By@EnvironmentTemplate[1]: undetermined",
+                            "attached By@EnvironmentTemplate[2]: undetermined",
                         ],
                     ],
                 ),

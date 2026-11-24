@@ -25,11 +25,11 @@ use openjd_model::job::{AttributeRequirement, HostRequirements};
 use openjd_model::{CallerLimits, ValidationContext};
 
 use crate::env_params_common::{
-    ambiguous, assert_errors, assert_message, at, below_minimum, c7, c7_attached, check, check_err,
+    ambiguous, assert_errors, assert_message, at, below_minimum, c7, c7_attached, check,
     check_err_same_as_create, check_ok, create, create_err, create_ok, entered, env, env_err,
     env_ok, failing, job_err, job_ok, left_out, model, not_allowed, rendered_values, submission,
     table, template_ctx, two_wrap_layers, undeclared, unreachable_ambiguous, unreachable_by_name,
-    EVERY_SESSION, FAILING, HEAD, STEP, UNDECLINED, UNDECLINED_PLAIN, WHATEVER, WRAP,
+    EVERY_SESSION, FAILING, HEAD, STEP, UNDECLINED, WHATEVER, WRAP,
 };
 
 /// The constraint 7 error at `path` for Step 0 missing `P` of `label`,
@@ -316,8 +316,6 @@ fn the_field() {
 enum Check {
     /// It passes.
     Ok,
-    /// It fails with exactly these errors.
-    Err(Vec<String>),
     /// It fails with exactly these errors, and job creation fails with the
     /// same text ([`check_err_same_as_create`]).
     SameAsCreate(Vec<String>),
@@ -401,12 +399,6 @@ impl Sub {
         self
     }
 
-    /// `check_environment_templates` fails with exactly `errors`.
-    fn check_err(mut self, errors: &[&str]) -> Self {
-        self.check = Some(Check::Err(strings(errors)));
-        self
-    }
-
     /// `check_environment_templates` and job creation fail alike, with
     /// exactly `errors`.
     fn check_same_as_create(mut self, errors: &[&str]) -> Self {
@@ -484,7 +476,6 @@ fn run(s: &Sub) {
     }
     match &s.check {
         Some(Check::Ok) => drop(check_ok(&s.jt, &envs)),
-        Some(Check::Err(errors)) => check_err(&s.jt, &envs, model(envs.len()), &strs(errors)),
         Some(Check::SameAsCreate(errors)) => check_err_same_as_create(&s.jt, &envs, &strs(errors)),
         None => {}
     }
@@ -1606,10 +1597,10 @@ fn job_creation_reports_a_groups_errors_in_order() {
 /// a Job Environment or defined twice, with a parameter without a default,
 /// applies to every Step whatever its group (§3.2 constraint 7), so check
 /// and job creation report it, whatever of its group is entered, for any
-/// Step job creation does not stop. An ambiguous attachment an enabled
-/// entry names takes its group, so the later members' values are not
-/// checked, but does not lift constraint 7 from them; the entry stops its
-/// Step after §7.4.1 step 4 at job creation. An entry whose `enableIf` is
+/// Step that is not stopped. An enabled entry that names an attachment
+/// ambiguously stops its Step after §7.4.1 step 3, in check and at job
+/// creation alike, so neither checks that Step's other Environments. An
+/// entry whose `enableIf` is
 /// not known leaves the group undetermined at check (§7.6 rule 5), and the
 /// single-layer rule counts the copies by their group.
 #[test]
@@ -1669,10 +1660,8 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
         }
     }
     {
-        // The entry naming Amb is rejected. Amb would be entered, so check
-        // does not check the value of B, later in its group; job creation
-        // stops S after the ambiguous entry. With Amb in another group, B is
-        // its group's first, so check rejects B's value.
+        // The entry naming Amb is rejected, and stops S, so B's value is
+        // not checked, whether Amb is in B's group or another.
         let jt = format!(
             "{HEAD}steps:\n- name: S\n  dependencies: [{{environment: Amb}}, {{environment: B, \
              parameters: {{N: 1}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
@@ -1690,22 +1679,13 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
         let amb = env("name: Amb, exclusiveGroup: H");
         rows.push((
             "an ambiguous attachment of another group",
-            sub(&jt, &[&amb, &amb, &b])
-                .check_err(&[
-                    ambiguous,
-                    &below_minimum(
-                        "JobTemplate -> steps[0] -> dependencies[1] -> parameters -> N",
-                        "N",
-                        1,
-                        5,
-                    ),
-                ])
-                .fails(&[ambiguous]),
+            sub(&jt, &[&amb, &amb, &b]).check_same_as_create(&[ambiguous]),
         ));
     }
     {
-        // No entry resolves to the ambiguous Amb; B of its group still
-        // applies to S whatever Amb is.
+        // No entry resolves to the ambiguous Amb; B of its group applies to
+        // S whatever Amb is, but the ambiguous entry stops S, so B's missing
+        // parameter is not reported.
         let jt = format!(
             "{HEAD}steps:\n- name: S\n  dependencies: [{{environment: Amb}}]\n  script: \
              {{actions: {{onRun: {{command: x}}}}}}\n"
@@ -1713,11 +1693,6 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
         let b =
             env("name: B, exclusiveGroup: G, envParameterDefinitions: [{name: P, type: STRING}]");
         let ambiguous = &ambiguous_amb(0, 0, (0, 1));
-        let b_missing = missing(
-            "JobTemplate -> steps[0]",
-            false,
-            "'B' (EnvironmentTemplate[2])",
-        );
         for (name, amb) in [
             (
                 "an ON_REQUEST ambiguous attachment does not lift constraint 7",
@@ -1735,16 +1710,13 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
             let amb = env(amb);
             rows.push((
                 name,
-                sub(&jt, &[&amb, &amb, &b])
-                    .check_err(&[ambiguous, &b_missing])
-                    .fails(&[ambiguous]),
+                sub(&jt, &[&amb, &amb, &b]).check_same_as_create(&[ambiguous]),
             ));
         }
     }
     {
         // Every Step's entry for Amb is ambiguous; both copies apply to S
-        // whatever their group, and the entry stops S, the only Step, at job
-        // creation.
+        // whatever their group, and the entry stops S, the only Step.
         let jt = format!(
             "{HEAD}steps:\n- name: S\n  dependencies: [{{environment: Amb}}]\n  script: \
              {{actions: {{onRun: {{command: x}}}}}}\n"
@@ -1753,23 +1725,13 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
         let ungrouped = env("name: Amb, envParameterDefinitions: [{name: P, type: STRING}]");
         let grouped =
             env("name: Amb, exclusiveGroup: G, envParameterDefinitions: [{name: P, type: STRING}]");
-        for (name, amb, how) in [
-            (
-                "every ungrouped ambiguous copy",
-                &ungrouped,
-                UNDECLINED_PLAIN,
-            ),
-            ("every grouped ambiguous copy", &grouped, UNDECLINED),
+        for (name, amb) in [
+            ("every ungrouped ambiguous copy", &ungrouped),
+            ("every grouped ambiguous copy", &grouped),
         ] {
             rows.push((
                 name,
-                sub(&jt, &[amb, amb])
-                    .check_err(&[
-                        ambiguous,
-                        &unreachable_amb(0, (0, 1), how),
-                        &unreachable_amb(1, (0, 1), how),
-                    ])
-                    .fails(&[ambiguous]),
+                sub(&jt, &[amb, amb]).check_same_as_create(&[ambiguous]),
             ));
         }
         // Disabled, an entry whose enableIf is not known would decline both
@@ -1805,8 +1767,8 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
                 &unreachable_amb(2, (1, 2), UNDECLINED),
             ]),
         ));
-        // S1 declines X and names Amb; S2 names Amb. Both Steps are stopped
-        // at job creation, so only check reports the copies.
+        // S1 declines X and names Amb; S2 names Amb. Both Steps are
+        // stopped, so no Step applies the copies.
         let x = env("name: X, exclusiveGroup: G");
         let jt = format!(
             "{HEAD}steps:\n- name: S1\n  dependencies: [{{environment: X, enableIf: false}}, \
@@ -1816,14 +1778,10 @@ fn unreachable_and_ambiguous_attachments_with_groups() {
         );
         rows.push((
             "the ambiguous copies when every Step is stopped",
-            sub(jt, &[&x, &amb, &amb])
-                .check_err(&[
-                    &ambiguous_amb(0, 1, (1, 2)),
-                    &ambiguous_amb(1, 0, (1, 2)),
-                    &unreachable_amb(1, (1, 2), UNDECLINED),
-                    &unreachable_amb(2, (1, 2), UNDECLINED),
-                ])
-                .fails(&[&ambiguous_amb(0, 1, (1, 2)), &ambiguous_amb(1, 0, (1, 2))]),
+            sub(jt, &[&x, &amb, &amb]).check_same_as_create(&[
+                &ambiguous_amb(0, 1, (1, 2)),
+                &ambiguous_amb(1, 0, (1, 2)),
+            ]),
         ));
     }
     {

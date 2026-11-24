@@ -69,9 +69,8 @@ use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::expr_parameters::BoolValue;
 use crate::template::{
-    DisabledEntryEffect, Environment, EnvironmentActivation, EnvironmentParameterDefinition,
-    EnvironmentParameterValue, EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, Known,
-    KnownEntry, StepDependency,
+    DisabledEntryEffect, Environment, EnvironmentParameterDefinition, EnvironmentParameterValue,
+    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, Known, KnownEntry, StepDependency,
 };
 use crate::types::{JobParameterType, ModelExtension, ValidationContext};
 
@@ -773,13 +772,14 @@ fn check_environment(
     // §4 item 4 and §3.2.2 item 6: an `ALWAYS` Environment cannot be
     // disabled, and an `enableIf` known to be `false` is known here (§7.6
     // rule 5). Any other is decided at job creation.
-    if env.activation() == EnvironmentActivation::Always && enabled == Some(false) {
+    if !env.activation().can_be_disabled() && enabled == Some(false) {
         errors.add(
             &path_field(env_path, "enableIf"),
             format!(
-                "Environment '{}' has activation ALWAYS, so it cannot be disabled, but its \
+                "Environment '{}' has activation {}, so it cannot be disabled, but its \
                  enableIf is false for every Step (Template Schemas §4 item 4).",
-                env.name
+                env.name,
+                env.activation().as_str()
             ),
         );
     }
@@ -798,14 +798,15 @@ fn check_environment(
                 ),
             );
         }
-        if env.activation() == EnvironmentActivation::Always {
+        if !env.activation().allows_group() {
             errors.add(
                 &path,
                 format!(
-                    "Environment '{}' has activation ALWAYS, which cannot be disabled, so it \
+                    "Environment '{}' has activation {}, which cannot be disabled, so it \
                      must not have an exclusiveGroup (Template Schemas §4 item 7 constraint \
                      1).",
-                    env.name
+                    env.name,
+                    env.activation().as_str()
                 ),
             );
         }
@@ -1045,7 +1046,7 @@ fn check_key_as_written(
 
 /// §3.2 constraint 7, for Job Environments: every Step supplies every
 /// parameter without a `default` of every `jobEnvironments` entry that
-/// [applies](EnvironmentActivation::applies) to it by its `activation` and
+/// [applies](crate::template::EnvironmentActivation::applies) to it by its `activation` and
 /// the Step's entry for it, as far as that entry is known (§7.6 rule 5;
 /// [`KnownEnableIfs::entry`]). Its own `enableIf` (§4 item 6) and
 /// `exclusiveGroup` (§4 item 7) do not matter, so a Step that would leave

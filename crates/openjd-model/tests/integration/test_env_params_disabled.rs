@@ -18,9 +18,9 @@
 
 use crate::env_params_common::{
     ambiguous, amount_conflict, at, below_minimum, c7, c7_attached, check_err_and_create_err,
-    create_err, env, not_allowed, repro, table, undeclared, unreachable_ambiguous,
-    unreachable_by_name, wrap_layers_for_steps, Created, Expect, Known, Stages, ENV_HEAD,
-    EVERY_SESSION, HEAD, RUN, STEP, UNDECLINED, UNDECLINED_PLAIN, WHATEVER,
+    check_err_same_as_create, create_err, env, not_allowed, repro, table, undeclared,
+    unreachable_ambiguous, unreachable_by_name, wrap_layers_for_steps, Created, Expect, Known,
+    Stages, ENV_HEAD, EVERY_SESSION, HEAD, RUN, STEP, UNDECLINED, UNDECLINED_PLAIN, WHATEVER,
 };
 
 /// A Job Environment `E` with the given `enableIf` line (empty for none)
@@ -1050,11 +1050,11 @@ fn an_unreachable_attachment_needs_its_values_whatever_its_enable_if() {
 #[test]
 fn an_ambiguous_attachment_with_an_enable_if_expression() {
     // Every Step names Amb, so no entry reaches either copy, and both apply
-    // to S whatever their enableIf (§3.2 constraint 7): check reports both
-    // copies' unreachable P, for an enableIf that reads P and for one that
-    // reads Job.Name. At job creation the ambiguous entry stops S, the only
-    // Step, after §7.4.1 step 4, so no Step that is not stopped applies
-    // them, and only the ambiguity is reported.
+    // to S whatever their enableIf (§3.2 constraint 7). The ambiguous entry
+    // stops S, the only Step, after §7.4.1 step 3, at job creation and in
+    // check alike, so no Step that is not stopped applies them, and only the
+    // ambiguity is reported, for an enableIf that reads P and for one that
+    // reads Job.Name.
     let jt = format!(
         "{HEAD}steps:\n- name: S\n  dependencies: [{{environment: Amb}}]\n  script: \
          {{actions: {{onRun: {{command: x}}}}}}\n"
@@ -1067,30 +1067,9 @@ fn an_ambiguous_attachment_with_an_enable_if_expression() {
     };
     for enable_if in ["\"Env.Param.P != ''\"", "\"Job.Name == 'J'\""] {
         let amb = amb(enable_if);
-        check_err_and_create_err(
+        check_err_same_as_create(
             &jt,
             &[&amb, &amb],
-            &[
-                &ambiguous(
-                    "JobTemplate -> steps[0] -> dependencies[0] -> environment",
-                    "Amb",
-                    &["EnvironmentTemplate[0]", "EnvironmentTemplate[1]"],
-                ),
-                &unreachable_ambiguous(
-                    0,
-                    "Amb",
-                    &["EnvironmentTemplate[0]", "EnvironmentTemplate[1]"],
-                    "P",
-                    UNDECLINED,
-                ),
-                &unreachable_ambiguous(
-                    1,
-                    "Amb",
-                    &["EnvironmentTemplate[0]", "EnvironmentTemplate[1]"],
-                    "P",
-                    UNDECLINED,
-                ),
-            ],
             &[&ambiguous(
                 "JobTemplate -> steps[0] -> dependencies[0] -> environment",
                 "Amb",
