@@ -937,8 +937,8 @@ fn check_wrap_layers(
 /// then (§7.6 rule 5) in place of the values, and reports, with job
 /// creation's messages and paths, the violations that are then certain.
 /// As at job creation, a Step with an error from steps 2–4 is stopped, so
-/// its later errors are not reported. `ctx` supplies the caller limits; the attachments are
-/// checked under their own profiles. Returns the warnings, or one
+/// its later errors are not reported. `ctx` supplies the caller limits;
+/// the attachments are checked under their own profiles. Returns the warnings, or one
 /// `ModelValidation` error shaped as job creation's is. See
 /// `specs/model/job-creation.md`, "check_environment_templates".
 pub fn check_environment_templates(
