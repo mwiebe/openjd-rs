@@ -1593,15 +1593,14 @@ fn job_creation_reports_a_groups_errors_in_order() {
 
 // ── §3.2.1 items 3 and 4 with groups: unreachable and ambiguous attachments ───
 
-/// §3.2.1 items 3 and 4 with groups. An unreachable attachment, named like
-/// a Job Environment or defined twice, with a parameter without a default,
-/// applies to every Step whatever its group (§3.2 constraint 7), so check
-/// and job creation report it, whatever of its group is entered, for any
-/// Step that is not stopped. An enabled entry that names an attachment
-/// ambiguously stops its Step after §7.4.1 step 3, in check and at job
-/// creation alike, so neither checks that Step's other Environments. An
-/// entry whose `enableIf` is
-/// not known leaves the group undetermined at check (§7.6 rule 5), and the
+/// §3.2.1 items 3 and 4 with groups. An unreachable attachment, named like a
+/// Job Environment or defined twice, with a parameter without a default,
+/// applies to every Step whatever its group (§3.2 constraint 7), so check and
+/// job creation report it, whatever of its group is entered, for any Step
+/// that is not stopped. An enabled entry that names an attachment ambiguously
+/// stops its Step after §7.4.1 step 3, in check and at job creation alike, so
+/// neither checks that Step's other Environments. An entry whose `enableIf`
+/// is not known leaves the group undetermined at check (§7.6 rule 5), and the
 /// single-layer rule counts the copies by their group.
 #[test]
 fn unreachable_and_ambiguous_attachments_with_groups() {
