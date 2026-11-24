@@ -318,9 +318,10 @@ has `required: false`. The steps, their checks and the error order are in
 on a decoded Job Template and the Environment Templates it will be
 submitted with (Template Schemas §3.2, last paragraph). It reads each
 `enableIf` as template validation knows it (§7.6 rule 5), uses the Job
-Template's own profile with `ctx`'s caller limits, and reports every
-violation that is then certain, for every Step, with job creation's
-messages, paths and error shape. It returns the warnings. A submission it
+Template's own profile with `ctx`'s caller limits, and reports the
+violations that are then certain, with job creation's messages, paths
+and error shape. As at job creation, a Step with an error from §7.4.1
+steps 2–4 is stopped, so its later errors are not reported. It returns the warnings. A submission it
 accepts can still be rejected at job creation. [`known_environment_statuses`]
 returns the same pass's [`StepEnvironmentStatuses`] and reports nothing.
 `openjd check` prints its `Disabled` and `Superseded` items. See

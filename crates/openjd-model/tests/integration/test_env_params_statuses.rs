@@ -1051,6 +1051,37 @@ fn known_statuses_of_attachments() {
     );
 }
 
+/// A Step with an error from §7.4.1 steps 2–4 is stopped, and has no fixed
+/// set of Environments, so `known_environment_statuses` gives every
+/// Environment it considers as undetermined, its Step Environments
+/// included; an `ON_REQUEST` attachment it does not request is still not
+/// listed. Here S's required entry names nothing (§3.2.1 item 2), and T,
+/// which is not stopped, keeps its statuses.
+#[test]
+fn known_statuses_of_a_stopped_step() {
+    let jt = format!(
+        "{HEAD}steps:\n- name: S\n  dependencies: [{{environment: Nope}}]\n  stepEnvironments:\n  \
+         - {{name: SE, variables: {{V: v}}}}\n  {RUN}\n- name: T\n  stepEnvironments:\n  - {{name: \
+         TE, variables: {{V: v}}}}\n  {RUN}\n"
+    );
+    let envs = [env("name: Req, activation: ON_REQUEST"), env("name: By")];
+    let envs: Vec<&str> = envs.iter().map(String::as_str).collect();
+    assert_eq!(
+        known(&jt, &envs, 0),
+        [
+            "attached By@EnvironmentTemplate[1]: undetermined",
+            "step SE@JobTemplate: undetermined",
+        ]
+    );
+    assert_eq!(
+        known(&jt, &envs, 1),
+        [
+            "attached By@EnvironmentTemplate[1]: entered",
+            "step TE@JobTemplate: entered",
+        ]
+    );
+}
+
 // ── A Job Template edited after decoding ───────────────────────────
 
 /// Two `jobEnvironments` entries with one name (a template-validation
