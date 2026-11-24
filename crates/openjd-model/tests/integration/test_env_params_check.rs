@@ -177,8 +177,7 @@ fn required_attached() -> String {
 }
 
 /// [`required_attached`] with `activation: ALWAYS`, which no Step can leave
-/// out, so a disabled entry for it is an error and it is still checked as
-/// entered, with the disabled note.
+/// out, so a disabled entry for it is an error that stops the Step.
 fn required_attached_always() -> String {
     attached_env("Conda", "ALWAYS", REQUIRED_BODY)
 }
@@ -1482,7 +1481,9 @@ steps:
 /// same holds for an `ON_REQUEST` Job Environment beside an attached
 /// `ALWAYS` wrapper, which is a layer when an entry without an `enableIf`
 /// requests it. A Job or Step Environment without wrap hooks is not a
-/// layer.
+/// layer. A Step stopped by a step 2–4 error is not counted: with two
+/// attached `ALWAYS` wrappers, the error names only the Step that is not
+/// stopped.
 #[test]
 fn the_single_layer_rule_at_check() {
     let own = docker_and(0, "'Own'");
@@ -1532,11 +1533,36 @@ fn the_single_layer_rule_at_check() {
             "- name: S\n",
             "- name: S\n  stepEnvironments:\n  - name: Plain\n    variables: {P: p}\n",
         );
+    let first_stopped = format!(
+        "{WRAP_HEAD}steps:\n- name: S1\n  dependencies: [{{environment: Nope}}]\n  {RUN}\n\
+         - name: S2\n  {RUN}\n"
+    );
     table(
         &[
             (
                 "attached ALWAYS wrapper",
                 rejected(&wrapping_job(""), &[&always], &[&own]),
+            ),
+            (
+                "a stopped Step is not counted",
+                rejected(
+                    &first_stopped,
+                    &[
+                        &wrapping_attached("W1", "ALWAYS"),
+                        &wrapping_attached("W2", "ALWAYS"),
+                    ],
+                    &[
+                        &missing_entry(
+                            "JobTemplate -> steps[0] -> dependencies[0] -> environment",
+                            "Nope",
+                            &["EnvironmentTemplate[0]", "EnvironmentTemplate[1]"],
+                        ),
+                        &two_wrap_layers(
+                            "JobTemplate -> steps[1]",
+                            &["'W1' (EnvironmentTemplate[0])", "'W2' (EnvironmentTemplate[1])"],
+                        ),
+                    ],
+                ),
             ),
             (
                 "requested ON_REQUEST attached wrapper",
