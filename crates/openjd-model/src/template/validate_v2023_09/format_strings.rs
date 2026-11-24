@@ -2281,7 +2281,7 @@ fn validate_env_body(
     errors: &mut ValidationErrors,
 ) {
     let vars_path = path_field(path, "variables");
-    for (name, value) in env.variables.iter().flatten() {
+    for (name, value) in env.variables_by_name() {
         let var_path = path_field(&vars_path, name);
         // §4.4.2: an environment variable value is at most
         // `max_env_var_value_len` (2048) characters. The value is
