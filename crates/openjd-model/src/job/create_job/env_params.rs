@@ -1094,13 +1094,11 @@ impl<'a> StepState<'a> {
 
     /// Whether the Step's values for Environment `c` are not known before
     /// the Job is created: an entry whose `enableIf` is not known may name
-    /// it, or one names it ambiguously.
+    /// it. (An enabled entry that names it ambiguously stops the Step.)
     fn values_unknown(&self, c: usize) -> bool {
-        self.named_ambiguously(c)
-            || self
-                .entries
-                .iter()
-                .any(|e| e.enabled.is_none() && e.targets().contains(&c))
+        self.entries
+            .iter()
+            .any(|e| e.enabled.is_none() && e.targets().contains(&c))
     }
 
     /// What the Step's enabled entry for Environment `c` supplies, if it
