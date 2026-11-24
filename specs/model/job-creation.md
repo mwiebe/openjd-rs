@@ -1093,10 +1093,7 @@ knows it. Each Step's states are computed once, and every later check reads them
 - step 2: an entry is enabled, disabled, or not known;
 - step 4: an Environment that an entry not known to be enabled or disabled may name is
   `Undetermined`, unless it is `ALWAYS`. An enabled entry whose name two or more attachments
-  define requests none of them. A disabled entry for an `ALWAYS` Environment is reported, and
-  the Environment is still checked as entered, with every parameter at its `default`, since no
-  Step can leave it out (§3.2.2 item 6); a parameter without a `default` is then reported
-  missing with the note that the entry is disabled;
+  define requests none of them. A disabled entry for an `ALWAYS` Environment is reported;
 - step 5: a literal value is converted and checked, a format string only against the
   single-expression rule, and no `default` is resolved. An Environment whose values are not
   known (one an entry not known to be enabled may name, or one an entry names ambiguously) gets
@@ -1121,9 +1118,9 @@ knows it. Each Step's states are computed once, and every later check reads them
   ambiguously, and a Job Environment whose name an earlier one has, unless that one is entered
   with parameters and its `enableIf` evaluated).
 
-No Step is stopped: every step is taken for every Step, and the errors are reported in job
-creation's order, so `check` reports a Step's value errors that job creation reports only once
-the Step's step 1–4 errors are fixed. A single-layer or host-requirement error names only what is
+A Step with an error from steps 2–4 is stopped, as at job creation, and the errors are
+reported in job creation's order. Every Environment a stopped Step considers is `Undetermined`
+in its statuses, since the Step has no fixed set. A single-layer or host-requirement error names only what is
 certain, so job creation can count or name more (and group the Steps of a single-layer error
 differently, at another Step's path), and a constraint 7 error leaves out the Environments the
 Step's values are not known for, so job creation's can list more. An Environment whose values

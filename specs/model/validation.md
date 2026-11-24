@@ -944,8 +944,8 @@ Each Step gets at most one error, at `steps[i]`:
 
 An Environment whose entry is disabled is followed by "(the Step's 'environment:' dependency
 for it is disabled by its enableIf, so it supplies nothing; Template Schemas §3.2 item 3.2)",
-which arises only for an `ALWAYS` one; `check_environment_templates` adds it for an attached
-Environment, and job creation does not, since that entry stops the Step first (§7.4.1 step 4).
+which arises only for an `ALWAYS` one. Job creation and `check_environment_templates` never add
+it, since that entry stops the Step first (§7.4.1 step 4).
 A duplicated Job Environment or parameter name is checked once.
 
 ### Name lists

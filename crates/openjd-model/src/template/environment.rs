@@ -120,7 +120,7 @@ impl Environment {
     /// depend on its `enableIf` or its group (§3.2 constraint 7).
     pub(crate) fn certainly_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
         self.applies(true, entry) == Known::Entered
-            && (self.activation() == EnvironmentActivation::Always || enabled == Some(true))
+            && (!self.activation().can_be_disabled() || enabled == Some(true))
     }
 
     /// The `activation` the Environment behaves with in a document that
@@ -165,13 +165,13 @@ impl Environment {
     }
 
     /// The `exclusiveGroup` that the superseding rule (§4 item 7) applies
-    /// with: none for an Environment with `activation: ALWAYS`, which
-    /// cannot be disabled (§3.2.2 item 6) and must not have one
-    /// (constraint 1, reported by template validation).
+    /// with: none for an Environment whose `activation` does not
+    /// [allow one](EnvironmentActivation::allows_group) (constraint 1,
+    /// reported by template validation).
     pub(crate) fn group(&self) -> Option<&str> {
         self.exclusive_group
             .as_deref()
-            .filter(|_| self.activation() != EnvironmentActivation::Always)
+            .filter(|_| self.activation().allows_group())
     }
 }
 
@@ -283,12 +283,32 @@ impl EnvironmentActivation {
     /// one undetermined. Constraint 7 holds for each Environment that
     /// applies (§3.2 constraint 7).
     pub(crate) fn applies(self, entry: KnownEntry) -> Known {
+        use KnownEntry::{Absent, Disabled, Enabled, Undetermined};
         match (self, entry) {
-            (Self::Always, _)
-            | (Self::ByDefault, KnownEntry::Absent | KnownEntry::Enabled)
-            | (Self::OnRequest, KnownEntry::Enabled) => Known::Entered,
-            (_, KnownEntry::Undetermined) => Known::Undetermined,
-            _ => Known::NotEntered,
+            (Self::Always, Absent | Enabled | Disabled | Undetermined)
+            | (Self::ByDefault, Absent | Enabled)
+            | (Self::OnRequest, Enabled) => Known::Entered,
+            (Self::ByDefault | Self::OnRequest, Undetermined) => Known::Undetermined,
+            (Self::ByDefault, Disabled) | (Self::OnRequest, Absent | Disabled) => Known::NotEntered,
+        }
+    }
+
+    /// Whether an Environment with this `activation` can be disabled for a
+    /// Step, by its own `enableIf` or by a Step's disabled entry: not for
+    /// `ALWAYS`, for which either is an error (§4 item 4, §3.2.2 item 6).
+    pub(crate) fn can_be_disabled(self) -> bool {
+        match self {
+            Self::Always => false,
+            Self::ByDefault | Self::OnRequest => true,
+        }
+    }
+
+    /// Whether an Environment with this `activation` may have an
+    /// `exclusiveGroup`: not `ALWAYS` (§4 item 7 constraint 1).
+    pub(crate) fn allows_group(self) -> bool {
+        match self {
+            Self::Always => false,
+            Self::ByDefault | Self::OnRequest => true,
         }
     }
 
@@ -422,6 +442,19 @@ mod tests {
             assert_eq!(env(activation).effective_activation(true), activation);
             assert_eq!(env(activation).effective_activation(false), Always);
         }
+    }
+
+    #[test]
+    fn only_always_cannot_be_disabled_or_have_a_group() {
+        for (activation, want) in [(Always, false), (ByDefault, true), (OnRequest, true)] {
+            assert_eq!(activation.can_be_disabled(), want, "{activation:?}");
+            assert_eq!(activation.allows_group(), want, "{activation:?}");
+        }
+        let mut grouped = env(Always);
+        grouped.exclusive_group = Some("G".into());
+        assert_eq!(grouped.group(), None);
+        grouped.activation = Some(ByDefault);
+        assert_eq!(grouped.group(), Some("G"));
     }
 
     /// `certainly_entered` is `applies`, and for an Environment that is not

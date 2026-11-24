@@ -17,8 +17,8 @@ use crate::env_params_common::{
     attribute_conflict, c7_attached, check, check_err, check_err_same_as_create, check_ok, create,
     create_err, create_ok, ext_attachment, ext_missing, missing_entry, model, rendered_values,
     requests_ext, submission, table, template_ctx, two_wrap_layers, undeclared,
-    unreachable_by_name, warnings, Submission, CONDA, DISABLED_NOTE, DOCKER, ENV_HEAD, HEAD,
-    PLAIN_HEAD, RUN, STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
+    unreachable_by_name, warnings, Submission, CONDA, DOCKER, ENV_HEAD, HEAD, PLAIN_HEAD, RUN,
+    STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
 };
 
 /// What `openjd run` reports for the same submission: the warnings of
@@ -198,17 +198,6 @@ fn conda_disabled(step_index: usize) -> String {
         &format!("JobTemplate -> steps[{step_index}] -> dependencies[0] -> enableIf"),
         "S",
         "'Conda' (EnvironmentTemplate[0])",
-    )
-}
-
-/// The constraint 7 error for Step `steps[step_index]` missing the
-/// attached `Conda`'s `Packages`, with `note`.
-fn conda_missing(step_index: usize, note: &str) -> String {
-    format!(
-        "JobTemplate -> steps[{step_index}]:\n\t{}",
-        c7_attached(&format!(
-            "'Packages' of Environment 'Conda' (EnvironmentTemplate[0]){note}"
-        ))
     )
 }
 
@@ -997,9 +986,8 @@ fn check_environment_templates_checks_a_grouped_environment_whose_enable_if_read
 /// supply, where the attached `A` (`BY_DEFAULT`) takes `G` and only
 /// constraint 7 is reported. A disabled entry naming two `ALWAYS`
 /// attachments refers to each (§3.2.1 item 3), and is an error for each
-/// (§3.2 item 3.2); both are still entered, and their values known, so
-/// `check` combines their host requirements, which job creation reaches
-/// only once the entry is fixed. An attachment whose `enableIf` is known to
+/// (§3.2 item 3.2), which stops the Step, so `check`, like job creation,
+/// does not combine their host requirements. An attachment whose `enableIf` is known to
 /// be `false` but reads a value that is missing or does not convert is not
 /// evaluated, so it is entered, but job creation skips its requirements,
 /// which it combines only once the value is fixed, when the `enableIf`
@@ -1031,14 +1019,6 @@ fn what_check_counts_as_entered() {
         always_disabled(entry, "S", "'C' (EnvironmentTemplate[0])"),
         always_disabled(entry, "S", "'C' (EnvironmentTemplate[1])"),
     ];
-    let combined_conflict = attribute_conflict(
-        "JobTemplate -> steps[0]",
-        "S",
-        "attr.worker.os.family",
-        "JobTemplate -> steps[0] -> hostRequirements, EnvironmentTemplate[0] -> environment -> \
-         hostRequirements (Environment 'C'), EnvironmentTemplate[1] -> environment -> \
-         hostRequirements (Environment 'C')",
-    );
     let not_evaluated = format!(
         "{ENV_HEAD}environment:\n  name: A\n  activation: ON_REQUEST\n  enableIf: \"Env.Param.N \
          > 5 and false\"\n  envParameterDefinitions: [{{name: N, type: INT}}]\n  hostRequirements: \
@@ -1113,10 +1093,7 @@ fn what_check_counts_as_entered() {
                          attr.worker.os.family, anyOf: [windows]}}]}}\n  {RUN}\n"
                     ),
                     &[&always_linux, &always_linux],
-                    Gives::Differ(
-                        own(&[&declines[0], &declines[1], &combined_conflict]),
-                        own(&[&declines[0], &declines[1]]),
-                    ),
+                    Gives::Same(own(&[&declines[0], &declines[1]])),
                 ),
             ),
             (
@@ -1164,21 +1141,20 @@ fn what_check_counts_as_entered() {
 // ── §3.2 item 3.2: a disabled entry ──────────────────────────────────
 
 // A disabled entry for a `BY_DEFAULT` attachment declines it (§3.2 item
-// 3.2), so most rows below use an `ALWAYS` one: the entry is an error, and
-// the attachment is still checked as entered, with the note. The
-// "declines" rows cover the `BY_DEFAULT` case.
+// 3.2), so most rows below use an `ALWAYS` one: the entry is an error,
+// which stops the Step (§7.4.1 step 4). The "declines" rows cover the
+// `BY_DEFAULT` case.
 
 /// §3.2 item 3.2 at `check` and job creation. A literal `false` and a
 /// constant expression that is `false` (known before the Job is created,
-/// §7.6 rule 5) disable an entry for an `ALWAYS` attachment: `check`,
-/// which reports every violation it is certain of, gives the §3.2 item 3.2
-/// error and constraint 7 with the disabled note; job creation stops the
-/// Step after that error, of §7.4.1 step 4, so it reports only it. `check`
+/// §7.6 rule 5) disable an entry for an `ALWAYS` attachment: `check` and
+/// job creation both give the §3.2 item 3.2 error and stop the Step after
+/// it, of §7.4.1 step 4, so constraint 7 is not reported. `check`
 /// cannot tell whether an entry with an expression `enableIf` is enabled,
 /// and job creation names it when it is disabled. The disabled entry's name
 /// resolves to a `BY_DEFAULT` attachment, which the Step then declines, so
 /// constraint 7 does not apply to it (§3.2.1). A second Step's disabled
-/// entry is noted for that Step, and the expression form, decided at job
+/// entry stops that Step, and the expression form, decided at job
 /// creation, names the second Step, which job creation then stops after
 /// §7.4.1 step 4.
 #[test]
@@ -1196,10 +1172,7 @@ fn a_disabled_entry_at_check_and_job_creation() {
         case(
             &entry_with_enable_if(enable_if),
             &[&always],
-            Gives::Differ(
-                vec![conda_disabled(0), conda_missing(0, DISABLED_NOTE)],
-                vec![conda_disabled(0)],
-            ),
+            Gives::Same(vec![conda_disabled(0)]),
         )
     };
     table(
@@ -1238,10 +1211,7 @@ fn a_disabled_entry_at_check_and_job_creation() {
                 case(
                     &second_step("false"),
                     &[&always],
-                    Gives::Differ(
-                        vec![conda_disabled(1), conda_missing(1, DISABLED_NOTE)],
-                        vec![conda_disabled(1)],
-                    ),
+                    Gives::Same(vec![conda_disabled(1)]),
                 ),
             ),
             (
@@ -1679,11 +1649,9 @@ fn the_single_layer_rule_at_check() {
 /// request; requested, it conflicts. A Job Environment's requirements
 /// combine when the Step enters it: `ALWAYS`, or `ON_REQUEST` and requested
 /// by an entry without an `enableIf`; with an expression `enableIf` they are
-/// left to job creation. `check` needs no values for an attachment without
-/// parameters, so it combines its requirements despite an ambiguous entry,
-/// while job creation stops the Step after the ambiguous entry (§7.4.1
-/// step 3) and reports the ambiguity alone; both attachments are entered,
-/// and the first sets the greatest min. A Step's Sessions enter an `ALWAYS`
+/// left to job creation. An enabled entry that names an attachment without
+/// parameters ambiguously stops the Step (§7.4.1 step 3), so `check`, like
+/// job creation, reports the ambiguity alone. A Step's Sessions enter an `ALWAYS`
 /// attachment whatever the entry's `enableIf` decides, so its literal
 /// requirements conflict either way; a `BY_DEFAULT` one is declined where
 /// the entry is disabled (§3.2 item 3.2), so whether the Step enters it is
@@ -1935,10 +1903,7 @@ steps:
                 case(
                     &requests_gpu(&max_1),
                     &[&without_parameters, &without_parameters],
-                    Gives::Differ(
-                        vec![ambiguous_gpu.clone(), gpu_0()],
-                        vec![ambiguous_gpu.clone()],
-                    ),
+                    Gives::Same(vec![ambiguous_gpu.clone()]),
                 ),
             ),
             (
