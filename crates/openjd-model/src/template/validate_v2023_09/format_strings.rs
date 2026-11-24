@@ -161,14 +161,22 @@ fn let_names(bindings: Option<&[String]>) -> HashSet<String> {
 /// Copy the values of `step`'s `let` bindings from `step_scope`, its
 /// template scope, into `symtab`. They are copied last: a binding named like
 /// a scope root (`Session`, an error pass 8 reports) collides with it and is
-/// dropped, and a dotted name (an error too) sets the symbol it names.
-/// Both callers build a host scope, where those paths are in the worker's
-/// format, so a path among them is made unresolved
-/// ([`unresolve_template_paths`]).
+/// dropped, and a dotted name (an error too) sets the symbol it names. A
+/// binding with an empty name or no expression, which pass 8 reports and
+/// does not evaluate, has no value and is not copied. Both callers build a
+/// host scope, where those paths are in the worker's format, so a path
+/// among them is made unresolved ([`unresolve_template_paths`]).
 fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &SymbolTable) {
-    for name in let_names(step.let_bindings.as_deref()) {
-        if let Some(value) = step_scope.get_value(&name) {
-            let _ = symtab.set(&name, value.clone());
+    for binding in step.let_bindings.iter().flatten() {
+        let Some(eq) = binding.find('=') else {
+            continue;
+        };
+        let name = binding[..eq].trim();
+        if name.is_empty() || binding[eq + 1..].trim().is_empty() {
+            continue;
+        }
+        if let Some(value) = step_scope.get_value(name) {
+            let _ = symtab.set(name, value.clone());
         }
     }
     unresolve_template_paths(symtab);
@@ -460,7 +468,7 @@ impl<'a> FsCtx<'a> {
                 .and_then(|s| s.embedded_files.as_deref()),
         );
         add_params(&mut symtab, "Env.", env_params(env), true);
-        if let Some((step, step_scope)) = step {
+        if let (true, Some((step, step_scope))) = (self.expr, step) {
             copy_step_lets(&mut symtab, step, step_scope);
         }
         symtab
@@ -488,7 +496,9 @@ impl<'a> FsCtx<'a> {
             "Task.",
             script.as_ref().and_then(|s| s.embedded_files.as_deref()),
         );
-        copy_step_lets(&mut symtab, step, step_scope);
+        if self.expr {
+            copy_step_lets(&mut symtab, step, step_scope);
+        }
         symtab
     }
 
@@ -2669,23 +2679,27 @@ fn validate_step(
     // `hostRequirements` when it has them, otherwise here, after the
     // ranges, as the body's.
     let reported = step.host_requirements.is_some();
+    let mut scratch = ValidationErrors::default();
     let scope = match kept {
         Some(kept) => kept.into_scope(f.step_base_scope()),
         None if reported || step.parameter_space.is_some() => {
-            f.step_let_scope(step, step_path, &mut ValidationErrors::default())
+            f.step_let_scope(step, step_path, &mut scratch)
         }
         None => f.step_let_scope(step, step_path, errors),
     }
     .symtab;
+    let clean = scratch.is_empty();
+    drop(scratch);
     if let Some(ps) = &step.parameter_space {
         let ps_path = path_field(step_path, "parameterSpace");
         validate_parameter_space(f, ps, &scope, &ps_path, errors);
     }
-    let step_scope = if reported || step.parameter_space.is_none() {
+    let step_scope = if reported || clean || step.parameter_space.is_none() {
         scope
     } else {
-        // Reported here. The ranges read a scratch evaluation, which binds
-        // a failed binding as `unresolved(ANY)`.
+        // Reported here, after the ranges, which read the scratch
+        // evaluation (a failed binding is `unresolved(ANY)` there). Its
+        // errors are not held through the ranges.
         drop(scope);
         f.step_let_scope(step, step_path, errors).symtab
     };
@@ -3313,6 +3327,31 @@ pub(crate) fn check_carried_forward_let_bindings(
             symtab,
             &ev,
             errors,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The charge for one kept binding covers its deque slots, its entry in
+    /// the bindings vector, its name, and its value.
+    #[test]
+    fn retained_bindings_charge_every_allocation() {
+        let mut symtab = SymbolTable::new();
+        symtab.set("ab", ExprValue::String("xyz".into())).unwrap();
+        let scope = StepLetScope {
+            symtab,
+            names: HashSet::from(["ab".to_string()]),
+        };
+        let kept = RetainedBindings::from_scope(0, scope).unwrap();
+        assert_eq!(
+            kept.bytes(),
+            2 * std::mem::size_of::<RetainedBindings>()
+                + std::mem::size_of::<(String, ExprValue)>()
+                + 2
+                + 3
         );
     }
 }
