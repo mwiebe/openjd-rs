@@ -951,17 +951,17 @@ fn known_statuses_are_undetermined_where_job_creation_decides() {
     create(&jt, &[]);
 }
 
-/// `known_environment_statuses` of attachments. One with `activation:
-/// ALWAYS` is entered whatever an entry whose `enableIf` is not known
-/// says; a `BY_DEFAULT` one that such an entry may decline is
-/// undetermined, also when two attachments define its name (§3.2.1 item
-/// 3). An enabled entry that names an attachment ambiguously stops its
-/// Step (§7.4.1 step 3), which then has no fixed set, so every
-/// Environment it considers is undetermined. An attachment's own
-/// `enableIf`, known to be `false`, that reads its `N` (§3.2.2 item 2): not evaluated, so entered, when `N` has
-/// no value or a literal that does not convert; disabled when `N` is a
-/// literal default that converts; undetermined when `N` is a format
-/// string, which may fail to resolve.
+/// `known_environment_statuses` of attachments. One with `activation: ALWAYS`
+/// is entered whatever an entry whose `enableIf` is not known says; a
+/// `BY_DEFAULT` one that such an entry may decline is undetermined, also when
+/// two attachments define its name (§3.2.1 item 3). An enabled entry that
+/// names an attachment ambiguously stops its Step (§7.4.1 step 3), which then
+/// has no fixed set, so every Environment it considers is undetermined. An
+/// attachment's own `enableIf`, known to be `false`, that reads its `N`
+/// (§3.2.2 item 2): not evaluated, so entered, when `N` has no value or a
+/// literal that does not convert; disabled when `N` is a literal default that
+/// converts; undetermined when `N` is a format string, which may fail to
+/// resolve.
 #[test]
 fn known_statuses_of_attachments() {
     let named = format!(
