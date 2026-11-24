@@ -184,7 +184,7 @@ pub fn create_job_with_environment_templates(
     external::created_job(&sub, job, states, staged, warnings)
 }
 
-/// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 1–4 has
+/// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
 /// no fixed set of Environments, so steps 5–8 are not taken for it, at job
 /// creation and before it ([`Submission::known`]) alike.
 pub(super) fn take_steps<'a>(

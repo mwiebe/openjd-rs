@@ -776,10 +776,9 @@ fn check_environment(
         errors.add(
             &path_field(env_path, "enableIf"),
             format!(
-                "Environment '{}' has activation {}, so it cannot be disabled, but its \
+                "Environment '{}' has activation ALWAYS, so it cannot be disabled, but its \
                  enableIf is false for every Step (Template Schemas §4 item 4).",
-                env.name,
-                env.activation().as_str()
+                env.name
             ),
         );
     }
@@ -802,11 +801,10 @@ fn check_environment(
             errors.add(
                 &path,
                 format!(
-                    "Environment '{}' has activation {}, which cannot be disabled, so it \
+                    "Environment '{}' has activation ALWAYS, which cannot be disabled, so it \
                      must not have an exclusiveGroup (Template Schemas §4 item 7 constraint \
                      1).",
-                    env.name,
-                    env.activation().as_str()
+                    env.name
                 ),
             );
         }
