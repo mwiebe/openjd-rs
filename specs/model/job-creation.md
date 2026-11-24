@@ -1175,8 +1175,8 @@ knows it. Each Step's states are computed once, and every later check reads them
 A Step with an error from steps 2–4 is stopped, as at job creation, and the errors are
 reported in job creation's order. Every Environment a stopped Step considers is `Undetermined`
 in its statuses, since the Step has no fixed set. A single-layer or host-requirement error names
-only what is certain, so job creation can count or name more (and group the Steps of a single-layer error
-differently, at another Step's path), and a constraint 7 error leaves out the Environments the
+only what is certain, so job creation can count or name more (and group the Steps of a
+single-layer error differently, at another Step's path), and a constraint 7 error leaves out the Environments the
 Step's values are not known for, so job creation's can list more. An Environment whose values
 fail is still combined at step 8, while job creation skips it, so `check` can report one more
 conflict; and a conflict among the Job Template's own literal requirements is reported here,
