@@ -1045,7 +1045,6 @@ fn known_steps(
                 for env in &mut state.envs {
                     if env.status.is_some() {
                         env.status = Some(EnvironmentStatus::Undetermined);
-                        env.superseded_by = None;
                     }
                 }
                 state.step_environments.fill(None);

@@ -1236,7 +1236,7 @@ pub(crate) fn step4_environment_set(
     let mut entry = vec![(false, false, false); envs.len()];
     for e in &state.entries {
         // An enabled entry naming several is an error (step 3), which stops
-        // the Step; before the Job is created it requests none of them.
+        // the Step, and it requests none of them.
         let ambiguous = matches!(e.target, EntryTarget::Ambiguous(_));
         for &c in e.targets() {
             match e.enabled {
