@@ -190,7 +190,8 @@ pub enum EnvironmentStatus {
     /// created, never by job creation: which of the others it is, or for an
     /// `ON_REQUEST` one whether the Step considers it at all, depends on an
     /// `enableIf` that is not known before then (§4, after item 10; §7.6
-    /// rule 5).
+    /// rule 5), or the Step has an error from §7.4.1 steps 2–4, so it has
+    /// no fixed set.
     Undetermined,
 }
 
@@ -502,7 +503,9 @@ impl<'a> Attachments<'a> {
                              not decline it with a disabled entry, and at least one Step does not \
                              decline it"
                         }
-                        _ => entered(env),
+                        EnvironmentActivation::Always | EnvironmentActivation::OnRequest => {
+                            entered(env)
+                        }
                     }
                 ),
             ));
@@ -951,7 +954,8 @@ pub fn check_environment_templates(
 /// exactly `attached`: for each Step, index for index, every Environment it
 /// may consider, with its status where that is certain and
 /// [`EnvironmentStatus::Undetermined`] where it is decided only when the
-/// Job is created. An `ON_REQUEST` Environment is listed only for a Step
+/// Job is created, and for every Environment of a Step with an error from
+/// §7.4.1 steps 2–4, which has no fixed set. An `ON_REQUEST` Environment is listed only for a Step
 /// that may request it. It reports nothing: call
 /// `check_environment_templates` for the errors. See
 /// `specs/model/job-creation.md`, "check_environment_templates".
@@ -1030,10 +1034,23 @@ fn known_steps(
         sub.budgets,
         staged.at(Stage::Step8, ANY, 0),
     );
-    let result = staged.finish_all(sub.model());
+    let result = staged.finish(sub.model());
     let statuses = states
         .into_iter()
-        .map(|state| step_statuses(&sub, state).0)
+        .map(|mut state| {
+            // A stopped Step has no fixed set of Environments, so nothing
+            // about one it considers is certain.
+            if state.stopped {
+                for env in &mut state.envs {
+                    if env.status.is_some() {
+                        env.status = Some(EnvironmentStatus::Undetermined);
+                        env.superseded_by = None;
+                    }
+                }
+                state.step_environments.fill(None);
+            }
+            step_statuses(&sub, state).0
+        })
         .collect();
     (result, warnings, statuses)
 }

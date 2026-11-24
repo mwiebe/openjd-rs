@@ -1431,7 +1431,7 @@ fn run_and_summary_report_a_job_template_without_env_params_with_its_attachments
 // ── openjd check --environment ───────────────────────────────────────
 
 #[test]
-fn check_with_environments_reports_every_error_it_is_certain_of() {
+fn check_with_environments_stops_a_step_as_job_creation_does() {
     let job = fixture("requires_licenses.yaml");
     let conda = fixture("conda-env-params.yaml");
     let licenses = fixture("licenses-env.yaml");
@@ -1441,9 +1441,12 @@ fn check_with_environments_reports_every_error_it_is_certain_of() {
     let (stdout, _) = run_ok(&["check", &job]);
     assert_contains(&stdout, "passes validation checks");
 
+    // The missing Licenses (§7.4.1 step 3) stops the Step, as at job
+    // creation, so its undeclared key is reported only once Licenses is
+    // attached.
     let (_, stderr) = run_fails(&["check", &job, "--environment", &conda]);
-    let expected = expected_submission_errors(&conda, &[LICENSES_MISSING, BOGUS_KEY]);
-    assert_contains(&stderr, &expected);
+    let expected = expected_submission_errors(&conda, &[LICENSES_MISSING]);
+    assert_contains(&stderr, &format!("{expected}\n"));
 
     let (_, stderr) = run_fails(&[
         "check",
@@ -1633,7 +1636,7 @@ fn check_with_environments_reports_a_literal_host_requirements_conflict() {
 }
 
 #[test]
-fn check_with_environments_names_a_disabled_entry_in_the_missing_parameters_error() {
+fn check_and_run_stop_a_step_at_a_disabled_entry_for_an_always_environment() {
     let dir = tempfile::tempdir().unwrap();
     let env = write_file(
         &dir,
@@ -1649,26 +1652,23 @@ fn check_with_environments_names_a_disabled_entry_in_the_missing_parameters_erro
          parameters: {N: x}\n  script: {actions: {onRun: {command: x}}}\n",
         ),
     );
-    let (_, stderr) = run_fails(&["check", &job, "--environment", &env]);
     // Req is ALWAYS, so the disabled entry is an error (a BY_DEFAULT one
-    // would be declined, Template Schemas §3.2 item 3.2), and Req is still
-    // checked as entered, with the note. The whole report: exactly two.
+    // would be declined, Template Schemas §3.2 item 3.2). It stops the Step
+    // (§7.4.1 step 4), so Req's missing N is not reported: check and run
+    // give the whole report, exactly one error.
     let expected = format!(
-        "ERROR: Model validation error: 2 validation errors for Submission\n\
+        "ERROR: Model validation error: 1 validation error for Submission\n\
          JobTemplate -> steps[0] -> dependencies[0] -> enableIf:\n\tis false, so Step 'S' \
          would decline Environment 'Req' ({env}), whose activation is ALWAYS: no Step can leave \
-         out an ALWAYS Environment (Template Schemas §3.2 item 3.2).\n\
-         JobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every \
-         parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with \
-         activation BY_DEFAULT that the Step does not decline, and each one \
-         with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'N' of Environment 'Req' ({env}) (the \
-         Step's 'environment:' dependency for it is disabled by its enableIf, so it supplies \
-         nothing; Template Schemas §3.2 item 3.2)."
+         out an ALWAYS Environment (Template Schemas §3.2 item 3.2).\n"
     );
-    assert!(
-        stderr.starts_with(&format!("{expected}\n")),
-        "expected:\n{expected}\nat the start of:\n{stderr}"
-    );
+    for command in ["check", "run"] {
+        let (_, stderr) = run_fails(&[command, &job, "--environment", &env]);
+        assert!(
+            stderr.starts_with(&expected),
+            "{command}: expected:\n{expected}\nat the start of:\n{stderr}"
+        );
+    }
 }
 
 #[test]

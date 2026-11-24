@@ -122,9 +122,9 @@ that does not parse or validate is named in the error (`Environment Template '<p
 
 An error is one `Submission` validation error whose paths start with the document
 (`JobTemplate`, or the Environment Template's path), with the messages `openjd run` reports
-for the same submission. Unlike `openjd run`, `check` reports every error it is certain of,
-including a Step's value errors that job creation reports only once the Step's other errors
-are fixed. A single-layer or host-requirement error names only what is certain without Job
+for the same submission. As in `openjd run`, a Step with an error from §7.4.1 steps 2–4 is
+stopped, so its value and constraint 7 errors are reported once that error is fixed. A
+single-layer or host-requirement error names only what is certain without Job
 Parameter values, so `openjd run` can name more. Format-string values, non-literal
 `default`s and host requirements, and `enableIf`s not known before the Job is created need
 Job Parameter values, so only `openjd run` checks them. Without `--environment`, `check`

@@ -103,12 +103,6 @@ impl StagedErrors {
         self.report(model, &stopped)
     }
 
-    /// [`finish`](Self::finish), keeping every error: before the Job is
-    /// created no Step is stopped.
-    pub(crate) fn finish_all(self, model: &str) -> Result<(), crate::error::ModelError> {
-        self.report(model, &std::collections::HashSet::new())
-    }
-
     /// Every error in key order, less those under steps 5–8 of the Steps
     /// in `stopped`.
     fn report(
