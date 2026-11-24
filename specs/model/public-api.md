@@ -321,9 +321,10 @@ submitted with (Template Schemas §3.2, last paragraph). It reads each
 Template's own profile with `ctx`'s caller limits, and reports the
 violations that are then certain, with job creation's messages, paths
 and error shape. As at job creation, a Step with an error from §7.4.1
-steps 2–4 is stopped, so its later errors are not reported. It returns the warnings. A submission it
-accepts can still be rejected at job creation. [`known_environment_statuses`]
-returns the same pass's [`StepEnvironmentStatuses`] and reports nothing.
+steps 2–4 is stopped, so its later errors are not reported. It returns
+the warnings. A submission it accepts can still be rejected at job
+creation. [`known_environment_statuses`] returns the same pass's
+[`StepEnvironmentStatuses`] and reports nothing.
 `openjd check` prints its `Disabled` and `Superseded` items. See
 [job-creation.md](job-creation.md#check_environment_templates).
 
