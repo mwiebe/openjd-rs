@@ -1183,6 +1183,43 @@ steps:
     );
 }
 
+/// A Step Environment's session scope takes the Step's `let` values from
+/// the Step template scope, where a binding with no expression has no
+/// value, so the step script's `t = 1` does not reach it either: `t` is
+/// undefined in the Step Environment's `let` and actions. The task scope
+/// skips the binding too
+/// (`a_let_binding_with_no_expression_does_not_replace_a_task_scope_symbol`).
+#[test]
+fn a_step_environment_does_not_read_a_let_binding_with_no_expression_from_the_task_scope() {
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: T
+steps:
+- name: S
+  let: ["t ="]
+  script:
+    let: ["t = 1"]
+    actions: {onRun: {command: x}}
+  stepEnvironments:
+  - name: E
+    script:
+      let: ["u = t + 1"]
+      actions: {onEnter: {command: "{{ t }}", args: ["{{ u }}"]}}
+"#,
+        "Model validation error: 4 validation errors for JobTemplate\n\
+         steps[0] -> let[0]:\n\tbinding 't' has no expression after '='.\n\
+         steps[0] -> script -> let[0]:\n\t't' shadows enclosing scope.\n\
+         steps[0] -> stepEnvironments[0] -> script -> let[0]:\n\tInvalid expression in let \
+         binding 'u': Undefined variable: 't'.\n  u = t + 1\n      ^\n\
+         steps[0] -> stepEnvironments[0] -> script -> actions -> onEnter -> command:\n\t\
+         Failed to parse interpolation expression at [0, 7]. Undefined variable: 't'. Did you \
+         mean: u\n  t\n  ^",
+    );
+}
+
 /// Pass 8 reports a fully static amount or attribute name that repeats an
 /// earlier literal one; structure, which compares only literal names, does
 /// not see it.
