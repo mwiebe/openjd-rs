@@ -67,6 +67,9 @@ pub fn validate_structure(
     // Parameter definitions
     if let Some(params) = &jt.parameter_definitions {
         let pd_path = path_field(&root, "parameterDefinitions");
+        let env_params = ctx
+            .profile
+            .has_extension(crate::types::ModelExtension::EnvParams);
         if params.is_empty() {
             errors.add(&pd_path, "if provided, must contain at least one element.");
         }
@@ -90,6 +93,14 @@ pub fn validate_structure(
                 crate::template::RangeExprLengthCheck::for_job_parameter(&ctx.profile),
             ) {
                 for e in param_errors {
+                    errors.add(&p_path, e);
+                }
+            }
+            // PATH and LIST[PATH] defaults are checked here only in a document
+            // that lists ENV_PARAMS (§2.2, §2.12).
+            if env_params {
+                for e in crate::job::create_job::parameters::path_default_errors_in_every_format(p)
+                {
                     errors.add(&p_path, e);
                 }
             }
