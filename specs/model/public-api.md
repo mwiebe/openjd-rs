@@ -1603,12 +1603,10 @@ pub struct PathParameterOptions<'a> {
 
     /// If false, PATH defaults (and `LIST[PATH]` default elements)
     /// must be relative and within `job_template_dir`. If true,
-    /// absolute defaults and `..` walk-up are permitted, and
-    /// `job_template_dir` may be relative (a relative default is then
-    /// left as written). Template validation of a document that lists
-    /// `ENV_PARAMS` already rejects absolute and escaping defaults
-    /// (§2.2), so for such a document the option decides only whether a
-    /// relative `job_template_dir` is accepted.
+    /// absolute defaults and `..` walk-up are permitted. Template
+    /// validation of a document that lists `ENV_PARAMS` already rejects
+    /// such defaults (§2.2), so the option matters only for templates
+    /// without that extension.
     pub allow_template_dir_walk_up: bool,
 
     /// If true, URI values (`scheme://...`) in PATH parameters are

@@ -59,19 +59,11 @@ short-circuiting), so users see all problems at once. The one exception is the
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
 checks have nothing to walk):
 
-- **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
-  (see [Shared Helpers](#utility-functions)) with its own cap,
-  `max_env_template_param_count`, then `validate_single_environment` for the env body, which
-  reports an environment with neither `script` nor `variables` once, as it does for a Job or
-  Step Environment, and with ENV_PARAMS checks its `hostRequirements`. With `ENV_PARAMS`,
-  each parameter definition is also checked by the rules a Job Template's are, since an
-  Environment Template's `parameterDefinitions` are `<JobParameterDefinition>`s (Template
-  Schemas §1.2 item 4, §2): pass 6's per-definition checks (`validate_job_parameter_definition`:
-  the name length, the allowed types, `validate_definition`, and the PATH and LIST[PATH] default
-  check), with the same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness
-  and the default's type are checked, so, for example, `minLength` greater than `maxLength`, a
-  `default` that breaks its own constraints, or a RANGE_EXPR parameter in a document without
-  `EXPR` passes there.
+- **Limits + structure** — parameter-definition count/uniqueness (its own cap,
+  `max_env_template_param_count`) and, with `ENV_PARAMS`, the same PATH and LIST[PATH] default
+  check as for a Job Template's parameter definitions, then `validate_single_environment` for the
+  env body, which reports an environment with neither `script` nor `variables` once, as it does
+  for a Job or Step Environment.
 - **Pass 7** — `validate_feature_bundle_1_environment_template`: `endOfLine` on the
   environment's embedded files requires FEATURE_BUNDLE_1.
 - **Pass 8** — `validate_format_strings_environment_template`: the environment body
@@ -126,6 +118,12 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - Type-specific validation via `validate_definition(limits)`, and in a document that lists
   `ENV_PARAMS` the canonical-form length check of a RANGE_EXPR `default` (§2.10; see
   [parameters.md](parameters.md#constraint-checking-vs-definition-validation))
+- In a document that lists `ENV_PARAMS`, a PATH `default` and each element of a LIST[PATH]
+  `default` follow the default rules of §2.2 with both POSIX and Windows paths (§2.2, §2.12):
+  `path_default_errors_in_every_format` runs job creation's `PathResolver::resolve` with
+  stand-in template directories, walk-up not permitted and URIs exempt, and reports one error
+  per bad element (see [parameters.md](parameters.md#path-parameter-handling) item 5). Without
+  `ENV_PARAMS`, template validation does not check them.
 
 **Environment uniqueness:**
 - Names unique within `jobEnvironments`

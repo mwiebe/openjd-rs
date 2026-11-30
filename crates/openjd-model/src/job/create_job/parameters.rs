@@ -938,11 +938,9 @@ pub struct PathParameterOptions<'a> {
     pub path_format: openjd_expr::path_mapping::PathFormat,
     /// If `false`, PATH defaults (and `LIST[PATH]` default elements) must be relative
     /// and within `job_template_dir`.
-    /// If `true`, absolute defaults and `..` walk-up are permitted, and `job_template_dir`
-    /// may be relative, in which case a relative default is left as written. Template
-    /// validation of a document that lists `ENV_PARAMS` already rejects absolute and
-    /// escaping defaults (§2.2), so for such a document the option decides only whether a
-    /// relative `job_template_dir` is accepted.
+    /// If `true`, absolute defaults and `..` walk-up are permitted. Template validation of
+    /// a document that lists `ENV_PARAMS` already rejects such defaults (§2.2), so the option
+    /// matters only for templates without that extension.
     pub allow_template_dir_walk_up: bool,
     /// If `true`, URI values (`scheme://...`) in PATH parameters are preserved as-is
     /// (requires EXPR extension). If `false` with EXPR, URIs are rejected with an error.
@@ -1342,9 +1340,7 @@ impl PathResolver<'_> {
 /// URIs are exempt, since `ENV_PARAMS` requires `EXPR`. Returns one message per bad
 /// element: the one for POSIX paths when the element breaks the rules with them, and
 /// otherwise the one for Windows paths.
-pub(crate) fn path_default_errors_in_both_path_formats(
-    param: &JobParameterDefinition,
-) -> Vec<String> {
+pub(crate) fn path_default_errors_in_every_format(param: &JobParameterDefinition) -> Vec<String> {
     use openjd_expr::path_mapping::PathFormat;
     let (name, elements): (&str, Vec<(Option<usize>, &str)>) = match param {
         JobParameterDefinition::PATH(p) => (
