@@ -745,6 +745,9 @@ impl JobParameterDefinition {
     /// against its constraints (as `check_constraints` checks a value) and
     /// its `userInterface`, for every type; for STRING, PATH, INT and FLOAT
     /// also that the constraints are consistent. Returns every message found.
+    /// The check of a PATH or LIST[PATH] default against §2.2's default
+    /// rules, made only in a document that lists ENV_PARAMS, is not here:
+    /// pass 6 makes it (see validation.md).
     pub fn validate_definition(&self, limits: &EffectiveLimits) -> Result<(), Vec<String>>;
 }
 ```
@@ -1603,10 +1606,12 @@ pub struct PathParameterOptions<'a> {
 
     /// If false, PATH defaults (and `LIST[PATH]` default elements)
     /// must be relative and within `job_template_dir`. If true,
-    /// absolute defaults and `..` walk-up are permitted. Template
-    /// validation of a document that lists `ENV_PARAMS` already rejects
-    /// such defaults (§2.2), so the option matters only for templates
-    /// without that extension.
+    /// absolute defaults and `..` walk-up are permitted, and
+    /// `job_template_dir` may be relative (a relative default is then
+    /// left as written). Template validation of a document that lists
+    /// `ENV_PARAMS` already rejects absolute and escaping defaults
+    /// (§2.2), so for such a document the option decides only whether a
+    /// relative `job_template_dir` is accepted.
     pub allow_template_dir_walk_up: bool,
 
     /// If true, URI values (`scheme://...`) in PATH parameters are
