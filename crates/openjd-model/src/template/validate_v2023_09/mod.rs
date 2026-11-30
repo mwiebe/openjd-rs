@@ -254,25 +254,39 @@ pub fn validate_environment_template(
     // held in `limits.max_env_template_param_count` so the rule is
     // revision-aware (and does NOT scale with FEATURE_BUNDLE_1 in 2023-09).
     if let Some(params) = &et.parameter_definitions {
+        if params.is_empty() {
+            errors.add(
+                &[],
+                "parameterDefinitions, if provided, must contain at least one element.",
+            );
+        }
+        if params.len() > limits.max_env_template_param_count {
+            errors.add(
+                &[],
+                format!(
+                    "parameterDefinitions must not contain more than {} elements.",
+                    limits.max_env_template_param_count
+                ),
+            );
+        }
+        let mut param_names = std::collections::HashSet::new();
         let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
-        helpers::validate_parameter_definitions(
-            params,
-            &crate::error::path_field(&[], "parameterDefinitions"),
-            limits.max_env_template_param_count,
-            JobParameterDefinition::name,
-            // Each definition is a <JobParameterDefinition> (§1.2 item 4).
-            // In a document that lists ENV_PARAMS it is checked by the Job
-            // Template's rules (§2); otherwise only its count, its name's
-            // uniqueness and its default's type are checked.
-            |p, p_path, errors| {
-                if env_params {
-                    structure::validate_job_parameter_definition(
-                        p, p_path, &limits, &rules, ctx, errors,
-                    );
+        for (i, p) in params.iter().enumerate() {
+            if !param_names.insert(p.name().to_string()) {
+                errors.add(&[], format!("Duplicate parameter name: '{}'", p.name()));
+            }
+            // As for a Job Template: only in a document that lists ENV_PARAMS (§2.2, §2.12).
+            if env_params {
+                let p_path = [
+                    crate::error::PathElement::Field("parameterDefinitions".into()),
+                    crate::error::PathElement::Index(i),
+                ];
+                for e in crate::job::create_job::parameters::path_default_errors_in_every_format(p)
+                {
+                    errors.add(&p_path, e);
                 }
-            },
-            &mut errors,
-        );
+            }
+        }
     }
 
     // Validate the environment
