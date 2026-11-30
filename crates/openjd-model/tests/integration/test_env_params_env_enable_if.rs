@@ -36,7 +36,7 @@ fn job_env_enable_if(expr: &str) -> String {
     jt(&format!(
         "parameterDefinitions:\n\
          - {{name: N, type: INT, default: 1}}\n\
-         - {{name: Dir, type: PATH, default: /d}}\n\
+         - {{name: Dir, type: PATH, default: d}}\n\
          jobEnvironments:\n\
          - name: Other\n  envParameterDefinitions: [{{name: O, type: STRING, default: o}}]\n  \
          variables: {{V: x}}\n\
@@ -55,7 +55,7 @@ fn job_env_enable_if(expr: &str) -> String {
 fn step_env_enable_if(expr: &str) -> String {
     jt(&format!(
         "parameterDefinitions:\n- {{name: N, type: INT, default: 1}}\n\
-         - {{name: Dir, type: PATH, default: /d}}\n\
+         - {{name: Dir, type: PATH, default: d}}\n\
          jobEnvironments:\n- name: Job\n  \
          envParameterDefinitions: [{{name: S, type: STRING, default: s}}]\n  variables: {{V: x}}\n\
          steps:\n- name: S\n  let: [l = Param.N + 1]\n  \
