@@ -84,7 +84,7 @@ fn a_path_default_that_breaks_the_rules_with_either_path_format_is_rejected() {
 
 #[test]
 fn the_rejection_is_a_model_validation_error() {
-    // M-285: an implementation that panicked would also fail `openjd check`,
+    // An implementation that panicked would also fail `openjd check`,
     // so pin the error kind, not only that decoding fails.
     let err = decode_job_template(
         yaml(&job("ENV_PARAMS, EXPR", &path_param("/tmp/output"))),
