@@ -190,7 +190,8 @@ PATH parameters have special handling throughout the pipeline:
    Two per format catch a default that walks up and back into a directory of the stand-in's
    name (`../a/x`). The check does not depend on `allow_template_dir_walk_up`, which keeps its
    effect for documents without `ENV_PARAMS`; a validated `ENV_PARAMS` document has no default
-   the option would accept and the rules reject. The message is job creation's, followed by
+   the option would accept and the rules reject, so for it the option decides only whether a
+   relative `job_template_dir` is accepted. The message is job creation's, followed by
    `With the ENV_PARAMS extension, a default must follow these rules with both POSIX and Windows
    paths, and this one breaks them with <POSIX|Windows> paths.`, naming POSIX when the default
    breaks the rules with both.
