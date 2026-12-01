@@ -1859,31 +1859,28 @@ fn string_slice_budgets_result_before_allocating() {
 }
 
 /// A list slice reserves its result's slots once, checked against the
-/// budget, and charges each element as it is pushed. With the input list
-/// still tracked (it is released by dispatch afterwards), a whole-list
-/// slice of 50,000 ints under a limit that fits the input but not two
-/// copies fails at the slice, and the figure is the input plus the
-/// reservation. This guards against a result that grows by doubling with
-/// no check until it is complete, with an index vector allocated alongside.
+/// budget, and charges each element as it is pushed. A list symbol is
+/// sliced in place, so the input is not charged: a whole-list slice of
+/// 50,000 ints under a limit below the reservation fails at the slice,
+/// and the figure is the bounds plus the reservation. This guards against
+/// a result that grows by doubling with no check until it is complete,
+/// with an index vector allocated alongside.
 #[test]
 fn list_slice_reserves_result_before_building() {
     let mut st = SymbolTable::new();
     st.set("L", ExprValue::ListInt((0..50_000).collect()))
         .unwrap();
     let e = ParsedExpression::new("L[:]")
-        .and_then(|p| p.with_memory_limit(3_500_000).evaluate(&[&st]))
+        .and_then(|p| p.with_memory_limit(3_100_000).evaluate(&[&st]))
         .unwrap_err()
         .to_string();
     assert_eq!(
         e,
         [
-            // 3600256 = the 50,000-int input list (64 + 50,000 × 8 =
-            // 400064), three `Null` placeholders (192), and the reserved
+            // 3200192 = three `Null` placeholders (192) and the reserved
             // 50,000 result slots (50,000 × 64 = 3,200,000; the result
-            // holds ExprValues until make_list_checked packs them). The
-            // reservation alone is under the limit; the input still being
-            // tracked pushes the total over.
-            "Expression memory usage (3600256 bytes) exceeded limit (3500000 bytes)\n",
+            // holds ExprValues until make_list_checked packs them).
+            "Expression memory usage (3200192 bytes) exceeded limit (3100000 bytes)\n",
             "  L[:]\n",
             "  ~^~~",
         ]
@@ -1892,8 +1889,8 @@ fn list_slice_reserves_result_before_building() {
     // Elements are charged as they are pushed, so a slice of large
     // strings fails partway through, at the push that crosses the limit,
     // rather than after every element has been cloned. 100 strings of
-    // 100 KB under a 12 MB limit: the input (about 10 MB) and the 100
-    // reserved slots fit; the 20th clone does not.
+    // 100 KB under a 2 MB limit: the 100 reserved slots fit; the 20th
+    // clone does not.
     let mut st = SymbolTable::new();
     st.set(
         "S",
@@ -1907,19 +1904,17 @@ fn list_slice_reserves_result_before_building() {
     )
     .unwrap();
     let e = ParsedExpression::new("S[:]")
-        .and_then(|p| p.with_memory_limit(12_000_000).evaluate(&[&st]))
+        .and_then(|p| p.with_memory_limit(2_000_000).evaluate(&[&st]))
         .unwrap_err()
         .to_string();
     assert_eq!(
         e,
         [
-            // 12009056 = the input list (64 + 100 × 24 for the String
-            // headers + 100 × 100,000 = 10,002,464), three placeholders
-            // (192), and 20 pushed clones (20 × 100,064 = 2,001,280) with
-            // the remaining 80 reserved slots (80 × 64 = 5,120) still
-            // counted. Before per-push charging, all 100 clones were built
-            // first and the figure was the input plus the whole result.
-            "Expression memory usage (12009056 bytes) exceeded limit (12000000 bytes)\n",
+            // 2006592 = three placeholders (192) and 20 pushed clones
+            // (20 × 100,064 = 2,001,280) with the remaining 80 reserved
+            // slots (80 × 64 = 5,120) still counted. A result built
+            // before it is charged would be charged all 100 clones.
+            "Expression memory usage (2006592 bytes) exceeded limit (2000000 bytes)\n",
             "  S[:]\n",
             "  ~^~~",
         ]

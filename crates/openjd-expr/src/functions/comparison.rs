@@ -263,14 +263,21 @@ fn slice_len(start: i64, stop: i64, step: i64) -> usize {
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub fn slice_list(ctx: Ctx, a: &[ExprValue]) -> R {
-    let step = extract_int_or_none(&a[3]).unwrap_or(1);
+    slice_list_of(ctx, &a[0], [&a[1], &a[2], &a[3]])
+}
+
+/// `list[start:stop:step]`: the body of [`slice_list`], taking the list
+/// by reference so the evaluator can slice a symbol table's list in
+/// place. `bounds` are start, stop and step, each an `Int` or `Null`.
+pub(crate) fn slice_list_of(ctx: Ctx, list: &ExprValue, bounds: [&ExprValue; 3]) -> R {
+    let step = extract_int_or_none(bounds[2]).unwrap_or(1);
     if step == 0 {
         return Err(ExpressionError::new("Slice step cannot be zero"));
     }
-    let elem_type = a[0].list_elem_type().unwrap();
-    let len = a[0].list_len().unwrap() as i64;
-    let start = extract_int_or_none(&a[1]);
-    let stop = extract_int_or_none(&a[2]);
+    let elem_type = list.list_elem_type().unwrap();
+    let len = list.list_len().unwrap() as i64;
+    let start = extract_int_or_none(bounds[0]);
+    let stop = extract_int_or_none(bounds[1]);
     let (s, e) = compute_slice_indices(len, start, stop, step);
     // Reserve the result's exact capacity once (checked against the
     // budget), then charge each element as it is pushed. Nothing else is
@@ -279,7 +286,7 @@ pub fn slice_list(ctx: Ctx, a: &[ExprValue]) -> R {
     ctx.count_ops(count)?;
     let mut result = BudgetedVec::with_capacity(ctx, count)?;
     for i in slice_indices(s, e, step) {
-        if let Some(v) = a[0].list_get(i as i64) {
+        if let Some(v) = list.list_get(i as i64) {
             result.push(ctx, v)?;
         }
     }

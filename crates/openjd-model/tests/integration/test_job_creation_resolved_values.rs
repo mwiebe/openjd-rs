@@ -520,6 +520,48 @@ fn lowered_memory_budget_fails_carried_forward_expression_at_create_job() {
     );
 }
 
+/// A template whose step indexes, slices and measures a 5,000-item
+/// `LIST[STRING]` parameter in its arguments, plus `extra_arg`.
+fn list_arg_template(extra_arg: &str) -> String {
+    let items: Vec<String> = (0..5000).map(|i| format!("\"item{i:05}\"")).collect();
+    format!(
+        r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [{{"name": "L", "type": "LIST[STRING]", "default": [{}]}}],
+        "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "echo", "args": [
+            "{{{{Param.L[0]}}}}", "{{{{Param.L[-1]}}}}", "{{{{len(Param.L)}}}}",
+            "{{{{Param.L[1:3]}}}}"{extra_arg}
+        ]}}}}}}}}]
+    }}"#,
+        items.join(", ")
+    )
+}
+
+/// An index, a slice or `len()` of a list parameter reads the parameter's
+/// value without copying it, so it costs the same whatever the list's
+/// length: a list larger than the memory budget can be read so in every
+/// argument. Using the whole list still materializes it, and is charged.
+#[test]
+fn reading_part_of_a_list_parameter_larger_than_the_memory_budget() {
+    let limits = || CallerLimits {
+        max_eval_memory_bytes: Some(64 * 1024),
+        ..Default::default()
+    };
+    let job = create_with_limits(&list_arg_template(""), &[], limits())
+        .expect("reading part of the list must fit the budget");
+    let args = job.steps[0].script.actions.on_run.args.as_ref().unwrap();
+    assert_eq!(args.len(), 4);
+    assert_err_contains(
+        create_with_limits(&list_arg_template(r#", "{{Param.L}}""#), &[], limits()),
+        &[
+            "steps[0] -> script -> actions -> onRun -> args[4]:",
+            "exceeded limit (65536 bytes)",
+        ],
+    );
+}
+
 /// A format string element of an INT task parameter's range list resolves
 /// under the caller's evaluation budgets too.
 #[test]

@@ -587,6 +587,8 @@ impl FormatString {
     /// `Param.Name` is a Value in the symtab (`.upper()` is a method call).
     /// This method walks the dotted path into `source`, stops when it finds a
     /// Value (not a Table), and copies that value into `dest` at the same path.
+    /// A value `dest` already holds at that path is kept (see
+    /// [`copy_symbol_value`]).
     pub fn copy_used_symtab_values(&self, source: &SymbolTable, dest: &mut SymbolTable) {
         for segment in &self.segments {
             if let Segment::Expression { parsed, .. } = segment {
@@ -612,6 +614,11 @@ impl FormatString {
 /// Walk a dotted symbol name into `source`, find the deepest Value entry,
 /// and copy it into `dest` at the same path.
 ///
+/// A value `dest` already holds at that path is kept, not copied again:
+/// `dest` is meant to be filled from one `source`, so it is the same
+/// value, and a step whose arguments all reference one long list then
+/// copies the list once rather than once per argument.
+///
 /// E.g. for "Param.Name.upper", if source has Param.Name = "hello" (a Value),
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a
 /// symtab key.
@@ -622,6 +629,12 @@ pub fn copy_symbol_value(symbol: &str, source: &SymbolTable, dest: &mut SymbolTa
     let mut current = source;
     for i in 0..parts.len() {
         match current.table.get(parts[i]) {
+            // `dest` already holds the value: keep it (see the doc comment).
+            Some(SymbolTableEntry::Value(_))
+                if dest.get_value(&parts[..=i].join(".")).is_some() =>
+            {
+                return;
+            }
             Some(SymbolTableEntry::Value(v)) => {
                 // Found the value — copy it at this dotted path
                 let key = parts[..=i].join(".");
@@ -1510,6 +1523,35 @@ mod tests {
         assert_eq!(
             dest.get_value("Param.Name").unwrap(),
             &ExprValue::String("hello".into())
+        );
+    }
+
+    #[test]
+    fn copy_used_symtab_values_keeps_a_value_dest_holds() {
+        // A value already in `dest` is not copied again, so a list that
+        // many format strings reference is copied once. A dest filled
+        // from one source holds the same value; a different one shows
+        // that the copy was skipped.
+        let mut src = SymbolTable::new();
+        src.set("Param.L", ExprValue::ListInt(vec![1, 2, 3]))
+            .unwrap();
+        src.set("Param.N", ExprValue::Int(7)).unwrap();
+        let mut dest = SymbolTable::new();
+        dest.set("Param.L", ExprValue::ListInt(vec![9])).unwrap();
+        FormatString::new("{{Param.L[0]}} {{Param.N}}")
+            .unwrap()
+            .copy_used_symtab_values(&src, &mut dest);
+        assert_eq!(
+            dest.get_value("Param.L"),
+            Some(&ExprValue::ListInt(vec![9]))
+        );
+        assert_eq!(dest.get_value("Param.N"), Some(&ExprValue::Int(7)));
+        // A one-segment symbol naming a table copies the whole table over
+        // what dest holds at that name.
+        copy_symbol_value("Param", &src, &mut dest);
+        assert_eq!(
+            dest.get_value("Param.L"),
+            Some(&ExprValue::ListInt(vec![1, 2, 3]))
         );
     }
 

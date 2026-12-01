@@ -91,6 +91,8 @@ mod test_string_escapes;
 mod test_string_operation_counting;
 #[path = "integration/test_strings.rs"]
 mod test_strings;
+#[path = "integration/test_symbol_reads.rs"]
+mod test_symbol_reads;
 #[path = "integration/test_symbol_table.rs"]
 mod test_symbol_table;
 #[path = "integration/test_target_type_propagation.rs"]
