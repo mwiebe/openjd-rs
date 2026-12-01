@@ -224,6 +224,12 @@ pub fn parse_tasks_arg(
 }
 
 /// Coerce string task parameter values to the types declared in the parameter space.
+///
+/// Names that the space does not define are reported first, in byte-wise name order,
+/// then names it defines that `params` lacks, in definition order. When every name
+/// matches, the values are coerced in definition order and the first that fails is
+/// reported. `params` is a `HashMap`, whose iteration order is seeded per map, so
+/// neither walk follows it.
 pub fn coerce_task_params(
     params: &HashMap<String, String>,
     space: &openjd_model::job::StepParameterSpace,
@@ -234,10 +240,13 @@ pub fn coerce_task_params(
     let mut result = openjd_model::types::TaskParameterSet::new();
     let mut errors = Vec::new();
 
-    for name in params.keys() {
-        if !space.task_parameter_definitions.contains_key(name) {
-            errors.push(format!("Unknown task parameter '{name}'."));
-        }
+    let mut unknown: Vec<&String> = params
+        .keys()
+        .filter(|name| !space.task_parameter_definitions.contains_key(*name))
+        .collect();
+    unknown.sort_unstable();
+    for name in unknown {
+        errors.push(format!("Unknown task parameter '{name}'."));
     }
     for name in space.task_parameter_definitions.keys() {
         if !params.contains_key(name) {
@@ -248,8 +257,8 @@ pub fn coerce_task_params(
         return Err(errors.join("\n").into());
     }
 
-    for (name, value) in params {
-        let tp = &space.task_parameter_definitions[name];
+    for (name, tp) in &space.task_parameter_definitions {
+        let value = &params[name];
         let (param_type, expr_value) = match tp {
             // INT and FLOAT values are numeric strings: white space around
             // the number is ignored, as in a template (Template Schemas §7.5).

@@ -451,8 +451,10 @@ async fn execute_explicit_tasks(
         }
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in params {
-            println!("{}\t{name} = {value}", ctx.timestamp());
+        // In definition order. `coerce_task_params` has checked that `params` holds
+        // exactly the defined names.
+        for name in parameter_space.task_parameter_definitions.keys() {
+            println!("{}\t{name} = {}", ctx.timestamp(), params[name]);
         }
         ctx.run_task(step, Some(values)).await?;
     }

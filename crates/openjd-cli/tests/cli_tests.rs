@@ -3611,6 +3611,121 @@ steps:
         assert_eq!(code, 0, "numeric coercion should succeed. stderr: {stderr}");
         assert!(stdout.contains("Running Task"), "stdout: {stdout}");
     }
+
+    /// A step whose task parameters are defined in the order C, A, B, which is neither
+    /// name order nor the order a test's `--tasks` map gives them.
+    fn three_task_param_template() -> NamedTempFile {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: "jobtemplate-2023-09"
+name: order
+steps:
+  - name: s1
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: C
+          type: INT
+          range: [1]
+        - name: A
+          type: INT
+          range: [2]
+        - name: B
+          type: INT
+          range: [3]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('ran')"]
+"#
+        )
+        .unwrap();
+        f
+    }
+
+    // `--tasks` values are held in a HashMap, whose iteration order is seeded per map,
+    // so each of these tests runs the CLI several times: a walk in map order gives a
+    // different result on some runs.
+
+    #[test]
+    fn test_tasks_report_the_first_bad_value_in_definition_order() {
+        let f = three_task_param_template();
+        let path = f.path().to_str().unwrap();
+        for run in 0..8 {
+            let (code, _stdout, stderr) = run_cli(&[
+                "run",
+                path,
+                "--step",
+                "s1",
+                "--tasks",
+                r#"[{"A": "x", "B": "y", "C": "z"}]"#,
+            ]);
+            assert_eq!(code, 1, "run {run}");
+            assert_eq!(
+                stderr, "ERROR: Task parameter 'C': expected INT, got 'z'\n",
+                "run {run}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_tasks_report_unknown_names_in_name_order_then_missing_names_in_definition_order() {
+        let f = three_task_param_template();
+        let path = f.path().to_str().unwrap();
+        for run in 0..8 {
+            let (code, _stdout, stderr) = run_cli(&[
+                "run",
+                path,
+                "--step",
+                "s1",
+                "--tasks",
+                r#"[{"Z": "1", "Y": "2", "X": "3", "A": "2"}]"#,
+            ]);
+            assert_eq!(code, 1, "run {run}");
+            assert_eq!(
+                stderr,
+                "ERROR: Unknown task parameter 'X'.\n\
+                 Unknown task parameter 'Y'.\n\
+                 Unknown task parameter 'Z'.\n\
+                 Missing task parameter 'C'.\n\
+                 Missing task parameter 'B'.\n",
+                "run {run}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_tasks_print_parameter_values_in_definition_order() {
+        let f = three_task_param_template();
+        let path = f.path().to_str().unwrap();
+        for run in 0..8 {
+            let (code, stdout, stderr) = run_cli(&[
+                "run",
+                path,
+                "--step",
+                "s1",
+                "--tasks",
+                r#"[{"A": "2", "B": "3", "C": "1"}]"#,
+            ]);
+            assert_eq!(code, 0, "run {run}, stderr: {stderr}");
+            // Each line is `<timestamp>\t<text>`; the banner is the text of the line
+            // `Parameter values:` and the three after it.
+            let texts: Vec<&str> = stdout
+                .lines()
+                .map(|l| l.split_once('\t').map_or(l, |(_, text)| text))
+                .collect();
+            let start = texts
+                .iter()
+                .position(|t| *t == "Parameter values:")
+                .unwrap_or_else(|| panic!("run {run}, no banner: {stdout}"));
+            assert_eq!(
+                texts[start..start + 4],
+                ["Parameter values:", "C = 1", "A = 2", "B = 3"],
+                "run {run}, stdout: {stdout}"
+            );
+        }
+    }
 }
 
 mod summary_command {

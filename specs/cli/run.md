@@ -184,6 +184,14 @@ the value carries the contiguous display flag, so it is written `<N>-<M>` even w
 two values (`-t Frame=5-6` is written `5-6`, not `5,6`), as Template Schemas §3.4.1.5
 requires and as the chunks the CLI computes itself are.
 
+The values of a task are checked, coerced and printed in a fixed order, though `--tasks` and
+`--task-param` hold them in a `HashMap`. Names the step does not define are reported first, in
+byte-wise name order (`Unknown task parameter 'X'.`), then defined names with no value, in
+definition order (`Missing task parameter 'C'.`), all in one error. When the names match, the
+values are coerced in definition order and the first that fails is reported. The `Parameter
+values:` banner before each task lists `<name> = <value>` in definition order, with each value as
+given.
+
 The value is accepted when it has the same values as one of the step's chunks
 (`RangeExpr` equality is by value), however it is spelled, and the parameter-space error
 quotes it in the form the chunk is written. **Divergence from openjd-cli (Python):** for a
