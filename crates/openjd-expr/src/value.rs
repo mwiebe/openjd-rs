@@ -1715,8 +1715,11 @@ impl ExprValue {
         }
     }
 
-    /// Get a string representation for use in path manipulation and constraint checking.
-    /// Returns a `Cow` to avoid allocation when the value is already a string.
+    /// The text of a string or a path, and the display string
+    /// ([`to_display_string`](Self::to_display_string)) of any other value.
+    /// A list renders as JSON, so this is not path text for a value that may
+    /// not be a string or a path. Returns a `Cow` to avoid allocation when the
+    /// value is already a string or a path.
     pub fn as_str_repr(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Self::String(s) => std::borrow::Cow::Borrowed(s),

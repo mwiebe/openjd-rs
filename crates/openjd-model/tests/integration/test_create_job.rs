@@ -598,6 +598,29 @@ fn build_symbol_table_binds_a_path_parameter_as_raw_text_only() {
         format!("{raw_list:?}"),
         format!("{:?}", ExprValue::ListString(vec!["/a".into()], 0))
     );
+
+    // A value of another kind is copied as given (the known gap in
+    // specs/model/job-creation.md); only the session refuses it.
+    let int = ExprValue::Int(5);
+    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
+    let params: openjd_model::JobParameterValues = [
+        (
+            "P",
+            value(openjd_model::JobParameterType::Path, int.clone()),
+        ),
+        (
+            "L",
+            value(openjd_model::JobParameterType::ListPath, ints.clone()),
+        ),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_string(), v))
+    .collect();
+    let symtab = build_symbol_table(&params).expect("the table builds");
+    for (key, expected) in [("RawParam.P", int), ("RawParam.L", ints)] {
+        let got = symtab.get_value(key).expect("the RawParam is set");
+        assert_eq!(format!("{got:?}"), format!("{expected:?}"), "{key}");
+    }
 }
 
 // === merge_job_parameter_definitions ===

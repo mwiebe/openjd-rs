@@ -4791,10 +4791,7 @@ mod typed_param_seeding_tests {
         );
     }
 
-    // ── A PATH parameter whose value is neither a string nor a path ──
-    //
-    // Each of `build_symbol_table`'s three PATH arms must fail and name the
-    // parameter, rather than bind an empty path or keep an unmapped value.
+    // ── The PATH value rule, shared with openjd-model ──
 
     /// One value of each kind, for the PATH value equivalence pin below.
     fn path_rule_values() -> Vec<ExprValue> {
@@ -4878,6 +4875,11 @@ mod typed_param_seeding_tests {
         // Strings and paths are accepted; nothing else is.
         assert_eq!(accepted, 5);
     }
+
+    // ── A PATH parameter whose value is neither a string nor a path ──
+    //
+    // Each of `build_symbol_table`'s three PATH arms must fail and name the
+    // parameter, rather than bind an empty path or keep an unmapped value.
 
     #[test]
     fn path_job_param_with_a_non_path_value_errors() {

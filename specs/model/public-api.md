@@ -257,6 +257,8 @@ evaluation it performs runs under the caller's evaluation budgets
 default-value pipeline from spec §2: type coercion, constraint checks,
 PATH resolution relative to the template directory and the current
 working directory, merging of env-template parameters per §1.2.1.
+[parameters.md](parameters.md) ("Value Coercion") gives which typed
+values each parameter type takes and the message for one it refuses.
 
 [`merge_job_parameter_definitions`] exposes just the merge step —
 useful for UIs that need to display the merged constraints before
