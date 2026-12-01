@@ -861,9 +861,9 @@ fn a_range_element_of_the_wrong_type_is_named_by_its_expression_type() {
 
 #[test]
 fn create_job_refuses_a_path_value_with_no_text_before_checking_its_constraints() {
-    // The constraint check runs before the symbol table is built. A PATH or LIST[PATH]
-    // value with no text is refused there with preprocess's message, rather than
-    // checked as a list or a string against minLength.
+    // A PATH or LIST[PATH] value with no text is refused by its stored form, before the
+    // constraint check, with preprocess's message, rather than checked as a list or a
+    // string against minLength.
     use openjd_expr::{ExprType, ExprValue};
     let jt = decode_job_template(
         minimal_expr_job_template(
@@ -1684,6 +1684,87 @@ fn merged_check_constraints_refuses_a_path_value_with_no_text() {
         definition(name)
             .check_constraints(&value)
             .unwrap_or_else(|e| panic!("{value:?} has text: {e}"));
+    }
+}
+
+#[test]
+fn merged_check_constraints_checks_a_path_value_by_its_text() {
+    // A path, or a list of paths, is checked against the constraints by its text, as a
+    // string or a list of strings is. create_job passes only the stored form, so only a
+    // direct call gives check_constraints a path.
+    use openjd_expr::{ExprType, ExprValue};
+    let jt = decode_job_template(
+        minimal_expr_job_template(
+            r#"{"name": "P", "type": "PATH", "minLength": 3},
+               {"name": "L", "type": "LIST[PATH]", "minLength": 2}"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let merged = merge_job_parameter_definitions(&jt, &[]).expect("definitions merge");
+    let definition = |name: &str| {
+        merged
+            .iter()
+            .find(|d| d.name == name)
+            .expect("the parameter is defined")
+    };
+    let paths = |texts: &[&str]| {
+        ExprValue::make_list(
+            texts
+                .iter()
+                .map(|t| ExprValue::new_path(*t, PathFormat::Posix))
+                .collect(),
+            ExprType::PATH,
+        )
+        .unwrap()
+    };
+    let err = definition("P")
+        .check_constraints(&ExprValue::new_path("/a", PathFormat::Posix))
+        .expect_err("the path is too short");
+    let string_err = definition("P")
+        .check_constraints(&ExprValue::String("/a".into()))
+        .expect_err("the string is too short");
+    assert_eq!(err.to_string(), string_err.to_string());
+    let err = definition("L")
+        .check_constraints(&paths(&["/a"]))
+        .expect_err("the list is too short");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'L': list length 1 is less than minimum 2"
+    );
+    definition("P")
+        .check_constraints(&ExprValue::new_path("/abc", PathFormat::Posix))
+        .expect("the path is long enough");
+    definition("L")
+        .check_constraints(&paths(&["/a", "/b"]))
+        .expect("the list is long enough");
+}
+
+#[test]
+fn stored_values_are_checked_in_name_order_for_every_map() {
+    // A HashMap's order is seeded per map, so one map can reach the first name by
+    // chance. Each fresh map must still report the first by name.
+    use openjd_expr::ExprValue;
+    let (_, good) = every_type_template_and_values();
+    for _ in 0..32 {
+        let values: openjd_model::JobParameterValues = good
+            .iter()
+            .map(|(name, pv)| {
+                (
+                    name.clone(),
+                    openjd_model::JobParameterValue {
+                        param_type: pv.param_type,
+                        value: ExprValue::Null,
+                    },
+                )
+            })
+            .collect();
+        let err = build_symbol_table(&values).expect_err("the values are refused");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Parameter 'BOOL': Cannot coerce nulltype to BOOL"
+        );
     }
 }
 
