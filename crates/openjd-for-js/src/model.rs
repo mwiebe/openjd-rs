@@ -393,7 +393,8 @@ pub struct JsStepParameterSpaceIterator {
     inner: openjd_model::StepParameterSpaceIterator,
     /// The step's task parameter names in definition order, which
     /// [`task`](Self::task) and [`names`](Self::names) list them in. The
-    /// model's task sets follow the combination expression instead.
+    /// model's task sets come in an order derived from the combination
+    /// expression's tree instead.
     definition_order: indexmap::IndexSet<String>,
 }
 
@@ -433,7 +434,7 @@ impl JsStepParameterSpaceIterator {
 
     /// Get a specific task's parameter set as a JS `Map` from parameter
     /// name to value string, in the step's task parameter definition
-    /// order ([`task`](Self::task)). The index is a `bigint`, so every task is
+    /// order. The index is a `bigint`, so every task is
     /// reachable; one that is negative or past the last task throws
     /// `Index <n> out of range`, and a non-`bigint` throws.
     ///
@@ -472,8 +473,10 @@ impl JsStepParameterSpaceIterator {
     /// task, and for adaptive chunking, which has no random access.
     pub fn task(&self, index: u64) -> Option<indexmap::IndexMap<String, String>> {
         let mut params = self.inner.get(index)?;
-        // A stable sort, so a name outside the definitions (none is
-        // expected) is kept, after the defined ones, rather than dropped.
+        // The model names every task parameter after one of the step's
+        // `task_parameter_definitions`, so each key has an index here. The
+        // fallback sorts a key without one last (the sort is stable) rather
+        // than dropping it.
         params.sort_by_cached_key(|name, _| {
             self.definition_order
                 .get_index_of(name)
