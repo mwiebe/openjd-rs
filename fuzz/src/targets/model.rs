@@ -263,7 +263,8 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
     // `==` ignores map order, and a cloned map keeps its order, so compare
-    // the serialized job with one created from a fresh decode of the source.
+    // the serialized job with one created from a fresh decode of the source
+    // and a fresh copy of the values.
     // Every caller passes JSON text that ends with the job template's
     // document (`env_gen` puts an environment template's first). The
     // template decoded with at most these extensions, so it decodes again.
@@ -275,8 +276,12 @@ pub fn pipeline(
             .map_err(|e| format!("a decoded job template fails to decode again: {e}")),
         other => Err(format!("the pipeline source is not JSON text: {other:?}")),
     };
+    // A fresh copy of `values` too: a HashMap's order is seeded per map, so
+    // an order taken from the input map differs between the two.
+    let fresh_values: openjd_model::JobParameterValues =
+        values.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     match again.and_then(|t| {
-        create_job(&t, &values, &ctx)
+        create_job(&t, &fresh_values, &ctx)
             .map_err(|e| format!("create_job fails for a fresh decode of its template: {e}"))
     }) {
         Ok(j3) => match (serde_json::to_string(&job), serde_json::to_string(&j3)) {
