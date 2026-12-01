@@ -874,8 +874,11 @@ impl<'a> Evaluator<'a> {
             return Ok(None);
         }
         let (key, counts_op) = match node {
+            // `true`, `false` and `null` parse as names and read as the
+            // literals (`eval_name`); `True`, `False` and `None` parse as
+            // literal nodes and never reach here.
             ast::Expr::Name(n) => match n.id.as_str() {
-                "True" | "true" | "False" | "false" | "None" | "null" => return Ok(None),
+                "true" | "false" | "null" => return Ok(None),
                 id => (id.to_string(), false),
             },
             ast::Expr::Attribute(a) => match build_dotted_name_from_attr(a) {
@@ -2084,8 +2087,8 @@ impl<'a> Evaluator<'a> {
     /// [`FunctionLibrary::call`] types the call from its arguments' types
     /// alone and runs no implementation, so an unresolved value of the
     /// list's type takes its place and the list is not copied. Otherwise
-    /// (a `bool`, `float`, `string` or `null` index or bound) the default
-    /// library refuses the call on its argument types, and the list is
+    /// (an index other than an `int`, or a bound other than an `int` or
+    /// omitted) the default library refuses the call on its argument types, and the list is
     /// copied anyway, so that an overload that takes such an index reads
     /// the real list. The copy is tracked under `receiver_node`'s caret
     /// context as [`Self::eval_node`] would have tracked it, so a
