@@ -316,7 +316,8 @@ per action and does not have this effect.
 3. Resolves the session root: `config.session_root_directory` made absolute with
    `std::path::absolute` (lexical; it doesn't touch the filesystem), or, when it is
    `None`, `openjd_temp_dir(None)`, which creates the default OpenJD directory if it is
-   missing
+   missing. An empty `session_root_directory` fails here with
+   `SessionError::WorkingDirectory` (`cannot make an empty path absolute`)
 4. On POSIX, applies `config.sticky_bit_policy` to the root's parent directories
    (`find_missing_sticky_bit`, see [tempdir.md](tempdir.md#sticky-bit-validation)).
    `Strict` (the default) fails with `SessionError::PathPermissions` naming the first
@@ -327,19 +328,25 @@ per action and does not have this effect.
    `[a-z0-9_]` and carries no part of the session ID (see
    [tempdir.md](tempdir.md#session-working-directory-name))
 6. Creates the files subdirectory within the working directory
-7. When `config.user` is a user other than the process user, creates the helpers
-   directory in the working directory and spawns the cross-user helper (see
-   [embedded-cross-user-helper.md](embedded-cross-user-helper.md#architecture))
-8. Logs host info (version, platform, architecture)
-9. Stores job parameter values, the path mapper, and other config for later use
+7. Builds the expression function library from `config.profile` and the path mapper
+8. When `config.user` is a user other than the process user, creates the helpers
+   directory in the working directory, writes the helper binary into it, and spawns
+   the cross-user helper (see
+   [embedded-cross-user-helper.md](embedded-cross-user-helper.md#architecture) for
+   POSIX and [cross-user.md](cross-user.md#helper-spawning-win32rs-cross_user_helperrs)
+   for Windows)
+9. Logs host info (version, platform, architecture)
+10. Stores job parameter values, the path mapper, and other config for later use
 
-Each step runs only when the ones before it succeed, so a session that step 1, 2 or 4
-refuses creates no directory under the session root.
+Each step runs only when the ones before it succeed, so a session that step 1, 2, 3 or
+4 refuses creates no directory under the session root.
 
 The symbol table (`build_symbol_table`) and the path mapping rules file
 (`materialize_path_mapping`) are not built here. `enter_environment`,
-`exit_environment` and `run_task` build them for each call (see [Symbol Table Construction](#symbol-table-construction) and
-[Path Mapping Materialization](#path-mapping-materialization)).
+`exit_environment` and `run_task` build the symbol table on each call, and write the
+rules file when they run an action; an environment with no `onEnter` or `onExit`
+action has none to run. See [Symbol Table Construction](#symbol-table-construction) and
+[Path Mapping Materialization](#path-mapping-materialization).
 
 A `Session::new_for_test(working_directory)` constructor is available when the
 `test-utils` feature is enabled or in `#[cfg(test)]` builds. It creates a minimal

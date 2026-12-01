@@ -166,7 +166,9 @@ This matches openjd-sessions-for-python PR #348, with two differences:
 
 ## Integration with Session
 
-`Session::with_config()` creates two directories:
+`Session::with_config()` creates two directories, and a third, the helpers
+directory, inside the working directory when the session runs as another user (see
+[embedded-cross-user-helper.md](embedded-cross-user-helper.md#architecture)):
 
 1. **Working directory**: `TempDir::new_session_working_dir(root, user)` — the
    session's scratch space, named as described above, referenced as

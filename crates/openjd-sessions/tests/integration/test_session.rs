@@ -413,6 +413,45 @@ async fn test_with_config_checks_rules_before_sticky_bit() {
     );
 }
 
+/// The path mapping rules are checked before the session root is resolved:
+/// an empty root fails to resolve, but with an invalid rule as well the
+/// error is the rule's.
+#[tokio::test]
+async fn test_with_config_checks_rules_before_resolving_the_root() {
+    use openjd_expr::path_mapping::{PathFormat, PathMappingRule};
+
+    let mut config = config_in_root(std::path::Path::new(""), "test-rule-before-root");
+    config.path_mapping_rules = Some(vec![PathMappingRule {
+        source_path_format: PathFormat::Posix,
+        source_path: "relative".into(),
+        destination_path: "/p".into(),
+    }]);
+    let err = Session::with_config(config)
+        .err()
+        .expect("rule is rejected");
+    assert_eq!(
+        err.to_string(),
+        "Invalid path mapping rules: path mapping rule 0: source_path 'relative' must be an \
+         absolute POSIX path, starting with '/'"
+    );
+}
+
+/// An empty session root fails to resolve.
+#[tokio::test]
+async fn test_with_config_refuses_an_empty_root() {
+    let err = Session::with_config(config_in_root(std::path::Path::new(""), "test-empty-root"))
+        .err()
+        .expect("an empty root is refused");
+    assert!(
+        matches!(err, openjd_sessions::SessionError::WorkingDirectory { .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "Failed to create working directory : cannot make an empty path absolute"
+    );
+}
+
 /// Strict mode allows a session root when sticky bit is set.
 #[cfg(unix)]
 #[tokio::test]

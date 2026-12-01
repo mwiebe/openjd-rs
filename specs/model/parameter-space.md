@@ -58,7 +58,7 @@ is mutable mid-walk.
 `names_in_combination_order` lists the task parameter names in the order the
 `combination` expression names them, left to right, or in definition order when there is
 no expression. Construction moves an adaptive `CHUNK[INT]` term of a product to the end of
-that product (see "Adaptive Chunking"), and the list follows: for definitions Frame
+that product (see "Combination Expression Parsing"), and the list follows: for definitions Frame
 (adaptive), B, A, `Frame * B * A` gives `[B, A, Frame]`. A chunk override turns adaptive
 chunking off, so the parameter keeps its place. It is empty for a space with no task
 parameters. Iterating openjd-model-for-python's `StepParameterSpaceIterator` gives each

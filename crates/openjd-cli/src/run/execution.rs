@@ -460,9 +460,9 @@ async fn execute_explicit_tasks(
 }
 
 /// `task_params` in the order `combination_order` names them (from
-/// [`openjd_model::StepParameterSpaceIterator::names_in_combination_order`]). A
-/// name it does not list (which the iterator does not produce) is listed after
-/// them.
+/// [`openjd_model::StepParameterSpaceIterator::names_in_combination_order`]).
+/// Names `combination_order` doesn't list come after them, in their order in
+/// `task_params`.
 fn in_combination_order<'a>(
     combination_order: &[String],
     task_params: &'a TaskParameterSet,

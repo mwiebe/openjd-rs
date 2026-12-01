@@ -117,7 +117,8 @@ SessionConfig ──► Session::with_config()
                       ├── find_missing_sticky_bit() ──► StickyBitPolicy (POSIX)
                       ├── TempDir::new_session_working_dir() ──► working_directory
                       ├── TempDir::new() ──► files_directory
-                      └── create_helpers_dir() + helper spawn (cross-user only)
+                      ├── derive_library() ──► expression function library
+                      └── create_helpers_dir() + write_helper() + helper spawn (cross-user only)
                       │
                       ▼
                  enter_environment()
@@ -125,6 +126,7 @@ SessionConfig ──► Session::with_config()
                       ├── build_symbol_table() ──► SymbolTable with Param.*, Session.*
                       ├── evaluate_env_vars() ──► cumulative env var map
                       ├── materialize_path_mapping() ──► JSON file + Session.HasPathMappingRules
+                      │       (only when there is an onEnter action to run)
                       ├── EnvironmentScriptRunner::enter()
                       │       ├── EmbeddedFiles::allocate_file_paths()
                       │       ├── evaluate_let_bindings()

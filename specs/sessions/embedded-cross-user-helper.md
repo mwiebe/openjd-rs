@@ -19,9 +19,6 @@ authentication token that the helper verifies before acting.
 ```
 Session::with_config(user=job-user)
   │
-  ├─ Generate auth_token = 22 chars from the 64-char URL-safe alphabet
-  │    (128 bits of entropy, 6 bits per char via byte & 0x3F)
-  │
   ├─ Create helpers directory in session working directory
   │    <session-root>/<8-char-name>/.helpers-<uuid>/
   │    mkdir 700, chown :job-user-group, chmod 750
@@ -29,6 +26,9 @@ Session::with_config(user=job-user)
   ├─ Write helper binary with randomized name
   │    <session-root>/<8-char-name>/.helpers-<uuid>/h-<uuid>
   │    chmod 750, chown :job-user-group
+  │
+  ├─ CrossUserHelper::spawn generates auth_token = 22 chars from the 64-char
+  │    URL-safe alphabet (128 bits of entropy, 6 bits per char via byte & 0x3F)
   │
   ├─ Spawn: sudo -u job-user -i <session-root>/<8-char-name>/.helpers-<uuid>/h-<uuid> \
   │           --auth-token <TOKEN>
