@@ -29,7 +29,7 @@ fn friendly_op_name(name: &str) -> Option<&'static str> {
     }
 }
 
-use crate::types::ExprType;
+use crate::types::{ExprType, TypeCode};
 use crate::value::ExprValue;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -75,6 +75,19 @@ pub trait EvalContext {
     }
 }
 
+/// The registration rule that `register` and `register_sig` share: an
+/// overload's type is a signature, since dispatch matches calls only against
+/// signatures ([`ExprType::match_call`]).
+fn check_signature(name: &str, signature: &ExprType) -> Result<(), String> {
+    if signature.code() == TypeCode::Signature {
+        Ok(())
+    } else {
+        Err(format!(
+            "Function '{name}' needs a signature type such as '(int) -> int', got '{signature}'"
+        ))
+    }
+}
+
 /// Registry of functions available in expressions.
 #[derive(Clone, Default)]
 pub struct FunctionLibrary {
@@ -95,6 +108,15 @@ impl FunctionLibrary {
     /// `Fn(&mut dyn EvalContext, &[ExprValue]) -> Result<ExprValue, ExpressionError>`
     /// with `Send + Sync + 'static`. Closures enable wrapping host state
     /// (e.g., AWS clients, config) without plumbing it through `EvalContext`.
+    ///
+    /// # Panics
+    ///
+    /// Panics, in release builds as well as debug ones, if `signature` is not
+    /// a signature type (its [`code`](ExprType::code) is not
+    /// [`TypeCode::Signature`]), with the message
+    /// `Function '<name>' needs a signature type such as '(int) -> int', got
+    /// '<signature>'`. Such an overload could never match a call. Use
+    /// [`Self::register_sig`] to get an `Err` instead.
     pub fn register<F>(&mut self, name: &str, signature: ExprType, implementation: F)
     where
         F: Fn(&mut dyn EvalContext, &[ExprValue]) -> Result<ExprValue, ExpressionError>
@@ -102,6 +124,9 @@ impl FunctionLibrary {
             + Sync
             + 'static,
     {
+        if let Err(message) = check_signature(name, &signature) {
+            panic!("{message}");
+        }
         Arc::make_mut(self.functions.entry(name.to_string()).or_default()).push(FunctionEntry {
             signature,
             implementation: Arc::new(implementation),
@@ -110,8 +135,11 @@ impl FunctionLibrary {
 
     /// Register from spec notation: `lib.register_sig("len", "(list[T1]) -> int", len_list)`
     ///
-    /// Returns `Err` if `sig_str` cannot be parsed as a valid type
-    /// signature. The function is **not** registered on failure.
+    /// Returns `Err` if `sig_str` does not parse as a type (with
+    /// [`ExprType::parse`]'s message), or parses as a type that is not a
+    /// signature (`Function '<name>' needs a signature type such as
+    /// '(int) -> int', got '<type>'`). The function is **not** registered on
+    /// failure.
     pub fn register_sig<F>(
         &mut self,
         name: &str,
@@ -125,6 +153,7 @@ impl FunctionLibrary {
             + 'static,
     {
         let signature = ExprType::parse(sig_str)?;
+        check_signature(name, &signature)?;
         self.register(name, signature, implementation);
         Ok(())
     }
@@ -1049,6 +1078,70 @@ mod tests {
         let sigs = lib.get_signatures("__getitem__");
         assert_eq!(sigs.len(), 1);
         assert!(sigs[0].signature.is_symbolic());
+    }
+
+    /// `register_sig` refuses type text that is not a function signature,
+    /// and registers nothing for it.
+    #[test]
+    fn register_sig_refuses_a_non_signature() {
+        let cases = [
+            ("int", "int"),
+            ("list[int]", "list[int]"),
+            ("int | string", "int | string"),
+            ("((int) -> int) | string", "((int) -> int) | string"),
+            ("((int) -> int)?", "((int) -> int)?"),
+        ];
+        for (text, shown) in cases {
+            let mut lib = FunctionLibrary::new();
+            let err = lib.register_sig("f", text, dummy_impl).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "Function 'f' needs a signature type such as '(int) -> int', got '{shown}'"
+                ),
+                "{text}"
+            );
+            assert!(lib.get_signatures("f").is_empty(), "{text}");
+            assert_eq!(lib.function_names().count(), 0, "{text}");
+        }
+    }
+
+    /// Text that does not parse keeps `ExprType::parse`'s error.
+    #[test]
+    fn register_sig_keeps_the_parse_error() {
+        let mut lib = FunctionLibrary::new();
+        let err = lib.register_sig("f", "(int) ->", dummy_impl).unwrap_err();
+        assert_eq!(err, ExprType::parse("(int) ->").unwrap_err());
+        assert!(lib.get_signatures("f").is_empty());
+    }
+
+    /// `register` panics on a type that is not a signature, so no library
+    /// holds an overload that dispatch cannot match.
+    #[test]
+    #[should_panic(
+        expected = "Function 'f' needs a signature type such as '(int) -> int', got 'int'"
+    )]
+    fn register_panics_on_a_non_signature() {
+        let mut lib = FunctionLibrary::new();
+        lib.register("f", ExprType::INT, dummy_impl);
+    }
+
+    /// A zero-argument signature registers and dispatches.
+    #[test]
+    fn register_accepts_a_zero_argument_signature() {
+        let mut lib = FunctionLibrary::new();
+        lib.register(
+            "f",
+            ExprType::signature(vec![], ExprType::INT).unwrap(),
+            |_: &mut dyn EvalContext, _: &[ExprValue]| Ok(ExprValue::Int(7)),
+        );
+        lib.register_sig("g", "() -> string", dummy_impl).unwrap();
+        assert_eq!(lib.get_signatures("f").len(), 1);
+        assert_eq!(lib.get_signatures("g").len(), 1);
+        assert_eq!(
+            lib.derive_return_type("f", &[]).unwrap(),
+            Some(ExprType::INT)
+        );
     }
 
     #[test]

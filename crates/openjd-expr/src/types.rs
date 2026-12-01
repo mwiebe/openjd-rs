@@ -119,6 +119,11 @@ impl fmt::Debug for ExprType {
 
 // ── Constants ──
 
+/// `noreturn` as a static, so that [`ExprType::sig_return`] can return a
+/// reference to it for a type that is not a signature. A `const` holding a
+/// `Vec` is not promoted to a `'static` borrow.
+static NORETURN_TYPE: ExprType = ExprType::NORETURN;
+
 impl ExprType {
     #[allow(
         missing_docs,
@@ -356,20 +361,30 @@ impl ExprType {
         ExprType::build(TypeCode::Signature, params)
     }
 
-    /// Get the parameter types of a signature (all params except the last).
+    /// The argument types of a signature: every parameter except the last.
+    ///
+    /// Empty for a type that is not a signature, which takes no arguments.
     pub fn sig_params(&self) -> &[ExprType] {
-        debug_assert_eq!(self.code, TypeCode::Signature);
-        &self.params[..self.params.len() - 1]
+        match (self.code, self.params.split_last()) {
+            (TypeCode::Signature, Some((_, params))) => params,
+            _ => &[],
+        }
     }
 
-    /// Get the return type of a signature (the last param).
+    /// The return type of a signature: its last parameter.
+    ///
+    /// `noreturn` for a type that is not a signature, since no call to it
+    /// returns.
     pub fn sig_return(&self) -> &ExprType {
-        debug_assert_eq!(self.code, TypeCode::Signature);
-        self.params.last().unwrap()
+        match (self.code, self.params.last()) {
+            (TypeCode::Signature, Some(ret)) => ret,
+            _ => &NORETURN_TYPE,
+        }
     }
 
     /// Try to match a call's argument types against this signature.
     /// Returns type variable bindings if successful, None if no match.
+    /// A type that is not a signature matches no call.
     ///
     /// A type variable that appears in more than one parameter must bind
     /// consistently across them. Two bindings are consistent when they are
@@ -382,6 +397,9 @@ impl ExprType {
     /// `T = int`); if nothing else does, the variable is `nulltype` as before
     /// (`sorted([])` still returns `list[nulltype]`).
     pub fn match_call(&self, arg_types: &[ExprType]) -> Option<HashMap<TypeCode, ExprType>> {
+        if self.code != TypeCode::Signature {
+            return None;
+        }
         let sig_params = self.sig_params();
         if sig_params.len() != arg_types.len() {
             return None;
@@ -406,7 +424,8 @@ impl ExprType {
     /// Resolve the return type of a signature given argument types.
     /// Matches args, substitutes bindings into return type.
     ///
-    /// Returns `Ok(None)` if the arguments do not match, and
+    /// Returns `Ok(None)` if the arguments do not match or this type is not
+    /// a signature, and
     /// [`ExpressionErrorKind::TypeTooDeep`] if the substituted return type
     /// would be deeper than [`MAX_TYPE_DEPTH`].
     pub fn resolve_call(
@@ -2579,5 +2598,45 @@ mod tests {
             ExpressionErrorKind::TypeTooDeep { .. }
         ));
         assert!(is_too_deep(ExprType::list(deep_list(MAX_TYPE_DEPTH))));
+    }
+
+    /// The signature accessors are total: on a type that is not a
+    /// signature they report no parameters, a `noreturn` return type and
+    /// no match, rather than panicking.
+    #[test]
+    fn signature_accessors_on_a_non_signature() {
+        let non_signatures = [
+            ExprType::INT,
+            ExprType::NORETURN,
+            ExprType::ANY,
+            ExprType::T1,
+            ExprType::list(ExprType::INT).unwrap(),
+            ExprType::union(vec![ExprType::INT, ExprType::STRING]).unwrap(),
+            ExprType::unresolved(ExprType::INT).unwrap(),
+            ExprType::parse("((int) -> int) | string").unwrap(),
+            ExprType::parse("((int) -> int)?").unwrap(),
+        ];
+        for t in &non_signatures {
+            assert_ne!(t.code(), TypeCode::Signature, "{t}");
+            assert_eq!(t.sig_params(), &[] as &[ExprType], "{t}");
+            assert_eq!(t.sig_return(), &ExprType::NORETURN, "{t}");
+            assert_eq!(t.match_call(&[]), None, "{t}");
+            assert_eq!(t.match_call(&[ExprType::INT]), None, "{t}");
+            assert_eq!(t.resolve_call(&[]).unwrap(), None, "{t}");
+            assert_eq!(t.resolve_call(&[ExprType::INT]).unwrap(), None, "{t}");
+        }
+    }
+
+    /// A signature with no arguments still matches an empty call, so the
+    /// non-signature guard in `match_call` is on the type code, not on the
+    /// parameter count.
+    #[test]
+    fn signature_accessors_on_a_zero_argument_signature() {
+        let sig = ExprType::signature(vec![], ExprType::INT).unwrap();
+        assert_eq!(sig.sig_params(), &[] as &[ExprType]);
+        assert_eq!(sig.sig_return(), &ExprType::INT);
+        assert_eq!(sig.match_call(&[]), Some(HashMap::new()));
+        assert_eq!(sig.match_call(&[ExprType::INT]), None);
+        assert_eq!(sig.resolve_call(&[]).unwrap(), Some(ExprType::INT));
     }
 }

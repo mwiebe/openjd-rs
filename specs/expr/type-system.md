@@ -70,6 +70,14 @@ takes them in that order, and with no parameters it returns
 limit), so no signature without a return type exists, and `Display`,
 `sig_params` and `sig_return` can rely on the return type being there.
 
+The signature accessors are total. On a type that is not a signature,
+`sig_params` is empty, `sig_return` is `noreturn` (no call to it returns),
+`match_call` is `None` for every argument list, the empty one included, and
+`resolve_call` is `Ok(None)`. A union or nullable that contains a signature,
+such as `((int) -> int) | string`, is not itself a signature. Tests:
+`types.rs` `signature_accessors_on_a_non_signature` and
+`signature_accessors_on_a_zero_argument_signature`.
+
 ### Text form
 
 `Display` writes the spec notation and `parse` reads it back: for a type
@@ -219,14 +227,14 @@ Key methods:
 
 | Method | Purpose |
 |--------|---------|
-| `match_call(&[ExprType]) -> Option<HashMap>` | Match argument types, bind type variables |
-| `resolve_call(&[ExprType]) -> Result<Option<ExprType>, ExpressionError>` | Match + resolve return type in one step |
+| `match_call(&[ExprType]) -> Option<HashMap>` | Match argument types, bind type variables; `None` on a non-signature |
+| `resolve_call(&[ExprType]) -> Result<Option<ExprType>, ExpressionError>` | Match + resolve return type in one step; `Ok(None)` on a non-signature |
 | `substitute(&HashMap) -> Result<ExprType, ExpressionError>` | Replace type variables with bound types |
 | `is_symbolic() -> bool` | Contains type variables (T, T1, T2, T3) |
 | `is_concrete() -> bool` | No type variables or unresolved wrappers |
 | `satisfies(&ExprType) -> bool` | Directional: may a value of this type pass unchanged where the argument is required? |
-| `sig_params() -> &[ExprType]` | Parameter types of a Signature |
-| `sig_return() -> &ExprType` | Return type of a Signature |
+| `sig_params() -> &[ExprType]` | Parameter types of a Signature; empty on a non-signature |
+| `sig_return() -> &ExprType` | Return type of a Signature; `noreturn` on a non-signature |
 
 ### Type variable unification
 

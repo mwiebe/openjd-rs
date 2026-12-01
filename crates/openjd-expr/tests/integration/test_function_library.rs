@@ -853,3 +853,41 @@ fn host_context_libraries_do_not_change_the_template_library() {
         .unwrap();
     assert_eq!(value, ExprValue::String("b".into()));
 }
+
+/// A host that registers a non-signature type through `register_sig` gets
+/// an `Err`, and the library it keeps has no such overload: a call to the
+/// name is an unknown function, not a panic in dispatch.
+#[test]
+fn register_sig_refuses_a_non_signature_and_the_call_stays_an_error() {
+    fn one(_: &mut dyn EvalContext, _: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+        Ok(ExprValue::Int(1))
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    assert_eq!(
+        lib.register_sig("host_fn", "int", one).unwrap_err(),
+        "Function 'host_fn' needs a signature type such as '(int) -> int', got 'int'"
+    );
+    let err = ParsedExpression::new("host_fn()")
+        .unwrap()
+        .with_library(&lib)
+        .evaluate(&[&SymbolTable::new()])
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Unknown function: 'host_fn'\n  host_fn()\n  ^~~~~~~~~"
+    );
+}
+
+/// `register` panics, in release builds too, on a type that is not a
+/// signature.
+#[test]
+#[should_panic(
+    expected = "Function 'host_fn' needs a signature type such as '(int) -> int', got 'list[int]'"
+)]
+fn register_panics_on_a_non_signature() {
+    fn one(_: &mut dyn EvalContext, _: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+        Ok(ExprValue::Int(1))
+    }
+    let mut lib = FunctionLibrary::new();
+    lib.register("host_fn", ExprType::list(ExprType::INT).unwrap(), one);
+}

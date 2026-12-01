@@ -226,6 +226,20 @@ lib.register_sig(
 );
 ```
 
+An overload's type must be a signature, because dispatch matches calls only
+against signatures (`ExprType::match_call` is `None` for any other type).
+One private check, `check_signature`, enforces this for both entry points:
+`register_sig` returns it as an `Err` and registers nothing, and `register`
+panics with the same message, in release builds too:
+
+```text
+Function 'f' needs a signature type such as '(int) -> int', got 'int'
+```
+
+`register` keeps its infallible signature, so a non-signature type there is
+a programming error in the host, like an out-of-range index. A type that
+contains a signature, such as `((int) -> int)?`, is not a signature.
+
 ## Three-Phase Dispatch
 
 ```rust

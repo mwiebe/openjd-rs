@@ -1473,6 +1473,24 @@ pub fn types(data: &[u8]) {
                 resolved == matched,
                 "{shown}: resolve_call {resolved:?} != match_call+substitute {matched:?}"
             );
+        } else {
+            check_non_signature_accessors(&t, &shown);
+        }
+        if parsed {
+            // `register_sig` takes exactly the text that parses as a
+            // signature.
+            let got = FunctionLibrary::new().register_sig("f", text, |_, _| Ok(ExprValue::Null));
+            let want = if t.code() == TypeCode::Signature {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Function 'f' needs a signature type such as '(int) -> int', got '{shown}'"
+                ))
+            };
+            oracle!(
+                got == want,
+                "register_sig({text:?}) gave {got:?}, want {want:?}"
+            );
         }
         let lib = validation_library();
         for prop in [
@@ -1571,6 +1589,35 @@ fn check_new_any_shape(u: &mut Unstructured<'_>) {
             t.params()
         );
         let _ = t.sig_return();
+    } else {
+        check_non_signature_accessors(&t, &shown);
+    }
+}
+
+/// The signature accessors on a type that is not a signature: no
+/// parameters, a `noreturn` return, and no call matches, not even one with
+/// no arguments (type-system.md § ExprType Construction).
+fn check_non_signature_accessors(t: &ExprType, shown: &str) {
+    oracle!(
+        t.sig_params().is_empty(),
+        "{shown}: sig_params {:?} of a non-signature",
+        t.sig_params()
+    );
+    oracle!(
+        *t.sig_return() == ExprType::NORETURN,
+        "{shown}: sig_return {} of a non-signature",
+        t.sig_return()
+    );
+    for args in [&[][..], &[ExprType::INT][..], t.params()] {
+        oracle!(
+            t.match_call(args).is_none(),
+            "{shown}: match_call({args:?}) matched a non-signature"
+        );
+        oracle!(
+            matches!(t.resolve_call(args), Ok(None)),
+            "{shown}: resolve_call({args:?}) gave {:?} for a non-signature",
+            t.resolve_call(args)
+        );
     }
 }
 

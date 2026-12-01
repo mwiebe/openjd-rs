@@ -425,6 +425,11 @@ impl FunctionLibrary {
     pub fn for_profile(profile: &ExprProfile) -> Arc<FunctionLibrary>;
 
     /// Register one overload. Closures capturing environment are welcome.
+    /// Panics, in release builds too, when `signature` is not a signature
+    /// type (`code() != TypeCode::Signature`), with the message
+    /// `Function '<name>' needs a signature type such as '(int) -> int',
+    /// got '<signature>'`, so no library holds an overload that no call can
+    /// match.
     pub fn register<F>(&mut self, name: &str, signature: ExprType, implementation: F)
     where
         F: Fn(&mut dyn EvalContext, &[ExprValue]) -> Result<ExprValue, ExpressionError>
@@ -432,6 +437,10 @@ impl FunctionLibrary {
 
     /// Register from a signature string (as in the spec):
     /// `lib.register_sig("len", "(list[T1]) -> int", len_list)?`.
+    /// `Err` with `ExprType::parse`'s message when the text does not parse,
+    /// and with `register`'s panic message when it parses as a type that is
+    /// not a signature (`"int"`, `"((int) -> int)?"`). Nothing is
+    /// registered on `Err`.
     pub fn register_sig<F>(
         &mut self, name: &str, sig_str: &str, implementation: F,
     ) -> Result<(), String>
@@ -606,8 +615,13 @@ impl ExprType {
     /// See `specs/expr/type-system.md` § Satisfaction.
     pub fn satisfies(&self, target: &ExprType) -> bool;
 
-    // ── Signature access (debug-asserts on `code == Signature`) ──
+    // ── Signature access ──
+
+    /// A signature's argument types, every parameter but the last. Empty
+    /// for a type that is not a signature.
     pub fn sig_params(&self) -> &[ExprType];
+    /// A signature's return type, its last parameter. `noreturn` for a type
+    /// that is not a signature.
     pub fn sig_return(&self) -> &ExprType;
 
     // ── Type matching and substitution for generic dispatch ──
@@ -616,6 +630,7 @@ impl ExprType {
     /// Returns type-variable bindings on success. A variable repeated across
     /// parameters must reconcile (same type, or a coercible pair such as
     /// int/float, path/string, range_expr/list[int]); `[]` binds only weakly.
+    /// `None` for a type that is not a signature.
     pub fn match_call(
         &self, arg_types: &[ExprType],
     ) -> Option<HashMap<TypeCode, ExprType>>;
@@ -632,7 +647,8 @@ impl ExprType {
     ) -> Result<ExprType, ExpressionError>;
 
     /// Convenience: match + substitute on the return type in one call.
-    /// `Ok(None)` when the arguments do not match.
+    /// `Ok(None)` when the arguments do not match or this type is not a
+    /// signature.
     pub fn resolve_call(
         &self, arg_types: &[ExprType],
     ) -> Result<Option<ExprType>, ExpressionError>;
