@@ -3949,6 +3949,10 @@ enum Submit {
     Str(&'static str),
     /// A range_expr, parsed from this text.
     Range(&'static str),
+    /// An integer.
+    Int(i64),
+    /// A float with this spelling.
+    Float(&'static str),
 }
 
 /// What preprocessing `Foo` must give in a RANGE_EXPR length row.
@@ -3957,19 +3961,20 @@ enum Outcome {
     Accepted,
     /// A range_expr whose text is this.
     Stored(&'static str),
-    /// An error containing this.
-    ErrorContains(&'static str),
+    /// The error `Validation error: <this>`.
+    ErrorMessage(&'static str),
     /// This whole error.
     Error(&'static str),
 }
 
-/// §2.10 and §1.2.1: a RANGE_EXPR Job Parameter's value meets each
-/// definition's minLength and maxLength as written, and also in canonical
-/// form against the definitions whose document lists ENV_PARAMS, with the
-/// tightest such bound when several documents declare it. A submitted
-/// range_expr has only its canonical form. Each row is the Job Template's
-/// extensions and definition, the Environment Template's, if any, the
-/// value submitted, and the outcome.
+/// §2.10 and §1.2.1: a RANGE_EXPR Job Parameter's value meets the
+/// minLength and maxLength of the definitions whose document lists
+/// ENV_PARAMS, as written and in canonical form, with the tightest such
+/// bound when several documents declare it. A definition in a document
+/// without ENV_PARAMS constrains no length, as before ENV_PARAMS. A
+/// submitted range_expr has only its canonical form. Each row is the Job
+/// Template's extensions and definition, the Environment Template's, if
+/// any, the value submitted, and the outcome.
 #[test]
 fn range_expr_job_parameter_length() {
     const MAX3: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 3}"#;
@@ -3989,104 +3994,153 @@ fn range_expr_job_parameter_length() {
     use Outcome::*;
     use Submit::*;
     type Row = (&'static [&'static str], &'static str, Env, Submit, Outcome);
-    let rows: [(&str, Row); 24] = [
-        // Without ENV_PARAMS, a submitted string must satisfy minLength and
-        // maxLength as written; its canonical form is not checked.
+    let rows: [(&str, Row); 31] = [
+        // Without ENV_PARAMS, no length is checked, as before ENV_PARAMS.
         (
-            "as written: 1,2,3 is too long, although its canonical form 1-3 fits",
-            (EXPR_ONLY, MAX3, None, Str("1,2,3"), ErrorContains(TOO_LONG)),
+            "no ENV_PARAMS: 1,2,3 is accepted under maxLength 3 and stored as 1-3",
+            (EXPR_ONLY, MAX3, None, Str("1,2,3"), Stored("1-3")),
         ),
         (
-            "as written: 1-3:2 fits minLength 4 and is stored as its range_expr 1,3",
+            "no ENV_PARAMS: 1-3:2 is accepted under minLength 4 and stored as 1,3",
             (EXPR_ONLY, MIN4, None, Str("1-3:2"), Stored("1,3")),
         ),
         (
-            "as written: 1-3 fits and is stored as its range_expr",
-            (EXPR_ONLY, MAX3, None, Str("1-3"), Stored("1-3")),
+            "no ENV_PARAMS: an integer 12345 is accepted under maxLength 3",
+            (EXPR_ONLY, MAX3, None, Int(12345), Stored("12345")),
         ),
         (
-            "as written: an invalid string is invalid, whatever its length",
+            "no ENV_PARAMS: a submitted range_expr 1-1000 is accepted under maxLength 3",
+            (EXPR_ONLY, MAX3, None, Range("1-1000"), Stored("1-1000")),
+        ),
+        (
+            "no ENV_PARAMS: a default 1-3:2 is accepted under minLength 4",
+            (EXPR_ONLY, MIN4_DEFAULT, None, Nothing, Stored("1,3")),
+        ),
+        (
+            "no ENV_PARAMS: an invalid string is invalid, whatever its length",
             (
                 EXPR_ONLY,
                 MAX3,
                 None,
                 Str("abcdef"),
-                ErrorContains("not a valid range expression"),
-            ),
-        ),
-        (
-            "as written: minLength is inclusive",
-            (EXPR_ONLY, MIN3, None, Str("1-3"), Accepted),
-        ),
-        (
-            // A Job Template's own `default` is also checked at template
-            // validation, see
-            // test_range_expr_default_length_without_env_params_checks_as_written.
-            "as written: a default 1-3:2 under minLength 4",
-            (EXPR_ONLY, MIN4_DEFAULT, None, Nothing, Accepted),
-        ),
-        (
-            // A submitted range_expr is written in its canonical form, its
-            // only spelling, so that is checked.
-            "as written: a submitted range_expr 1,2,3 is 1-3, which fits",
-            (EXPR_ONLY, MAX3, None, Range("1,2,3"), Accepted),
-        ),
-        (
-            "as written: a submitted range_expr 1-1000 is too long",
-            (
-                EXPR_ONLY,
-                MAX3,
-                None,
-                Range("1-1000"),
-                ErrorContains("Parameter 'Foo': canonical form '1-1000' length 6 exceeds maximum 3"),
+                ErrorMessage(
+                    "Parameter 'Foo': Value 'abcdef' is not a valid range expression: Expected \
+                     integer in 'abcdef'",
+                ),
             ),
         ),
         // With ENV_PARAMS, a submitted string must satisfy minLength and
         // maxLength both as written and in canonical form.
         (
-            "canonical: 1,2,3 is too long as written",
-            (WITH_ENV_PARAMS, MAX3, None, Str("1,2,3"), ErrorContains(TOO_LONG)),
+            "as written: 1,2,3 is too long, although its canonical form 1-3 fits",
+            (WITH_ENV_PARAMS, MAX3, None, Str("1,2,3"), ErrorMessage(TOO_LONG)),
+        ),
+        (
+            "as written: 1-3 fits and is stored as its range_expr",
+            (WITH_ENV_PARAMS, MAX3, None, Str("1-3"), Stored("1-3")),
+        ),
+        // An integer is written as its decimal string, as it is coerced.
+        (
+            "as written: an integer 12345 is '12345', over maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                None,
+                Int(12345),
+                ErrorMessage("Parameter 'Foo': value '12345' length 5 exceeds maximum 3"),
+            ),
+        ),
+        (
+            "as written: an integer 5 is '5', under minLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MIN3,
+                None,
+                Int(5),
+                ErrorMessage("Parameter 'Foo': value '5' length 1 is less than minimum 3"),
+            ),
+        ),
+        (
+            "as written: an integer 123 fits maxLength 3",
+            (WITH_ENV_PARAMS, MAX3, None, Int(123), Stored("123")),
+        ),
+        // A float is written in its spelling, as it is coerced.
+        (
+            "as written: a float spelled 12345 is over maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                None,
+                Float("12345"),
+                ErrorMessage("Parameter 'Foo': value '12345' length 5 exceeds maximum 3"),
+            ),
+        ),
+        (
+            "as written: a float spelled 5 is under minLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MIN3,
+                None,
+                Float("5"),
+                ErrorMessage("Parameter 'Foo': value '5' length 1 is less than minimum 3"),
+            ),
+        ),
+        (
+            "as written: minLength is inclusive",
+            (WITH_ENV_PARAMS, MIN3, None, Str("1-3"), Accepted),
+        ),
+        (
+            // A submitted range_expr has no spelling but its canonical
+            // form, so that is checked.
+            "canonical: a submitted range_expr 1,2,3 is 1-3, which fits",
+            (WITH_ENV_PARAMS, MAX3, None, Range("1,2,3"), Accepted),
+        ),
+        (
+            "canonical: a submitted range_expr 1-1000 is too long",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                None,
+                Range("1-1000"),
+                ErrorMessage("Parameter 'Foo': canonical form '1-1000' length 6 exceeds maximum 3"),
+            ),
         ),
         (
             "canonical: 1-3:2 fits minLength 4 as written, its canonical form 1,3 does not",
-            (WITH_ENV_PARAMS, MIN4, None, Str("1-3:2"), ErrorContains(CANONICAL_SHORT)),
-        ),
-        (
-            "canonical: 1-3 fits",
-            (WITH_ENV_PARAMS, MAX3, None, Str("1-3"), Stored("1-3")),
+            (WITH_ENV_PARAMS, MIN4, None, Str("1-3:2"), ErrorMessage(CANONICAL_SHORT)),
         ),
         (
             "canonical: a submitted range_expr 1-3:2 is 1,3, below minLength 4",
-            (WITH_ENV_PARAMS, MIN4, None, Range("1-3:2"), ErrorContains(CANONICAL_SHORT)),
+            (WITH_ENV_PARAMS, MIN4, None, Range("1-3:2"), ErrorMessage(CANONICAL_SHORT)),
         ),
         // §1.2.1: a RANGE_EXPR `default` that an Environment Template
         // supplies, constrained by the Job Template's maxLength or
-        // minLength, is checked when the Job is created. Neither document
-        // lists ENV_PARAMS, so it is checked as written only.
+        // minLength, is checked when the Job is created, when the Job
+        // Template lists ENV_PARAMS.
         (
-            "merged default as written: 1,2,3 is too long",
+            "merged default: 1,2,3 is too long as written for an ENV_PARAMS maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1,2,3"}"#)),
+                Nothing,
+                ErrorMessage(TOO_LONG),
+            ),
+        ),
+        (
+            "merged default: 1,2,3 is accepted for an EXPR-only maxLength 3",
             (
                 EXPR_ONLY,
                 MAX3,
                 Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1,2,3"}"#)),
                 Nothing,
-                ErrorContains(TOO_LONG),
+                Stored("1-3"),
             ),
         ),
         (
-            "merged default as written: 1-3:2 fits minLength 4",
+            "merged default: 1-3 fits an ENV_PARAMS maxLength 3",
             (
-                EXPR_ONLY,
-                MIN4,
-                Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1-3:2"}"#)),
-                Nothing,
-                Accepted,
-            ),
-        ),
-        (
-            "merged default as written: 1-3 fits maxLength 3",
-            (
-                EXPR_ONLY,
+                WITH_ENV_PARAMS,
                 MAX3,
                 Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1-3"}"#)),
                 Nothing,
@@ -4095,10 +4149,10 @@ fn range_expr_job_parameter_length() {
         ),
         // Each definition's minLength and maxLength keep the rule of the
         // document that contains it (conformance ENV_PARAMS JB-155,
-        // JB-156), so a merged value is checked in canonical form against
-        // the definitions whose document lists ENV_PARAMS, and as written
-        // against every definition's. "1-3:2" is 5 characters, and its
-        // canonical form "1,3" is 3.
+        // JB-156), so a merged value is checked, as written and in
+        // canonical form, against the definitions whose document lists
+        // ENV_PARAMS only. "1-3:2" is 5 characters, and its canonical form
+        // "1,3" is 3.
         (
             "each document: the Job Template's ENV_PARAMS minLength, the Environment's default",
             (
@@ -4106,7 +4160,7 @@ fn range_expr_job_parameter_length() {
                 MIN4,
                 Some((EXPR_ONLY, PLAIN_DEFAULT)),
                 Nothing,
-                ErrorContains(CANONICAL_SHORT),
+                ErrorMessage(CANONICAL_SHORT),
             ),
         ),
         (
@@ -4116,7 +4170,7 @@ fn range_expr_job_parameter_length() {
                 PLAIN_DEFAULT,
                 Some((WITH_ENV_PARAMS, MIN4)),
                 Nothing,
-                ErrorContains(CANONICAL_SHORT),
+                ErrorMessage(CANONICAL_SHORT),
             ),
         ),
         (
@@ -4126,19 +4180,23 @@ fn range_expr_job_parameter_length() {
                 PLAIN,
                 Some((WITH_ENV_PARAMS, MIN4)),
                 Str("1-3:2"),
-                ErrorContains(CANONICAL_SHORT),
+                ErrorMessage(CANONICAL_SHORT),
             ),
         ),
         (
             // The constraint is declared only in an EXPR-only document, so
-            // its canonical form is not checked, although the other
-            // document, which supplies the `default`, lists ENV_PARAMS.
+            // it is not checked, although the other document, which
+            // supplies the `default`, lists ENV_PARAMS.
             "each document: an EXPR-only Job Template's minLength",
             (EXPR_ONLY, MIN4, Some((WITH_ENV_PARAMS, PLAIN_DEFAULT)), Nothing, Accepted),
         ),
         (
             "each document: an EXPR-only Environment's minLength",
             (WITH_ENV_PARAMS, PLAIN, Some((EXPR_ONLY, MIN4_DEFAULT)), Nothing, Accepted),
+        ),
+        (
+            "each document: an EXPR-only Environment's maxLength, a submitted value",
+            (WITH_ENV_PARAMS, PLAIN, Some((EXPR_ONLY, MAX3)), Str("1,2,3"), Stored("1-3")),
         ),
         // Merging tightens constraints, so across the definitions whose
         // document lists ENV_PARAMS the canonical form is bounded by the
@@ -4197,6 +4255,10 @@ fn range_expr_job_parameter_length() {
         let submitted = match submit {
             Nothing => None,
             Str(v) => Some(openjd_expr::ExprValue::String((*v).into())),
+            Int(v) => Some(openjd_expr::ExprValue::Int(*v)),
+            Float(v) => Some(openjd_expr::ExprValue::Float(
+                openjd_expr::value::Float64::with_str(v.parse().unwrap(), (*v).into()).unwrap(),
+            )),
             Range(v) => Some(openjd_expr::ExprValue::RangeExpr(
                 v.parse::<openjd_expr::RangeExpr>().unwrap(),
             )),
@@ -4211,9 +4273,9 @@ fn range_expr_job_parameter_length() {
                     "got: {v:?}"
                 );
             }
-            ErrorContains(text) => {
+            ErrorMessage(text) => {
                 let err = result.unwrap_err();
-                assert!(err.contains(text), "got: {err}");
+                assert_eq!(err, format!("Validation error: {text}"));
             }
             Error(whole) => assert_eq!(result.unwrap_err(), *whole),
         }
@@ -4225,8 +4287,8 @@ fn test_create_job_range_expr_length_without_env_params_ignores_canonical_form()
     // `create_job` re-checks the Job Template's own parameters against the
     // value `preprocess_job_parameters` returns, a range_expr. Without
     // ENV_PARAMS that re-check must not apply minLength to its canonical
-    // form: "1-3:2" fits minLength 4 as written, its canonical form "1,3"
-    // does not (§2.10).
+    // form, as before ENV_PARAMS: "1,3", the canonical form of "1-3:2", is
+    // shorter than minLength 4 (§2.10).
     let td = TestDirs::new();
     let jt = range_expr_job_template(
         EXPR_ONLY,

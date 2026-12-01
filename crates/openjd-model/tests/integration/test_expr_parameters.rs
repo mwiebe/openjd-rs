@@ -353,22 +353,20 @@ fn test_range_expr_invalid_default() {
 }
 
 #[test]
-fn test_range_expr_default_length_without_env_params_checks_as_written() {
-    // §2.10: in a document that does not list ENV_PARAMS, a `default` is
-    // checked against minLength and maxLength as written only. "1,2,3" (5)
-    // breaks maxLength 3; "1-3:2" (5) meets minLength 4, and is accepted
-    // although its canonical form "1,3" (3) does not.
-    check_err(
-        &job_with_expr_param(
-            r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 3, "default": "1,2,3"}"#,
-        ),
-        &["parameterDefinitions[0]:\n\tParameter 'Foo': value '1,2,3' length 5 exceeds maximum 3 (default)"],
-    );
+fn test_range_expr_default_length_not_checked_without_env_params() {
+    // §2.10: in a document that does not list ENV_PARAMS, a `default` is not
+    // checked against minLength and maxLength, as before ENV_PARAMS: "1,2,3"
+    // (5, canonical form "1-3") passes maxLength 3, "1-3:2" (5, canonical
+    // form "1,3") passes minLength 4, and "1-100" passes maxLength 2 in
+    // both spellings.
+    decode_ok(&job_with_expr_param(
+        r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 3, "default": "1,2,3"}"#,
+    ));
     decode_ok(&job_with_expr_param(
         r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 4, "default": "1-3:2"}"#,
     ));
     decode_ok(&job_with_expr_param(
-        r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 3, "maxLength": 3, "default": "1-3"}"#,
+        r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 2, "default": "1-100"}"#,
     ));
 }
 
