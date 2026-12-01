@@ -86,17 +86,24 @@ model reads a FLOAT number default as a `Decimal` and writes it with `Decimal`'s
 > (its UTF-8 byte length). This applies to both `check_constraints` (runtime) and
 > `validate_definition` (template-time) checks for STRING and PATH parameters.
 >
-> **RANGE_EXPR lengths:** `check_constraints` and `validate_definition` check a RANGE_EXPR
-> string against `minLength` and `maxLength` as written only, the §2.10 rule for a document
-> that does not list `ENV_PARAMS`; a `range_expr` value, which has no other spelling, is
-> checked in canonical form. So with `minLength: 4` an EXPR-only template accepts `1-3:2`,
-> whose canonical form `1,3` is shorter. Where §2.10 also requires the canonical form,
-> the library checks it on top: for the `default` of a Job Parameter declared in a document
-> that lists `ENV_PARAMS` (template validation), for every Environment parameter value (§4.5
-> item 4, template validation and job creation), and in `preprocess_job_parameters` against
-> the merged lengths of the definitions whose document lists `ENV_PARAMS`, since each merged
-> definition keeps its own document's rule (see
-> [job-creation.md](job-creation.md#merge_job_parameter_definitions)).
+> **RANGE_EXPR lengths:** `check_constraints` checks a RANGE_EXPR string against `minLength`
+> and `maxLength` as written, and a `range_expr` value, which has no other spelling, in
+> canonical form. Template validation and job creation check a RANGE_EXPR's lengths only
+> under the §2.10 rule for a document that lists `ENV_PARAMS`: the value as written and its
+> canonical form must both satisfy them, for the `default` of a Job Parameter declared in such
+> a document (template validation), and in `preprocess_job_parameters` against the merged
+> lengths of the definitions whose document lists `ENV_PARAMS`, since each merged definition
+> keeps its own document's rule. Every Environment parameter value is checked both ways too
+> (§4.5 item 4, template validation and job creation). In a document that does not list `ENV_PARAMS`, they check
+> no RANGE_EXPR length, as before the extension: `validate_definition` does not check the
+> `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`.
+> `preprocess_job_parameters` reads a value submitted as a number as written in the string it
+> is parsed from, so `5` is checked as `'5'`. One crate-private function applies the rule for
+> a definition and for a merged definition. The messages name the spelling checked:
+> "Parameter 'R': value '1,2,3' length 5 exceeds maximum 3", or "... canonical form '1,3'
+> length 3 is less than minimum 4", with " (default)" after a `default`'s. openjd-model-for-python's
+> RANGE_EXPR definition does not read `minLength` or `maxLength`, so it accepts a `default`
+> or a value of any length; openjd-rs follows Template Schemas §2.10 with `ENV_PARAMS`.
 
 These are two distinct operations:
 
