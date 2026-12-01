@@ -28,8 +28,10 @@ pub(crate) fn float_as_exact_i64(v: f64) -> Option<i64> {
 /// Why a string is not an `<intstring>` this crate can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IntStringError {
-    /// The string is a base-10 integer outside the 64-bit signed range.
-    OutOfRange,
+    /// The string is a base-10 integer above `i64::MAX`.
+    TooLarge,
+    /// The string is a base-10 integer below `i64::MIN`.
+    TooSmall,
     /// The string is not a base-10 integer.
     NotAnInteger,
 }
@@ -41,13 +43,21 @@ pub(crate) enum IntStringError {
 /// (`ExprValue::from_str_coerce`, 2026-02 Expression Language §1.2.3), which
 /// also reads a value submitted for an INT parameter, so a numeric string reads
 /// the same in a template field, in a resolved format string and as a submitted
-/// value. The error says whether the string was an integer outside the range,
-/// so each caller can say so in its own located message.
+/// value. The error says whether the string was an integer above or below the
+/// range, so each caller can say so in its own located message.
 pub(crate) fn parse_intstring(s: &str) -> Result<i64, IntStringError> {
     match ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix) {
         Ok(ExprValue::Int(i)) => Ok(i),
-        _ if is_integer_text(s.trim()) => Err(IntStringError::OutOfRange),
-        _ => Err(IntStringError::NotAnInteger),
+        _ => {
+            let t = s.trim();
+            if !is_integer_text(t) {
+                Err(IntStringError::NotAnInteger)
+            } else if t.starts_with('-') {
+                Err(IntStringError::TooSmall)
+            } else {
+                Err(IntStringError::TooLarge)
+            }
+        }
     }
 }
 
@@ -106,13 +116,11 @@ pub(crate) fn json_number_as_i64(n: &serde_json::Number) -> Result<i64, String> 
 /// target type`.
 pub(crate) fn intstring_as_i64(s: &str) -> Result<i64, String> {
     parse_intstring(s).map_err(|e| match e {
-        IntStringError::OutOfRange => {
-            let size = if s.trim().starts_with('-') {
-                "small"
-            } else {
-                "large"
-            };
-            format!("Cannot convert '{s}' to int: number too {size} to fit in target type")
+        IntStringError::TooLarge => {
+            format!("Cannot convert '{s}' to int: number too large to fit in target type")
+        }
+        IntStringError::TooSmall => {
+            format!("Cannot convert '{s}' to int: number too small to fit in target type")
         }
         IntStringError::NotAnInteger => format!("Cannot parse '{s}' as integer"),
     })
@@ -181,16 +189,14 @@ mod tests {
             parse_intstring("\u{3000}-9223372036854775808"),
             Ok(i64::MIN)
         );
-        for out in [
-            "9223372036854775808",
-            "-9223372036854775809",
-            "+99999999999999999999",
+        for (out, err) in [
+            ("9223372036854775808", IntStringError::TooLarge),
+            ("+99999999999999999999", IntStringError::TooLarge),
+            (" 9223372036854775808\n", IntStringError::TooLarge),
+            ("-9223372036854775809", IntStringError::TooSmall),
+            ("\u{3000}-99999999999999999999", IntStringError::TooSmall),
         ] {
-            assert_eq!(
-                parse_intstring(out),
-                Err(IntStringError::OutOfRange),
-                "{out}"
-            );
+            assert_eq!(parse_intstring(out), Err(err), "{out:?}");
         }
         // Leading digits that overflow before a character that is not a digit
         // still make a string that is not an integer.

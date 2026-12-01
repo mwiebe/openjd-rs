@@ -222,11 +222,24 @@ outside `[-2^63, 2^63)` is a decode error in every one of them, whichever form i
 a YAML integer (`9223372036854775808`), a YAML float with no fractional part (`1.0e19`), or a
 numeric string (`'9223372036854775808'`). It is never rounded or saturated to another number.
 
+An action's `timeout` and a cancelation's `notifyPeriodInSeconds` (Template Schemas §5, §5.3.2)
+are 64-bit too. Each is a number or a numeric format string
+([template-types.md](template-types.md)), so a number in one is checked by validation rather than
+refused at decode, at the field's own path (see [validation.md](validation.md#pass-6-structural-validation)).
+A `timeout` above `i64::MAX` fails with `timeout must not exceed 9223372036854775807.`, and one
+below `i64::MIN` with `timeout must be > 0.`. A `notifyPeriodInSeconds` outside the range fails
+with its own maximum and minimum messages, `notifyPeriodInSeconds must not exceed 600.` and
+`notifyPeriodInSeconds must be > 0.`. The bound is the range of the `int?` that a whole-field
+expression in either field resolves to and that `WrappedAction.Timeout` carries (Template
+Schemas §5, Expression Language 2026-02 §1.2.1). The session runtime reads a resolved
+`timeout` or `notifyPeriodInSeconds` string the same way (`specs/sessions/runners.md`).
+
 The rules live in `src/numeric.rs`:
 
 - `parse_intstring` reads an `<intstring>` through openjd-expr's `string` to `int` conversion
   (`ExprValue::from_str_coerce`, the conversion a value submitted for an INT parameter goes
-  through), and says whether a refused string was an integer out of range or not an integer.
+  through), and says whether a refused string was an integer above the range, an integer below
+  it, or not an integer.
   Template decode (`FlexInt`, `IntOrFormatString`), a resolved format string in an
   `<IntRangeList>` or a chunk count, the static check of a resolved numeric field
   (`validate_v2023_09/format_strings.rs`) and an action's literal `timeout` and
@@ -257,7 +270,7 @@ without it, so it refuses one rather than storing a different number.
 **Divergence from openjd-model-for-python:** Python accepts any integer when it validates the
 template, and refuses one outside the 64-bit range when it creates the job, with the string
 message above. It refuses an integral float such as `4.0` for an INT field, which this crate
-accepts.
+accepts. For an action `timeout` it accepts any positive integer, with no 64-bit bound.
 
 ## Validation Context and Extension Effects
 

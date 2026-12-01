@@ -343,3 +343,220 @@ steps:
         );
     }
 }
+
+// An action's `timeout` and a cancelation's `notifyPeriodInSeconds` are
+// `<posinteger> | <posintstring>` (Template Schemas §5, §5.3.2), read as an
+// `i64` like every other template integer. A timeout above `i64::MAX` is
+// refused with a message that names the bound. `notifyPeriodInSeconds` has
+// a maximum of 600, which a number outside the range also exceeds.
+
+/// A template whose one action is `{command: foo, <fields>}`, with the
+/// `extensions` line `extensions` (empty for none).
+fn action(extensions: &str, fields: &str) -> String {
+    format!(
+        "specificationVersion: jobtemplate-2023-09
+{extensions}
+name: T
+steps:
+- name: S
+  script:
+    actions:
+      onRun:
+        command: foo
+        {fields}
+"
+    )
+}
+
+/// The `extensions` lines an action field is checked under: none, and
+/// FEATURE_BUNDLE_1, which adds format strings and changes nothing else.
+const ACTION_EXTENSIONS: &[&str] = &["", "extensions: [FEATURE_BUNDLE_1]"];
+
+fn decode_action(yaml: &str) -> Result<(), String> {
+    decode_job_template(
+        yaml_val(yaml),
+        Some(&["EXPR", "FEATURE_BUNDLE_1"]),
+        &CallerLimits::default(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn assert_action_refused(template: &str, message: &str) {
+    let err = decode_action(template).expect_err(&format!("expected a refusal for:\n{template}"));
+    assert_eq!(
+        err,
+        format!("{VALIDATION_PREFIX}steps[0] -> script -> actions -> onRun:\n\t{message}"),
+        "for:\n{template}"
+    );
+}
+
+/// How a template validation error begins.
+const VALIDATION_PREFIX: &str = "Model validation error: 1 validation error for JobTemplate\n";
+
+const TIMEOUT_TOO_LARGE: &str = "timeout must not exceed 9223372036854775807.";
+
+/// Every spelling of a timeout above `i64::MAX`. The YAML parser reads 2^63
+/// as a `u64`, and an integer past `u64::MAX` as the nearest `f64`; the
+/// `f64` nearest `i64::MAX` is 2^63.
+const TIMEOUT_ABOVE: &[&str] = &[
+    "9223372036854775808",
+    "18446744073709551615",
+    "18446744073709551616",
+    "99999999999999999999",
+    "1.0e19",
+    "9223372036854775807.0",
+    "'9223372036854775808'",
+    "' +99999999999999999999 '",
+];
+
+#[test]
+fn an_action_timeout_above_the_range_is_refused() {
+    for ext in ACTION_EXTENSIONS {
+        for v in TIMEOUT_ABOVE {
+            assert_action_refused(&action(ext, &format!("timeout: {v}")), TIMEOUT_TOO_LARGE);
+        }
+        // Below the range is below the minimum.
+        assert_action_refused(
+            &action(ext, "timeout: '-9223372036854775809'"),
+            "timeout must be > 0.",
+        );
+    }
+}
+
+#[test]
+fn a_notify_period_outside_the_range_is_refused() {
+    for ext in ACTION_EXTENSIONS {
+        for (v, m) in [
+            (
+                "9223372036854775808",
+                "notifyPeriodInSeconds must not exceed 600.",
+            ),
+            (
+                "'99999999999999999999'",
+                "notifyPeriodInSeconds must not exceed 600.",
+            ),
+            (
+                "'-9223372036854775809'",
+                "notifyPeriodInSeconds must be > 0.",
+            ),
+        ] {
+            assert_action_refused(
+                &action(
+                    ext,
+                    &format!(
+                        "cancelation: {{mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: {v}}}"
+                    ),
+                ),
+                m,
+            );
+        }
+    }
+}
+
+#[test]
+fn an_action_timeout_at_the_range_end_is_accepted() {
+    for ext in ACTION_EXTENSIONS {
+        for v in ["9223372036854775807", "'9223372036854775807'", "1"] {
+            decode_action(&action(ext, &format!("timeout: {v}")))
+                .unwrap_or_else(|e| panic!("timeout {v} with {ext:?}: {e}"));
+        }
+    }
+}
+
+/// The literal forms `timeout` and `notifyPeriodInSeconds` take, with or
+/// without FEATURE_BUNDLE_1, which are the forms openjd-model-for-python
+/// takes: a number with no fractional part, or a `<posintstring>` (§7.5).
+/// YAML `1e1` is the float 10.0 under YAML 1.2.
+#[test]
+fn the_literal_forms_of_a_timeout_and_a_notify_period() {
+    for ext in ACTION_EXTENSIONS {
+        for v in ["30", "'30'", "'+30'", "' 30 '", "'030'", "30.0", "1e1"] {
+            decode_action(&action(ext, &format!("timeout: {v}")))
+                .unwrap_or_else(|e| panic!("timeout {v} with {ext:?}: {e}"));
+            decode_action(&action(
+                ext,
+                &format!(
+                    "cancelation: {{mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: {v}}}"
+                ),
+            ))
+            .unwrap_or_else(|e| panic!("notifyPeriodInSeconds {v} with {ext:?}: {e}"));
+        }
+        for v in ["true", "'3_0'", "'30.0'", "'1e1'", "30.5", "'3 0'"] {
+            assert_action_refused(
+                &action(ext, &format!("timeout: {v}")),
+                "timeout must be a positive integer.",
+            );
+            assert_action_refused(
+                &action(
+                    ext,
+                    &format!(
+                        "cancelation: {{mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: {v}}}"
+                    ),
+                ),
+                "notifyPeriodInSeconds must be a positive integer.",
+            );
+        }
+    }
+}
+
+/// A format string that resolves to a number when the template is checked
+/// is held to the same bound, at the field's own path.
+#[test]
+fn a_static_format_string_timeout_above_the_range_is_refused() {
+    let ext = "extensions: [EXPR, FEATURE_BUNDLE_1]";
+    let err = decode_action(&action(ext, "timeout: '922337203685477580{{ 8 }}'")).unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "{VALIDATION_PREFIX}steps[0] -> script -> actions -> onRun -> timeout:\n\t\
+             {TIMEOUT_TOO_LARGE}"
+        )
+    );
+    decode_action(&action(ext, "timeout: '922337203685477580{{ 7 }}'")).unwrap();
+    let err = decode_action(&action(
+        ext,
+        "cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: '99999999999999999{{ 9 }}'}",
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "{VALIDATION_PREFIX}steps[0] -> script -> actions -> onRun -> cancelation:\n\t\
+             notifyPeriodInSeconds must not exceed 600."
+        )
+    );
+}
+
+/// A chunk count that resolves to an integer below the range is below its
+/// minimum. It has no maximum, so one above the range is not an integer it
+/// can hold.
+#[test]
+fn a_static_format_string_chunk_count_outside_the_range() {
+    let template = |count: &str| {
+        chunk_count(count).replace(
+            "extensions: [TASK_CHUNKING]",
+            "extensions: [EXPR, TASK_CHUNKING]",
+        )
+    };
+    for (count, message) in [
+        (
+            "'-922337203685477580{{ 9 }}'",
+            "defaultTaskCount must be >= 1.",
+        ),
+        (
+            "'922337203685477580{{ 8 }}'",
+            "defaultTaskCount must be an integer.",
+        ),
+    ] {
+        let err = decode(&template(count)).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{VALIDATION_PREFIX}steps[0] -> parameterSpace -> taskParameterDefinitions[0] \
+                 -> chunks -> defaultTaskCount:\n\t{message}"
+            ),
+            "{count}"
+        );
+    }
+}

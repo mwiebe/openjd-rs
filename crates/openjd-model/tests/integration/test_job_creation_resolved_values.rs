@@ -1233,6 +1233,18 @@ fn step_timeout_from_step_level_let_fails_at_create_job() {
 }
 
 #[test]
+fn step_timeout_above_the_64_bit_range_fails_at_create_job() {
+    // A multi-segment format string resolves to text, read as an
+    // `<intstring>`; one above `i64::MAX` names the bound.
+    let t = timing_step_template(r#""timeout": "{{ Param.M }} ""#);
+    assert_err_contains(
+        create_default(&t, &[("M", "9223372036854775808")]),
+        &["steps[0] -> script -> actions -> onRun -> timeout:\n\ttimeout must not exceed 9223372036854775807."],
+    );
+    create_default(&t, &[("M", "9223372036854775807")]).expect("i64::MAX must pass");
+}
+
+#[test]
 fn step_notify_period_from_param_fails_at_create_job() {
     let t = timing_step_template(
         r#""cancelation": {"mode": "NOTIFY_THEN_TERMINATE", "notifyPeriodInSeconds": "{{ Param.N }}"}"#,

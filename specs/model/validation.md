@@ -152,6 +152,22 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   range validation per type, combination expression validation
 - Script actions: command non-empty (no length limit, §5.1), no control
   characters, `Task.File.*` references must match embedded file names
+- Action `timeout` and cancelation `notifyPeriodInSeconds` (§5, §5.3.2), when the field
+  holds no format string: the field's text is read by `numeric::parse_intstring` (see
+  [parameters.md](parameters.md#integers-are-64-bit)), with or without FEATURE_BUNDLE_1. So
+  a YAML or JSON number with no fractional part (`30`, `30.0`, and YAML 1.2's `1e1`) and a
+  `<posintstring>` (`'30'`, `'+30'`, `' 30 '`, `'030'`, §7.5) are accepted, as
+  openjd-model-for-python and the conformance suite accept them, and FEATURE_BUNDLE_1 adds
+  only format strings. A boolean, a number with a fractional part, and a string that is not
+  a base-10 integer (`'30.0'`, `'1e1'`, `'3_0'`) fail with `timeout must be a positive
+  integer.` (`notifyPeriodInSeconds must be a positive integer.`). The value is an `i64`: one
+  above `i64::MAX` fails with `timeout must not exceed 9223372036854775807.`
+  (`notifyPeriodInSeconds must not exceed 600.`) and one below `i64::MIN` with
+  `timeout must be > 0.` (`notifyPeriodInSeconds must be > 0.`), the messages for a value
+  above the maximum and below the minimum. **Divergence from openjd-model-for-python:** it
+  reads a string with Python's `int()` and takes a boolean as an integer, so it accepts
+  `'3_0'`, `true` and a `timeout` above `i64::MAX`. PyYAML reads `1e1` as the string
+  `'1e1'` (YAML 1.1), which it refuses.
 - Embedded files: no duplicate names, type must be `TEXT`, valid identifier names,
   data required; `filename` must be a single safe path component — non-empty, no
   path separators (`/` or `\`), no null characters, and not `.` or `..`
@@ -452,7 +468,7 @@ deferring it to job submission or the worker. Two stages of checking:
 | task param STRING/PATH range elements (Template Schemas §3.4.2) | `string? \| list[string]` | when certainly a string: ≤ 1024 | ≤ 1024 chars per element (a list flattens); PATH elements additionally must be non-empty (see below); `null` skips the element |
 | task param INT/CHUNK[INT]/FLOAT range list elements (Template Schemas §3.4.1.1, §3.4.1.2) | with EXPR `int? \| list[int]`, FLOAT `float? \| int \| list[float]`; without EXPR none, the element resolves to a string (`TaskParameterType::range_list_item_target`) | none | none beyond static typing against the target, which rejects a value that can never coerce (a `bool`, a `list[string]` with a non-numeric member such as `["a"]`). There is no fully-static value check: with EXPR, an element that resolves to a string that does not parse as a number, such as `"a{{ 1 }}"`, passes `check` and fails at job creation even when `check` could know it (without EXPR, `{{ 1 }}` is not a bare reference, see [Format String Grammar Without EXPR](#format-string-grammar-without-expr)). `null` skips the element. The reference implementation does no static typing here, so its `check` accepts these templates and they fail when the job runs |
 | environment variable values (Template Schemas §4.4.2) | `string` | ≤ `max_env_var_value_len` (2048) | (length is the whole constraint) |
-| action `timeout` (FB1 `<posintstring>`, Template Schemas §5) | `int?` | soft cap: 100 chars, not counting white space | coerced integer > 0; `null` = unset |
+| action `timeout` (FB1 `<posintstring>`, Template Schemas §5) | `int?` | soft cap: 100 chars, not counting white space | coerced integer > 0, ≤ `i64::MAX` (`timeout must not exceed 9223372036854775807.`); `null` = unset |
 | `notifyPeriodInSeconds` (Template Schemas §5.3.2, FB1) | `int?` | soft cap: 100 chars, not counting white space | coerced integer > 0, ≤ 600; `null` = unset |
 | cancelation `mode` (FB1 deferred, Template Schemas §5.3) | `string?` | ≤ 21 chars (longest valid value) | `TERMINATE` / `NOTIFY_THEN_TERMINATE`; `null` = cancelation unset |
 | chunks `defaultTaskCount` (TASK_CHUNKING, Template Schemas §3.4.1.5) | `int` | soft cap: 100 chars, not counting white space | coerced integer ≥ 1 |
@@ -461,6 +477,10 @@ deferring it to job submission or the worker. Two stages of checking:
 | action `command` (Template Schemas §5.1) — **opt-in** `CallerLimits::max_resolved_arg_len` | none (resolution is `resolve_string_with`) | ≤ cap, unconditionally (everything renders inline into one string) | (length is the whole constraint) |
 | action `args[*]` (Template Schemas §5.2) — **opt-in** `CallerLimits::max_resolved_arg_len` | none (resolution is `resolve_with` with no target) | when certainly a string: ≤ cap | ≤ cap per final argv entry (a list flattens into one entry per element; `null` skips) |
 | embedded file `data` (Template Schemas §6.1.2) — **opt-in** `CallerLimits::max_resolved_data_len` | none (resolution is `resolve_string_with`) | ≤ cap, unconditionally | (length is the whole constraint) |
+
+For the integer rows, a resolved string is read by `numeric::parse_intstring`. An integer below
+the 64-bit range gets the field's minimum message, and one above it gets the field's maximum
+message, or its not-an-integer message when the field has no maximum (`chunks`).
 
 The three opt-in rows are **caller policy, not spec constraints**: §5.1,
 §5.2 and §6.1.2 deliberately set no maximum (the OS imposes its own on

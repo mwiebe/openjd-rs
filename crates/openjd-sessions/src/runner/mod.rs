@@ -8,6 +8,7 @@ pub mod env_script;
 pub mod step_script;
 
 use std::collections::HashMap;
+use std::num::IntErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -429,11 +430,17 @@ pub(crate) fn resolve_action_timeout(
                             reason: format!("timeout must be a positive integer, got '{n}'"),
                         });
                     }
-                    n as u64
+                    n.unsigned_abs()
                 }
                 // Multi-segment format strings concatenate to a string.
-                openjd_expr::ExprValue::String(ref s) => match s.trim().parse::<u64>() {
-                    Ok(n) if n > 0 => n,
+                openjd_expr::ExprValue::String(ref s) => match parse_resolved_intstring(s) {
+                    Ok(n) if n > 0 => n.unsigned_abs(),
+                    Err(IntErrorKind::PosOverflow) => {
+                        return Err(SessionError::FormatString {
+                            context: "timeout".into(),
+                            reason: format!("timeout must not exceed {}, got '{s}'", i64::MAX),
+                        })
+                    }
                     _ => {
                         return Err(SessionError::FormatString {
                             context: "timeout".into(),
@@ -454,6 +461,20 @@ pub(crate) fn resolve_action_timeout(
         }
         None => Ok(default),
     }
+}
+
+/// The `i64` a resolved multi-segment `timeout` or `notifyPeriodInSeconds`
+/// denotes, read as an `<intstring>`: a base-10 integer with an optional
+/// sign, with the white space around it ignored (Template Schemas §7.5).
+///
+/// This is the conversion openjd-expr's `ExprValue::from_str_coerce` makes to
+/// `int`, which template validation reads these fields through
+/// (openjd-model's `numeric::parse_intstring`), so the session runs exactly
+/// the values `openjd check` accepts. `string_to_int_matches_openjd_expr`
+/// pins the two equal. The error kind says whether the string was an integer
+/// above the range (`PosOverflow`).
+fn parse_resolved_intstring(s: &str) -> Result<i64, IntErrorKind> {
+    s.trim().parse::<i64>().map_err(|e| *e.kind())
 }
 
 /// Resolve an optional `notifyPeriodInSeconds` FormatString into an
@@ -497,12 +518,22 @@ pub(crate) fn resolve_notify_period_seconds(
         // not provided (schema defaults apply).
         openjd_expr::ExprValue::Null => return Ok(None),
         openjd_expr::ExprValue::Int(n) => n,
-        openjd_expr::ExprValue::String(s) => {
-            s.trim().parse().map_err(|_| SessionError::FormatString {
-                context: "notifyPeriodInSeconds".into(),
-                reason: format!("notifyPeriodInSeconds must be a positive integer, got '{s}'"),
-            })?
-        }
+        openjd_expr::ExprValue::String(s) => match parse_resolved_intstring(&s) {
+            Ok(n) => n,
+            // Above the 64-bit range is above the 600-second maximum.
+            Err(IntErrorKind::PosOverflow) => {
+                return Err(SessionError::FormatString {
+                    context: "notifyPeriodInSeconds".into(),
+                    reason: format!("notifyPeriodInSeconds must not exceed 600, got '{s}'"),
+                })
+            }
+            Err(_) => {
+                return Err(SessionError::FormatString {
+                    context: "notifyPeriodInSeconds".into(),
+                    reason: format!("notifyPeriodInSeconds must be a positive integer, got '{s}'"),
+                })
+            }
+        },
         other => {
             return Err(SessionError::FormatString {
                 context: "notifyPeriodInSeconds".into(),
@@ -731,6 +762,111 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    /// `parse_resolved_intstring` takes exactly the strings openjd-expr's
+    /// `string` to `int` conversion takes, to the same value.
+    #[test]
+    fn string_to_int_matches_openjd_expr() {
+        for s in [
+            "30",
+            "+30",
+            " 30 ",
+            "\u{a0}30\u{3000}",
+            "030",
+            "-5",
+            "0",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "9223372036854775808",
+            "-9223372036854775809",
+            "99999999999999999999",
+            "3_0",
+            "30.0",
+            "1e1",
+            "3 0",
+            "",
+            " ",
+            "+",
+            "--1",
+            "\u{663}",
+            "\u{200b}30",
+        ] {
+            let expr = ExprValue::from_str_coerce(
+                s,
+                &openjd_expr::ExprType::INT,
+                openjd_expr::path_mapping::PathFormat::Posix,
+            )
+            .ok();
+            assert_eq!(
+                parse_resolved_intstring(s).ok().map(ExprValue::Int),
+                expr,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resolved_string_outside_the_64_bit_range_names_the_bound() {
+        // A resolved string is read as an `<intstring>` into an `i64`, as
+        // the template validator reads it, so a value above `i64::MAX`
+        // names the bound rather than running with a timeout the
+        // validator refuses.
+        let symtab = SymbolTable::default();
+        let timeout = |field: &str| {
+            resolve_action_timeout(
+                &action_with_timeout(field),
+                &symtab,
+                None,
+                &Default::default(),
+                None,
+            )
+        };
+        assert_eq!(
+            timeout(" 9223372036854775807{{ '' }}").unwrap(),
+            Some(Duration::from_secs(i64::MAX as u64))
+        );
+        for (field, shown) in [
+            ("9223372036854775808{{ '' }}", "'9223372036854775808'"),
+            ("18446744073709551615{{ '' }}", "'18446744073709551615'"),
+            (" +99999999999999999999{{ '' }}", "' +99999999999999999999'"),
+        ] {
+            assert_eq!(
+                timeout(field).unwrap_err().to_string(),
+                format!(
+                    "Failed to resolve timeout: timeout must not exceed \
+                     9223372036854775807, got {shown}"
+                ),
+                "{field}"
+            );
+        }
+        for field in [
+            "0{{ '' }}",
+            "-5{{ '' }}",
+            "-9223372036854775809{{ '' }}",
+            "3_0{{ '' }}",
+        ] {
+            let shown = field.trim_end_matches("{{ '' }}");
+            assert_eq!(
+                timeout(field).unwrap_err().to_string(),
+                format!(
+                    "Failed to resolve timeout: timeout must be a positive integer, got '{shown}'"
+                ),
+                "{field}"
+            );
+        }
+        let err = resolve_notify_period_seconds(
+            Some(&fs("99999999999999999999{{ '' }}")),
+            &symtab,
+            None,
+            &Default::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Failed to resolve notifyPeriodInSeconds: notifyPeriodInSeconds must not exceed \
+             600, got '99999999999999999999'"
+        );
     }
 
     #[test]

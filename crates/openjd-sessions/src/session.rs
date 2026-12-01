@@ -3504,7 +3504,15 @@ fn seed_wrapped_action_symbols(
                 context: format!("wrapped {phase} timeout"),
                 reason: e.to_string(),
             })?
-            .map(|d| d.as_secs() as i64);
+            .map(|d| {
+                // A resolved timeout is at most `i64::MAX` seconds
+                // (`resolve_action_timeout`), the range of `int?`.
+                i64::try_from(d.as_secs()).map_err(|_| SessionError::FormatString {
+                    context: format!("wrapped {phase} timeout"),
+                    reason: format!("timeout must not exceed {}", i64::MAX),
+                })
+            })
+            .transpose()?;
 
     // WrappedAction.Cancelation.{Mode, NotifyPeriodInSeconds} carry the
     // wrapped action's cancelation config (RFC 0008). The mode is null

@@ -12,6 +12,7 @@ use super::helpers::*;
 use super::EffectiveRules;
 use crate::capabilities;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
+use crate::numeric::IntStringError;
 use crate::template::*;
 use crate::types::ValidationContext;
 
@@ -524,9 +525,17 @@ fn validate_action(
         if !period.has_complex_expressions() && !raw.contains("{{") {
             match crate::numeric::parse_intstring(raw) {
                 Ok(v) if v <= 0 => errors.add(path, "notifyPeriodInSeconds must be > 0."),
+                Err(IntStringError::TooSmall) => {
+                    errors.add(path, "notifyPeriodInSeconds must be > 0.")
+                }
                 Ok(v) if v > 600 => errors.add(path, "notifyPeriodInSeconds must not exceed 600."),
+                Err(IntStringError::TooLarge) => {
+                    errors.add(path, "notifyPeriodInSeconds must not exceed 600.")
+                }
                 Ok(_) => {}
-                Err(_) => errors.add(path, "notifyPeriodInSeconds must be a positive integer."),
+                Err(IntStringError::NotAnInteger) => {
+                    errors.add(path, "notifyPeriodInSeconds must be a positive integer.")
+                }
             }
         } else if !rules.allow_fmtstring_in_numeric_fields {
             errors.add(
@@ -540,8 +549,14 @@ fn validate_action(
         if !timeout.has_complex_expressions() && !raw.contains("{{") {
             match crate::numeric::parse_intstring(raw) {
                 Ok(v) if v <= 0 => errors.add(path, "timeout must be > 0."),
+                Err(IntStringError::TooSmall) => errors.add(path, "timeout must be > 0."),
                 Ok(_) => {}
-                Err(_) => errors.add(path, "timeout must be a positive integer."),
+                Err(IntStringError::TooLarge) => {
+                    errors.add(path, super::format_strings::TIMEOUT_MAX_MSG)
+                }
+                Err(IntStringError::NotAnInteger) => {
+                    errors.add(path, "timeout must be a positive integer.")
+                }
             }
         } else if !rules.allow_fmtstring_in_numeric_fields {
             errors.add(path, "format strings in timeout are not allowed.");

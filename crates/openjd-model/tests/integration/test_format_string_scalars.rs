@@ -396,7 +396,7 @@ fn numeric_fields_report_a_non_number_scalar_with_a_located_message() {
         ),
         (
             serde_json::json!(u64::MAX),
-            "timeout must be a positive integer.",
+            "timeout must not exceed 9223372036854775807.",
         ),
         (serde_json::json!(-3), "timeout must be > 0."),
     ] {

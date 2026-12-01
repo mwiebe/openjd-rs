@@ -532,7 +532,8 @@ fn resolve_int_range_list_element(
                 let text = list_item_text(other);
                 crate::numeric::parse_intstring(&text).map_err(|e| {
                     let problem = match e {
-                        crate::numeric::IntStringError::OutOfRange => {
+                        crate::numeric::IntStringError::TooLarge
+                        | crate::numeric::IntStringError::TooSmall => {
                             "is out of range for a 64-bit integer"
                         }
                         crate::numeric::IntStringError::NotAnInteger => "is not an integer",

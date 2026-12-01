@@ -20,6 +20,7 @@ use openjd_expr::value::ExprValue;
 use openjd_expr::FormatString;
 
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
+use crate::numeric::IntStringError;
 use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
 
@@ -548,12 +549,18 @@ fn min_numeric_len(sr: &openjd_expr::StaticResolution, fs: &FormatString) -> usi
 /// Longest valid resolved cancelation `mode` value.
 const MODE_MAX_LEN: usize = "NOTIFY_THEN_TERMINATE".len();
 
+/// The message for an action `timeout` above `i64::MAX`, the largest value
+/// it holds, which [`TIMEOUT_CONSTRAINT`] and the literal check in
+/// `structure.rs` give.
+pub(super) const TIMEOUT_MAX_MSG: &str = "timeout must not exceed 9223372036854775807.";
+
 /// §5 action `timeout` (`<posintstring>` with FEATURE_BUNDLE_1): the
-/// resolved value must be a positive integer; whole-field `null` is unset.
+/// resolved value must be a positive integer, held as an `i64`; whole-field
+/// `null` is unset.
 const TIMEOUT_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
     min: 1,
     min_msg: "timeout must be > 0.",
-    max: None,
+    max: Some((i64::MAX, TIMEOUT_MAX_MSG)),
     parse_msg: "timeout must be a positive integer.",
     nullable: true,
 };
@@ -1032,7 +1039,18 @@ fn check_int(
         Some(ExprValue::Int(v)) => *v,
         Some(other) => match crate::numeric::parse_intstring(&other.to_display_string()) {
             Ok(v) => v,
-            Err(_) => {
+            // An integer outside the 64-bit range is below the minimum or
+            // above the maximum, and is reported as such; a field with no
+            // maximum reports one above the range as not an integer.
+            Err(IntStringError::TooSmall) => {
+                errors.add(path, min_msg);
+                return;
+            }
+            Err(IntStringError::TooLarge) => {
+                errors.add(path, max.map_or(parse_msg, |(_, max_msg)| max_msg));
+                return;
+            }
+            Err(IntStringError::NotAnInteger) => {
                 errors.add(path, parse_msg);
                 return;
             }

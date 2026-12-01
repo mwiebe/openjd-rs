@@ -238,15 +238,19 @@ Resolves an action's `timeout` format string to a `Duration`. If the action has 
 timeout field, returns the `default`. A single whole-field expression resolves with
 target type `int?` (Template Schemas §5): a `null` result means "not provided" (the
 default applies), and coercible values like `{{ 120.0 }}` or `{{ '120' }}` become the
-int they denote. A multi-segment format string concatenates to a string and is parsed
-as an integer. Either way, white space around the number is ignored, as for a
+int they denote. A multi-segment format string concatenates to a string, which
+`parse_resolved_intstring` reads as an `<intstring>` into an `i64`, the conversion
+openjd-expr makes to `int` (`ExprValue::from_str_coerce`) and template validation makes.
+Either way, white space around the number is ignored, as for a
 `<posintstring>` (Template Schemas §7.5): `{{ ' 120 ' }}` and `" {{ 120 }} "` are 120.
-The resolved value must be a positive integer (seconds); zero is
-rejected with an error.
+The resolved value must be a positive integer (seconds) no greater than `i64::MAX`, the
+range of the `int?` that `WrappedAction.Timeout` carries. Zero is rejected with
+`timeout must be a positive integer, got '0'`, and a string above the range with
+`timeout must not exceed 9223372036854775807, got '<string>'`.
 
 The same target-typing applies to the other numeric/enum cancelation fields:
 `resolve_notify_period_seconds` resolves with `int?` (§5.3.2; additionally enforcing
-the 600-second maximum), and `resolve_effective_cancelation` resolves a deferred
+the 600-second maximum, which a string above the 64-bit range also gets), and `resolve_effective_cancelation` resolves a deferred
 `mode` with `string?` (a `null` drops the whole cancelation object).
 
 ## Runner Builder Methods
