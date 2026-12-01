@@ -662,6 +662,22 @@ pub(super) fn coerce_to_job_parameter_type(
         return Ok(value.clone());
     }
 
+    // A native empty list of no element type (`list[nulltype]`, which the Python
+    // bindings pass for `[]`) is an empty list of any list type, as `[]` text is. An
+    // empty list that has an element type keeps the rules below, so an empty
+    // `ListPath` is still refused for `LIST[STRING]` and `LIST[PATH]`.
+    if let (Some(element_type), ExprValue::ListList(elements, element_expr_type, _)) =
+        (list_element_type(param_type), value)
+    {
+        if elements.is_empty() && *element_expr_type == openjd_expr::ExprType::NULLTYPE {
+            return coerce_list_elements::<ExprValue>(
+                &[],
+                element_type,
+                coerce_native_list_element,
+            );
+        }
+    }
+
     // A native list under a numeric list type: coerce element by element, through the
     // same rule as a list given as JSON text (`coerce_json_to_job_parameter_type`). The
     // other list types keep their exact-type check: a `ListPath` value is refused for

@@ -198,8 +198,10 @@ two input modes:
   the same rule as the JSON text form (`coerce_list_elements`), so `[" 1", "2 "]` as a list of
   strings is `[1, 2]`, exactly as the text `'[" 1", "2 "]'` is, and a FLOAT string keeps its
   spelling. A list of lists is always rebuilt this way, so it comes out as `list[list[int]]` even
-  when empty. The other list types still need their exact list variant: a `ListPath` value is
-  refused for `LIST[STRING]` and `LIST[PATH]` by design. **Known gaps:** a native `LIST[BOOL]`
+  when empty. A native empty list with no element type (`list[nulltype]`, which the Python
+  bindings pass for `[]`) is accepted for every list type and comes out as that type's `[]` text
+  does. Otherwise the other list types still need their exact list variant: a `ListPath` value,
+  empty or not, is refused for `LIST[STRING]` and `LIST[PATH]` by design. **Known gaps:** a native `LIST[BOOL]`
   value is not coerced element by element, so a native list of `"true"` strings is refused while
   the text `'["true"]'` is accepted. A native path element under an INT or FLOAT element type
   (`LIST[INT]`, `LIST[FLOAT]`, or an inner list of `LIST[LIST[INT]]`) is refused

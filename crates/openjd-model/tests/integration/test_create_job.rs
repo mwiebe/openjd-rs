@@ -7863,6 +7863,110 @@ fn an_empty_list_path_still_meets_its_length_constraints() {
 }
 
 #[test]
+fn a_native_empty_list_is_accepted_for_every_list_type() {
+    // A native `[]` (the Python bindings pass one) is a `list[nulltype]`, a ListList of
+    // no elements. It comes out the way the same parameter's `[]` text does, for every
+    // list type. An empty ListPath stays refused (see the two tests above).
+    let td = TestDirs::new();
+    let empty = openjd_expr::ExprValue::make_list(vec![], openjd_expr::ExprType::NULLTYPE)
+        .expect("an empty list");
+    assert!(
+        matches!(&empty, openjd_expr::ExprValue::ListList(v, t, _)
+            if v.is_empty() && *t == openjd_expr::ExprType::NULLTYPE),
+        "expected an empty list[nulltype], got {empty:?}"
+    );
+    for param_type in [
+        "LIST[STRING]",
+        "LIST[PATH]",
+        "LIST[INT]",
+        "LIST[FLOAT]",
+        "LIST[BOOL]",
+        "LIST[LIST[INT]]",
+    ] {
+        let jt = decode_job_template(
+            minimal_expr_job_template(&format!(r#"{{"name": "L", "type": "{param_type}"}}"#)),
+            Some(&["EXPR"]),
+            &CallerLimits::default(),
+        )
+        .expect("template decodes");
+        let run = |value: &openjd_expr::ExprValue| {
+            let mut input = JobParameterInputValues::new();
+            input.insert("L".into(), value.clone());
+            preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+        };
+        let got = run(&empty).unwrap_or_else(|e| panic!("{param_type}: {e}"));
+        let from_text = run(&openjd_expr::ExprValue::String("[]".into()))
+            .unwrap_or_else(|e| panic!("{param_type} from text: {e}"));
+        assert_eq!(got["L"].value, from_text["L"].value, "{param_type}");
+        assert_eq!(
+            got["L"].value.type_name(),
+            from_text["L"].value.type_name(),
+            "{param_type}"
+        );
+        assert_eq!(
+            format!("{:?}", got["L"].value),
+            format!("{:?}", from_text["L"].value),
+            "{param_type}: the variant differs"
+        );
+    }
+}
+
+#[test]
+fn an_empty_list_of_lists_is_not_a_list_of_strings() {
+    // Only an empty list with no element type is accepted for every list type. An empty
+    // `list[list[int]]` has an element type, and it is not a string.
+    let td = TestDirs::new();
+    let jt = decode_job_template(
+        minimal_expr_job_template(r#"{"name": "L", "type": "LIST[STRING]"}"#),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let element_type = openjd_expr::ExprType::list(openjd_expr::ExprType::INT).unwrap();
+    let empty = openjd_expr::ExprValue::make_list(vec![], element_type.clone()).unwrap();
+    assert!(
+        matches!(&empty, openjd_expr::ExprValue::ListList(v, t, _) if v.is_empty() && *t == element_type),
+        "expected an empty list[list[int]], got {empty:?}"
+    );
+    let mut input = JobParameterInputValues::new();
+    input.insert("L".into(), empty);
+    let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+        .expect_err("an empty list[list[int]] is not a LIST[STRING]");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'L': Cannot coerce list to LIST[STRING]"
+    );
+}
+
+#[test]
+fn a_native_empty_list_still_meets_its_length_constraints() {
+    let td = TestDirs::new();
+    for param_type in ["LIST[STRING]", "LIST[PATH]", "LIST[BOOL]", "LIST[INT]"] {
+        let jt = decode_job_template(
+            minimal_expr_job_template(&format!(
+                r#"{{"name": "L", "type": "{param_type}", "minLength": 1}}"#
+            )),
+            Some(&["EXPR"]),
+            &CallerLimits::default(),
+        )
+        .expect("template decodes");
+        let mut input = JobParameterInputValues::new();
+        input.insert(
+            "L".into(),
+            openjd_expr::ExprValue::make_list(vec![], openjd_expr::ExprType::NULLTYPE)
+                .expect("an empty list"),
+        );
+        let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+            .expect_err("an empty list cannot satisfy minLength: 1");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Parameter 'L': list length 0 is less than minimum 1",
+            "{param_type}"
+        );
+    }
+}
+
+#[test]
 fn preprocess_accepts_its_own_nested_list_output() {
     // The all-list-types test uses an empty outer list, so the inner variant is never
     // built. One empty and one non-empty inner list exercises both, and pins that they
