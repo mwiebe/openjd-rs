@@ -1484,6 +1484,25 @@ pub fn values(data: &[u8]) {
         );
     }
 
+    // as_str_repr is a string's or a path's own text, and the display string of
+    // anything else. type_name is "list" exactly for a list.
+    let repr = a.as_str_repr();
+    match &a {
+        ExprValue::String(s) => oracle!(repr == s.as_str(), "as_str_repr({a:?}) = {repr:?}"),
+        ExprValue::Path { value, .. } => {
+            oracle!(repr == value.as_str(), "as_str_repr({a:?}) = {repr:?}")
+        }
+        _ => oracle!(
+            repr == a.to_display_string(),
+            "as_str_repr({a:?}) = {repr:?}, not its display string"
+        ),
+    }
+    oracle!(
+        (a.type_name() == "list") == a.is_list(),
+        "type_name({a:?}) = {}",
+        a.type_name()
+    );
+
     // Coercion: the result satisfies the target, and coercion is idempotent.
     let target = if one_in(&mut u, 2) {
         concrete_type(&mut u)
