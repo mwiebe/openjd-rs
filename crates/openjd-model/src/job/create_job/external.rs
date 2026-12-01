@@ -569,7 +569,7 @@ pub(crate) fn created_job(
     for (step, state) in job.steps.iter_mut().zip(&mut states) {
         set_step_environments(sub, step, state);
     }
-    check_wrap_layers(sub, &states, &mut staged);
+    check_wrap_layers(sub, &states, |_| true, &mut staged);
     super::host_requirements::combine_step_host_requirements(
         &mut job.steps,
         sub,
@@ -759,28 +759,33 @@ pub(crate) fn env_names_value(names: &[String]) -> ExprValue {
 /// that is not known there and the attached Environments. Before the Job
 /// is created ([`check_environment_templates`]) it counts only the layers
 /// that are certainly entered. Steps with the same layers get one error,
-/// filed under the first.
+/// filed under the first of those `included` accepts (by Step index); a
+/// Step it rejects is not checked.
 fn check_wrap_layers(
     sub: &super::Submission<'_>,
     states: &[StepState<'_>],
+    included: impl Fn(usize) -> bool,
     staged: &mut StagedErrors,
 ) {
     // A stopped Step enters no Environment for the rule, so it neither
-    // joins nor heads a group.
-    let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        let mut layers = job_wrap_layers(sub, state);
-        layers.extend(
-            state
-                .template
-                .step_environments
-                .iter()
-                .flatten()
-                .zip(&state.step_environments_enabled)
-                .filter(|(env, enabled)| **enabled == Some(true) && env.defines_wrap_hooks())
-                .map(|(env, _)| format!("'{}' (stepEnvironments)", env.name)),
-        );
-        (state.index, state.template.name.as_str(), layers)
-    });
+    // joins nor heads a group, and neither does one `included` leaves out.
+    let steps = states
+        .iter()
+        .filter(|state| !state.stopped && included(state.index))
+        .map(|state| {
+            let mut layers = job_wrap_layers(sub, state);
+            layers.extend(
+                state
+                    .template
+                    .step_environments
+                    .iter()
+                    .flatten()
+                    .zip(&state.step_environments_enabled)
+                    .filter(|(env, enabled)| **enabled == Some(true) && env.defines_wrap_hooks())
+                    .map(|(env, _)| format!("'{}' (stepEnvironments)", env.name)),
+            );
+            (state.index, state.template.name.as_str(), layers)
+        });
     // Which Environments a Step's Sessions enter depends on the Step, so no
     // layer is shared by all of them.
     report_wrap_layers(&[], steps, |i, message| {
@@ -1022,7 +1027,10 @@ fn known_steps(
         check_grouped_job_environments(&sub, &envs, &states, &step_runs, &mut staged);
     }
     super::env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
-    check_wrap_layers(&sub, &states, &mut staged);
+    // The rule is checked for a Step known to be enabled only (RFC 0011
+    // `<Environment>` item 3), so a Step that is not neither joins a group
+    // nor heads one, whose error its own Step's drop would then take.
+    check_wrap_layers(&sub, &states, |i| step_runs[i], &mut staged);
     // Job creation skips the requirements of an Environment that declares
     // parameters and has no values for the Step (§3.3.3): one an ambiguous
     // entry may name, and a Job Environment whose name an earlier one has

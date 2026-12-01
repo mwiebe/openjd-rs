@@ -263,7 +263,7 @@ For an Action that may report output values (`outputFiles` set), a line that sta
 with its byte length and flags, then `data` frames that carry the text. The parent
 processes it as an `out` line, so a valid directive of up to 64 KiB is accepted as on the
 direct path (RFC 0012 §Limits item 1). Each flag is serialized only when set, so an ordinary line is
-`{"out": "..."}` as before. The parent rejects an `openjd_output_var` directive on a
+`{"out": "..."}`. The parent rejects an `openjd_output_var` directive on a
 flagged line.
 
 ### Output variable files

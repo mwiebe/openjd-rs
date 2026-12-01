@@ -216,8 +216,8 @@ between processes that may run on different operating systems.
 ### Defensive Caps
 
 Both transport-deserialization paths —
-[`SerializedSymbolTable::entries`](../../crates/openjd-expr/src/symbol_table.rs),
-which `to_symtab` reads entries with, and the `serde::Deserialize` impl on
+[`SerializedSymbolTable::entries`](../../crates/openjd-expr/src/symbol_table.rs)
+and `to_symtab`, which share the array check, and the `serde::Deserialize` impl on
 `SymbolTable` — enforce a hard cap on the number of entries in the incoming
 JSON array, before any entry is read:
 

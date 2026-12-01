@@ -1478,7 +1478,7 @@ error it holds:
 
 Whether this path is taken, and whether the `CONTROL_FLOW` range rules apply, is decided
 by the template's own `extensions`, not by the context, which may enable more: a template
-that does not list `CONTROL_FLOW` behaves exactly as before (RFC 0011 Technical
+that does not list `CONTROL_FLOW` behaves exactly as without the extension (RFC 0011 Technical
 Requirement 1). A template that lists `CONTROL_FLOW` but uses none of its features takes
 this path too, so its *errors* can differ from the same template without the extension:
 a Step stops at its first failing group, so after a step `let` error its script and Step

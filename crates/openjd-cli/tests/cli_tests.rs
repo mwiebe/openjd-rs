@@ -10407,6 +10407,40 @@ steps:
         );
     }
 
+    /// `check`'s `exclusiveGroup` line names a loop's body Step as its
+    /// `enableIf` line does.
+    #[test]
+    fn check_names_a_body_step_in_its_exclusive_group_line() {
+        let job = write(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: XG
+jobEnvironments:
+- {name: A, exclusiveGroup: G, script: {actions: {onEnter: {command: python, args: ['-c', 'pass']}}}}
+- {name: B, exclusiveGroup: G, script: {actions: {onEnter: {command: python, args: ['-c', 'pass']}}}}
+steps:
+- name: L
+  loop:
+    until: "Loop.Iteration >= 0"
+    maxIterations: 1
+    steps:
+    - name: E
+      script:
+        actions:
+          onRun: {command: python, args: ['-c', 'pass']}
+"#,
+        );
+        let (code, stdout, stderr) = run_cli(&["check", job.path().to_str().unwrap()]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.starts_with(
+                "Step 'E' (body Step of loop 'L'): exclusiveGroup 'G' supersedes Environment 'B' \
+                 (jobEnvironments) with 'A' (jobEnvironments) for its Sessions.\nTemplate at "
+            ),
+            "{stdout}"
+        );
+    }
+
     /// Without CONTROL_FLOW, a failed Step's dependents are recorded as
     /// blocked but no line is printed for them.
     #[test]
