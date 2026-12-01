@@ -661,10 +661,10 @@ fn read_value_entry(
     Ok(SerializedSymbolTableEntry { name, ty, value })
 }
 
-/// Why [`SerializedSymbolTable::entries`] rejected a transport value or one
-/// of its entries. A variant carries the entry's index or name; `Display`
-/// gives the message [`SerializedSymbolTable::to_symtab`] reports, which
-/// does not name the entry.
+/// Why [`SerializedSymbolTable::entries`] or
+/// [`SerializedSymbolTable::to_symtab`] rejected a transport value or one of
+/// its entries. A variant carries the entry's index or name; `Display` gives
+/// the message `to_symtab` reports, which does not name the entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SerializedSymbolTableError {

@@ -47,9 +47,9 @@ impl ActionFilter {
 
     pub fn add_redacted_values(&mut self, values: &[String]);
 
-    pub fn set_output_vars(&mut self, output_vars: OutputVars);
-    pub fn output_vars_mut(&mut self) -> &mut OutputVars;
-    pub fn take_output_vars(&mut self) -> OutputVars;
+    pub(crate) fn set_output_vars(&mut self, output_vars: OutputVars);
+    pub(crate) fn output_vars_mut(&mut self) -> &mut OutputVars;
+    pub(crate) fn take_output_vars(&mut self) -> OutputVars;
 }
 ```
 
@@ -240,7 +240,7 @@ begins with `openjd_output_var:`, with optional whitespace after the colon. So
 `openjd_output_var:N=1` is a valid directive, and `openjd_output_var: ` with nothing
 after it is an invalid one; neither falls through as ordinary output. The line readers
 check `OutputVars::begin` before `filter_message`; a line it does not claim goes through
-`filter_message` as before.
+`filter_message`.
 
 `OutputVars` holds the action's treatment, chosen by the Session (see
 [session.md § Output variables](session.md#output-variables-control_flow)):
