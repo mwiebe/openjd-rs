@@ -1678,8 +1678,9 @@ impl StepParameterSpaceIterator {
     /// `(Alpha, Zeta) * Mid` gives `["Alpha", "Zeta", "Mid"]`. Empty for a
     /// space with no task parameters.
     ///
-    /// Iterating openjd-model-for-python's `StepParameterSpaceIterator` gives
-    /// each task's parameters in this order. The [`TaskParameterSet`]s this
+    /// Iterating openjd-model-for-python's pure-Python
+    /// `openjd.model.StepParameterSpaceIterator` gives each task's parameters
+    /// in this order. The [`TaskParameterSet`]s this
     /// iterator returns can list them in another order (`Mid, Alpha, Zeta`
     /// for `(Alpha, Zeta) * Mid`), so a caller that shows values in that
     /// order uses this list.

@@ -1279,8 +1279,9 @@ impl StepParameterSpaceIterator {
     /// The names in combination order: as the `combination` expression
     /// lists them (definition order without one), with an adaptive
     /// CHUNK[INT] term last in its product. The order iterating
-    /// openjd-model-for-python gives a task's keys; the sets this iterator
-    /// returns can use another. See parameter-space.md.
+    /// openjd-model-for-python's pure-Python `openjd.model`
+    /// StepParameterSpaceIterator gives a task's keys; the sets this
+    /// iterator returns can use another. See parameter-space.md.
     pub fn names_in_combination_order(&self) -> &[String];
 
     /// The exact number of task parameter sets (tasks, or chunks for a

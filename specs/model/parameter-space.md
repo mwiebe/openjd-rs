@@ -61,8 +61,9 @@ no expression. Construction moves an adaptive `CHUNK[INT]` term of a product to 
 that product (see "Combination Expression Parsing"), and the list follows: for definitions Frame
 (adaptive), B, A, `Frame * B * A` gives `[B, A, Frame]`. A chunk override turns adaptive
 chunking off, so the parameter keeps its place. It is empty for a space with no task
-parameters. Iterating openjd-model-for-python's `StepParameterSpaceIterator` gives each
-`TaskParameterSet` its keys in this order. The sets this iterator returns can list them in
+parameters. Iterating openjd-model-for-python's pure-Python
+`openjd.model.StepParameterSpaceIterator` gives each `TaskParameterSet` its keys in this
+order (its Rust-backed `openjd.model._v1` iterator gives this crate's set order). The sets this iterator returns can list them in
 another order (`Mid, Alpha, Zeta` for `(Alpha, Zeta) * Mid`), so `openjd run` uses this
 list to print its `Parameter values:` banner in Python's order.
 
