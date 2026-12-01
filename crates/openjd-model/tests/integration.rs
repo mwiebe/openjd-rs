@@ -11,8 +11,6 @@
 mod env_params_common;
 #[path = "common/expansion_reference.rs"]
 mod expansion_reference;
-#[path = "integration/env_params_common.rs"]
-mod env_params_common;
 #[path = "integration/test_actions_and_steps.rs"]
 mod test_actions_and_steps;
 #[path = "integration/test_caller_limits.rs"]

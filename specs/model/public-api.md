@@ -193,10 +193,6 @@ fails it). The job types' `Deserialize` impls apply the same rule, where the num
 `timeout` and `notifyPeriodInSeconds` (a `job::AmountRequirement` holds
 resolved `f64` bounds). See
 [parsing.md](parsing.md#pass-3-serde-deserialization).
-A document that does not deserialize into the template types is a
-`ModelError::DecodeValidation` whose message names where the failure is, as
-model validation errors write paths (see
-[parsing.md](parsing.md#pass-3-serde-deserialization)).
 
 ### Job Instantiation
 
