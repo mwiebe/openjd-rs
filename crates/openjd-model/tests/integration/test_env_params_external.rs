@@ -13,9 +13,9 @@ use openjd_model::{AttachedEnvironmentTemplate, CreatedJob, ModelError};
 use crate::env_params_common::{
     ambiguous, assert_errors, at, attached_env, below_minimum, c7_attached,
     check_err_and_create_err, check_err_same_as_create, create_err, create_ok, env, env_ok,
-    ext_attachment, ext_missing, job_env_ref, jt, left_out_refs, missing_entry, rendered_values,
-    requests_ext, submission, table, template_ctx, undeclared, warnings, Submission, CONDA,
-    ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
+    ext_attachment, ext_missing, job_env_ref, jt, left_out_refs, missing_entry, none_declared,
+    rendered_values, requests_ext, submission, table, template_ctx, undeclared, warnings,
+    Submission, CONDA, ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
 };
 
 /// The created Job and its warnings' text, which must succeed.
@@ -75,14 +75,13 @@ environment:
   script: {actions: {onEnter: {command: x, args: ["{{Param.CondaPackages}}"]}}}
 "#;
 
-/// The warning for [`steps_for_conda`]'s entry when `OLD_CONDA` ignores its
-/// parameters, listing `keys`.
-fn ignored_warning(keys: &str) -> String {
-    format!(
-        "JobTemplate -> steps[0] -> dependencies[0] -> parameters: Environment 'Conda' \
-         (EnvironmentTemplate[0]) declares no parameters, and this entry has 'required: false', \
-         so its parameters are ignored: {keys}. The Step's Sessions get no values from it \
-         (Template Schemas §3.2.1 item 1)."
+/// The constraint 5 error for [`steps_for_conda`]'s entry when `OLD_CONDA`,
+/// which declares no parameters, is attached, listing `keys`.
+fn none_declared_error(keys: &str) -> String {
+    none_declared(
+        "JobTemplate -> steps[0] -> dependencies[0]",
+        "'Conda' (EnvironmentTemplate[0])",
+        keys,
     )
 }
 
@@ -255,12 +254,11 @@ steps:
 }
 
 #[test]
-fn an_optional_entrys_parameters_are_ignored_by_an_environment_that_declares_none() {
-    // §3.2.1 item 1: the entry supplies no values, with one warning naming
-    // the entry, the Environment and the keys. Its values are not resolved
-    // and not checked (constraints 5 and 6), so an index out of range and
-    // a list for what would be a STRING are not errors. Every Step's
-    // Sessions still enter the Environment.
+fn an_optional_entrys_parameters_are_rejected_by_an_environment_that_declares_none() {
+    // §3.2 constraint 5, whatever `required` says: one error naming the
+    // entry, the Environment and the keys. The values are not resolved or
+    // checked (constraint 6), so an index out of range and a list for what
+    // would be a STRING add no errors.
     let jt = steps_for_conda().replace(
         "name: J\n",
         "name: J\nparameterDefinitions:\n- {name: L, type: \"LIST[INT]\", default: [1]}\n",
@@ -269,25 +267,14 @@ fn an_optional_entrys_parameters_are_ignored_by_an_environment_that_declares_non
         "{Packages: \"colmap=3.11\"}",
         "{Packages: \"{{ Param.L[5] }}\", Channels: [a, b], Zzz: 3}",
     );
-    let s = submission(&jt, &[OLD_CONDA], &[]);
-    let created = s
+    let err = submission(&jt, &[OLD_CONDA], &[])
         .create()
-        .unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
-    assert_eq!(
-        warnings(&created),
-        [ignored_warning("Channels, Packages, Zzz")]
+        .expect_err("expected job creation to fail");
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &[&none_declared_error("Channels, Packages, Zzz")],
     );
-    let job = &created.job;
-    assert_eq!(job.steps[0].environment_parameters, None);
-    // Both Steps' Sessions enter it; the entry is not "not found".
-    for i in 0..job.steps.len() {
-        assert_eq!(
-            created.environment_statuses[i].environments[0].status,
-            openjd_model::EnvironmentStatus::Entered,
-            "step {i}"
-        );
-        assert!(created.environment_statuses[i].not_found.is_empty());
-    }
 }
 
 #[test]
@@ -299,15 +286,26 @@ fn an_optional_entry_without_parameters_gets_no_warning() {
 }
 
 #[test]
-fn an_optional_entry_enabled_by_an_expression_is_ignored_at_job_creation() {
+fn an_optional_entry_enabled_by_an_expression_is_rejected_at_job_creation() {
     // The entry's `enableIf` is decided when the Job is created; once it is
-    // `true`, the rule applies as for an entry without one.
+    // `true`, constraint 5 applies as for an entry without one.
     let jt = steps_for_conda().replace(
         "    required: false\n",
         "    required: false\n    enableIf: \"Job.Name == 'J'\"\n",
     );
-    let (_, warnings) = combined(&submission(&jt, &[OLD_CONDA], &[]));
-    assert_eq!(warnings, [ignored_warning("Packages")]);
+    let err = submission(&jt, &[OLD_CONDA], &[])
+        .create()
+        .expect_err("expected job creation to fail");
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &[&none_declared_error("Packages")],
+    );
+    // Once it is `false`, it supplies nothing.
+    let jt = jt.replace("Job.Name == 'J'", "Job.Name == 'K'");
+    let (job, warnings) = combined(&submission(&jt, &[OLD_CONDA], &[]));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(job.steps[0].environment_parameters, None);
 }
 
 // ── §3.2.1 items 3 to 5: ambiguous and shadowed names ────────────────

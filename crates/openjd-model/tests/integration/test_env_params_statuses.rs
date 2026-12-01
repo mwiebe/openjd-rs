@@ -432,15 +432,15 @@ fn job_and_step_environments_get_each_status() {
 // ── Attached Environment Templates ─────────────────────────────────
 
 #[test]
-fn an_optional_entry_whose_parameters_are_ignored_still_requests_and_declines() {
-    // §3.2.1 item 1: an attached Environment that declares no parameters
-    // ignores a `required: false` entry's parameters, and the entry keeps
-    // its other effects. S requests the ON_REQUEST `Lic` with values, so it
-    // enters `Lic`. `Zero` lists ENV_PARAMS, declares no parameters and is
+fn an_optional_entry_for_an_environment_that_declares_none_still_requests_and_declines() {
+    // An enabled `required: false` entry without parameters for an
+    // attached Environment that declares none refers to it (§3.2.1 item 1).
+    // S requests the ON_REQUEST `Lic`, so it enters `Lic`. `Zero` lists ENV_PARAMS, declares no parameters and is
     // BY_DEFAULT, so T's disabled entry for it declines it (§3.2 item 3.2).
     // `Plain`'s Environment Template does not list ENV_PARAMS, so it
     // behaves as ALWAYS and T's disabled entry for it has no effect (§4
-    // item 4): every Step enters it. U has no entries.
+    // item 4): every Step enters it. A disabled entry supplies nothing, so
+    // T's `parameters` are not checked (§3.2 item 3.2). U has no entries.
     let lic = env("name: Lic, activation: ON_REQUEST");
     let zero = env("name: Zero");
     let plain = "specificationVersion: environment-2023-09\n\
@@ -448,8 +448,8 @@ fn an_optional_entry_whose_parameters_are_ignored_still_requests_and_declines() 
     let jt = format!(
         "{HEAD}steps:\n\
          - name: S\n  dependencies:\n  \
-         - {{environment: Lic, required: false, parameters: {{Product: maya}}}}\n  \
-         - {{environment: Plain, required: false, parameters: {{Packages: x}}}}\n  \
+         - {{environment: Lic, required: false}}\n  \
+         - {{environment: Plain, required: false}}\n  \
          {RUN}\n\
          - name: T\n  dependencies:\n  \
          - {{environment: Zero, required: false, enableIf: false, parameters: {{Packages: x}}}}\n  \
@@ -483,19 +483,7 @@ fn an_optional_entry_whose_parameters_are_ignored_still_requests_and_declines() 
     for step in 0..3 {
         assert!(not_found(&created, step).is_empty());
     }
-    // One warning per ignored enabled entry; none for the disabled ones.
-    let paths: Vec<String> = created
-        .warnings
-        .iter()
-        .map(|w| w.to_string().split(": ").next().unwrap().to_string())
-        .collect();
-    assert_eq!(
-        paths,
-        [
-            "JobTemplate -> steps[0] -> dependencies[0] -> parameters",
-            "JobTemplate -> steps[0] -> dependencies[1] -> parameters"
-        ]
-    );
+    assert!(created.warnings.is_empty(), "{:?}", created.warnings);
 }
 
 /// Each status of attached Environments: Q1 ALWAYS; Q2 BY_DEFAULT
