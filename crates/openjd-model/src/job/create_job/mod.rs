@@ -72,6 +72,16 @@ impl EvalBudgets {
 /// Environment template parameters should already be merged into `job_parameter_values`
 /// via [`preprocess_job_parameters`] before calling this function.
 ///
+/// `job_parameter_values` is checked, not processed again. A value whose
+/// `param_type` differs from the job template's definition of its parameter, or
+/// that is not in the form preprocess gives a value of its type (see
+/// [`build_symbol_table`]), fails with `ModelError::DecodeValidation` naming the
+/// parameter, the first by name. `Job::parameters` holds that form, so a path
+/// value is kept as its text. No default is filled in, so a field that
+/// references a parameter with no value fails, and a value under a name the job
+/// template does not define, such as one only an environment template defines,
+/// is kept.
+///
 /// The `ctx` parameter carries the specification revision, enabled
 /// extensions, and caller limits that apply to this job instance. Its
 /// revision must match the template's, and it must enable every
@@ -141,8 +151,32 @@ pub fn create_job(
         )));
     }
 
-    // Validate parameter values against template constraints.
+    // Each value must be typed as the job template defines its parameter, and be
+    // in the form preprocess gives a value of that type. Checked in byte-wise name
+    // order, so the error names the same parameter every time.
     let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
+    let mut defined: Vec<_> = merged
+        .iter()
+        .filter_map(|param| {
+            job_parameter_values
+                .get(&param.name)
+                .map(|jpv| (param, jpv.param_type))
+        })
+        .collect();
+    defined.sort_unstable_by(|a, b| a.0.name.cmp(&b.0.name));
+    for (param, given_type) in defined {
+        if given_type != param.param_type {
+            return Err(ModelError::DecodeValidation(format!(
+                "Parameter '{}': the value is typed {}, but the job template defines it as {}",
+                param.name,
+                given_type.as_spec_str(),
+                param.param_type.as_spec_str(),
+            )));
+        }
+    }
+    let job_parameter_values = &parameters::stored_job_parameter_values(job_parameter_values)?;
+
+    // Validate parameter values against template constraints.
     for param in &merged {
         if let Some(jpv) = job_parameter_values.get(&param.name) {
             param.check_constraints(&jpv.value)?;

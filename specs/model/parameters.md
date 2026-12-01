@@ -218,7 +218,9 @@ two input modes:
   compatibility, performs numeric widening (int → float), validates list element types. A scalar
   PATH value is checked first (`path_input_text`): it must be a string or a path, and its text is
   resolved as a submitted string's is. The value is stored as a string, so a path's `PathFormat`
-  is not kept. A `LIST[PATH]` value, by contrast, refuses a `ListPath` (see below). Any other
+  is not kept. A path is taken to match the pure-Python `openjd.model` of
+  openjd-model-for-python 0.14, which takes a `PurePath` for PATH. A `LIST[PATH]` value, by
+  contrast, refuses a `ListPath` (see below). Any other
   native value for PATH is refused before it is resolved, in the same form as STRING's refusal of
   a list: `Parameter 'P': Cannot coerce bool to PATH`. STRING itself takes a native int, float or
   bool as its text. openjd-model-for-python refuses these values for PATH too: its `Path()` raises
@@ -235,7 +237,16 @@ two input modes:
   `list[list[int]]` even when empty. A native empty list with no element type (`list[nulltype]`,
   which the Python bindings pass for `[]`) is accepted for every list type and comes out as that
   type's `[]` text does. Otherwise the other list types need their exact list variant: a `ListPath`
-  value, empty or not, is refused for `LIST[STRING]` and `LIST[PATH]` by design. **Known gaps:** a native `LIST[BOOL]`
+  value, empty or not, is refused for `LIST[STRING]` and `LIST[PATH]` by design: a stored `LIST[PATH]`
+  is a `ListString` at every length (see [job-creation.md](job-creation.md), "Round trip"), and
+  no caller builds a `ListPath` from user input, since the Python bindings (`openjd.model._v1` in
+  openjd-model-for-python 0.14) turn a Python list of strings into a `ListString` and refuse a
+  `pathlib` object (`Cannot convert PurePosixPath to ExprValue`). The pure-Python
+  `openjd.model` refuses a list of `PurePath` values for `LIST[PATH]` in the same way (`list
+  items must be strings, got PurePosixPath`), while it takes a single one for PATH.
+  `build_symbol_table` and `create_job`,
+  which take processed values, take a `ListPath` for `LIST[PATH]` as its text (see
+  [job-creation.md](job-creation.md#build_symbol_table)). **Known gaps:** a native `LIST[BOOL]`
   value is not coerced element by element, so a native list of `"true"` strings is refused while
   the text `'["true"]'` is accepted. A native path element under an INT or FLOAT element type
   (`LIST[INT]`, `LIST[FLOAT]`, or an inner list of `LIST[LIST[INT]]`) is refused

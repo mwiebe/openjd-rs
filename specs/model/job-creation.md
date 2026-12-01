@@ -115,7 +115,14 @@ pub struct PathParameterOptions<'a> {
 - `coerce_to_job_parameter_type` — Validates typed input (library): type compatibility, numeric
   widening (int → float), for `LIST[INT]`, `LIST[FLOAT]` and `LIST[LIST[INT]]` element-by-element
   coercion through the same rule as JSON text, and a native empty `list[nulltype]` accepted for
-  every list type (see [parameters.md](parameters.md#value-coercion))
+  every list type (see [parameters.md](parameters.md#value-coercion)). `STRING` takes a string,
+  or a native int, float or bool as its text, and refuses any other native value:
+  `Parameter 'S': Cannot coerce path to STRING`, and likewise `list[string]` or `nulltype`.
+  **Divergence from the Python reference:** the pure-Python `openjd.model` of
+  openjd-model-for-python 0.14 renders any value as text for `STRING`, so `PurePosixPath("/a")` is
+  `/a`, `["a", "b"]` is `['a', 'b']`, and `None` is `None`. openjd-rs refuses them, as the Python
+  bindings (`openjd.model._v1`) do, so that a wrong-typed value is an error at submission rather
+  than text no one intended.
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
@@ -167,28 +174,38 @@ name order, so the error names the same conflict every time.
 
 `PATH` and `LIST[PATH]` parameters get no `Param.*` entry, since the source path format
 may differ from the host path format: the value is kept as a string until path mapping
-is applied at session time. Their `RawParam.*` is the value's text: a path becomes a
-string, and a list of paths a list of strings. A `PATH` value must be a string or a path, by
-the rule `preprocess_job_parameters` applies to a submitted one (`path_input_text`). A
-`LIST[PATH]` value must be a list of strings or of paths, or an empty list of no element type
-(`list[nulltype]`, the Python bindings' `[]`), which binds an empty list of strings. Any other
-value fails with preprocess's message for the same native value, in a
-`ModelError::DecodeValidation`: `Parameter 'P': Cannot coerce bool to PATH`,
-`Parameter 'L': Cannot coerce list[int] to LIST[PATH]`. `create_job` applies the same rule
-(`path_parameter_text`) when it checks the parameters' constraints, before it calls this, so it
-refuses a hand-built value that skipped preprocess, constrained or not, rather than leaving it to
-the session. The session's own rule for `LIST[PATH]` is wider (see
+is applied at session time.
+
+Each value must be in its stored form, the form `preprocess_job_parameters` gives a value of
+its type (`stored_job_parameter_value`): a string for `STRING` and `PATH`, an int for `INT`, a
+float for `FLOAT`, a bool for `BOOL`, a range for `RANGE_EXPR`, the matching list variant for a
+list type (a list of strings for `LIST[PATH]`), and a list of lists of ints for
+`LIST[LIST[INT]]`. Three other forms are taken and converted to the stored form: a path for
+`PATH` and a list of paths for `LIST[PATH]` become their text, and an empty list of no element
+type (`list[nulltype]`, the Python bindings' `[]`) becomes the empty list of any list type, also
+as an inner list of `LIST[LIST[INT]]`. Preprocess converts the first and the last the same
+way. `Param.*` and `RawParam.*` are bound to the stored form. Any other value fails with
+preprocess's message for a native value it cannot coerce, naming the value's expression type, in
+a `ModelError::DecodeValidation`: `Parameter 'I': Cannot coerce string to INT`,
+`Parameter 'P': Cannot coerce bool to PATH`, `Parameter 'L': Cannot coerce list[int] to
+LIST[PATH]`. Values are checked in byte-wise name order, so with several the first by name is
+reported. The session's own rule for `LIST[PATH]` is wider (see
 [sessions session.md](../sessions/session.md)), and a test in openjd-sessions pins it to accept
-every value this one does. An empty list
-with an element type other than string or path (`list[int]`) is refused, as preprocess refuses it.
-Two values differ from preprocess: a list of paths, of any length, which preprocess refuses
-(`Cannot coerce list[path] to LIST[PATH]`), is taken here; and a string, number or bool for
-`LIST[PATH]`, which preprocess reads as JSON text, is refused here, since a processed value is
-never text. **Divergence from openjd-model (Python):** Python's `create_job` refuses a value with
-no text with its own messages (`Parameter L: list items must be strings, got int.`,
-`Parameter L: value must be a list, got int.`, or a `TypeError` for a PATH value that is not
-text), refuses a list of paths for `LIST[PATH]`, and reads a string for `LIST[PATH]` as JSON
-text (`'["/a"]'` is the list `["/a"]`), which openjd-rs refuses here.
+every value this one does.
+
+Nothing else is coerced, so some values preprocess accepts are refused here: a string for a
+number, bool or range (`"5"` for `INT`), an int for `FLOAT`, a string, number or bool for a list
+type, which preprocess reads as JSON text, and a list whose element type differs from the
+parameter's, such as a list of strings for `LIST[INT]` or a list of paths for `LIST[STRING]`.
+An empty list that has an element type keeps it, so an empty `list[int]` is refused for
+`LIST[LIST[INT]]`. One value preprocess refuses is taken: a list of paths for `LIST[PATH]`
+(`Cannot coerce list[path] to LIST[PATH]` from preprocess; see
+[parameters.md](parameters.md#value-coercion) for why preprocess refuses it).
+**Divergence from openjd-model (Python):** Python's `create_job` refuses a `PATH` or
+`LIST[PATH]` value with no text with its own messages (`Parameter L: list items must be strings,
+got int.`, `Parameter L: value must be a list, got int.`, or a `TypeError` for a PATH value that
+is not text), refuses a list of paths for `LIST[PATH]`, and reads a string for `LIST[PATH]` as
+JSON text (`'["/a"]'` is the list `["/a"]`), which openjd-rs refuses here.
 
 ### create_job
 
@@ -217,6 +234,28 @@ carried-forward checks below — runs under the caller's evaluation budgets
 (`CallerLimits::max_eval_memory_bytes` / `max_eval_operations`,
 defaults: the Expression Language spec's 100 MB / 10 M), the same
 budgets template validation and the session runtime apply.
+
+`job_parameter_values` is the output of `preprocess_job_parameters`, and `create_job` checks it
+rather than processing it again. For each parameter the job template defines, the value's
+`param_type` must be the definition's type, or `create_job` fails with
+`ModelError::DecodeValidation`: `Parameter 'I': the value is typed STRING, but the job template
+defines it as INT`. This is checked first, in byte-wise name order. Every value must then be in its
+stored form (see [build_symbol_table](#build_symbol_table)), and `Job.parameters` holds the stored
+form, so a path value is kept as its text. Then each value the job template defines is checked
+against its constraints (`check_constraints`).
+
+**Divergence from the Python reference:** the pure-Python `create_job` of openjd-model-for-python
+0.14 runs `preprocess_job_parameters` again on the values it is given, so it coerces them (a value
+typed STRING for an INT parameter is checked and stored as INT), fills in defaults, and refuses a
+name no template defines (`Job parameter values provided for parameters that are not defined in
+the template: X`). openjd-rs's `create_job` takes processed values. It coerces nothing, and it does
+neither of the other two, because both depend on inputs it does not have: a `PATH` default is
+joined to the job template's directory, and a value for a parameter that only an environment
+template defines is a valid entry whose definition `create_job` does not see. A parameter with no
+value is unbound, so a field that references it fails (`Undefined variable: 'Param.D'`), and a
+value under a name the job template does not define is kept in `Job.parameters`. Every caller in
+this repository (`openjd run`, `openjd summary`, openjd-for-js) and the Python bindings'
+`create_job` call `preprocess_job_parameters` first.
 
 1. Build symbol table from parameter values
 2. Resolve template-scope fields:

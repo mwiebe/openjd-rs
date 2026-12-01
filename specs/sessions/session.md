@@ -553,9 +553,10 @@ seeded first, then task parameters, each in byte-wise name order, so when severa
 invalid the error names the same one every time. Values `preprocess_job_parameters`
 produces always pass these type checks: PATH values are strings and LIST_PATH values lists
 of strings.
-`create_job` refuses a PATH or LIST_PATH value with no text (such as LIST_PATH given as JSON
-text, or a single string) before the job reaches a session; a job whose values are set by
-other means fails here. A PATH or LIST_PATH value longer than 32 KiB
+`create_job` refuses a value that is not in the form preprocess gives its type, and stores
+that form in `Job.parameters` (see [job-creation.md](../model/job-creation.md#build_symbol_table)),
+so a job it creates passes. A `Job` built or deserialized another way can hold other forms (such
+as LIST_PATH given as JSON text, or a single string), which fail here. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
 `SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
 bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The

@@ -817,30 +817,20 @@ fn build_symbol_table_binds_an_empty_list_path_value_as_an_empty_list_of_strings
 
 #[test]
 fn a_range_element_of_the_wrong_type_is_named_by_its_expression_type() {
-    // A hand-built LIST[INT] or LIST[FLOAT] value holding lists, which skipped
-    // preprocess, reaches the task range evaluation of `range: "{{Param.L}}"`.
-    use openjd_expr::{ExprType, ExprValue};
-    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
-    let lists = ExprValue::make_list(vec![ints], ExprType::list(ExprType::INT).unwrap()).unwrap();
-    for (list_type, param_type, task_type) in [
-        ("LIST[INT]", openjd_model::JobParameterType::ListInt, "INT"),
-        (
-            "LIST[FLOAT]",
-            openjd_model::JobParameterType::ListFloat,
-            "FLOAT",
-        ),
-    ] {
+    // A range expression that evaluates to a list of lists, `[Param.L]`, reaches the task
+    // range evaluation with elements that are not numbers.
+    for (list_type, task_type) in [("LIST[INT]", "INT"), ("LIST[FLOAT]", "FLOAT")] {
         let jt = decode_job_template(
             yaml_val(&format!(
                 r#"{{
                 "specificationVersion": "jobtemplate-2023-09",
                 "extensions": ["EXPR"],
                 "name": "t",
-                "parameterDefinitions": [{{"name": "L", "type": "{list_type}"}}],
+                "parameterDefinitions": [{{"name": "L", "type": "{list_type}", "default": [1]}}],
                 "steps": [{{
                     "name": "s",
                     "parameterSpace": {{"taskParameterDefinitions": [
-                        {{"name": "X", "type": "{task_type}", "range": "{{{{Param.L}}}}"}}
+                        {{"name": "X", "type": "{task_type}", "range": "{{{{ [Param.L] }}}}"}}
                     ]}},
                     "script": {{"actions": {{"onRun": {{"command": "x"}}}}}}
                 }}]
@@ -850,23 +840,20 @@ fn a_range_element_of_the_wrong_type_is_named_by_its_expression_type() {
             &CallerLimits::default(),
         )
         .expect("template decodes");
-        let values: openjd_model::JobParameterValues = [(
-            "L".to_string(),
-            openjd_model::JobParameterValue {
-                param_type,
-                value: lists.clone(),
-            },
-        )]
-        .into_iter()
-        .collect();
+        let td = TestDirs::new();
+        let values = preprocess_job_parameters(
+            &jt,
+            &JobParameterInputValues::new(),
+            &[],
+            &round_trip_options(&td),
+        )
+        .expect("the default is accepted");
         let err = create_job(&jt, &values, &jt.default_validation_context())
             .expect_err("the range element is not a number");
+        let task_type = task_type.to_lowercase();
         assert_eq!(
             err.to_string(),
-            format!(
-                "Expression error: Expected {} in range, got list[int]",
-                task_type.to_lowercase()
-            ),
+            format!("Expression error: Expected {task_type} in range, got list[{task_type}]"),
             "{list_type}"
         );
     }
@@ -1026,6 +1013,477 @@ fn create_job_refuses_a_hand_built_path_value_that_is_not_a_string_or_path() {
         let err = create_job(&jt, &values, &jt.default_validation_context())
             .expect_err("the value is refused");
         assert_eq!(err.to_string(), expected, "{p:?}, {l:?}");
+    }
+}
+
+/// A job template that defines one parameter of every type, named for its type, and
+/// the values preprocess gives for them, from `[]` for each list type.
+fn every_type_template_and_values() -> (
+    openjd_model::template::JobTemplate,
+    openjd_model::JobParameterValues,
+) {
+    use openjd_expr::{ExprType, ExprValue};
+    let jt = decode_job_template(
+        minimal_expr_job_template(
+            r#"{"name": "STRING", "type": "STRING"}, {"name": "PATH", "type": "PATH"},
+               {"name": "INT", "type": "INT"}, {"name": "FLOAT", "type": "FLOAT"},
+               {"name": "BOOL", "type": "BOOL"}, {"name": "RANGE_EXPR", "type": "RANGE_EXPR"},
+               {"name": "LIST_STRING", "type": "LIST[STRING]"},
+               {"name": "LIST_PATH", "type": "LIST[PATH]"},
+               {"name": "LIST_INT", "type": "LIST[INT]"},
+               {"name": "LIST_FLOAT", "type": "LIST[FLOAT]"},
+               {"name": "LIST_BOOL", "type": "LIST[BOOL]"},
+               {"name": "LIST_LIST_INT", "type": "LIST[LIST[INT]]"}"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let td = TestDirs::new();
+    let empty = || ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap();
+    let input: JobParameterInputValues = [
+        ("STRING", ExprValue::String("s".into())),
+        ("PATH", ExprValue::String(td.template().to_string())),
+        ("INT", ExprValue::Int(1)),
+        ("FLOAT", ExprValue::String("1.50".into())),
+        ("BOOL", ExprValue::Bool(true)),
+        ("RANGE_EXPR", ExprValue::String("1-3".into())),
+        ("LIST_STRING", empty()),
+        ("LIST_PATH", empty()),
+        ("LIST_INT", empty()),
+        ("LIST_FLOAT", empty()),
+        ("LIST_BOOL", empty()),
+        ("LIST_LIST_INT", empty()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let values = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+        .expect("preprocess accepts the values");
+    (jt, values)
+}
+
+#[test]
+fn create_job_refuses_a_value_that_is_not_in_the_form_preprocess_gives_its_type() {
+    // A hand-built value that skipped preprocess is refused unless it already has the
+    // form preprocess gives a value of its type. Nothing else is coerced: a numeric
+    // string is not an INT, an int is not a FLOAT, and JSON text is not a list.
+    use openjd_expr::{ExprType, ExprValue};
+    use openjd_model::JobParameterType as T;
+    let list = |elements: Vec<ExprValue>, ty: ExprType| ExprValue::make_list(elements, ty).unwrap();
+    let ints = list(vec![ExprValue::Int(1)], ExprType::INT);
+    let strings = list(vec![ExprValue::String("1".into())], ExprType::STRING);
+    let float = ExprValue::Float(openjd_expr::value::Float64::new(1.0).unwrap());
+    let cases = [
+        ("STRING", T::String, ExprValue::Int(1), "int"),
+        (
+            "STRING",
+            T::String,
+            ExprValue::new_path("/a", PathFormat::Posix),
+            "path",
+        ),
+        ("STRING", T::String, strings.clone(), "list[string]"),
+        ("STRING", T::String, ExprValue::Null, "nulltype"),
+        ("INT", T::Int, ExprValue::String("5".into()), "string"),
+        ("INT", T::Int, float.clone(), "float"),
+        ("INT", T::Int, ExprValue::Null, "nulltype"),
+        (
+            "INT",
+            T::Int,
+            ExprValue::Unresolved(ExprType::INT),
+            "unresolved[int]",
+        ),
+        ("FLOAT", T::Float, ExprValue::Int(2), "int"),
+        ("FLOAT", T::Float, ExprValue::String("2.5".into()), "string"),
+        ("BOOL", T::Bool, ExprValue::String("yes".into()), "string"),
+        ("BOOL", T::Bool, ExprValue::Int(1), "int"),
+        (
+            "RANGE_EXPR",
+            T::RangeExpr,
+            ExprValue::String("1-3".into()),
+            "string",
+        ),
+        ("RANGE_EXPR", T::RangeExpr, ExprValue::Int(1), "int"),
+        (
+            "LIST_STRING",
+            T::ListString,
+            ExprValue::String("[\"a\"]".into()),
+            "string",
+        ),
+        ("LIST_STRING", T::ListString, ints.clone(), "list[int]"),
+        (
+            "LIST_STRING",
+            T::ListString,
+            list(
+                vec![ExprValue::new_path("/a", PathFormat::Posix)],
+                ExprType::PATH,
+            ),
+            "list[path]",
+        ),
+        (
+            "LIST_INT",
+            T::ListInt,
+            ExprValue::String("[1]".into()),
+            "string",
+        ),
+        ("LIST_INT", T::ListInt, strings.clone(), "list[string]"),
+        (
+            "LIST_INT",
+            T::ListInt,
+            list(vec![float.clone()], ExprType::FLOAT),
+            "list[float]",
+        ),
+        (
+            "LIST_INT",
+            T::ListInt,
+            list(vec![], ExprType::STRING),
+            "list[string]",
+        ),
+        ("LIST_FLOAT", T::ListFloat, ints.clone(), "list[int]"),
+        ("LIST_BOOL", T::ListBool, ints.clone(), "list[int]"),
+        ("LIST_BOOL", T::ListBool, ExprValue::Bool(true), "bool"),
+        ("LIST_LIST_INT", T::ListListInt, ints.clone(), "list[int]"),
+        (
+            "LIST_LIST_INT",
+            T::ListListInt,
+            list(vec![], ExprType::INT),
+            "list[int]",
+        ),
+        (
+            "LIST_LIST_INT",
+            T::ListListInt,
+            list(
+                vec![strings.clone()],
+                ExprType::list(ExprType::STRING).unwrap(),
+            ),
+            "list[list[string]]",
+        ),
+        (
+            "LIST_LIST_INT",
+            T::ListListInt,
+            ExprValue::String("[[1]]".into()),
+            "string",
+        ),
+    ];
+    let (jt, good) = every_type_template_and_values();
+    for (name, param_type, value, kind) in cases {
+        let mut values = good.clone();
+        values.insert(
+            name.to_string(),
+            openjd_model::JobParameterValue {
+                param_type,
+                value: value.clone(),
+            },
+        );
+        let expected = format!(
+            "Validation error: Parameter '{name}': Cannot coerce {kind} to {}",
+            param_type.as_spec_str()
+        );
+        let err = create_job(&jt, &values, &jt.default_validation_context())
+            .expect_err(&format!("{name} = {value:?} is refused"));
+        assert_eq!(err.to_string(), expected, "create_job, {name} = {value:?}");
+        assert_eq!(
+            build_symbol_table_error(name, param_type, value.clone()),
+            expected,
+            "build_symbol_table, {name} = {value:?}"
+        );
+    }
+}
+
+#[test]
+fn create_job_names_the_first_refused_value_in_name_order() {
+    use openjd_expr::ExprValue;
+    use openjd_model::JobParameterType as T;
+    let (jt, mut values) = every_type_template_and_values();
+    for (name, param_type) in [("STRING", T::String), ("BOOL", T::Bool), ("INT", T::Int)] {
+        values.insert(
+            name.to_string(),
+            openjd_model::JobParameterValue {
+                param_type,
+                value: ExprValue::Null,
+            },
+        );
+    }
+    let err = create_job(&jt, &values, &jt.default_validation_context())
+        .expect_err("the values are refused");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'BOOL': Cannot coerce nulltype to BOOL"
+    );
+}
+
+#[test]
+fn create_job_refuses_a_value_typed_differently_from_its_definition() {
+    // The value's own type must be the one the job template defines. Checked before
+    // the value itself, and in name order.
+    use openjd_expr::ExprValue;
+    use openjd_model::JobParameterType as T;
+    let (jt, good) = every_type_template_and_values();
+    let cases = [
+        (
+            "INT",
+            T::String,
+            ExprValue::String("x".into()),
+            "STRING",
+            "INT",
+        ),
+        ("INT", T::Float, ExprValue::Int(1), "FLOAT", "INT"),
+        (
+            "PATH",
+            T::String,
+            ExprValue::String("/a".into()),
+            "STRING",
+            "PATH",
+        ),
+        (
+            "LIST_PATH",
+            T::ListString,
+            good["LIST_STRING"].value.clone(),
+            "LIST[STRING]",
+            "LIST[PATH]",
+        ),
+        (
+            "LIST_INT",
+            T::ListFloat,
+            good["LIST_FLOAT"].value.clone(),
+            "LIST[FLOAT]",
+            "LIST[INT]",
+        ),
+    ];
+    for (name, param_type, value, given, defined) in cases {
+        let mut values = good.clone();
+        values.insert(
+            name.to_string(),
+            openjd_model::JobParameterValue {
+                param_type,
+                value: value.clone(),
+            },
+        );
+        // A later name with a value of the wrong form is not the one reported.
+        values.insert(
+            "STRING".to_string(),
+            openjd_model::JobParameterValue {
+                param_type: T::String,
+                value: ExprValue::Null,
+            },
+        );
+        let err = create_job(&jt, &values, &jt.default_validation_context())
+            .expect_err(&format!("{name} typed {given} is refused"));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation error: Parameter '{name}': the value is typed {given}, \
+                 but the job template defines it as {defined}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn create_job_stores_a_value_in_the_form_preprocess_gives_it() {
+    // Job.parameters and RawParam hold the form preprocess gives each value: a path's
+    // text, and a typed empty list for `[]`.
+    use openjd_expr::{ExprType, ExprValue};
+    use openjd_model::JobParameterType as T;
+    let (jt, good) = every_type_template_and_values();
+    let empty = || ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap();
+    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
+    let cases = [
+        (
+            "PATH",
+            T::Path,
+            ExprValue::new_path(r"C:\a", PathFormat::Windows),
+            ExprValue::String(r"C:\a".into()),
+        ),
+        (
+            "LIST_PATH",
+            T::ListPath,
+            ExprValue::make_list(
+                vec![ExprValue::new_path(r"C:\a", PathFormat::Windows)],
+                ExprType::PATH,
+            )
+            .unwrap(),
+            ExprValue::make_list(vec![ExprValue::String(r"C:\a".into())], ExprType::STRING)
+                .unwrap(),
+        ),
+        (
+            "LIST_STRING",
+            T::ListString,
+            empty(),
+            good["LIST_STRING"].value.clone(),
+        ),
+        (
+            "LIST_PATH",
+            T::ListPath,
+            empty(),
+            good["LIST_PATH"].value.clone(),
+        ),
+        (
+            "LIST_INT",
+            T::ListInt,
+            empty(),
+            good["LIST_INT"].value.clone(),
+        ),
+        (
+            "LIST_FLOAT",
+            T::ListFloat,
+            empty(),
+            good["LIST_FLOAT"].value.clone(),
+        ),
+        (
+            "LIST_BOOL",
+            T::ListBool,
+            empty(),
+            good["LIST_BOOL"].value.clone(),
+        ),
+        (
+            "LIST_LIST_INT",
+            T::ListListInt,
+            empty(),
+            good["LIST_LIST_INT"].value.clone(),
+        ),
+        (
+            // Built with no element type, and an empty inner list of no element type.
+            "LIST_LIST_INT",
+            T::ListListInt,
+            ExprValue::ListList(vec![ints.clone(), empty()], ExprType::NULLTYPE, 0),
+            ExprValue::make_list(
+                vec![
+                    ints.clone(),
+                    ExprValue::make_list(vec![], ExprType::INT).unwrap(),
+                ],
+                ExprType::list(ExprType::INT).unwrap(),
+            )
+            .unwrap(),
+        ),
+    ];
+    for (name, param_type, value, stored) in cases {
+        let mut values = good.clone();
+        values.insert(
+            name.to_string(),
+            openjd_model::JobParameterValue {
+                param_type,
+                value: value.clone(),
+            },
+        );
+        let job = create_job(&jt, &values, &jt.default_validation_context())
+            .unwrap_or_else(|e| panic!("{name} = {value:?} is accepted: {e}"));
+        let kept = &job.parameters[name].value;
+        assert_eq!(kept, &stored, "{name} = {value:?}");
+        assert_eq!(kept.expr_type(), stored.expr_type(), "{name} = {value:?}");
+        let symtab = build_symbol_table(&values).expect("the table builds");
+        let raw = symtab
+            .get_value(&format!("RawParam.{name}"))
+            .expect("RawParam is set");
+        assert_eq!(raw.expr_type(), stored.expr_type(), "RawParam.{name}");
+        assert_eq!(raw, &stored, "RawParam.{name}");
+    }
+}
+
+#[test]
+fn create_job_fills_no_default_and_keeps_a_name_the_job_template_does_not_define() {
+    // create_job takes preprocessed values: it leaves defaults and unknown names to
+    // preprocess, which knows the environment templates.
+    use openjd_expr::ExprValue;
+    let jt = decode_job_template(
+        yaml_val(
+            r#"{
+            "specificationVersion": "jobtemplate-2023-09",
+            "name": "test",
+            "parameterDefinitions": [{"name": "D", "type": "INT", "default": 3}],
+            "steps": [{"name": "step", "script": {"actions": {"onRun": {"command": "echo {{Param.D}}"}}}}]
+        }"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let err = create_job(
+        &jt,
+        &openjd_model::JobParameterValues::new(),
+        &jt.default_validation_context(),
+    )
+    .expect_err("Param.D is not bound");
+    assert!(
+        err.to_string().contains("Undefined variable: 'Param.D'"),
+        "{err}"
+    );
+    let values: openjd_model::JobParameterValues = [
+        ("D", ExprValue::Int(4)),
+        ("FromEnvironment", ExprValue::Int(5)),
+    ]
+    .into_iter()
+    .map(|(k, v)| {
+        (
+            k.to_string(),
+            openjd_model::JobParameterValue {
+                param_type: openjd_model::JobParameterType::Int,
+                value: v,
+            },
+        )
+    })
+    .collect();
+    let job = create_job(&jt, &values, &jt.default_validation_context()).expect("job is created");
+    assert_eq!(
+        job.parameters.keys().collect::<Vec<_>>(),
+        ["D", "FromEnvironment"]
+    );
+}
+
+#[test]
+fn preprocess_refuses_a_native_path_list_or_null_for_string() {
+    // STRING takes a string, or a native int, float or bool as its text. A native path,
+    // list or null is refused. openjd-model-for-python 0.14 renders each as text instead.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let jt = decode_job_template(
+        minimal_expr_job_template(r#"{"name": "S", "type": "STRING"}"#),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let preprocess = |value: ExprValue| {
+        let mut input = JobParameterInputValues::new();
+        input.insert("S".into(), value);
+        preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+            .map(|v| v["S"].value.clone())
+            .map_err(|e| e.to_string())
+    };
+    let refused = [
+        (ExprValue::new_path("/a", PathFormat::Posix), "path"),
+        (
+            ExprValue::make_list(vec![ExprValue::String("a".into())], ExprType::STRING).unwrap(),
+            "list[string]",
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
+            "list[nulltype]",
+        ),
+        (ExprValue::Null, "nulltype"),
+    ];
+    for (value, kind) in refused {
+        assert_eq!(
+            preprocess(value.clone()),
+            Err(format!(
+                "Validation error: Parameter 'S': Cannot coerce {kind} to STRING"
+            )),
+            "{value:?}"
+        );
+    }
+    let as_text = [
+        (ExprValue::Int(5), "5"),
+        (
+            ExprValue::Float(openjd_expr::value::Float64::with_str(2.5, "2.50".into()).unwrap()),
+            "2.50",
+        ),
+        (ExprValue::Bool(true), "true"),
+    ];
+    for (value, text) in as_text {
+        assert_eq!(
+            preprocess(value.clone()),
+            Ok(ExprValue::String(text.into())),
+            "{value:?}"
+        );
     }
 }
 

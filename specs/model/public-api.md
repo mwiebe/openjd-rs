@@ -280,14 +280,15 @@ to resolve a single format string during template editing.
 `build_symbol_table` sets the parameters in byte-wise name order and
 fails on the first name that conflicts with one set before it (a value
 at `A` where `A.B` needs a table), so the error is the same on every run.
-It refuses a `PATH` value that is not a string or a path, and a
-`LIST[PATH]` value that is not a list of strings or paths or an empty
-`list[nulltype]`, with a `Cannot coerce` message
-(`Validation error: Parameter 'P': Cannot coerce bool to PATH`), the one
-`preprocess_job_parameters` gives for the same native value except where
-[job-creation.md](job-creation.md) ("build_symbol_table") says otherwise.
-`create_job` refuses such a value with the same message before it checks
-the parameter's constraints.
+It refuses a value that is not in the form `preprocess_job_parameters`
+gives a value of its type, with preprocess's message for a value it
+cannot coerce (`Validation error: Parameter 'I': Cannot coerce string to
+INT`), and binds a path, a list of paths or an untyped empty list in
+that form; see [job-creation.md](job-creation.md) ("build_symbol_table").
+`create_job` applies the same check, and also refuses a value whose
+`param_type` differs from the job template's definition; it fills in no
+defaults and keeps a name the job template does not define (see
+job-creation.md, "create_job").
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the

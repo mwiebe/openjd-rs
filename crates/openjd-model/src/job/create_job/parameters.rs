@@ -1725,15 +1725,22 @@ pub(super) fn json_to_expr_value(
 
 /// Build a symbol table from processed job parameter values.
 ///
-/// Parameters are set in byte-wise name order, so that when hand-built names
-/// conflict (a value at `A` where `A.B` needs a table) the error names the same
-/// one every time.
+/// Each value must have the form [`preprocess_job_parameters`] gives a value of
+/// its type (`stored_job_parameter_value`); any other value fails with
+/// `ModelError::DecodeValidation` naming the parameter and the value's type
+/// (`Parameter 'I': Cannot coerce string to INT`). The symbols are bound to that
+/// form, so a path becomes a string.
 ///
-/// A `PATH` or `LIST[PATH]` parameter gets no `Param.*` entry, and its `RawParam.*` is
-/// the value's text. A value with no text, such as a bool for `PATH` or a list of
-/// ints for `LIST[PATH]`, fails with a [`ModelError::DecodeValidation`] naming the
-/// parameter (`Parameter 'P': Cannot coerce bool to PATH`).
+/// Parameters are checked and set in byte-wise name order, so that the error
+/// names the same parameter every time, including when hand-built names conflict
+/// (a value at `A` where `A.B` needs a table).
 pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
+    bind_job_parameter_symbols(&stored_job_parameter_values(params)?)
+}
+
+/// Bind `Param.*` and `RawParam.*` for values already in their stored form
+/// ([`stored_job_parameter_values`]), in byte-wise name order.
+fn bind_job_parameter_symbols(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
     let mut symtab = SymbolTable::new();
     let mut params: Vec<_> = params.iter().collect();
     params.sort_unstable_by(|a, b| a.0.cmp(b.0));
@@ -1747,28 +1754,98 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
         if !is_path {
             symtab.set(&format!("Param.{name}"), pv.value.clone())?;
         }
-
-        // A PATH or LIST[PATH] value is bound as its text. A value with no text is
-        // refused with the message preprocess gives for the same native value.
-        let raw_value = match pv.param_type {
-            JobParameterType::Path | JobParameterType::ListPath => {
-                path_parameter_text(&pv.value, pv.param_type).map(std::borrow::Cow::into_owned)
-            }
-            JobParameterType::String
-            | JobParameterType::Int
-            | JobParameterType::Float
-            | JobParameterType::Bool
-            | JobParameterType::RangeExpr
-            | JobParameterType::ListString
-            | JobParameterType::ListInt
-            | JobParameterType::ListFloat
-            | JobParameterType::ListBool
-            | JobParameterType::ListListInt => Ok(pv.value.clone()),
-        }
-        .map_err(|e| ModelError::DecodeValidation(format!("Parameter '{name}': {e}")))?;
-        symtab.set(&format!("RawParam.{name}"), raw_value)?;
+        symtab.set(&format!("RawParam.{name}"), pv.value.clone())?;
     }
     Ok(symtab)
+}
+
+/// The stored form of every value in `params`, by [`stored_job_parameter_value`],
+/// checked in byte-wise name order. The first value that has no stored form fails
+/// with `ModelError::DecodeValidation` naming its parameter.
+pub(super) fn stored_job_parameter_values(
+    params: &JobParameterValues,
+) -> Result<JobParameterValues, ModelError> {
+    let mut names: Vec<&String> = params.keys().collect();
+    names.sort_unstable();
+    names
+        .into_iter()
+        .map(|name| {
+            let pv = &params[name];
+            stored_job_parameter_value(&pv.value, pv.param_type)
+                .map(|value| {
+                    (
+                        name.clone(),
+                        JobParameterValue {
+                            param_type: pv.param_type,
+                            value,
+                        },
+                    )
+                })
+                .map_err(|e| ModelError::DecodeValidation(format!("Parameter '{name}': {e}")))
+        })
+        .collect()
+}
+
+/// The stored form of a processed job parameter value of `param_type`: the form
+/// [`preprocess_job_parameters`] gives a value of that type.
+///
+/// A value already in that form is returned as it is: a string for STRING, an
+/// int for INT, a float for FLOAT, a bool for BOOL, a range for RANGE_EXPR, and
+/// the list variant of its element type for a list type, with each inner list of
+/// a `LIST[LIST[INT]]` a list of ints. Three other forms are taken and converted:
+///
+/// - a path for PATH, and a list of paths for `LIST[PATH]`, become their text
+///   ([`path_parameter_text`]), because a job parameter
+///   stores a path as a string;
+/// - an empty list of no element type ([`is_untyped_empty_list`]) becomes the
+///   empty list of a list type, and an empty inner list of a `LIST[LIST[INT]]`
+///   an empty list of ints.
+///
+/// Preprocess converts a path for PATH and an untyped empty list the same way,
+/// and refuses a list of paths for `LIST[PATH]`.
+///
+/// Any other value is refused with [`cannot_coerce`]'s message, which names the
+/// value's type. Unlike preprocess, this coerces nothing else: it reads no string
+/// as a number, a bool, a range or JSON text, and widens no int to a float.
+pub(super) fn stored_job_parameter_value(
+    value: &openjd_expr::ExprValue,
+    param_type: JobParameterType,
+) -> Result<openjd_expr::ExprValue, String> {
+    use openjd_expr::ExprValue;
+    match param_type {
+        JobParameterType::Path | JobParameterType::ListPath => {
+            return path_parameter_text(value, param_type).map(std::borrow::Cow::into_owned);
+        }
+        JobParameterType::ListListInt => {
+            // Rebuilt from its inner lists, so that its element type is `list[int]`
+            // whatever the outer list was built with.
+            if let ExprValue::ListList(elements, _, _) = value {
+                let inner_lists_are_ints = elements
+                    .iter()
+                    .all(|e| matches!(e, ExprValue::ListInt(_)) || is_untyped_empty_list(e));
+                if inner_lists_are_ints {
+                    return coerce_to_job_parameter_type(value, param_type);
+                }
+            }
+        }
+        JobParameterType::String
+        | JobParameterType::Int
+        | JobParameterType::Float
+        | JobParameterType::Bool
+        | JobParameterType::RangeExpr
+        | JobParameterType::ListString
+        | JobParameterType::ListInt
+        | JobParameterType::ListFloat
+        | JobParameterType::ListBool => {
+            if value_matches_type(value, param_type) {
+                return Ok(value.clone());
+            }
+        }
+    }
+    if list_element_type(param_type).is_some() && is_untyped_empty_list(value) {
+        return coerce_to_job_parameter_type(value, param_type);
+    }
+    Err(cannot_coerce(value, param_type))
 }
 
 /// The text of a processed PATH or LIST[PATH] value: a string, or a list of strings.
@@ -1778,8 +1855,9 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
 /// ([`is_untyped_empty_list`]). Any other value is refused with [`cannot_coerce`]'s
 /// message, as [`preprocess_job_parameters`] refuses the same native value. Unlike
 /// preprocess, this reads no string as JSON text for LIST[PATH], since a processed
-/// value is never text, and takes a list of paths. [`build_symbol_table`] and
-/// [`MergedParameterDefinition::check_constraints`] (so `create_job`) apply it. A value
+/// value is never text, and takes a list of paths. [`stored_job_parameter_value`] (so
+/// [`build_symbol_table`] and `create_job`) and
+/// [`MergedParameterDefinition::check_constraints`] apply it. A value
 /// that is already a string or a list of strings is returned as it is.
 ///
 /// openjd-sessions maps a LIST[PATH] value by a wider rule
