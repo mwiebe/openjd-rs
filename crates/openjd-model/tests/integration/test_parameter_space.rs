@@ -10,6 +10,7 @@
 //! Gold standard: failure tests assert the full error message including path.
 
 use openjd_model::decode_job_template;
+use openjd_model::template::{IntRange, TaskParameterDefinition};
 use openjd_model::CallerLimits;
 
 fn yaml_val(s: &str) -> serde_json::Value {
@@ -866,6 +867,58 @@ fn int_disallow_floats() {
             ),
         );
     }
+}
+
+/// An `<IntRangeList>` element number outside the `i64` range is an error,
+/// not clamped to `i64::MAX` or `i64::MIN`; an integer-valued float strictly
+/// inside the range is the integer it names, and `i64::MIN` is accepted
+/// written as an integer.
+#[test]
+fn int_range_list_number_outside_i64_is_rejected() {
+    for (value, shown) in [
+        ("1e20", "1e+20"),
+        ("-1e19", "-1e+19"),
+        ("9223372036854775808", "9223372036854775808"),
+        ("9223372036854775808.0", "9.223372036854776e+18"),
+        // Below `i64::MIN`, parsed as a float that rounds to `-2^63`.
+        ("-9223372036854775809", "-9.223372036854776e+18"),
+        ("-9223372036854775808.0", "-9.223372036854776e+18"),
+    ] {
+        check_err_exact(
+            &job_with_param_space(&format!(
+                r#"{{"taskParameterDefinitions": [{{"name": "foo", "type": "INT", "range": [1, {value}]}}]}}"#
+            )),
+            &format!(
+                "Validation error: 'jobtemplate-2023-09' failed checks: steps[0] -> parameterSpace -> taskParameterDefinitions[0]: Expected an integer from -9223372036854775808 to 9223372036854775807, got {shown}"
+            ),
+        );
+    }
+    let decoded = |value: &str| {
+        let s = job_with_param_space(&format!(
+            r#"{{"taskParameterDefinitions": [{{"name": "foo", "type": "INT", "range": [{value}]}}]}}"#
+        ));
+        let jt = decode_job_template(yaml_val(&s), None, &CallerLimits::default()).unwrap();
+        let st = &jt.step_templates().next().unwrap().step;
+        match &st
+            .parameter_space
+            .as_ref()
+            .unwrap()
+            .task_parameter_definitions[0]
+        {
+            TaskParameterDefinition::INT(p) => match &p.range {
+                IntRange::List(items) => items[0].as_i64(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(decoded("3.0"), Some(3));
+    assert_eq!(decoded("-9223372036854775808"), Some(i64::MIN));
+    assert_eq!(
+        decoded("-9223372036854774784.0"),
+        Some(-9223372036854774784)
+    );
+    assert_eq!(decoded("9223372036854775807"), Some(i64::MAX));
 }
 
 /// An `<IntRangeList>` element that is neither a number nor a string fails

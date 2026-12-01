@@ -4,7 +4,7 @@
 
 //! Template validation pipeline.
 //!
-//! Validates templates through multiple passes (passes 5–11 of the decode pipeline):
+//! Validates templates through multiple passes (passes 5–12 of the decode pipeline):
 //! - Pass 5: Enforce limits (EffectiveLimits)
 //! - Pass 6: Structural validation (EffectiveRules)
 //! - Pass 7: FEATURE_BUNDLE_1 (validate or reject)
@@ -12,13 +12,18 @@
 //! - Pass 9: TASK_CHUNKING (validate or reject)
 //! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
 //! - Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
+//! - Pass 12: CONTROL_FLOW (validate or reject, RFC 0011 and RFC 0012)
 
+mod control_flow;
 pub(crate) mod env_params;
 mod feature_bundle_1;
 pub(crate) mod format_strings;
 pub(crate) mod helpers;
 mod limits;
+mod null_discard;
+pub(crate) mod steps_scope;
 mod structure;
+pub(crate) use structure::step_dependency_order;
 mod task_chunking;
 pub(crate) mod wrap_actions;
 
@@ -182,11 +187,13 @@ impl EffectiveRules {
     }
 }
 
-/// Validate a job template through all passes.
+/// Validate a job template through all passes. Returns the warnings of a
+/// valid template, in the order validation found them: RFC 0011's
+/// null-discard warning (see `null_discard::check_null_discard`).
 pub(crate) fn validate_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
-) -> Result<(), ModelError> {
+) -> Result<Vec<crate::SubmissionWarning>, ModelError> {
     let limits = EffectiveLimits::from_context(ctx);
     let rules = EffectiveRules::from_context(ctx);
     let mut errors = ValidationErrors::default();
@@ -196,8 +203,9 @@ pub(crate) fn validate_job_template(
     // rejected with this error alone (and WRAP_ACTIONS' own prerequisite
     // error, which is about the same list), before any pass runs.
     if !env_params::check_expr_prerequisite(ctx, "§1.1 item 3", &mut errors) {
-        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
-        return errors.into_result("JobTemplate");
+        helpers::check_expr_prerequisite(ctx, ModelExtension::WrapActions, "RFC 0008", &mut errors);
+        control_flow::check_prerequisites(ctx, &mut errors);
+        return errors.into_result("JobTemplate").map(|()| Vec::new());
     }
 
     // Pass 5: Enforce limits
@@ -227,7 +235,12 @@ pub(crate) fn validate_job_template(
     // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
     env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
 
-    errors.into_result("JobTemplate")
+    // Pass 12: CONTROL_FLOW (validate or reject, RFC 0011 and RFC 0012)
+    control_flow::validate_control_flow_job_template(jt, &limits, ctx, &mut errors);
+
+    let warnings = errors.take_warnings();
+    errors.into_result("JobTemplate")?;
+    Ok(warnings)
 }
 
 /// Validate an environment template through all passes.
@@ -243,7 +256,7 @@ pub fn validate_environment_template(
     // prerequisites (Template Schemas §1.2 item 3), so ENV_PARAMS requires
     // EXPR here too; checked first, as for a Job Template.
     if !env_params::check_expr_prerequisite(ctx, "§1.2 item 3", &mut errors) {
-        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        helpers::check_expr_prerequisite(ctx, ModelExtension::WrapActions, "RFC 0008", &mut errors);
         return errors.into_result("EnvironmentTemplate");
     }
 
@@ -294,6 +307,8 @@ pub fn validate_environment_template(
 
     // ENV_PARAMS gating and Environment parameter definitions (RFC 0010)
     env_params::validate_env_params_environment_template(et, ctx, &mut errors);
+    // CONTROL_FLOW applies to Job Templates only (RFC 0011)
+    control_flow::validate_control_flow_environment_template(ctx, &mut errors);
 
     errors.into_result("EnvironmentTemplate")
 }

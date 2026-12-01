@@ -38,7 +38,9 @@ impl JsJobTemplate {
         self.inner.specification_version.clone()
     }
 
-    /// Number of steps.
+    /// Number of top-level entries of `steps`: Steps and, with
+    /// `CONTROL_FLOW`, loops. A loop's body Steps are not counted here,
+    /// although `maxStepCount` counts them (RFC 0013 §Limits item 3).
     #[wasm_bindgen(getter, js_name = "stepCount")]
     pub fn step_count(&self) -> usize {
         self.inner.steps.len()
@@ -297,6 +299,9 @@ impl JsCallerLimits {
             max_env_count: self.max_env_count,
             max_step_environment_entries: self.max_step_environment_entries,
             max_task_count: self.max_task_count,
+            // The per-Step limit belongs to CONTROL_FLOW step input binding,
+            // which the JS bindings do not expose yet.
+            max_step_task_count: None,
             max_step_script_size: self.max_step_script_size,
             max_environment_size: self.max_environment_size,
             max_template_size: self.max_template_size,
@@ -304,6 +309,17 @@ impl JsCallerLimits {
             max_resolved_data_len: self.max_resolved_data_len,
             max_eval_memory_bytes: self.max_eval_memory_bytes,
             max_eval_operations: self.max_eval_operations,
+            // Output values are a run-time limit; the JS bindings do no
+            // execution.
+            max_task_output_bytes: None,
+            // Loop values are checked as a loop runs (CONTROL_FLOW), which
+            // the JS bindings do not expose.
+            max_loop_value_bytes: None,
+            max_loop_memory_bytes: None,
+            // Not exposed yet: `createJob` evaluates only the job outputs
+            // concrete at creation, and the bindings do not expose
+            // `evaluateJobOutput` for the rest.
+            max_job_output_bytes: None,
         }
     }
 
@@ -400,25 +416,59 @@ pub struct JsStepParameterSpaceIterator {
     inner: openjd_model::StepParameterSpaceIterator,
 }
 
-#[wasm_bindgen(js_class = "StepParameterSpaceIterator")]
 impl JsStepParameterSpaceIterator {
-    /// The tasks of the step named `step_name` in `job`. A step with no
-    /// parameter space has one task with no parameters.
-    #[wasm_bindgen(constructor)]
-    pub fn new(job: &JsJob, step_name: &str) -> Result<JsStepParameterSpaceIterator, JsError> {
+    /// [`new`](Self::new), with its error as a string, so native tests can
+    /// check it (a `JsError` needs wasm).
+    pub(crate) fn for_step(
+        job: &JsJob,
+        step_name: &str,
+    ) -> Result<JsStepParameterSpaceIterator, String> {
+        use openjd_model::job::{GroupState, StepBinding};
         let step = job
             .inner
             .steps
             .iter()
             .find(|s| s.name == step_name)
-            .ok_or_else(|| JsError::new(&format!("Job has no step named '{step_name}'")))?;
+            .ok_or_else(|| format!("Job has no step named '{step_name}'"))?;
+        // A pending Step's Tasks are known once its Task enumeration group
+        // has evaluated, while another group still waits (RFC 0011).
+        let space = match &step.binding {
+            StepBinding::Bound => step.parameter_space.as_ref(),
+            StepBinding::PendingInputs(pending) => match &pending.tasks {
+                GroupState::Known(space) => space.as_ref(),
+                GroupState::Waiting { .. } => {
+                    return Err(format!(
+                        "Step '{step_name}' is pending inputs (CONTROL_FLOW), so its Tasks are not known yet."
+                    ))
+                }
+            },
+            StepBinding::Skipped => {
+                return Err(format!(
+                    "Step '{step_name}' is skipped (CONTROL_FLOW), so it has no Tasks."
+                ))
+            }
+        };
         let empty = openjd_model::job::StepParameterSpace {
             task_parameter_definitions: Default::default(),
             combination: None,
         };
-        let space = step.parameter_space.as_ref().unwrap_or(&empty);
-        let inner = openjd_model::StepParameterSpaceIterator::new(space).map_err(to_js_error)?;
+        let space = space.unwrap_or(&empty);
+        let inner =
+            openjd_model::StepParameterSpaceIterator::new(space).map_err(|e| e.to_string())?;
         Ok(JsStepParameterSpaceIterator { inner })
+    }
+}
+
+#[wasm_bindgen(js_class = "StepParameterSpaceIterator")]
+impl JsStepParameterSpaceIterator {
+    /// The tasks of the step named `step_name` in `job`. A step with no
+    /// parameter space has one task with no parameters. A `CONTROL_FLOW`
+    /// step that is pending inputs gives its Tasks once they are known (its
+    /// Task enumeration group has evaluated), and is refused before then; a
+    /// skipped step is refused, since it has none.
+    #[wasm_bindgen(constructor)]
+    pub fn new(job: &JsJob, step_name: &str) -> Result<JsStepParameterSpaceIterator, JsError> {
+        Self::for_step(job, step_name).map_err(|e| JsError::new(&e))
     }
 
     /// Total number of tasks (chunks, for a chunked parameter), as a
@@ -787,6 +837,15 @@ pub fn create_job_with_map(
 
     let job = openjd_model::create_job(&template.inner, &param_values, &ctx)
         .map_err(|e| e.to_string())?;
+    // The bindings expose Steps, not loops (`stepCount`, `stepNames`, and
+    // the Step accessors know only `job.steps`), so a Job with a loop is
+    // refused until they do.
+    if let Some(l) = job.loops.first() {
+        return Err(format!(
+            "createJob does not support loops (CONTROL_FLOW, RFC 0013) yet: the Job has loop '{}'.",
+            l.name
+        ));
+    }
     Ok(JsJob { inner: job })
 }
 
@@ -872,4 +931,68 @@ pub fn evaluate_let_bindings(
     )
     .map_err(to_js_error)?;
     Ok(JsSymbolTable { inner: result })
+}
+
+#[cfg(test)]
+mod tests {
+    //! `StepParameterSpaceIterator` refuses a `CONTROL_FLOW` Step that
+    //! `createJob` returns pending inputs before its Tasks are known, or
+    //! skipped (it has none), rather than reporting one Task for either; a
+    //! pending Step whose Tasks are known gives them.
+
+    use super::{
+        create_job_with_map, decode_job_template_str, JsPathParameterOptions,
+        JsStepParameterSpaceIterator,
+    };
+
+    #[test]
+    fn the_iterator_refuses_pending_and_skipped_steps() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]
+name: T
+steps:
+- name: Off
+  enableIf: "false"
+  parameterSpace:
+    taskParameterDefinitions: [{name: X, type: INT, range: "1-5"}]
+  script: {actions: {onRun: {command: echo}}}
+- name: P
+  outputVariables: [{name: Num, type: INT}]
+  script: {actions: {onRun: {command: echo}}}
+- name: C
+  dependencies: [{dependsOn: P}]
+  parameterSpace:
+    taskParameterDefinitions: [{name: X, type: INT, range: "{{range(Steps.P.Output.Num)}}"}]
+  script: {actions: {onRun: {command: echo}}}
+- name: H
+  dependencies: [{dependsOn: P}]
+  parameterSpace:
+    taskParameterDefinitions: [{name: X, type: INT, range: "1-5"}]
+  hostRequirements:
+    amounts: [{name: amount.worker.gpu, min: "{{Steps.P.Output.Num}}"}]
+  script: {actions: {onRun: {command: echo}}}
+"#;
+        let template = decode_job_template_str(template, None, None, None).expect("decodes");
+        let path_opts = JsPathParameterOptions::new("/tmpl", "/cwd");
+        let job = create_job_with_map(&template, Default::default(), &path_opts, None)
+            .expect("createJob succeeds");
+        let err = |name: &str| match JsStepParameterSpaceIterator::for_step(&job, name) {
+            Ok(_) => panic!("Step '{name}' must be refused"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err("Off"),
+            "Step 'Off' is skipped (CONTROL_FLOW), so it has no Tasks."
+        );
+        assert_eq!(
+            err("C"),
+            "Step 'C' is pending inputs (CONTROL_FLOW), so its Tasks are not known yet."
+        );
+        assert_eq!(err("Q"), "Job has no step named 'Q'");
+        let p = JsStepParameterSpaceIterator::for_step(&job, "P").expect("P is bound");
+        assert_eq!(p.count(), 1);
+        // H is pending on its host requirements, but its Tasks are known.
+        let h = JsStepParameterSpaceIterator::for_step(&job, "H").expect("H's Tasks are known");
+        assert_eq!(h.count(), 5);
+    }
 }

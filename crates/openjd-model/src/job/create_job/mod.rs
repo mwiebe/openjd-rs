@@ -6,10 +6,14 @@
 //!
 //! Mirrors Python `_create_job.py` and `_merge_job_parameter.py`.
 
+mod binding;
 mod env_params;
 mod external;
 mod host_requirements;
 mod instantiate;
+mod job_outputs;
+mod loop_memory;
+mod loops;
 pub mod parameters;
 mod ranges;
 mod staged;
@@ -28,6 +32,13 @@ use crate::template::validate_v2023_09::EffectiveLimits;
 use crate::template::{Environment, JobTemplate};
 use crate::types::{JobParameterValues, ModelExtension, ValidationContext};
 
+pub(crate) use binding::host_scope_symbols;
+pub use binding::{advance_step_binding, attach_step_inputs, step_group_inputs};
+pub use job_outputs::{evaluate_job_output, job_output_inputs};
+pub use loops::{
+    advance_body_step_binding, advance_loop_binding, end_without_iterations,
+    evaluate_iteration_boundary, loop_inputs, start_iteration,
+};
 use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API
@@ -116,6 +127,20 @@ pub fn create_job(
 /// every path starting with its document, with them. The steps, the error
 /// order and the aborts are in `specs/model/job-creation.md`, "create_job"
 /// and "Error order".
+///
+/// With `CONTROL_FLOW` (RFC 0011 §When groups are evaluated, RFC 0013 §Loop
+/// binding), every Step, top-level or in a loop's body, makes its
+/// Environment selection ([`job::EnvironmentSelection`]: §7.4.1 steps 2–8
+/// for that Step, with its errors and warnings) from what is known at job
+/// creation, and each Step and loop is then bound as far as the values
+/// concrete at job creation allow, in dependency order. A Step applies its
+/// selection once its `enableIf` is `true`: one decided `true` here has the
+/// selection's errors reported with job creation's others, one skipped
+/// here never makes one and its errors are dropped, a pending one keeps it
+/// in [`job::PendingBinding::environment_selection`], and a loop keeps its
+/// body Steps' in [`job::Loop::body_environment_selections`]. The job
+/// outputs whose inputs are concrete are evaluated, and the caller limits
+/// are checked once the Steps are bound.
 pub fn create_job_with_environment_templates(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
@@ -147,15 +172,22 @@ pub fn create_job_with_environment_templates(
             attached,
             &sub.candidates,
             sub.lists_env_params,
+            sub.control_flow,
             &sub.default_symtab,
             &mut attachment_errors,
             &mut warnings,
         ),
         job: job_envs,
     };
-    let mut steps = Vec::with_capacity(job_template.steps.len());
-    let mut states = Vec::with_capacity(job_template.steps.len());
-    for (index, st) in job_template.steps.iter().enumerate() {
+    if sub.control_flow {
+        return control_flow_job(&sub, &envs, staged, attachment_errors, warnings);
+    }
+    // Without CONTROL_FLOW a template has no loops (validation), so these
+    // are all the entries.
+    let step_count = job_template.steps.len();
+    let mut steps = Vec::with_capacity(step_count);
+    let mut states = Vec::with_capacity(step_count);
+    for (index, st) in job_template.top_level_steps().enumerate() {
         let Some((mut step, mut state)) =
             instantiate::instantiate_step(st, index, &sub, &mut staged)?
         else {
@@ -169,7 +201,7 @@ pub fn create_job_with_environment_templates(
     // A Step whose `let` binding failed cannot be instantiated, so the
     // attachments are not applied: the other Steps get only §7.4.1 step 2,
     // and the errors so far are reported.
-    if steps.len() < job_template.steps.len() {
+    if steps.len() < step_count {
         staged.discard_after(Stage::Step2);
         staged.finish(sub.model_name())?;
         return Err(ModelError::DecodeValidation(
@@ -183,6 +215,517 @@ pub fn create_job_with_environment_templates(
     env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
     let job = sub.job(steps);
     external::created_job(&sub, job, states, staged)
+}
+
+/// The rest of [`create_job_with_environment_templates`] for a Job Template
+/// that lists `CONTROL_FLOW` (RFC 0011 `<Environment>` items 3 to 6): make
+/// every Step's Environment selection, top-level or in a loop's body, with
+/// what job creation knows (§7.4.1 steps 2–8 for that Step, on a
+/// [`env_params::StepState`]), then bind the Steps and loops, applying each
+/// Step's selection once its `enableIf` is `true`. A Step whose `enableIf`
+/// is decided `true` here has its selection's errors reported with job
+/// creation's others; a Step that is skipped here never makes it, and its
+/// errors are dropped; and any other Step, and every loop body Step, keeps
+/// its selection, errors included, for step input binding.
+///
+/// `staged` holds the errors so far, `attachment_errors` the attachments'
+/// literal `default`s, and `warnings` the attachment-level warnings.
+fn control_flow_job(
+    sub: &Submission<'_>,
+    envs: &env_params::Environments<'_>,
+    mut staged: StagedErrors,
+    attachment_errors: crate::error::ValidationErrors,
+    mut warnings: Vec<SubmissionWarning>,
+) -> Result<CreatedJob, ModelError> {
+    let jt = sub.job_template;
+    staged
+        .at(Stage::Validation, staged::NO_SINGLE_INDEX, 0)
+        .errors
+        .extend(attachment_errors.errors);
+    let step_templates: Vec<_> = jt.step_templates().collect();
+    // RFC 0011 `<Environment>` items 2 and 3: every Step's selection, from
+    // the values concrete at job creation. Its `environment:` entries may
+    // read no `Steps.*`, `Loop.*` or `RawLoop.*` value, directly or
+    // through `let`.
+    let mut subjects = Vec::with_capacity(step_templates.len());
+    let mut states = Vec::with_capacity(step_templates.len());
+    // For each warning, the Step whose entry it is about; `None` for one
+    // about an attachment.
+    let mut warning_steps: Vec<Option<usize>> = vec![None; warnings.len()];
+    for (i, st) in step_templates.iter().enumerate() {
+        let path: Vec<PathElement> = sub.job_path.iter().cloned().chain(st.path()).collect();
+        let (symtab, let_errors) =
+            binding::creation_scope_symtab(st.step, &path, &sub.symtab, sub.has_expr, sub.ctx)?;
+        let mut state = env_params::StepState::new(sub, i, st.step, path, symtab, Vec::new());
+        if !let_errors.is_empty() {
+            // A `let` an entry reads failed: the entries cannot be
+            // resolved, so the Step's selection fails with the error (a
+            // §7.4.1 step 2 error, which stops the Step), and the entries
+            // are not evaluated.
+            staged
+                .at(Stage::Step2, i, staged::NO_SINGLE_INDEX)
+                .errors
+                .extend(let_errors);
+            state.entries_failed = true;
+        }
+        take_job_creation_steps(sub, envs, &mut state, &mut staged, &mut warnings);
+        warning_steps.resize(warnings.len(), Some(i));
+        let mut shell = instantiate::step_shell(st.step)?;
+        external::set_step_environments(sub, &mut shell, &mut state);
+        subjects.push(shell);
+        states.push(state);
+    }
+    env_params::report_shared_errors(sub, envs, &states, &mut staged);
+    // The entered Environments' requirements, resolved for each Step and
+    // combined with each other (RFC 0011 `<Environment>` item 5); the
+    // Steps' own are combined with them in host selection.
+    let mut kept = Vec::new();
+    host_requirements::combine_step_host_requirements(
+        &mut subjects,
+        sub,
+        &mut states,
+        &mut staged,
+        Some(&mut kept),
+    );
+    // Each Step's selection carries its errors, so a Step whose `enableIf`
+    // is decided `true` fails its enablement group with them and evaluates
+    // nothing else.
+    let mut by_step = staged.errors_by_step();
+    let mut selections: Vec<job::EnvironmentSelection> = subjects
+        .iter()
+        .zip(kept)
+        .zip(&states)
+        .map(|((step, host), state)| job::EnvironmentSelection {
+            environments: step.entered_job_environments.clone(),
+            environment_parameters: step.environment_parameters.clone(),
+            host_requirements: host,
+            wrap_layers: if state.stopped {
+                Vec::new()
+            } else {
+                external::job_wrap_layers(sub, state)
+            },
+            errors: by_step
+                .remove(&state.index)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| job::SelectionError {
+                    path: e.path,
+                    message: e.message,
+                })
+                .collect(),
+            warnings: Vec::new(),
+            model: sub.model_name().to_string(),
+        })
+        .collect();
+    // Each selection's entry warnings, for the caller to report when it
+    // applies a selection made later.
+    for (w, step) in warnings.iter().zip(&warning_steps) {
+        if let Some(sel) = step.and_then(|i| selections.get_mut(i)) {
+            sel.warnings.push(job::SelectionError {
+                path: w.path.clone(),
+                message: w.message.clone(),
+            });
+        }
+    }
+    // For each subject, the entry of its Step when it is a top-level Step.
+    let top_level: Vec<Option<usize>> = step_templates
+        .iter()
+        .map(|st| st.body_index.is_none().then_some(st.entry_index))
+        .collect();
+
+    let mut check_errors = crate::error::ValidationErrors::default();
+    let own_discarded = std::cell::RefCell::new(Vec::new());
+    let (mut built, aborted) = instantiate_steps_with_binding(
+        jt,
+        &sub.symtab,
+        sub.has_expr,
+        &sub.limits,
+        sub.ctx,
+        sub.budgets,
+        &selections,
+        &mut check_errors,
+        &own_discarded,
+    )?;
+    // The Steps' collected errors are reported after the template-
+    // validation-style checks of the Job Environments, at the Job
+    // Template's paths.
+    staged.at(Stage::Validation, 0, 0).errors.extend(
+        check_errors
+            .errors
+            .into_iter()
+            .map(|e| staged::prefixed(&sub.job_path, e)),
+    );
+    // Which subjects' selections were applied here: the top-level Steps
+    // whose `enableIf` was decided `true`, including one whose group failed
+    // later (its error is collected) or whose selection failed it. Every
+    // other subject's errors are its own, for step input binding, and a
+    // skipped Step's, or a Step's not reached before an abort, are dropped.
+    let mut applied_at_creation = vec![false; top_level.len()];
+    let mut not_applied = std::collections::HashSet::new();
+    for (i, top) in top_level.iter().enumerate() {
+        let applied = top.is_some_and(|e| match &built[e] {
+            Some(binding::Built::Step(step)) => match &step.binding {
+                job::StepBinding::Bound => true,
+                job::StepBinding::PendingInputs(p) => p.enablement.is_known(),
+                job::StepBinding::Skipped => false,
+            },
+            Some(binding::Built::Loop(_)) => false,
+            None => aborted.as_ref().is_none_or(|a| a.applied[e]),
+        });
+        if applied {
+            applied_at_creation[i] = true;
+            continue;
+        }
+        not_applied.insert(i);
+        if let Some(Some(binding::Built::Step(step))) = top.map(|e| &mut built[e]) {
+            if let job::StepBinding::PendingInputs(p) = &mut step.binding {
+                // A selection with nothing to apply is not stored, but one
+                // with errors is.
+                if !selections[i].is_empty() {
+                    p.environment_selection = Some(selections[i].clone());
+                }
+            }
+        }
+    }
+    staged.drop_steps(&not_applied);
+    // An abort is reported with every error found before it: the Job
+    // Environments' and the Steps' collected errors, and the selection
+    // errors of the Steps whose selections were applied. It is filed with
+    // its own Step's errors. An abort that is not a validation error is
+    // reported alone.
+    if let Some(aborted) = aborted {
+        match aborted.error {
+            ModelError::ModelValidation(ve) => {
+                // A Step stopped by a §7.4.1 step 2–4 error has its later
+                // errors left out by `finish`; the abort is reported
+                // anyway.
+                let subject = if staged.stopped(aborted.subject) {
+                    staged::NO_SINGLE_INDEX
+                } else {
+                    aborted.subject
+                };
+                staged
+                    .at(Stage::Step8, subject, staged::NO_SINGLE_INDEX)
+                    .errors
+                    .extend(
+                        ve.errors
+                            .into_iter()
+                            .map(|e| staged::prefixed(&sub.job_path, e)),
+                    );
+            }
+            other => return Err(other),
+        }
+        staged.finish(sub.model_name())?;
+        return Err(ModelError::DecodeValidation(
+            "internal error: an aborted job creation reported no error".to_string(),
+        ));
+    }
+    staged.finish(sub.model_name())?;
+
+    // Each Step's own discarded host requirements come first (§3.3).
+    let mut own_by_name: std::collections::HashMap<String, Vec<host_requirements::Discarded>> =
+        own_discarded.into_inner().into_iter().collect();
+    let mut environment_statuses = Vec::new();
+    let mut discarded_host_requirements = Vec::new();
+    for ((i, top), state) in top_level.iter().enumerate().zip(states) {
+        let Some(entry) = top else {
+            continue;
+        };
+        if !applied_at_creation[i] {
+            environment_statuses.push(StepEnvironmentStatuses::default());
+            discarded_host_requirements.push(Vec::new());
+            continue;
+        }
+        let (mut statuses, env_discarded) = external::step_statuses(sub, state);
+        // The selection leaves the Step Environments' `enableIf` to the
+        // Step's remaining group (RFC 0011 `<Environment>` item 4). Where
+        // that group was evaluated here, report what it decided; where it
+        // was not, the Step Environments are not decided, so they are left
+        // out.
+        if let Some(binding::Built::Step(step)) = &built[*entry] {
+            let decided = match &step.binding {
+                job::StepBinding::Bound => true,
+                job::StepBinding::PendingInputs(p) => p.remaining.is_known(),
+                job::StepBinding::Skipped => false,
+            };
+            let entered: Vec<&str> = step
+                .step_environments
+                .iter()
+                .flatten()
+                .map(|e| e.name.as_str())
+                .collect();
+            statuses.environments.retain_mut(|s| {
+                if s.scope != EnvironmentScope::Step {
+                    return true;
+                }
+                s.status = if entered.contains(&s.name.as_str()) {
+                    EnvironmentStatus::Entered
+                } else {
+                    EnvironmentStatus::Disabled
+                };
+                decided
+            });
+        }
+        environment_statuses.push(statuses);
+        let own = own_by_name
+            .remove(&state_name(&step_templates, i))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(kind, name)| DiscardedHostRequirement {
+                environment: None,
+                kind: kind.into(),
+                name,
+            });
+        discarded_host_requirements.push(own.chain(env_discarded).collect());
+    }
+
+    let mut steps = Vec::new();
+    let mut loops = Vec::new();
+    for entry in built {
+        match entry {
+            Some(binding::Built::Step(step)) => steps.push(step),
+            Some(binding::Built::Loop(job_loop)) => loops.push(job_loop),
+            None => {
+                return Err(ModelError::DecodeValidation(
+                    "internal error: a step was skipped without a recorded error".to_string(),
+                ))
+            }
+        }
+    }
+    // Each loop's body Steps' selections, for their instances.
+    let mut body_selections: std::collections::HashMap<usize, Vec<job::EnvironmentSelection>> =
+        std::collections::HashMap::new();
+    for (st, sel) in step_templates.iter().zip(selections) {
+        if st.body_index.is_some() {
+            body_selections.entry(st.entry_index).or_default().push(sel);
+        }
+    }
+    for job_loop in &mut loops {
+        let selections = body_selections
+            .remove(&job_loop.entry_index)
+            .unwrap_or_default();
+        // None when no body Step has one to apply.
+        if selections.iter().any(|s| !s.is_empty()) {
+            job_loop.body_environment_selections = selections;
+        }
+    }
+
+    // CONTROL_FLOW (RFC 0011 §Job outputs item 1): every job output whose
+    // inputs are concrete now is evaluated, and a failure fails Job
+    // creation, as an invalid job parameter value does.
+    let outputs =
+        job_outputs::evaluate_at_creation(jt, sub.ctx, &sub.symtab, &steps, &loops, sub.budgets)
+            .map_err(|e| binding::for_submission(e, !sub.attached.is_empty()))?;
+
+    let mut job = sub.job(Vec::new());
+    let environments = external::combined_environments(sub, job.job_environments.take());
+    check_caller_limits(&steps, Some(&environments), false, sub.ctx)?;
+    // Every Step's script and Step Environments as written, top-level and
+    // a loop's body Steps alike (RFC 0013 §Limits item 3): a body Step's
+    // instances share its script, and whether one of its Step Environments
+    // is enabled can differ per iteration, so a Step Environment counts
+    // whether or not it is disabled, for every Step, and the limit does not
+    // depend on when an `enableIf` is decided.
+    if sub.ctx.caller_limits.max_step_script_size.is_some()
+        || sub.ctx.caller_limits.max_environment_size.is_some()
+    {
+        let all: Vec<job::Step> = step_templates
+            .iter()
+            .map(|st| instantiate::step_shell(st.step))
+            .collect::<Result<_, _>>()?;
+        check_caller_limits(&all, None, false, sub.ctx)?;
+    }
+    // A warning about a Step's entry is part of its Environment selection
+    // (RFC 0011 `<Environment>` item 3, Template Schemas §3.2.1 items 1
+    // and 2), so it is reported only for a Step whose selection is applied
+    // here; one about an attachment is reported whatever the Steps'
+    // `enableIf`.
+    let warnings: Vec<_> = warnings
+        .into_iter()
+        .zip(warning_steps)
+        .filter(|(_, step)| {
+            step.is_none_or(|i| applied_at_creation.get(i).copied().unwrap_or(false))
+        })
+        .map(|(w, _)| w)
+        .collect();
+    job.steps = steps;
+    job.loops = loops;
+    job.outputs = outputs;
+    job.job_environments = (!environments.is_empty()).then_some(environments);
+    Ok(CreatedJob {
+        job,
+        environment_documents: sub.candidates.iter().map(|c| c.document.clone()).collect(),
+        warnings,
+        environment_statuses,
+        discarded_host_requirements,
+    })
+}
+
+/// The name of subject `i`'s Step.
+fn state_name(step_templates: &[crate::template::StepTemplateRef<'_>], i: usize) -> String {
+    step_templates[i].step.name.clone()
+}
+
+/// `create_job`'s Steps and loops under `CONTROL_FLOW` (RFC 0011 §When groups
+/// are evaluated, RFC 0013 §Loop binding): every Step and loop is bound as far
+/// as the values concrete at job creation allow, in dependency order so that
+/// a producer skipped or with known Tasks makes its symbols concrete for the
+/// entries that read them. Returns each entry of the template's `steps`, in
+/// template order: `None` for a Step whose group failed with an error
+/// collected into `check_errors`.
+///
+/// `selections` holds each Step's Environment selection, index for index
+/// with [`JobTemplate::step_templates`]; a top-level Step applies its own
+/// once its `enableIf` is `true` (RFC 0011 `<Environment>` item 3). Their
+/// errors are not reported here: job creation reports those of the Steps
+/// that apply them.
+///
+/// A Step group failure that is a step `let` error or a remaining-group check
+/// error is collected into `check_errors` with the other Steps' errors, in
+/// template order; any other Step group failure, and every loop group
+/// failure, aborts at once. The Task-count limits are checked as each Step's
+/// Tasks become known.
+#[allow(clippy::too_many_arguments)]
+fn instantiate_steps_with_binding(
+    job_template: &JobTemplate,
+    symtab: &SymbolTable,
+    has_expr: bool,
+    limits: &EffectiveLimits,
+    ctx: &ValidationContext,
+    budgets: EvalBudgets,
+    selections: &[job::EnvironmentSelection],
+    check_errors: &mut crate::error::ValidationErrors,
+    own_discarded: &binding::OwnDiscarded,
+) -> Result<(Vec<Option<binding::Built>>, Option<Aborted>), ModelError> {
+    use crate::template::StepEntry;
+    let n = job_template.steps.len();
+    // Validation rejects a cycle; template order is a safe fallback.
+    let order = crate::template::validate_v2023_09::step_dependency_order(&job_template.steps)
+        .unwrap_or_else(|| (0..n).collect());
+    // The index in `selections` of each top-level Step's entry.
+    let mut flat_of_entry = vec![None; n];
+    for (flat, st) in job_template.step_templates().enumerate() {
+        if st.body_index.is_none() {
+            flat_of_entry[st.entry_index] = Some(flat);
+        }
+    }
+    let cx = binding::BindContext {
+        jt: job_template,
+        ctx,
+        symtab,
+        has_expr,
+        limits,
+        budgets,
+        own_discarded: Some(own_discarded),
+    };
+    let mut built: Vec<Option<binding::Built>> = vec![None; n];
+    let mut step_errors: Vec<crate::error::ValidationErrors> =
+        (0..n).map(|_| Default::default()).collect();
+    // u128, so the Job total is compared and reported exactly.
+    let mut committed: u128 = 0;
+    // Whether each entry not built applied its Environment selection
+    // before it failed.
+    let mut applied = vec![false; n];
+    // Each built producer's `TaskParam` lists, built once for all of its
+    // consumers.
+    let mut task_params = job::StepInputs::new();
+    let memory = ctx.caller_limits.max_eval_memory_bytes;
+    for i in order {
+        match &job_template.steps[i] {
+            StepEntry::Step(st) => {
+                let mut site = binding::StepSite::top(job_template, i)?;
+                site.selection = flat_of_entry[i].and_then(|f| selections.get(f));
+                let inputs = binding::step_creation_inputs(
+                    job_template,
+                    st,
+                    &built,
+                    &mut task_params,
+                    memory,
+                )?;
+                match binding::bind_step(&cx, &site, None, &inputs, committed) {
+                    Ok(step) => {
+                        if let Some(tasks) = step.tasks_known() {
+                            committed += u128::from(tasks);
+                        }
+                        built[i] = Some(binding::Built::Step(step));
+                    }
+                    Err(binding::GroupFailure {
+                        failure: binding::Failure::Collected(errors),
+                        ..
+                    }) => {
+                        applied[i] = true;
+                        step_errors[i] = errors;
+                    }
+                    // Its errors are in the caller's selection errors.
+                    Err(binding::GroupFailure {
+                        failure: binding::Failure::Selection(_),
+                        ..
+                    }) => applied[i] = true,
+                    Err(binding::GroupFailure {
+                        group,
+                        failure: binding::Failure::Abort(error),
+                    }) => {
+                        applied[i] = group != job::MaterializationGroup::Enablement;
+                        let subject = flat_of_entry[i].unwrap_or(staged::NO_SINGLE_INDEX);
+                        for errors in step_errors {
+                            check_errors.errors.extend(errors.errors);
+                        }
+                        return Ok((
+                            built,
+                            Some(Aborted {
+                                error,
+                                applied,
+                                subject,
+                            }),
+                        ));
+                    }
+                }
+            }
+            StepEntry::Loop(l) => {
+                let inputs =
+                    loops::loop_creation_inputs(job_template, l, &built, &mut task_params, memory)?;
+                match loops::bind_loop(&cx, i, l, None, &inputs) {
+                    Ok(job_loop) => built[i] = Some(binding::Built::Loop(job_loop)),
+                    Err(binding::GroupFailure {
+                        failure: binding::Failure::Abort(error) | binding::Failure::Selection(error),
+                        ..
+                    }) => {
+                        for errors in step_errors {
+                            check_errors.errors.extend(errors.errors);
+                        }
+                        return Ok((
+                            built,
+                            Some(Aborted {
+                                error,
+                                applied,
+                                subject: staged::NO_SINGLE_INDEX,
+                            }),
+                        ));
+                    }
+                    Err(binding::GroupFailure {
+                        failure: binding::Failure::Collected(errors),
+                        ..
+                    }) => step_errors[i] = errors,
+                }
+            }
+        }
+    }
+    for errors in step_errors {
+        check_errors.errors.extend(errors.errors);
+    }
+    Ok((built, None))
+}
+
+/// A Job creation that a Step's or a loop's failed group stopped: the
+/// error, for each entry of the template's `steps` whether its Environment
+/// selection was applied before then, and where to file the error.
+struct Aborted {
+    error: ModelError,
+    applied: Vec<bool>,
+    /// The index in [`JobTemplate::step_templates`] of the Step that
+    /// aborted, to file its error with that Step's; `staged::NO_SINGLE_INDEX` for a
+    /// loop.
+    subject: usize,
 }
 
 /// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
@@ -206,7 +749,7 @@ pub(super) fn take_job_creation_steps<'a>(
     } else {
         env_params::step5_effective_values(sub, envs, state, staged);
         env_params::step6_enable_ifs_and_groups(sub, envs, state, staged);
-        env_params::step7_value_checks(envs, state, staged);
+        env_params::step7_value_checks(sub, envs, state, staged);
     }
 }
 
@@ -330,6 +873,11 @@ pub(super) struct Submission<'a> {
     pub(super) template_expr: bool,
     /// Whether the Job Template lists `ENV_PARAMS`.
     pub(super) lists_env_params: bool,
+    /// Whether the Job Template lists `CONTROL_FLOW`. Keyed on the
+    /// template's own extensions, not the context's: a template that does
+    /// not list it keeps the behavior without it (RFC 0011 Technical
+    /// Requirement 1).
+    pub(super) control_flow: bool,
     pub(super) limits: EffectiveLimits,
     pub(super) budgets: EvalBudgets,
     /// `None` at job creation; for `check_environment_templates`, what is
@@ -434,6 +982,9 @@ impl<'a> Submission<'a> {
             has_expr,
             template_expr: job_template.profile().has_extension(ModelExtension::Expr),
             lists_env_params,
+            control_flow: job_template
+                .profile()
+                .has_extension(ModelExtension::ControlFlow),
             limits,
             budgets,
             known: None,
@@ -490,6 +1041,7 @@ impl<'a> Submission<'a> {
             has_expr: lists(ModelExtension::Expr),
             template_expr: lists(ModelExtension::Expr),
             lists_env_params: lists(ModelExtension::EnvParams),
+            control_flow: lists(ModelExtension::ControlFlow),
             limits: EffectiveLimits::from_context(ctx),
             budgets: EvalBudgets::from_ctx(ctx),
             known: Some(known),
@@ -524,6 +1076,7 @@ impl<'a> Submission<'a> {
             let env_symtab = instantiate::build_env_check_symtab(
                 c.environment,
                 base,
+                None,
                 self.has_expr,
                 self.ctx,
                 &c.path,
@@ -590,12 +1143,14 @@ impl<'a> Submission<'a> {
             }),
             parameters: self.parameters(),
             steps,
+            loops: Vec::new(),
             job_environments: jt.job_environments.as_ref().map(|envs| {
                 envs.iter()
                     .map(|e| instantiate::convert_environment_with_symtab(e, Some(&self.symtab)))
                     .collect()
             }),
             job_environment_documents: None,
+            outputs: None,
         }
     }
 }
@@ -701,17 +1256,21 @@ fn resolve_job_name(
     Ok(job_name)
 }
 
-/// The caller limits (`ctx.caller_limits`): the total task count across
-/// all steps, each step script's size, and each Environment's size
-/// (JSON-encoded bytes), every Step's Step Environments before the Job
-/// Environments. The first one exceeded is the error; a value equal to its
-/// limit is within it.
+/// The caller limits (`ctx.caller_limits`): each Step's task count and the
+/// total across all steps (when `check_task_count`; with `CONTROL_FLOW`
+/// they are checked as each Step's Tasks become known), each step script's
+/// size, and each Environment's size (JSON-encoded bytes), every Step's
+/// Step Environments before the Job Environments. The first one exceeded is
+/// the error; a value equal to its limit is within it.
 pub(super) fn check_caller_limits(
     steps: &[job::Step],
     job_environments: Option<&[job::Environment]>,
+    check_task_count: bool,
     ctx: &ValidationContext,
 ) -> Result<(), ModelError> {
-    if let Some(max_task_count) = ctx.caller_limits.max_task_count {
+    let limits_set = ctx.caller_limits.max_task_count.is_some()
+        || ctx.caller_limits.max_step_task_count.is_some();
+    if check_task_count && limits_set {
         // u128: each step's count is a u64, so the sum cannot overflow, and
         // the total is compared and reported exactly.
         let mut total: u128 = 0;
@@ -726,9 +1285,14 @@ pub(super) fn check_caller_limits(
                 })
                 .transpose()?
                 .unwrap_or(1); // Steps without a parameter space have 1 task
+            binding::check_step_task_count(ctx, &step.name, step_tasks)?;
             total += u128::from(step_tasks);
         }
-        if total > u128::from(max_task_count) {
+        if let Some(max_task_count) = ctx
+            .caller_limits
+            .max_task_count
+            .filter(|max| total > u128::from(*max))
+        {
             return Err(ModelError::ModelValidation(
                 crate::error::ValidationErrors::single(format!(
                     "Total task count ({total}) exceeds caller limit of {max_task_count}."

@@ -13,7 +13,7 @@ use ruff_python_ast as ast;
 use crate::error::{write_caret_line, ExpressionError, ExpressionErrorKind};
 use crate::eval::op_table::OperatorTable;
 use crate::path_mapping::PathFormat;
-use crate::symbol_table::SymbolTable;
+use crate::symbol_table::{SymbolTable, SymbolTableEntry};
 use crate::value::{ExprValue, Float64};
 
 /// Append the `"  <expr>\n  <caret-line>\n"` block for a sub-error to
@@ -801,6 +801,20 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The error for a read of `name`, a refused symbol (see
+    /// [`SymbolTable::set_refused`](crate::SymbolTable::set_refused)), at
+    /// `node`.
+    fn refused(&self, name: &str, why: &str, node: &ast::Expr) -> ExpressionError {
+        let err = ExpressionError::from_kind(ExpressionErrorKind::RefusedSymbol {
+            name: name.to_string(),
+            reason: why.to_string(),
+        });
+        match self.expr_source {
+            Some(src) => err.with_node(src, node),
+            None => err,
+        }
+    }
+
     fn eval_name(&mut self, n: &ast::ExprName) -> Result<ExprValue, ExpressionError> {
         let name = n.id.as_str();
         match name {
@@ -810,9 +824,15 @@ impl<'a> Evaluator<'a> {
             _ => {}
         }
         for symtab in self.symtabs.iter().rev() {
-            if let Some(val) = symtab.get_value(name) {
-                self.check_path_format(val, name)?;
-                return self.track(val.clone());
+            match symtab.get(name) {
+                Some(SymbolTableEntry::Value(val)) => {
+                    self.check_path_format(val, name)?;
+                    return self.track(val.clone());
+                }
+                Some(SymbolTableEntry::Refused(why)) => {
+                    return Err(self.refused(name, why, &ast::Expr::Name(n.clone())));
+                }
+                _ => {}
             }
         }
         let available = self.collect_symbol_names();
@@ -834,10 +854,16 @@ impl<'a> Evaluator<'a> {
         if let Some(ref path) = dotted_path {
             let resolved = resolve_keyword_renames(path, self.keyword_renames);
             for symtab in self.symtabs.iter().rev() {
-                if let Some(val) = symtab.get_value(&resolved) {
-                    self.count_op()?;
-                    self.check_path_format(val, &resolved)?;
-                    return self.track(val.clone());
+                match symtab.get(&resolved) {
+                    Some(SymbolTableEntry::Value(val)) => {
+                        self.count_op()?;
+                        self.check_path_format(val, &resolved)?;
+                        return self.track(val.clone());
+                    }
+                    Some(SymbolTableEntry::Refused(why)) => {
+                        return Err(self.refused(&resolved, why, &ast::Expr::Attribute(a.clone())));
+                    }
+                    _ => {}
                 }
             }
         }

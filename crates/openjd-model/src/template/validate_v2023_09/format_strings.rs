@@ -26,6 +26,11 @@ use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationConte
 
 use super::env_params::IndexedJobEnvironments;
 use super::helpers;
+use super::null_discard::{check_null_discard, nullable_lets, NullableLets, WholeFieldNull};
+use super::steps_scope::{
+    add_control_flow_scope, add_job_output_steps_scope, control_flow_ref_errors, LoopField,
+    StepLocation, StepsFieldScope, StepsReader, StepsRefContext,
+};
 
 /// Maximum length of a `let` binding's `<UserIdentifier>` (§3.6.1).
 ///
@@ -188,7 +193,7 @@ fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &Sy
 }
 
 /// A step's template-scope symtab with its step-level `let` bindings
-/// evaluated in, built by [`FsCtx::step_let_scope`] (or from [`RetainedBindings`])
+/// evaluated in, built by [`FsCtx::step_let_scope_for`] (or from [`RetainedBindings`])
 /// and shared by the sites of one step when evaluating them reported
 /// nothing.
 struct StepLetScope {
@@ -277,9 +282,17 @@ fn exact_heap_size(value: &ExprValue) -> Option<usize> {
 /// document's own Job Parameters, the extensions that change a scope, the
 /// evaluators, the limits and the standard capabilities. Its methods build
 /// the scopes of Template Schemas §7.3.2.
+#[derive(Clone)]
 struct FsCtx<'a> {
     ctx: &'a ValidationContext,
     params: Option<&'a [JobParameterDefinition]>,
+    /// `CONTROL_FLOW`, set by [`validate_format_strings`] for a Job
+    /// Template: its fields see the `Steps.*`, `Loop.*`, and `RawLoop.*`
+    /// symbols their location allows, and a reference that is not
+    /// available is explained ([`steps_scope`](super::steps_scope)).
+    /// `None` for an Environment Template and the job-creation re-checks,
+    /// which only see templates that passed this check.
+    cf: Option<&'a JobTemplate>,
     /// `EXPR`: `let`, `Job.*`, `Step.Name`, the comprehension-variable
     /// rules, and the whole-field STRING, PATH and FLOAT `range`.
     /// [`FsEval`] carries the same flag for expressions beyond a reference.
@@ -292,9 +305,9 @@ struct FsCtx<'a> {
     /// Environment Template, which has no Steps.
     template_expr: bool,
     /// Template scope: no host functions.
-    template: FsEval,
+    template: FsEval<'a>,
     /// Session and task scopes: host functions type-check, unresolved.
-    host: FsEval,
+    host: FsEval<'a>,
     /// Expression fields (`enableIf`), in template scope.
     field: ExprFieldEval,
     limits: super::EffectiveLimits,
@@ -319,6 +332,7 @@ impl<'a> FsCtx<'a> {
         Self {
             ctx,
             params,
+            cf: None,
             expr: ctx.profile.has_extension(ModelExtension::Expr),
             env_params,
             template_expr: false,
@@ -330,8 +344,57 @@ impl<'a> FsCtx<'a> {
                 amounts,
                 attribute_names: attributes.iter().map(|(name, _)| *name).collect(),
                 attributes,
+                values_checked: true,
             },
         }
+    }
+
+    /// Add the `Steps.*`, `Loop.*`, and `RawLoop.*` symbols `reader` may
+    /// read in `scope` to `symtab`, with `CONTROL_FLOW`.
+    fn seed_steps(&self, symtab: &mut SymbolTable, reader: StepsReader, scope: StepsFieldScope) {
+        if let Some(jt) = self.cf {
+            add_control_flow_scope(symtab, jt, reader, scope).expect("symtab");
+        }
+    }
+
+    /// The `Steps.*` reference context for `reader` in `scope`, with
+    /// `CONTROL_FLOW`.
+    fn steps_ref(
+        &self,
+        reader: StepsReader,
+        scope: StepsFieldScope,
+    ) -> Option<StepsRefContext<'a>> {
+        self.cf.map(|jt| StepsRefContext { jt, reader, scope })
+    }
+
+    /// This context with `lets` as the session- and task-scope `let`
+    /// bindings that read a `Steps.*` value of type `T?`.
+    fn with_host_lets<'b>(&self, lets: &'b NullableLets) -> FsCtx<'b>
+    where
+        'a: 'b,
+    {
+        let mut f: FsCtx<'b> = self.clone();
+        f.host = self.host.with_nullable_lets(Some(lets));
+        f
+    }
+
+    /// This context for the fields of `reader`: its evaluators explain a
+    /// `Steps.*` reference `reader` may not read, and know `lets`, the
+    /// `let` bindings in scope that read a `Steps.*` value of type `T?`.
+    fn for_reader<'b>(&self, reader: StepsReader, lets: Option<&'b NullableLets>) -> FsCtx<'b>
+    where
+        'a: 'b,
+    {
+        let mut f: FsCtx<'b> = self.clone();
+        f.template = self
+            .template
+            .with_steps(self.steps_ref(reader, StepsFieldScope::Template))
+            .with_nullable_lets(lets);
+        f.host = self
+            .host
+            .with_steps(self.steps_ref(reader, StepsFieldScope::Host))
+            .with_nullable_lets(lets);
+        f
     }
 
     /// The template scope (§7.3.2): `RawParam.*` and the non-PATH
@@ -371,18 +434,34 @@ impl<'a> FsCtx<'a> {
     }
 
     /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
-    /// with, under `EXPR`, the Step's `let` bindings evaluated in by
-    /// `validate_let_bindings`, which reports into `errors`. The scope of
-    /// the Step's `hostRequirements`, `parameterSpace`, `environment:`
-    /// entries, `timeout`s, and Step Environment `enableIf`s. Without
-    /// `EXPR` it evaluates nothing, and the Step body reports the `let`.
-    fn step_let_scope(
+    /// with `reader`'s `Steps.*`, `Loop.*`, and `RawLoop.*` symbols
+    /// ([`seed_steps`](Self::seed_steps)) and, under `EXPR`, the Step's
+    /// `let` bindings evaluated in by `validate_let_bindings`, which reports
+    /// into `errors`. The scope of the Step's `hostRequirements`,
+    /// `parameterSpace`, `environment:` entries, `timeout`s, and Step
+    /// Environment `enableIf`s. Without `EXPR` it evaluates nothing, and the
+    /// Step body reports the `let`.
+    fn step_let_scope_for(
         &self,
+        step: &StepTemplate,
+        reader: StepsReader,
+        step_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> StepLetScope {
+        let mut base = self.step_base_scope();
+        self.seed_steps(&mut base, reader, StepsFieldScope::Template);
+        self.step_let_scope_from(base, step, step_path, errors)
+    }
+
+    /// `base` with, under `EXPR`, `step`'s `let` bindings evaluated in.
+    fn step_let_scope_from(
+        &self,
+        base: SymbolTable,
         step: &StepTemplate,
         step_path: &[PathElement],
         errors: &mut ValidationErrors,
     ) -> StepLetScope {
-        let mut symtab = self.step_base_scope();
+        let mut symtab = base;
         let mut names = HashSet::new();
         if let (true, Some(bindings)) = (self.expr, &step.let_bindings) {
             validate_let_bindings(
@@ -505,7 +584,7 @@ impl<'a> FsCtx<'a> {
         let_path: &[PathElement],
         enclosing: &HashSet<String>,
         symtab: &mut SymbolTable,
-        ev: &FsEval,
+        ev: &FsEval<'_>,
         errors: &mut ValidationErrors,
     ) {
         let Some(bindings) = bindings else { return };
@@ -535,15 +614,32 @@ pub(crate) struct KnownEnableIfs {
     entries: Vec<Vec<Option<bool>>>,
     /// Per Step, per `stepEnvironments` entry.
     step_environments: Vec<Vec<Option<bool>>>,
+    /// Per Step: whether it is known to be enabled (`CONTROL_FLOW`, RFC
+    /// 0011 `<Environment>` item 3, "Known to be enabled"): its `enableIf`
+    /// is absent or known to be `true` by §7.6 rule 5, with `Steps.*`,
+    /// `Loop.*`, and `RawLoop.*` not yet known, and for a body Step its
+    /// loop's `enableIf` is too and the loop has no `while` or one known to
+    /// be `true`. `true` for every Step without `CONTROL_FLOW`.
+    steps_known_enabled: Vec<bool>,
 }
 
 impl KnownEnableIfs {
+    /// Whether Step `i` (its index in [`JobTemplate::step_templates`]) is
+    /// known to be enabled before Job creation. The checks of RFC 0010
+    /// whose outcome depends on whether a Step runs or on which
+    /// Environments its Sessions enter are made before Job creation only
+    /// for such a Step (RFC 0011 `<Environment>` item 3).
+    pub(crate) fn step_known_enabled(&self, i: usize) -> bool {
+        self.steps_known_enabled.get(i).copied().unwrap_or(true)
+    }
+
     /// The `enableIf` of `jobEnvironments[k]`.
     pub(crate) fn job_environment(&self, k: usize) -> Option<bool> {
         self.job_environments.get(k).copied().unwrap_or(Some(true))
     }
 
-    /// The `enableIf` of `steps[i] -> dependencies[j]`.
+    /// The `enableIf` of Step `i`'s `dependencies[j]` (`i` is its index in
+    /// [`JobTemplate::step_templates`]).
     pub(crate) fn entry(&self, i: usize, j: usize) -> Option<bool> {
         self.entries
             .get(i)
@@ -552,7 +648,7 @@ impl KnownEnableIfs {
             .unwrap_or(Some(true))
     }
 
-    /// The `enableIf` of `steps[i] -> stepEnvironments[j]`.
+    /// The `enableIf` of Step `i`'s `stepEnvironments[j]`.
     pub(crate) fn step_environment(&self, i: usize, j: usize) -> Option<bool> {
         self.step_environments
             .get(i)
@@ -561,7 +657,7 @@ impl KnownEnableIfs {
             .unwrap_or(Some(true))
     }
 
-    /// What `steps[i]`'s first well-formed `environment:` entry naming
+    /// What Step `i`'s first well-formed `environment:` entry naming
     /// `name` is known to be (§3.2 constraint 3 forbids a second; template
     /// validation does not check it).
     pub(crate) fn entry_in_step(&self, i: usize, step: &StepTemplate, name: &str) -> KnownEntry {
@@ -594,9 +690,16 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
             }
         })
         .collect();
-    let mut entries = Vec::with_capacity(jt.steps.len());
-    let mut step_environments = Vec::with_capacity(jt.steps.len());
-    for step in &jt.steps {
+    let control_flow = ctx.profile.has_extension(ModelExtension::ControlFlow);
+    let f = FsCtx {
+        cf: control_flow.then_some(jt),
+        ..f
+    };
+    let mut entries = Vec::new();
+    let mut step_environments = Vec::new();
+    let mut steps_known_enabled = Vec::new();
+    for st in jt.step_templates() {
+        let step = st.step;
         let has_expression = step
             .dependencies
             .iter()
@@ -606,11 +709,23 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
                 .step_environments
                 .iter()
                 .flatten()
-                .any(|e| matches!(e.enable_if, Some(ExprField::Expression(_))));
+                .any(|e| matches!(e.enable_if, Some(ExprField::Expression(_))))
+            || matches!(step.enable_if, Some(ExprField::Expression(_)))
+            || st.step_loop.is_some_and(|l| {
+                matches!(l.enable_if, Some(ExprField::Expression(_)))
+                    || matches!(
+                        l.loop_definition.while_condition,
+                        Some(ExprField::Expression(_))
+                    )
+            });
         // The Step's template scope, built only when an expression needs
-        // it. Pass 8 reports its `let` errors.
+        // it. Pass 8 reports its `let` errors. With CONTROL_FLOW, the
+        // `Steps.*`, `Loop.*`, and `RawLoop.*` symbols its fields may read
+        // are not yet known, so they are `unresolved` of their types (§7.6
+        // rule 5).
+        let reader = StepsReader::Step(StepLocation::of(&st));
         let symtab = if has_expression {
-            f.step_let_scope(step, &[], &mut ValidationErrors::default())
+            f.step_let_scope_for(step, reader, &[], &mut ValidationErrors::default())
                 .symtab
         } else {
             SymbolTable::new()
@@ -636,11 +751,23 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
                 .map(|e| known(e.enable_if.as_ref()))
                 .collect(),
         );
+        // RFC 0011 `<Environment>` item 3: a Step's own `enableIf` (which
+        // reads no `let`), and a body Step's loop's `enableIf` and
+        // `while`, read in the same scope with `Loop.*` not yet known.
+        steps_known_enabled.push(
+            !control_flow
+                || (known(step.enable_if.as_ref()) == Some(true)
+                    && st.step_loop.is_none_or(|l| {
+                        known(l.enable_if.as_ref()) == Some(true)
+                            && known(l.loop_definition.while_condition.as_ref()) == Some(true)
+                    })),
+        );
     }
     KnownEnableIfs {
         job_environments,
         entries,
         step_environments,
+        steps_known_enabled,
     }
 }
 
@@ -680,7 +807,7 @@ fn validate_env_param_value_fs(
     target: Option<&ExprType>,
     full: bool,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -709,6 +836,13 @@ fn validate_env_param_value_fs(
 /// external Environment, for an entry whose `enableIf` is not known to be
 /// `true`, and wherever the Environment may be disabled for the Step and
 /// its own `enableIf` does not read the value.
+///
+/// With `CONTROL_FLOW`, an entry may not read `Steps.*`, `Loop.*`, or
+/// `RawLoop.*`, directly or through a `let` binding (RFC 0011
+/// `<Environment>` item 2), which `scope` reports, and for a Step not known
+/// to be enabled, resolving a value is part of its Environment selection
+/// (RFC 0011 `<Environment>` item 3, "Before Job creation"), so the value is
+/// checked as one that job creation may not evaluate.
 #[allow(clippy::too_many_arguments)]
 fn validate_env_entry_values(
     f: &FsCtx<'_>,
@@ -716,10 +850,12 @@ fn validate_env_entry_values(
     step: &StepTemplate,
     step_index: usize,
     known: &KnownEnableIfs,
-    symtab: &SymbolTable,
+    scope: &EntryScope,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
+    let symtab = &scope.symtab;
+    let step_runs = known.step_known_enabled(step_index);
     let Some(deps) = &step.dependencies else {
         return;
     };
@@ -739,14 +875,22 @@ fn validate_env_entry_values(
             let target = job_env
                 .and_then(|e| e.defs.get(key.as_str()))
                 .map(|d| d.job_param_type().expr_type());
-            let full = resolved.as_ref().is_some_and(|r| r(key));
+            let value_path = path_field(&params_path, key);
+            let run_time = scope.run_time_references(fs.accessed_symbols().into_iter());
+            if !run_time.is_empty() {
+                for message in run_time {
+                    errors.add(&value_path, message);
+                }
+                continue;
+            }
+            let full = step_runs && resolved.as_ref().is_some_and(|r| r(key));
             validate_env_param_value_fs(
                 fs,
                 target.as_ref(),
                 full,
                 symtab,
                 &f.template,
-                &path_field(&params_path, key),
+                &value_path,
                 errors,
             );
         }
@@ -764,7 +908,7 @@ fn validate_env_entry_values(
 fn validate_enable_if(
     f: &FsCtx<'_>,
     step: &StepTemplate,
-    symtab: &SymbolTable,
+    scope: &EntryScope,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -773,10 +917,121 @@ fn validate_enable_if(
         let (Some(_), Some(enable_if)) = (dep.environment(), &dep.enable_if) else {
             continue;
         };
-        if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, symtab, &f.field) {
-            errors.add(&path_field(&path_index(&deps_path, j), "enableIf"), msg);
+        let path = path_field(&path_index(&deps_path, j), "enableIf");
+        let run_time = scope.run_time_references(
+            expr_field::accessed_symbols_with_profile(enable_if, &f.template.profile).into_iter(),
+        );
+        if !run_time.is_empty() {
+            for message in run_time {
+                errors.add(&path, message);
+            }
+            continue;
+        }
+        if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, &scope.symtab, &f.field)
+        {
+            errors.add(&path, msg);
         }
     }
+}
+
+/// The scope of a Step's `environment:` entries' values and `enableIf` at
+/// template validation (§7.3.2): the Step's template scope (`RawParam.*`,
+/// non-PATH `Param.*`, `Job.Name`, `Job.EnvNames`, `Step.Name`, and the
+/// Step's `let` names). With `CONTROL_FLOW` an entry may not read
+/// `Steps.*`, `Loop.*`, or `RawLoop.*`, directly or through a `let` binding
+/// (RFC 0011 `<Environment>` item 2), so those symbols are not in it, and
+/// neither are the bindings that read them, however indirectly
+/// (`run_time_lets`).
+struct EntryScope {
+    symtab: SymbolTable,
+    run_time_lets: HashSet<String>,
+}
+
+impl EntryScope {
+    /// The scope for `step`: `step_scope`, its template scope with its
+    /// `let` bindings evaluated, without `CONTROL_FLOW`; with it, the
+    /// Step's base scope with only the bindings that read no run-time
+    /// symbol evaluated in.
+    fn of(f: &FsCtx<'_>, step: &StepTemplate, step_scope: &SymbolTable) -> Self {
+        let mut run_time_lets = HashSet::new();
+        if f.cf.is_none() || !f.expr {
+            return Self {
+                symtab: step_scope.clone(),
+                run_time_lets,
+            };
+        }
+        let mut symtab = f.step_base_scope();
+        let mut scratch = ValidationErrors::default();
+        for binding in step.let_bindings.iter().flatten() {
+            let Some(eq_pos) = binding.find('=') else {
+                continue;
+            };
+            let name = binding[..eq_pos].trim();
+            let reads_run_time = ParsedExpression::new(binding[eq_pos + 1..].trim())
+                .map(|p| {
+                    p.accessed_symbols().iter().any(|s| {
+                        is_run_time_symbol(s)
+                            || run_time_lets.contains(s.split('.').next().unwrap_or(s))
+                    })
+                })
+                .unwrap_or(false);
+            if reads_run_time {
+                run_time_lets.insert(name.to_string());
+                continue;
+            }
+            evaluate_let_binding(
+                binding,
+                eq_pos,
+                &[],
+                false,
+                &mut symtab,
+                &f.template,
+                &mut scratch,
+            );
+        }
+        Self {
+            symtab,
+            run_time_lets,
+        }
+    }
+
+    /// The errors for the `symbols` an entry's field reads that it may not:
+    /// a `Steps.*`, `Loop.*`, or `RawLoop.*` symbol, or a `let` binding that
+    /// reads one.
+    fn run_time_references(&self, symbols: impl Iterator<Item = String>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for sym in symbols {
+            if !seen.insert(sym.clone()) {
+                continue;
+            }
+            if is_run_time_symbol(&sym) {
+                out.push(format!(
+                    "'{sym}': an environment entry may not read Steps.*, Loop.*, or RawLoop.* \
+                     (RFC 0011 <Environment> item 2): which Environments a Step's Sessions \
+                     enter, and its Environment parameter values, depend only on values known \
+                     when the Job is created."
+                ));
+            } else if self
+                .run_time_lets
+                .contains(sym.split('.').next().unwrap_or(&sym))
+            {
+                out.push(format!(
+                    "'{sym}' is a let binding that reads Steps.*, Loop.*, or RawLoop.*, which an \
+                     environment entry may not read, directly or through a let binding (RFC 0011 \
+                     <Environment> item 2)."
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// Whether `sym` is a `Steps.*`, `Loop.*`, or `RawLoop.*` symbol.
+fn is_run_time_symbol(sym: &str) -> bool {
+    ["Steps.", "Loop.", "RawLoop."]
+        .iter()
+        .any(|p| sym.starts_with(p))
 }
 
 /// Pass-8 check of an Environment's own `enableIf` (`ENV_PARAMS`, §4 item
@@ -798,8 +1053,24 @@ fn validate_env_enable_if(
     let Some(enable_if) = &env.enable_if else {
         return;
     };
+    let path = path_field(env_path, "enableIf");
+    // CONTROL_FLOW (RFC 0011 <Environment> item 1): a `Steps.*`,
+    // `Loop.*`, or `RawLoop.*` reference this Environment may not read is
+    // explained one by one, as for a format string.
+    let steps_errors = f
+        .template
+        .steps_errors(&expr_field::accessed_symbols_with_profile(
+            enable_if,
+            &f.template.profile,
+        ));
+    if !steps_errors.is_empty() {
+        for message in steps_errors {
+            errors.add(&path, message);
+        }
+        return;
+    }
     if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, symtab, &f.field) {
-        errors.add(&path_field(env_path, "enableIf"), msg);
+        errors.add(&path, msg);
     }
 }
 
@@ -818,7 +1089,7 @@ fn validate_env_param_defaults(
     env: &Environment,
     taken: &dyn Fn(&str) -> bool,
     default_symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     env_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -942,6 +1213,7 @@ const NOTIFY_PERIOD_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint
 /// opt-in caps ([`Self::ResolvedString`] / [`Self::ArgListItem`]) have no
 /// raw-text pass, so `validate_fs_with` checks a literal field's exact
 /// raw length against them instead.
+#[derive(Clone)]
 enum ResolvedConstraint<'a> {
     /// A string field with a maximum resolved length in characters.
     /// `forbid_control_chars` and `forbid_empty` add the §1.1.1 checks
@@ -1044,6 +1316,23 @@ enum ResolvedConstraint<'a> {
     /// resulting entry, with the same certainly-a-string gating as
     /// [`Self::TextListItem`].
     ArgListItem { max_len: usize },
+    /// RFC 0011 `<JobOutputDefinition>` `value`: target type `ty` made
+    /// optional, since a `null` result means the output has no value. A
+    /// fully static multi-segment string must convert to `ty`.
+    JobOutputValue { ty: &'a ExprType },
+    /// RFC 0013 loop `initial`, `next`, and loop output `value`: target
+    /// type `ty`, not made optional, since a `null` result is an error. A
+    /// fully static multi-segment string must convert to `ty`, as for
+    /// [`Self::JobOutputValue`].
+    LoopValue { ty: &'a ExprType },
+    /// The wrapped constraint's target type, for a field whose resolved
+    /// values are checked at a later stage (a Job Environment's
+    /// `hostRequirements` with `CONTROL_FLOW`, see
+    /// [`HostRequirementsStandards::values_checked`]): the field is
+    /// evaluated with the target, and an error is reported only when it
+    /// holds whatever the values not yet known are, as for a value job
+    /// creation may not evaluate ([`validate_env_param_value_fs`]).
+    Deferred(&'a ResolvedConstraint<'a>),
 }
 
 impl ResolvedConstraint<'_> {
@@ -1093,6 +1382,50 @@ impl ResolvedConstraint<'_> {
                 ExprType::NULLTYPE,
             ]))),
             Self::ResolvedString { .. } | Self::ArgListItem { .. } => None,
+            Self::JobOutputValue { ty } => Some(fixed_type(ExprType::union(vec![
+                (*ty).clone(),
+                ExprType::NULLTYPE,
+            ]))),
+            Self::LoopValue { ty } => Some((*ty).clone()),
+            Self::Deferred(c) => c.target_type(),
+        }
+    }
+
+    /// What a whole-field expression's `null` does in the field (Expression
+    /// Language §1.3.2), for RFC 0011's null-discard warning: a list item
+    /// skips it, an optional field (`int?`, `float?`, `string?`, or
+    /// `list[string]?`) omits it, and in a required field it is an error.
+    /// A `<JobOutputDefinition>` *value*'s `null` is the output's value
+    /// (RFC 0011 §`<JobOutputDefinition>` item 3), not an omitted field.
+    /// An action `command` or embedded-file `data` is required, but this
+    /// implementation resolves it with no target type as one string
+    /// (`resolve_string_with`), so its `null` becomes the empty string;
+    /// those fields pass [`WholeFieldNull::BecomesEmptyString`] whether or
+    /// not the caller caps their length, as `args` elements pass
+    /// [`WholeFieldNull::SkipsListItem`], so the `ResolvedString` and
+    /// `ArgListItem` arms here are fallbacks no call site reaches today.
+    fn whole_field_null(&self) -> WholeFieldNull {
+        match self {
+            Self::TextListItem { .. }
+            | Self::NumericListItem { .. }
+            | Self::AttributeValue { .. }
+            | Self::ArgListItem { .. } => WholeFieldNull::SkipsListItem,
+            Self::AttributeValueList { .. } | Self::Float { .. } | Self::CancelationMode => {
+                WholeFieldNull::OmitsField
+            }
+            Self::Int { nullable, .. } => {
+                if *nullable {
+                    WholeFieldNull::OmitsField
+                } else {
+                    WholeFieldNull::NotDiscarded
+                }
+            }
+            Self::ResolvedString { .. } => WholeFieldNull::BecomesEmptyString,
+            Self::Text { .. }
+            | Self::CapabilityName { .. }
+            | Self::JobOutputValue { .. }
+            | Self::LoopValue { .. } => WholeFieldNull::NotDiscarded,
+            Self::Deferred(c) => c.whole_field_null(),
         }
     }
 }
@@ -1165,7 +1498,44 @@ impl ResolvedConstraint<'_> {
             ),
             Self::Float { positive, msg } => check_float(sr, fs, *positive, msg, path, errors),
             Self::CancelationMode => check_cancelation_mode(sr, path, errors),
+            Self::JobOutputValue { ty } | Self::LoopValue { ty } => {
+                check_converts_value(sr, ty, path, errors)
+            }
+            // The value is checked by the Steps that take the field.
+            Self::Deferred(_) => {}
         }
+    }
+}
+
+/// [`ResolvedConstraint::JobOutputValue`] and
+/// [`ResolvedConstraint::LoopValue`]: a whole-field expression was already
+/// resolved with the target type; a multi-segment string resolves to text,
+/// which is then converted. When the text is fully static it is converted
+/// here; otherwise its type must be one that a string can convert to (not
+/// a list), decided on the type alone.
+fn check_converts_value(
+    sr: &openjd_expr::StaticResolution,
+    ty: &ExprType,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    match &sr.resolved_value {
+        Some(ExprValue::String(text)) => {
+            if *ty != ExprType::STRING {
+                check_string_converts(text, ty, path, errors);
+            }
+        }
+        None if sr.resolved_type == ExprType::STRING => {
+            if let Err(message) =
+                ExprValue::unresolved(ExprType::STRING).coerce(ty, PathFormat::Posix)
+            {
+                errors.add(
+                    path,
+                    format!("resolves to text, which must convert to {ty}: {message}."),
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1548,7 +1918,8 @@ fn check_cancelation_mode(
 /// isn't known yet, and a TEMPLATE-scope path reaching a host-scope
 /// symbol table is unresolved too ([`unresolve_template_paths`]; see
 /// specs/model/validation.md § Path Format).
-struct FsEval {
+#[derive(Clone)]
+pub(super) struct FsEval<'a> {
     /// `EXPR`: an interpolation may be any expression. Without it, each
     /// interpolation is a `<ValueReference>`, a bare dotted name
     /// (Template Schemas §7.3).
@@ -1557,9 +1928,20 @@ struct FsEval {
     lib: std::sync::Arc<FunctionLibrary>,
     memory_limit: Option<usize>,
     operation_limit: Option<usize>,
+    /// With `CONTROL_FLOW`, where the format strings this evaluates sit, so
+    /// that a `Steps.*`, `Loop.*`, or `RawLoop.*` reference that is not
+    /// available gets a specific message (see [`control_flow_ref_errors`])
+    /// instead of EXPR's generic one. `None` without `CONTROL_FLOW`, and in
+    /// the job-creation re-checks, which only see templates that passed
+    /// this check.
+    steps: Option<StepsRefContext<'a>>,
+    /// With `CONTROL_FLOW`, the `let` bindings in scope that read a
+    /// `Steps.*` value of type `T?`, for the null-discard warning (see
+    /// [`check_null_discard`]). `None` where no `let` binding is in scope.
+    nullable_lets: Option<&'a NullableLets>,
 }
 
-impl FsEval {
+impl<'a> FsEval<'a> {
     /// The evaluator for `ctx`'s profile in `host_context`: `None` for
     /// template scope, `Unresolved` for session and task scopes, where host
     /// functions such as `apply_path_mapping` type-check.
@@ -1571,6 +1953,59 @@ impl FsEval {
             profile,
             memory_limit: ctx.caller_limits.max_eval_memory_bytes,
             operation_limit: ctx.caller_limits.max_eval_operations,
+            steps: None,
+            nullable_lets: None,
+        }
+    }
+
+    /// This evaluator, checking `Steps.*` references against `steps`.
+    fn with_steps(&self, steps: Option<StepsRefContext<'a>>) -> Self {
+        Self {
+            steps,
+            ..self.clone()
+        }
+    }
+
+    /// This evaluator, with `lets` as the `let` bindings in scope that read
+    /// a `Steps.*` value of type `T?`.
+    fn with_nullable_lets<'b>(&self, lets: Option<&'b NullableLets>) -> FsEval<'b>
+    where
+        'a: 'b,
+    {
+        FsEval {
+            nullable_lets: lets,
+            ..self.clone()
+        }
+    }
+
+    /// Whether this evaluator checks `Steps.*` references: pass 8 with
+    /// `CONTROL_FLOW`.
+    pub(super) fn checks_steps(&self) -> bool {
+        self.steps.is_some()
+    }
+
+    /// The `let` bindings in scope that read a `Steps.*` value of type `T?`.
+    pub(super) fn nullable_lets(&self) -> Option<&'a NullableLets> {
+        self.nullable_lets
+    }
+
+    /// Evaluate one parsed expression against `symtab`, with this
+    /// evaluator's library and budgets, the POSIX path format, and no
+    /// target type.
+    pub(super) fn evaluate(
+        &self,
+        parsed: &ParsedExpression,
+        symtab: &SymbolTable,
+    ) -> Result<ExprValue, openjd_expr::ExpressionError> {
+        self.budgeted(parsed.with_library(&self.lib))
+            .evaluate(&[symtab])
+    }
+
+    /// The `Steps.*` errors for `symbols`, empty when no check applies.
+    fn steps_errors<'s>(&self, symbols: impl IntoIterator<Item = &'s String>) -> Vec<String> {
+        match &self.steps {
+            Some(ctx) => control_flow_ref_errors(symbols, ctx),
+            None => Vec::new(),
         }
     }
 
@@ -1618,7 +2053,7 @@ impl FsEval {
 fn validate_fs(
     fs: &FormatString,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -1638,7 +2073,7 @@ fn validate_int_range_fs(
     range: &crate::template::IntRange,
     item_constraint: Option<&ResolvedConstraint<'_>>,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     range_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -1795,9 +2230,33 @@ fn check_values_for_static_name(
 fn validate_fs_with(
     fs: &FormatString,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     path: &[PathElement],
     constraint: Option<&ResolvedConstraint<'_>>,
+    errors: &mut ValidationErrors,
+) -> Option<openjd_expr::StaticResolution> {
+    let whole = constraint.map_or(
+        WholeFieldNull::NotDiscarded,
+        ResolvedConstraint::whole_field_null,
+    );
+    validate_fs_at(fs, symtab, ev, path, constraint, whole, errors)
+}
+
+/// [`validate_fs_with`] for a field whose whole-field `null` is `whole`
+/// rather than what `constraint` implies, because the field has no
+/// constraint unless the caller caps its length: an action `args` element
+/// (a list item), and an action `command` or embedded-file `data` (whose
+/// `null` becomes the empty string). With `CONTROL_FLOW` it also explains
+/// each `Steps.*`, `Loop.*`, or `RawLoop.*` reference the field may not
+/// read, and applies RFC 0011's null-discard warning
+/// ([`check_null_discard`]).
+fn validate_fs_at(
+    fs: &FormatString,
+    symtab: &SymbolTable,
+    ev: &FsEval<'_>,
+    path: &[PathElement],
+    constraint: Option<&ResolvedConstraint<'_>>,
+    whole: WholeFieldNull,
     errors: &mut ValidationErrors,
 ) -> Option<openjd_expr::StaticResolution> {
     if fs.is_literal() {
@@ -1825,7 +2284,19 @@ fn validate_fs_with(
     if !ev.expr && fs.has_complex_expressions() {
         errors.add(path, COMPLEX_EXPRESSION_REQUIRES_EXPR);
     }
+    // `Steps.*` references that are not available are explained one by
+    // one, and the field is not evaluated: evaluating it would only add
+    // EXPR's generic "Undefined variable" for the same reference.
+    let steps_errors = ev.steps_errors(&fs.accessed_symbols());
+    if !steps_errors.is_empty() {
+        for message in steps_errors {
+            errors.add(path, message);
+        }
+        return None;
+    }
+    check_null_discard(fs, symtab, ev, path, whole, errors);
     let target = constraint.and_then(ResolvedConstraint::target_type);
+    let deferred = matches!(constraint, Some(ResolvedConstraint::Deferred(_)));
     match fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
         Ok(sr) => {
             if let Some(c) = constraint {
@@ -1834,7 +2305,13 @@ fn validate_fs_with(
             Some(sr)
         }
         Err(e) => {
-            add_fs_validation_error(&e, path, errors);
+            if !deferred
+                || e.expression_error
+                    .as_deref()
+                    .is_none_or(openjd_expr::ExpressionError::is_independent_of_values)
+            {
+                add_fs_validation_error(&e, path, errors);
+            }
             None
         }
     }
@@ -1925,6 +2402,18 @@ fn validate_step_script(
             errors,
         );
     }
+    // The script's `let` bindings, and the Step's, that read a `Steps.*`
+    // value of type `T?` (the null-discard warning).
+    let script_lets = nullable_lets(
+        script
+            .let_bindings
+            .as_deref()
+            .filter(|_| f.expr && f.host.checks_steps()),
+        &f.host.profile,
+        task_symtab,
+        f.host.nullable_lets(),
+    );
+    let f = &f.with_host_lets(&script_lets);
     validate_step_script_body(
         f,
         script,
@@ -2009,7 +2498,7 @@ fn validate_step_script_body(
 fn validate_action_timing_fs(
     action: &Action,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     action_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -2067,7 +2556,7 @@ fn validate_action_timing_fs(
 fn validate_env_actions_timing_fs(
     script: &EnvironmentScript,
     template_symtab: &SymbolTable,
-    template_ev: &FsEval,
+    template_ev: &FsEval<'_>,
     actions_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -2095,7 +2584,7 @@ fn validate_env_actions_timing_fs(
 fn validate_action_fs(
     action: &Action,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     action_path: &[PathElement],
     max_resolved_arg_len: Option<usize>,
     errors: &mut ValidationErrors,
@@ -2104,23 +2593,27 @@ fn validate_action_fs(
         max_resolved_arg_len.map(|max_len| ResolvedConstraint::ResolvedString { max_len });
     let arg_constraint =
         max_resolved_arg_len.map(|max_len| ResolvedConstraint::ArgListItem { max_len });
-    validate_fs_with(
+    validate_fs_at(
         &action.command,
         symtab,
         ev,
         &path_field(action_path, "command"),
         command_constraint.as_ref(),
+        WholeFieldNull::BecomesEmptyString,
         errors,
     );
     if let Some(args) = &action.args {
         let args_path = path_field(action_path, "args");
         for (j, arg) in args.iter().enumerate() {
-            validate_fs_with(
+            // An `args` element is a list item whether or not the caller
+            // caps its length (Expression Language §1.3.2).
+            validate_fs_at(
                 arg,
                 symtab,
                 ev,
                 &path_index(&args_path, j),
                 arg_constraint.as_ref(),
+                WholeFieldNull::SkipsListItem,
                 errors,
             );
         }
@@ -2212,12 +2705,13 @@ fn check_embedded_files_data(
     for (j, file) in files.into_iter().flatten().enumerate() {
         let Some(data) = &file.data else { continue };
         let data_path = path_field(&path_index(&files_path, j), "data");
-        validate_fs_with(
+        validate_fs_at(
             data,
             symtab,
             &f.host,
             &data_path,
             data_constraint.as_ref(),
+            WholeFieldNull::BecomesEmptyString,
             errors,
         );
     }
@@ -2225,10 +2719,32 @@ fn check_embedded_files_data(
 
 /// The standard capability tables a `hostRequirements` check needs
 /// (§3.3.1.1, §3.3.2.1, §3.3.2.2), for the document's profile.
+#[derive(Clone)]
 struct HostRequirementsStandards {
     amounts: &'static [&'static str],
     attribute_names: Vec<&'static str>,
     attributes: &'static [(&'static str, &'static [&'static str])],
+    /// The values the format strings resolve to here are checked: always,
+    /// except for a Job Environment's in a Job Template that lists
+    /// `CONTROL_FLOW` when no Step known to be enabled certainly enters it
+    /// ([`job_environment_taken`]). RFC 0011 `<Environment>` item 3
+    /// ("Before Job creation") resolves an Environment's `hostRequirements`
+    /// per Step, so an error in its resolved values is made before Job
+    /// creation only for such a Step; the rest is checked as for a value job
+    /// creation may not evaluate ([`ResolvedConstraint::Deferred`]).
+    values_checked: bool,
+}
+
+impl HostRequirementsStandards {
+    /// `c`, or [`ResolvedConstraint::Deferred`] of it when the values are
+    /// not checked here.
+    fn constraint<'c>(&self, c: &'c ResolvedConstraint<'c>) -> ResolvedConstraint<'c> {
+        if self.values_checked {
+            c.clone()
+        } else {
+            ResolvedConstraint::Deferred(c)
+        }
+    }
 }
 
 /// Whether a list item of an attribute's `anyOf` or `allOf` is known to
@@ -2423,7 +2939,7 @@ fn add_coercion_error(
 fn validate_attribute_values_expression(
     fs: &FormatString,
     hr_symtab: &SymbolTable,
-    template_ev: &FsEval,
+    template_ev: &FsEval<'_>,
     field_path: &[PathElement],
     constraint: &ResolvedConstraint<'_>,
     errors: &mut ValidationErrors,
@@ -2533,6 +3049,9 @@ struct HostRequirementsRules {
 /// against `hr_symtab`, the scope its format strings resolve in: a Step's
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
 /// `let`), or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
+///
+/// With [`HostRequirementsStandards::values_checked`] false, nothing that
+/// depends on the resolved values is reported.
 fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,
@@ -2546,11 +3065,13 @@ fn validate_host_requirements_fs(
         known_value_checks,
     } = rules;
     let template_ev = &f.template;
+    let standards = &f.standards;
     let standard_amounts = f.standards.amounts;
     let standard_attr_names = &f.standards.attribute_names;
     let standard_attrs = f.standards.attributes;
-    // The whole-requirement checks of known values, made with ENV_PARAMS.
-    let known_value_checks = env_params && known_value_checks;
+    // The whole-requirement checks of known values, made with ENV_PARAMS,
+    // and only where the resolved values are checked.
+    let known_value_checks = env_params && known_value_checks && standards.values_checked;
     // §3.3.1.1 / §3.3.2.1: a capability name is `@fmtstring`, and its
     // constraints apply to the resolved name. The name's
     // expressions are checked against the symbols available when it
@@ -2572,7 +3093,7 @@ fn validate_host_requirements_fs(
                 hr_symtab,
                 template_ev,
                 &path_field(&amt_path, "name"),
-                Some(&name_constraint),
+                Some(&standards.constraint(&name_constraint)),
                 errors,
             );
             let mut present = false;
@@ -2592,7 +3113,7 @@ fn validate_host_requirements_fs(
                         hr_symtab,
                         template_ev,
                         &path_field(&amt_path, field),
-                        Some(&ResolvedConstraint::Float { positive, msg }),
+                        Some(&standards.constraint(&ResolvedConstraint::Float { positive, msg })),
                         errors,
                     );
                     present |= certainly_present(bound, bound_sr.as_ref());
@@ -2616,12 +3137,14 @@ fn validate_host_requirements_fs(
                 env_params && amt.is_nullable(),
             ));
         }
-        check_known_names_unique(
-            &known_names,
-            helpers::CapabilityKind::Amount,
-            &amounts_path,
-            errors,
-        );
+        if standards.values_checked {
+            check_known_names_unique(
+                &known_names,
+                helpers::CapabilityKind::Amount,
+                &amounts_path,
+                errors,
+            );
+        }
     }
     if let Some(attrs) = &hr.attributes {
         let attrs_path = path_field(hr_path, "attributes");
@@ -2637,16 +3160,21 @@ fn validate_host_requirements_fs(
                 hr_symtab,
                 template_ev,
                 &path_field(&attr_path, "name"),
-                Some(&name_constraint),
+                Some(&standards.constraint(&name_constraint)),
                 errors,
             );
             let known = known_capability_name(&attr.name, sr.as_ref());
             // The values are checked against the name when it is
             // known here, and against the resolved name at job
             // creation otherwise.
-            let capability_name = known.as_ref().map_or("", |k| k.name.as_str());
+            let capability_name = known
+                .as_ref()
+                .filter(|_| standards.values_checked)
+                .map_or("", |k| k.name.as_str());
             if let Some(k) = known.as_ref().filter(|k| !k.literal) {
-                check_values_for_static_name(&k.name, attr, standard_attrs, &attr_path, errors);
+                if standards.values_checked {
+                    check_values_for_static_name(&k.name, attr, standard_attrs, &attr_path, errors);
+                }
             }
             let attr_constraint = ResolvedConstraint::AttributeValue {
                 capability_name,
@@ -2676,7 +3204,7 @@ fn validate_host_requirements_fs(
                                 hr_symtab,
                                 template_ev,
                                 &path_index(&field_path, k),
-                                Some(&attr_constraint),
+                                Some(&standards.constraint(&attr_constraint)),
                                 errors,
                             );
                             may_have_values |=
@@ -2747,7 +3275,7 @@ fn validate_host_requirements_fs(
                             hr_symtab,
                             template_ev,
                             &field_path,
-                            &constraint,
+                            &standards.constraint(&constraint),
                             errors,
                         );
                         present |= certainly_present(fs, sr.as_ref());
@@ -2759,13 +3287,533 @@ fn validate_host_requirements_fs(
             let kept = !env_params || present;
             known_names.push(compared_name(known, kept, env_params && attr.is_nullable()));
         }
-        check_known_names_unique(
-            &known_names,
-            helpers::CapabilityKind::Attribute,
-            &attrs_path,
+        if standards.values_checked {
+            check_known_names_unique(
+                &known_names,
+                helpers::CapabilityKind::Attribute,
+                &attrs_path,
+                errors,
+            );
+        }
+    }
+}
+
+/// Report the unavailable `Steps.*` references of a format string that
+/// pass 8 does not otherwise evaluate: a whole-field expression `range` of a
+/// `STRING`, `PATH`, or `FLOAT` Task parameter. Those fields are checked only
+/// when job creation resolves them, a gap that predates `CONTROL_FLOW`; RFC
+/// 0011's `Steps.*` scope rules are still enforced on them here.
+fn check_steps_refs_only(
+    fs: &FormatString,
+    symtab: &SymbolTable,
+    ev: &FsEval<'_>,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let steps_errors = ev.steps_errors(&fs.accessed_symbols());
+    if steps_errors.is_empty() {
+        // A whole-field range is required, so only an expression with text
+        // around it can draw RFC 0011's null-discard warning.
+        check_null_discard(fs, symtab, ev, path, WholeFieldNull::NotDiscarded, errors);
+    }
+    for message in steps_errors {
+        errors.add(path, message);
+    }
+}
+
+/// Validate a condition: a Step's or a loop's `enableIf` (RFC 0011
+/// §Validation item 6), or a loop's `while` or `until` (RFC 0013
+/// §Validation item 10). Each is an expression field of type `bool` (RFC
+/// 0010's Template Schemas §7.6 rules 1, 2, and 4), checked against
+/// `symtab`, the restricted scope its location allows, in template scope.
+///
+/// A boolean scalar needs no check, and any other scalar or a `null` is
+/// an error. An expression must parse (a value written as a format string
+/// does not), and its static type must fit `bool`: `bool?` is accepted,
+/// its `null` failing the Step or loop when it is evaluated. A `Steps.*`,
+/// `Loop.*`, or `RawLoop.*` reference that the field may not read is
+/// explained one by one, as for a format string, and the field is not
+/// evaluated.
+fn validate_condition(
+    f: &FsCtx<'_>,
+    field: Option<&ExprField>,
+    symtab: &SymbolTable,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let Some(field) = field else {
+        return;
+    };
+    let steps_errors = f
+        .template
+        .steps_errors(&expr_field::accessed_symbols_with_profile(
+            field,
+            &f.template.profile,
+        ));
+    if !steps_errors.is_empty() {
+        for message in steps_errors {
+            errors.add(path, message);
+        }
+        return;
+    }
+    if let Err(message) = expr_field::validate(field, &ExprType::BOOL, symtab, &f.field) {
+        errors.add(path, expr_field::with_source(message, field));
+    }
+}
+
+/// EXPR's implicit `string` → `ty` coercion (§1.2.3) applied to the text a
+/// job output or loop value resolves to, reporting a failure at `path`.
+fn check_string_converts(
+    text: &str,
+    ty: &ExprType,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if let Err(message) = ExprValue::String(text.to_string()).coerce(ty, PathFormat::Posix) {
+        errors.add(path, format!("must convert to {ty}: {message}."));
+    }
+}
+
+/// Validate each `<JobOutputDefinition>` `value` (RFC 0011 §Validation item
+/// 9) against the job output scope: `Param.*` (minus `PATH` types),
+/// `RawParam.*`, `Job.Name`, and the TEMPLATE-scope `Steps.*` symbols of
+/// every Step with an `<Identifier>` name, with no dependency required. No
+/// `Step.Name`, `Task.*`, `Session.*`, or `let` names. The target type is
+/// the declared type's expression type, made optional; a literal value is
+/// converted to it here, as a static multi-segment string is, and checked
+/// against the output's constraint properties when they are valid for its
+/// type (RFC 0011 `<JobOutputDefinition>` item 5; pass 12 reports them
+/// otherwise), with the message Job creation would give.
+fn validate_job_output_values(f: &FsCtx<'_>, jt: &JobTemplate, errors: &mut ValidationErrors) {
+    let outputs = jt.job_output_definitions_list();
+    if outputs.is_empty() {
+        return;
+    }
+    // `Job.EnvNames` with ENV_PARAMS, which CONTROL_FLOW requires (RFC
+    // 0011 `<Environment>`, after item 8).
+    let mut symtab = f.job_scope();
+    add_job_output_steps_scope(&mut symtab, jt).expect("symtab");
+    let ev = f
+        .template
+        .with_steps(f.steps_ref(StepsReader::JobOutput, StepsFieldScope::Template));
+    let list_path = path_field(&[], "jobOutputDefinitions");
+    for (i, def) in outputs.iter().enumerate() {
+        let path = path_field(&path_index(&list_path, i), "value");
+        let ty = def.job_param_type().expr_type();
+        let value = def.value();
+        if value.is_literal() {
+            let before = errors.len();
+            if ty != ExprType::STRING {
+                check_string_converts(value.raw(), &ty, &path, errors);
+            }
+            let valid = def
+                .definition()
+                .validate_definition_with(
+                    &f.limits,
+                    crate::template::RangeExprLengthCheck::AsWrittenAndCanonical,
+                )
+                .is_ok();
+            if errors.len() == before && valid {
+                check_literal_job_output(def, &ty, &path, errors);
+            }
+            continue;
+        }
+        validate_fs_with(
+            value,
+            &symtab,
+            &ev,
+            &path,
+            Some(&ResolvedConstraint::JobOutputValue { ty: &ty }),
             errors,
         );
     }
+}
+
+/// Check the literal `value` of job output `def`, which converts to `ty`,
+/// against its constraint properties (RFC 0011 `<JobOutputDefinition>` item
+/// 5), as Job creation would: a RANGE_EXPR value in the spelling it is
+/// written in as well as its canonical form (Template Schemas §4.5 item 4),
+/// and the message followed by a line holding the value.
+fn check_literal_job_output(
+    def: &JobOutputDefinition,
+    ty: &ExprType,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let raw = def.value().raw();
+    let written = ExprValue::String(raw.to_string());
+    let checked = if *ty == ExprType::STRING || *ty == ExprType::RANGE_EXPR {
+        written
+    } else {
+        match written.coerce(ty, PathFormat::Posix) {
+            Ok(converted) => converted,
+            // `check_string_converts` has reported it.
+            Err(_) => return,
+        }
+    };
+    if let Err(message) = def
+        .declaration()
+        .check_constraints_as(&checked, crate::job::JOB_OUTPUT_LABEL)
+    {
+        errors.add(
+            path,
+            format!("{message}\n  {}", crate::outputs::shorten(raw)),
+        );
+    }
+}
+
+/// RFC 0013 §`<LoopDefinition>` item 4: `maxIterations`, as a format
+/// string, has type `int` and resolves to 1 to 1,000.
+const MAX_ITERATIONS_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
+    min: 1,
+    min_msg: "maxIterations must be from 1 to 1000.",
+    max: Some((
+        super::control_flow::MAX_ITERATIONS,
+        "maxIterations must be from 1 to 1000.",
+    )),
+    parse_msg: "maxIterations must be an integer.",
+    nullable: false,
+};
+
+/// Validate a loop's own expressions (RFC 0013 §Validation items 7, 8, 9,
+/// and 10), each in the scope RFC 0013 gives it, all resolved before a
+/// Session exists (TEMPLATE scope: a path-typed value only through its
+/// `Raw` form):
+///
+/// | Field | Target type | Reads, besides `Param.*` (minus `PATH`), `RawParam.*`, and `Job.Name` |
+/// |---|---|---|
+/// | `enableIf` | `bool` | `Step.Name`, the loop's dependencies |
+/// | `maxIterations` | `int`, 1 to 1,000 | nothing else |
+/// | each `initial` | the variable's type | the loop's dependencies |
+/// | `while` | `bool` | the loop's dependencies, `Loop.*` |
+/// | `until` | `bool` | the loop's dependencies, its body Steps, `Loop.*` |
+/// | each `next` | the variable's type | as `until` |
+/// | each output `value` | the output's type, or under `APPEND` its element type | as `until` |
+///
+/// None of them may read `Task.*`, `Session.*`, or `let` names, and only
+/// `enableIf` reads `Step.Name` (the loop's name). Each target type is not
+/// made optional, so a `null` result is an error. `enableIf`, `while`, and
+/// `until` are expression fields (RFC 0010's Template Schemas §7.6), checked
+/// by [`validate_condition`]; the others are format strings.
+fn validate_loop_expressions(
+    f: &FsCtx<'_>,
+    entry: usize,
+    l: &StepLoop,
+    errors: &mut ValidationErrors,
+) {
+    let entry_path = path_index(&path_field(&[], "steps"), entry);
+    let loop_path = path_field(&entry_path, "loop");
+    // A value is checked against its declaration's constraints only when
+    // they are valid for its type; pass 12 reports them otherwise.
+    let valid = |d: &crate::template::JobParameterDefinition| {
+        d.validate_definition_with(
+            &f.limits,
+            crate::template::RangeExprLengthCheck::AsWrittenAndCanonical,
+        )
+        .is_ok()
+    };
+    let def = &l.loop_definition;
+    // The symbols of `field`'s scope, with the context that explains a
+    // `Steps.*` or `Loop.*` reference it may not read.
+    let scope_of = |field: LoopField| {
+        let reader = StepsReader::Loop { entry, field };
+        let mut symtab = f.job_scope();
+        if f.expr && field == LoopField::EnableIf {
+            symtab
+                .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                .expect("symtab");
+        }
+        f.seed_steps(&mut symtab, reader, StepsFieldScope::Template);
+        (symtab, f.for_reader(reader, None))
+    };
+
+    let (symtab, fl) = scope_of(LoopField::EnableIf);
+    validate_condition(
+        &fl,
+        l.enable_if.as_ref(),
+        &symtab,
+        &path_field(&entry_path, "enableIf"),
+        errors,
+    );
+
+    if let IntOrFormatString::FormatString(fs) = &def.max_iterations {
+        let (symtab, fl) = scope_of(LoopField::MaxIterations);
+        validate_fs_with(
+            fs,
+            &symtab,
+            &fl.template,
+            &path_field(&loop_path, "maxIterations"),
+            Some(&MAX_ITERATIONS_CONSTRAINT),
+            errors,
+        );
+    }
+
+    let vars_path = path_field(&loop_path, "variables");
+    let (initial_symtab, initial_f) = scope_of(LoopField::Initial);
+    let (next_symtab, next_f) = scope_of(LoopField::Next);
+    for (k, var) in l.variables().iter().enumerate() {
+        let var_path = path_index(&vars_path, k);
+        let ty = var.job_param_type().expr_type();
+        let decl = var.to_output_variable();
+        let declared = LoopValueDecl {
+            decl: &decl,
+            label: "Loop variable",
+            element: false,
+        };
+        let declared = valid(var.definition()).then_some(&declared);
+        validate_loop_value(
+            var.initial(),
+            &ty,
+            declared,
+            &initial_symtab,
+            &initial_f.template,
+            &path_field(&var_path, "initial"),
+            errors,
+        );
+        validate_loop_value(
+            var.next(),
+            &ty,
+            declared,
+            &next_symtab,
+            &next_f.template,
+            &path_field(&var_path, "next"),
+            errors,
+        );
+    }
+
+    for (cond, field, key) in [
+        (&def.while_condition, LoopField::While, "while"),
+        (&def.until_condition, LoopField::Until, "until"),
+    ] {
+        if cond.is_some() {
+            let (symtab, fl) = scope_of(field);
+            validate_condition(
+                &fl,
+                cond.as_ref(),
+                &symtab,
+                &path_field(&loop_path, key),
+                errors,
+            );
+        }
+    }
+
+    let outputs_path = path_field(&entry_path, "outputVariables");
+    let (value_symtab, value_f) = scope_of(LoopField::OutputValue);
+    for (k, ov) in l.output_variables_list().iter().enumerate() {
+        let declared = ov.job_param_type().expr_type();
+        let append = ov.collect() == Some(crate::types::OutputCollectMode::Append);
+        let decl = ov.to_output_variable();
+        let constraints = LoopValueDecl {
+            decl: &decl,
+            label: "Loop output",
+            element: append,
+        };
+        let ty = if append {
+            // A non-list APPEND output is reported by pass 12; check its
+            // value against the declared type.
+            declared.list_element_type().cloned().unwrap_or(declared)
+        } else {
+            declared
+        };
+        validate_loop_value(
+            ov.value(),
+            &ty,
+            valid(ov.definition()).then_some(&constraints),
+            &value_symtab,
+            &value_f.template,
+            &path_field(&path_index(&outputs_path, k), "value"),
+            errors,
+        );
+    }
+}
+
+/// The declaration a loop value is checked against once it is known.
+struct LoopValueDecl<'a> {
+    decl: &'a crate::job::OutputVariable,
+    /// `Loop variable` or `Loop output`, for the message.
+    label: &'a str,
+    /// An `APPEND` output's `value` is one element of the output.
+    element: bool,
+}
+
+/// Validate a loop `initial`, `next`, or output `value` against target type
+/// `ty` (see [`ResolvedConstraint::LoopValue`]). A literal value is converted
+/// to `ty` here, as a static multi-segment string is. A value template
+/// validation can compute (its result with every value not known yet
+/// unresolved is not unresolved, Template Schemas §7.6 rule 5) is also
+/// checked against `declared`'s constraints, whatever the loop's `enableIf`,
+/// `while`, and `until` (§3.8.5), with the message Job creation would give; a
+/// RANGE_EXPR value written as text is checked in that spelling and in its
+/// canonical form, as there.
+fn validate_loop_value(
+    fs: &FormatString,
+    ty: &ExprType,
+    declared: Option<&LoopValueDecl<'_>>,
+    symtab: &SymbolTable,
+    ev: &FsEval<'_>,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let before = errors.len();
+    if fs.is_literal() {
+        if *ty != ExprType::STRING {
+            check_string_converts(fs.raw(), ty, path, errors);
+        }
+    } else {
+        validate_fs_with(
+            fs,
+            symtab,
+            ev,
+            path,
+            Some(&ResolvedConstraint::LoopValue { ty }),
+            errors,
+        );
+    }
+    let Some(declared) = declared else {
+        return;
+    };
+    if errors.len() > before {
+        return;
+    }
+    // Evaluate it in the field's validation scope, where every value not
+    // known yet is unresolved (Template Schemas §7.6 rule 5): a result that
+    // is not unresolved is the value Job creation computes.
+    let Ok(written) = fs.resolve_with(symtab, &ev.options(None)) else {
+        return;
+    };
+    // A single expression's result is known when no part of it is
+    // unresolved. Text with interpolations embeds an unresolved value's
+    // placeholder in a plain string, so it is known only when every symbol
+    // it reads is.
+    let known = if fs.segment_count() == 1 {
+        !crate::job::step_inputs_contains_unresolved(&written)
+    } else {
+        fs.accessed_symbols().iter().all(|s| {
+            symtab
+                .get_value(s)
+                .is_some_and(|v| !crate::job::step_inputs_contains_unresolved(v))
+        })
+    };
+    if !known {
+        return;
+    }
+    let Ok(converted) = (if written.expr_type() == *ty {
+        Ok(written.clone())
+    } else {
+        written.clone().coerce(ty, PathFormat::Posix)
+    }) else {
+        return;
+    };
+    let checked = if *ty == ExprType::RANGE_EXPR && matches!(written, ExprValue::String(_)) {
+        written
+    } else {
+        converted
+    };
+    let result = if declared.element {
+        declared.decl.check_element(&checked)
+    } else {
+        declared.decl.check_constraints(&checked)
+    };
+    if let Err(message) = crate::job::OutputVariable::relabel(result, declared.label) {
+        // As Job creation reports it, with a line holding the expression.
+        errors.add(
+            path,
+            format!("{message}\n  {}", crate::outputs::shorten(fs.raw())),
+        );
+    }
+}
+
+/// Whether a Step known to be enabled certainly enters `jobEnvironments[k]`
+/// of `jt` (RFC 0011 `<Environment>` item 3), and, when `parameter` is
+/// given, takes that parameter's `default`: its entry for the Environment
+/// gives no value for it. Entered is decided by the Environment's
+/// `activation`, the Step's entry for it and the Environment's `enableIf`
+/// as known before Job creation. A Job Environment with an
+/// `exclusiveGroup` is never known to be entered here: an attached
+/// Environment, which comes first in the Job's Environment order, may
+/// supersede it (§4, after item 10).
+fn job_environment_taken(
+    jt: &JobTemplate,
+    known: &KnownEnableIfs,
+    k: usize,
+    parameter: Option<&str>,
+) -> bool {
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
+        return false;
+    };
+    if env.effective_exclusive_group().is_some() {
+        return false;
+    }
+    jt.step_templates().enumerate().any(|(i, st)| {
+        let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
+        // An entry whose name is not literal may name the Environment.
+        if !known.step_known_enabled(i)
+            || deps
+                .iter()
+                .any(|d| d.environment().is_some_and(|n| n.contains("{{")))
+        {
+            return false;
+        }
+        let supplied = parameter.is_some_and(|name| {
+            deps.iter().any(|d| {
+                d.environment() == Some(env.name.as_str())
+                    && d.parameters.as_ref().is_some_and(|p| p.get(name).is_some())
+            })
+        });
+        !supplied
+            && env.certainly_entered(
+                known.job_environment(k),
+                known.entry_in_step(i, st.step, &env.name),
+            )
+    })
+}
+
+/// The checks of `jobEnvironments[k]`'s resolved values that pass 8 leaves
+/// to Job creation for a Job Environment with an `exclusiveGroup`
+/// ([`job_environment_taken`]): its `hostRequirements` in full, and the
+/// non-literal `default` of each parameter `takes_default` names. A
+/// validator given the Environment Templates (`check_environment_templates`)
+/// makes them, with `CONTROL_FLOW`, for an Environment it knows a Step known
+/// to be enabled enters, first of its group (RFC 0011 `<Environment>` item
+/// 3, "Before Job creation"). `jt` has passed template validation, so only
+/// errors in the values are new. Paths are relative to the Job Template.
+pub(crate) fn check_grouped_job_environment_values(
+    jt: &JobTemplate,
+    ctx: &ValidationContext,
+    k: usize,
+    takes_default: impl Fn(&str) -> bool,
+) -> ValidationErrors {
+    let mut errors = ValidationErrors::default();
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
+        return errors;
+    };
+    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
+    let f = f.for_reader(StepsReader::None, None);
+    let env_path = path_index(&path_field(&[], "jobEnvironments"), k);
+    if let Some(hr) = &env.host_requirements {
+        let hr_scope = f.env_host_requirements_scope(env);
+        let hr_path = path_field(&env_path, "hostRequirements");
+        validate_host_requirements_fs(
+            &f,
+            hr,
+            &hr_scope,
+            &hr_path,
+            HostRequirementsRules {
+                env_params: true,
+                known_value_checks: true,
+            },
+            &mut errors,
+        );
+    }
+    validate_env_param_defaults(
+        env,
+        &takes_default,
+        &f.env_default_scope(),
+        &f.template,
+        &env_path,
+        &mut errors,
+    );
+    errors
 }
 
 /// Pass 8 for a Job Template: its `name`; each Step's `let` bindings and
@@ -2783,12 +3831,22 @@ pub fn validate_format_strings(
         // `create_job` takes this from the template too, since its context
         // may enable more extensions than the template declares.
         template_expr: jt.profile().has_extension(ModelExtension::Expr),
+        // CONTROL_FLOW (RFC 0011): each Step's fields see the `Steps.*`
+        // symbols of its direct dependencies, and a reference that is not
+        // available is explained (see `steps_scope`). The job name and
+        // `jobEnvironments` allow no `Steps.*` at all.
+        cf: ctx
+            .profile
+            .has_extension(ModelExtension::ControlFlow)
+            .then_some(jt),
         ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
     };
+    // The fields that read no `Steps.*`.
+    let f_none = f.for_reader(StepsReader::None, None);
     validate_fs_with(
         &jt.name,
         &f.template_scope(),
-        &f.template,
+        &f_none.template,
         &path_field(&[], "name"),
         Some(&ResolvedConstraint::Text {
             max_len: f.limits.max_job_name_len,
@@ -2797,6 +3855,27 @@ pub fn validate_format_strings(
         }),
         errors,
     );
+    // ── Job outputs (CONTROL_FLOW): their own scope ──
+    // Pass 12 rejects `jobOutputDefinitions` without the extension.
+    if f.cf.is_some() {
+        validate_job_output_values(&f, jt, errors);
+    }
+    // The step-level `let` bindings of each Step that read a `Steps.*`
+    // value of type `T?`, for the null-discard warning. They are in
+    // template scope, so they read the Step's template-scope `Steps.*`
+    // symbols.
+    let step_nullable_lets = |step: &StepTemplate, reader: StepsReader| {
+        let mut steps_symtab = SymbolTable::new();
+        f.seed_steps(&mut steps_symtab, reader, StepsFieldScope::Template);
+        nullable_lets(
+            step.let_bindings
+                .as_deref()
+                .filter(|_| f.expr && f.cf.is_some()),
+            &f.template.profile,
+            &steps_symtab,
+            None,
+        )
+    };
     // The `let` bindings and `hostRequirements` of each Step that has
     // `hostRequirements`; the `let` errors of such a Step are reported
     // here and only here. A clean scope's bindings are kept for the Step's
@@ -2805,17 +3884,21 @@ pub fn validate_format_strings(
     // sites evaluate the bindings again without reporting.
     let mut retained = std::collections::VecDeque::new();
     let mut retained_bytes = RetainedBindings::DEQUE_MIN_BYTES;
-    for (i, step) in jt.steps.iter().enumerate() {
+    for (i, st) in jt.step_templates().enumerate() {
+        let step = st.step;
         let Some(hr) = &step.host_requirements else {
             continue;
         };
-        let step_path = path_index(&path_field(&[], "steps"), i);
+        let step_path = st.path();
+        let reader = StepsReader::Step(StepLocation::of(&st));
+        let step_lets = step_nullable_lets(step, reader);
+        let fs = f.for_reader(reader, Some(&step_lets));
         let before = errors.len();
-        let scope = f.step_let_scope(step, &step_path, errors);
+        let scope = fs.step_let_scope_for(step, reader, &step_path, errors);
         let clean = errors.len() == before;
         let hr_path = path_field(&step_path, "hostRequirements");
         validate_host_requirements_fs(
-            &f,
+            &fs,
             hr,
             &scope.symtab,
             &hr_path,
@@ -2846,9 +3929,18 @@ pub fn validate_format_strings(
     };
     for (i, env) in jt.job_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, i);
-        let taken = |name: &str| defaults_taken.get(i).is_some_and(|t| t.contains(name));
+        // With CONTROL_FLOW a value of a Job Environment is checked before
+        // Job creation only for a Step known to be enabled (RFC 0011
+        // `<Environment>` item 3).
+        let cf = f.cf.is_some();
+        let taken = |name: &str| {
+            defaults_taken.get(i).is_some_and(|t| t.contains(name))
+                && (!cf || job_environment_taken(jt, known, i, Some(name)))
+        };
+        let mut fe = f_none.clone();
+        fe.standards.values_checked = !cf || job_environment_taken(jt, known, i, None);
         validate_environment(
-            &f,
+            &fe,
             env,
             &taken,
             &job_scope,
@@ -2857,19 +3949,32 @@ pub fn validate_format_strings(
             errors,
         );
     }
-    for (i, step) in jt.steps.iter().enumerate() {
-        let step_path = path_index(&path_field(&[], "steps"), i);
+    for (i, st) in jt.step_templates().enumerate() {
+        let step_path = st.path();
         let kept = match retained.front() {
             Some(kept) if kept.step == i => retained.pop_front(),
             _ => None,
         };
-        validate_step(&f, step, i, kept, known, job_envs, &step_path, errors);
+        let reader = StepsReader::Step(StepLocation::of(&st));
+        let step_lets = step_nullable_lets(st.step, reader);
+        let fs = f.for_reader(reader, Some(&step_lets));
+        validate_step(
+            &fs, st.step, reader, i, kept, known, job_envs, &step_path, errors,
+        );
+    }
+    // ── Loops (CONTROL_FLOW, RFC 0013): the loop's own expressions ──
+    // Pass 12 rejects `loop` without the extension.
+    if f.cf.is_some() {
+        for (i, entry) in jt.steps.iter().enumerate() {
+            if let StepEntry::Loop(l) = entry {
+                validate_loop_expressions(&f, i, l, errors);
+            }
+        }
     }
     if f.expr {
         let envs = jt
-            .steps
-            .iter()
-            .flat_map(|s| s.step_environments.iter().flatten());
+            .step_templates()
+            .flat_map(|st| st.step.step_environments.iter().flatten());
         for env in jt.job_environments.iter().flatten().chain(envs) {
             validate_env_comprehensions(env, errors);
         }
@@ -2933,6 +4038,7 @@ fn validate_environment(
 fn validate_step(
     f: &FsCtx<'_>,
     step: &StepTemplate,
+    reader: StepsReader,
     step_index: usize,
     kept: Option<RetainedBindings>,
     known: &KnownEnableIfs,
@@ -2944,14 +4050,34 @@ fn validate_step(
     // bindings. Their errors are reported once: with the Step's
     // `hostRequirements` when it has them, otherwise here, after the
     // ranges, as the body's.
+    // RFC 0011 <StepTemplate> enableIf: an expression field of type
+    // `bool`, in a restricted scope: Param.* (minus PATH), RawParam.*,
+    // Job.Name, Job.EnvNames, Step.Name, and the Steps.* of the direct
+    // dependencies. No `let` names, no Task.*, no Session.*: it is
+    // evaluated before anything else of the Step.
+    if f.cf.is_some() {
+        let mut symtab = f.step_base_scope();
+        f.seed_steps(&mut symtab, reader, StepsFieldScope::Template);
+        validate_condition(
+            f,
+            step.enable_if.as_ref(),
+            &symtab,
+            &path_field(step_path, "enableIf"),
+            errors,
+        );
+    }
     let reported = step.host_requirements.is_some();
     let mut scratch = ValidationErrors::default();
     let scope = match kept {
-        Some(kept) => kept.into_scope(f.step_base_scope()),
-        None if reported || step.parameter_space.is_some() => {
-            f.step_let_scope(step, step_path, &mut scratch)
+        Some(kept) => {
+            let mut base = f.step_base_scope();
+            f.seed_steps(&mut base, reader, StepsFieldScope::Template);
+            kept.into_scope(base)
         }
-        None => f.step_let_scope(step, step_path, errors),
+        None if reported || step.parameter_space.is_some() => {
+            f.step_let_scope_for(step, reader, step_path, &mut scratch)
+        }
+        None => f.step_let_scope_for(step, reader, step_path, errors),
     }
     .symtab;
     let clean = scratch.is_empty();
@@ -2967,7 +4093,7 @@ fn validate_step(
         // evaluation (a failed binding is `unresolved(ANY)` there). Its
         // errors are not held through the ranges.
         drop(scope);
-        f.step_let_scope(step, step_path, errors).symtab
+        f.step_let_scope_for(step, reader, step_path, errors).symtab
     };
     let step_scope = &step_scope;
     if step.let_bindings.is_some() && !f.expr {
@@ -2977,14 +4103,27 @@ fn validate_step(
         );
     }
     if f.env_params {
+        // CONTROL_FLOW (RFC 0011 `<Environment>` item 2): an entry may not
+        // read `Steps.*`, `Loop.*`, or `RawLoop.*`, directly or through a
+        // `let` binding, so its scope is the Step's template scope without
+        // them, and the bindings that read them are not in it.
+        let entry_scope = EntryScope::of(f, step, step_scope);
         validate_env_entry_values(
-            f, job_envs, step, step_index, known, step_scope, step_path, errors,
+            f,
+            job_envs,
+            step,
+            step_index,
+            known,
+            &entry_scope,
+            step_path,
+            errors,
         );
         // `enableIf` has the same scope (§7.3.2).
-        validate_enable_if(f, step, step_scope, step_path, errors);
+        validate_enable_if(f, step, &entry_scope, step_path, errors);
     }
     let step_lets = step.let_bindings.as_deref();
     let mut task_scope = f.task_scope(step, step_scope);
+    f.seed_steps(&mut task_scope, reader, StepsFieldScope::Host);
     if let Some(script) = &step.script {
         let script_path = path_field(step_path, "script");
         validate_step_script(
@@ -3037,6 +4176,7 @@ fn validate_step(
             validate_env_enable_if(f, env, step_scope, &env_path, errors);
         }
         let mut symtab = f.session_scope(env, Some((step, step_scope)));
+        f.seed_steps(&mut symtab, reader, StepsFieldScope::Host);
         if let Some(bindings) = env.script.as_ref().and_then(|s| s.let_bindings.as_deref()) {
             f.validate_lets(
                 Some(bindings),
@@ -3047,7 +4187,19 @@ fn validate_step(
                 errors,
             );
         }
-        validate_env_body(f, env, &symtab, step_scope, &env_path, errors);
+        // The Environment script's `let` bindings, and the Step's, that
+        // read a `Steps.*` value of type `T?` (the null-discard warning).
+        let env_lets = nullable_lets(
+            env.script
+                .as_ref()
+                .and_then(|script| script.let_bindings.as_deref())
+                .filter(|_| f.expr && f.cf.is_some()),
+            &f.host.profile,
+            &symtab,
+            f.host.nullable_lets(),
+        );
+        let fe = f.with_host_lets(&env_lets);
+        validate_env_body(&fe, env, &symtab, step_scope, &env_path, errors);
     }
 }
 
@@ -3124,11 +4276,11 @@ fn validate_parameter_space(
                     errors,
                 );
             }
-            TaskParameterDefinition::FLOAT(t) => {
+            TaskParameterDefinition::FLOAT(t) => match &t.range {
                 // §3.4.1.2: a format string element is checked with the
                 // target `resolve_float_range` resolves it with. Literal
                 // elements are skipped by `validate_fs_with`.
-                if let crate::template::FloatRange::List(items) = &t.range {
+                crate::template::FloatRange::List(items) => {
                     for (k, item) in items.iter().enumerate() {
                         if let crate::template::FloatRangeItem::FormatString(fs) = item {
                             let path = path_index(&range_path, k);
@@ -3143,17 +4295,28 @@ fn validate_parameter_space(
                         }
                     }
                 }
-            }
-            TaskParameterDefinition::STRING(t) => {
-                if let crate::template::StringRange::List(items) = &t.range {
+                // Pass 8 does not evaluate a whole-field expression range
+                // (see `check_steps_refs_only`).
+                crate::template::FloatRange::Expression(expr) => {
+                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
+                }
+            },
+            TaskParameterDefinition::STRING(t) => match &t.range {
+                crate::template::StringRange::List(items) => {
                     check_items(items, &string_item(false), errors);
                 }
-            }
-            TaskParameterDefinition::PATH(t) => {
-                if let crate::template::StringRange::List(items) = &t.range {
+                crate::template::StringRange::Expression(expr) => {
+                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
+                }
+            },
+            TaskParameterDefinition::PATH(t) => match &t.range {
+                crate::template::StringRange::List(items) => {
                     check_items(items, &string_item(true), errors);
                 }
-            }
+                crate::template::StringRange::Expression(expr) => {
+                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
+                }
+            },
             TaskParameterDefinition::CHUNK_INT(t) => {
                 validate_int_range_fs(
                     &t.range,
@@ -3399,7 +4562,7 @@ fn validate_let_bindings(
     path: &[PathElement],
     enclosing_names: &HashSet<String>,
     symtab: &mut SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     errors: &mut ValidationErrors,
 ) {
     if bindings.is_empty() {
@@ -3477,7 +4640,7 @@ fn evaluate_let_binding(
     b_path: &[PathElement],
     check_self_reference: bool,
     symtab: &mut SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     errors: &mut ValidationErrors,
 ) {
     let name = binding[..eq_pos].trim();
@@ -3502,6 +4665,17 @@ fn evaluate_let_binding(
             // rather than heuristic regex matching on the raw expression string.
             if check_self_reference && parsed.accessed_symbols().contains(name) {
                 errors.add(b_path, format!("'{name}' references itself."));
+            }
+            let steps_errors = ev.steps_errors(parsed.accessed_symbols());
+            if !steps_errors.is_empty() {
+                for message in steps_errors {
+                    errors.add(
+                        b_path,
+                        format!("Invalid expression in let binding '{name}': {message}"),
+                    );
+                }
+                let _ = symtab.set(name, ExprValue::unresolved(ExprType::ANY));
+                return;
             }
             match ev
                 .budgeted(parsed.with_library(&ev.lib))
@@ -3579,8 +4753,35 @@ pub(crate) fn check_carried_forward_let_bindings(
     host_context: openjd_expr::HostContext,
     errors: &mut ValidationErrors,
 ) {
+    check_carried_forward_let_bindings_where(
+        bindings,
+        let_path,
+        symtab,
+        ctx,
+        host_context,
+        errors,
+        |_| true,
+    );
+}
+
+/// [`check_carried_forward_let_bindings`] for only the bindings whose index
+/// `include` accepts, in declaration order, each still reported at its own
+/// `let[j]`. Step input binding uses it to evaluate the bindings one
+/// materialization group uses.
+pub(crate) fn check_carried_forward_let_bindings_where(
+    bindings: &[String],
+    let_path: &[PathElement],
+    symtab: &mut SymbolTable,
+    ctx: &ValidationContext,
+    host_context: openjd_expr::HostContext,
+    errors: &mut ValidationErrors,
+    include: impl Fn(usize) -> bool,
+) {
     let ev = FsEval::new(ctx, host_context);
     for (j, binding) in bindings.iter().enumerate() {
+        if !include(j) {
+            continue;
+        }
         let Some(eq_pos) = binding.find('=') else {
             continue;
         };
@@ -3612,7 +4813,7 @@ mod tests {
         let jt = crate::template::test_support::template_with_every_task_parameter_type();
         let ctx = jt.default_validation_context();
         let f = FsCtx::new(&ctx, jt.parameter_definitions.as_deref());
-        let step = &jt.steps[0];
+        let step = jt.steps[0].as_step().unwrap();
         let symtab = f.task_scope(step, &SymbolTable::new());
         let defs = &step
             .parameter_space

@@ -2257,6 +2257,7 @@ name = "openjd-cli"
 version = "0.8.0"
 dependencies = [
  "clap",
+ "indexmap",
  "jiff 1.1.0",
  "log",
  "openjd-expr",
@@ -2324,6 +2325,7 @@ dependencies = [
  "bitflags",
  "futures-util",
  "getrandom 0.4.3",
+ "indexmap",
  "log",
  "nix",
  "openjd-expr",

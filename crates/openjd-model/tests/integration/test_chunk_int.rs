@@ -592,6 +592,17 @@ fn float_in_default_task_count() {
     );
 }
 
+/// A `chunks` count outside the `i64` range is an error, not clamped.
+#[test]
+fn number_outside_i64_in_default_task_count() {
+    check_err(
+        &chunk_job(
+            r#"{"name": "foo", "type": "CHUNK[INT]", "range": [1, 2], "chunks": {"defaultTaskCount": 1e20, "rangeConstraint": "CONTIGUOUS"}}"#,
+        ),
+        &["Expected an integer from -9223372036854775808 to 9223372036854775807, got 1e+20"],
+    );
+}
+
 #[test]
 fn float_in_target_runtime_seconds() {
     check_err(

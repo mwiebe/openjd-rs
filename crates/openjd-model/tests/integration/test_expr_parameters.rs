@@ -1617,3 +1617,54 @@ fn test_bool_ui_label_too_long() {
         &["label exceeds 64 characters"],
     );
 }
+
+/// A Step `let` binding's value is known to its `parameterSpace` ranges at
+/// template validation, so a range that reads a binding of the wrong type,
+/// or one too long, is reported there, with its path.
+#[test]
+fn a_step_let_read_by_a_range_is_checked_at_validation() {
+    let template = |binding: &str, ty: &str| {
+        format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: J
+steps:
+- name: S
+  let: ["{binding}"]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: I, type: {ty}, range: ["{{{{ k }}}}"]}}
+  script: {{actions: {{onRun: {{command: echo}}}}}}
+"#
+        )
+    };
+    let err = |binding: &str, ty: &str| {
+        decode_job_template(
+            yaml_val(&template(binding, ty)),
+            Some(&["EXPR"]),
+            &CallerLimits::default(),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    assert_eq!(err("k = 2", "INT"), Ok(()));
+    assert_eq!(
+        err("k = 'abc'", "INT"),
+        Err(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range[0]:\n\t\
+             Failed to parse interpolation expression at [0, 7]. Cannot coerce string to int | \
+             list[int] | nulltype\n  k\n  ^"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        err("k = 'a' * 2000", "STRING"),
+        Err(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range[0]:\n\t\
+             resolves to at least 2000 characters, exceeding the maximum of 1024."
+                .to_string()
+        )
+    );
+}

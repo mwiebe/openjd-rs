@@ -1213,13 +1213,10 @@ fn a_missing_required_environment_fails_the_run_before_its_steps_values() {
     ]);
     assert_lacks(&stdout, "Session start");
     let expected = expected_submission_errors(&conda, &[LICENSES_MISSING]);
-    // Like every job-creation error, the Submission errors are followed by
-    // the Job Template's help text.
-    let expected = format!(
-        "{expected}\n\nusage: openjd run {} [arguments]\n\nJob: RequiresLicenses\n",
-        fixture("requires_licenses.yaml")
-    );
+    // A job-creation error that is not about a job parameter value is not
+    // followed by the Job Template's help text.
     assert_contains(&stderr, &expected);
+    assert_lacks(&stderr, "usage: openjd run");
 }
 
 #[test]

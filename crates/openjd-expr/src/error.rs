@@ -68,6 +68,19 @@ pub enum ExpressionErrorKind {
     #[error("Expression operation count ({}) exceeded limit ({limit})", saturated_count(*.count))]
     OperationLimitExceeded { count: usize, limit: usize },
 
+    /// The expression read a symbol whose value the host refused to build
+    /// (see [`SymbolTable::set_refused`](crate::SymbolTable::set_refused)).
+    /// Like a budget exceedance, it does not depend on which value the
+    /// symbol would have had, so a construct that absorbs a value error in
+    /// a branch it cannot decide does not absorb it.
+    #[error("'{name}' cannot be read: {reason}")]
+    RefusedSymbol {
+        /// The symbol read, as written (`Steps.P.TaskParam.Frame`).
+        name: String,
+        /// Why the host refused its value.
+        reason: String,
+    },
+
     /// Expression AST nesting depth exceeded the configured limit.
     ///
     /// Raised by the parser's structural validator and by the evaluator to
@@ -261,7 +274,11 @@ impl ExpressionError {
     /// rewrites a budget error. A type too deep is a limit of the type
     /// system rather than of any run: the sub-expression has no type, so
     /// absorbing it would type the construct from its other parts and
-    /// claim a type that a run can contradict.
+    /// claim a type that a run can contradict. A read of a refused symbol
+    /// ([`RefusedSymbol`](ExpressionErrorKind::RefusedSymbol)) counts as a
+    /// budget exceedance: the host refused the value because no expression
+    /// could read it within its budget, so it fails whatever value it would
+    /// have had.
     ///
     /// Deliberately coarse: when a compound error contains a budget
     /// exceedance among value sub-errors, the whole compound propagates
@@ -274,6 +291,7 @@ impl ExpressionError {
                 ExpressionErrorKind::MemoryLimitExceeded { .. }
                     | ExpressionErrorKind::OperationLimitExceeded { .. }
                     | ExpressionErrorKind::TypeTooDeep { .. }
+                    | ExpressionErrorKind::RefusedSymbol { .. }
             )
         })
     }

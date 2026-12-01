@@ -330,7 +330,16 @@ pub(crate) fn defaults_taken<'a>(
                 }
             }
         };
-    for (i, step) in jt.steps.iter().enumerate() {
+    // The Steps that may take a default before Job creation: with
+    // CONTROL_FLOW, only those known to be enabled (RFC 0011 `<Environment>`
+    // item 3).
+    let mut steps_taking = 0usize;
+    for (i, st) in jt.step_templates().enumerate() {
+        if !known.step_known_enabled(i) {
+            continue;
+        }
+        steps_taking += 1;
+        let step = st.step;
         let mut seen = HashSet::new();
         for (j, d) in step.dependencies.iter().flatten().enumerate() {
             let Some(name) = d.environment().filter(|n| seen.insert(*n)) else {
@@ -347,7 +356,7 @@ pub(crate) fn defaults_taken<'a>(
     // The Steps with no entry take the defaults alike.
     for (k, n) in with_entry.into_iter().enumerate() {
         let reached = job_envs.index_of(job_envs.envs[k].env.name.as_str()) == Some(k);
-        if reached && n < jt.steps.len() {
+        if reached && n < steps_taking {
             take(k, KnownEntry::Absent, None);
         }
     }
@@ -604,8 +613,14 @@ pub fn validate_env_params_job_template(
         }
     }
 
-    for (i, step) in jt.steps.iter().enumerate() {
-        let step_path = path_index(&path_field(&root, "steps"), i);
+    for (i, st) in jt.step_templates().enumerate() {
+        let step = st.step;
+        let step_path = st.path();
+        // CONTROL_FLOW (RFC 0011 `<Environment>` item 3): the checks whose
+        // outcome depends on whether the Step runs are made here only for a
+        // Step known to be enabled, and otherwise in its Environment
+        // selection.
+        let step_runs = known.step_known_enabled(i);
         if let Some(envs) = &step.step_environments {
             let envs_path = path_field(&step_path, "stepEnvironments");
             for (j, env) in envs.iter().enumerate() {
@@ -666,6 +681,7 @@ pub fn validate_env_params_job_template(
                     dep,
                     env_name,
                     known.entry(i, j),
+                    step_runs,
                     &dep_path,
                     &mut step_ctx,
                     job_envs.get(env_name),
@@ -868,21 +884,30 @@ struct StepCtx<'a> {
 /// and one whose `enableIf` is not known may be disabled, so it is checked
 /// when the Job is created (§7.6 rule 6). An external Environment's definitions are
 /// known only when the Job is created.
+///
+/// `step_runs` is whether the Step is known to be enabled (`CONTROL_FLOW`,
+/// RFC 0011 `<Environment>` item 3): for one that is not, the checks whose
+/// outcome depends on whether the Step runs (item 3.2's disabled `ALWAYS`
+/// entry, constraints 5 and 6) are part of its Environment selection.
+#[allow(clippy::too_many_arguments)]
 fn check_environment_entry<'a>(
     dep: &'a StepDependency,
     env_name: &'a str,
     known: Option<bool>,
+    step_runs: bool,
     dep_path: &[PathElement],
     step: &mut StepCtx<'a>,
     job_env: Option<&IndexedJobEnvironment<'_>>,
     errors: &mut ValidationErrors,
 ) {
-    check_entry_as_written(dep, env_name, known, dep_path, step, job_env, errors);
+    check_entry_as_written(
+        dep, env_name, known, step_runs, dep_path, step, job_env, errors,
+    );
     let Some(params) = &dep.parameters else {
         return;
     };
     let params_path = path_field(dep_path, "parameters");
-    let job_env = job_env.filter(|_| known == Some(true));
+    let job_env = job_env.filter(|_| known == Some(true) && step_runs);
     let checks_values = job_env
         .is_some_and(|e| e.checks_values(KnownEntry::from_known_enable_if(known), Some(&params.0)));
     // Constraint 5.
@@ -934,10 +959,12 @@ fn check_environment_entry<'a>(
 /// The §3.2 rules that apply to an `environment:` entry as written:
 /// constraints 2, 3, 4 and 8, and item 3.2 for an entry known to be
 /// disabled that names a Job Environment with `activation: ALWAYS`.
+#[allow(clippy::too_many_arguments)]
 fn check_entry_as_written<'a>(
     dep: &StepDependency,
     env_name: &'a str,
     known: Option<bool>,
+    step_runs: bool,
     dep_path: &[PathElement],
     step: &mut StepCtx<'a>,
     job_env: Option<&IndexedJobEnvironment<'_>>,
@@ -965,6 +992,7 @@ fn check_entry_as_written<'a>(
     // error, known here for an entry known to be disabled that names a Job
     // Environment (§7.6 rule 5); job creation reports the others.
     if known == Some(false)
+        && step_runs
         && job_env.is_some_and(|e| e.env.disabled_entry_effect(true) == DisabledEntryEffect::Error)
     {
         errors.add(
@@ -1068,7 +1096,13 @@ fn check_required_parameters_supplied(
     if required.is_empty() {
         return;
     }
-    for (i, step) in jt.steps.iter().enumerate() {
+    for (i, st) in jt.step_templates().enumerate() {
+        let step = st.step;
+        // Constraint 7 is checked here only for a Step known to be enabled
+        // (CONTROL_FLOW, RFC 0011 `<Environment>` item 3).
+        if !known.step_known_enabled(i) {
+            continue;
+        }
         // The first entry naming each Environment, matched on the
         // `environment` key as written, so an entry that also has
         // `dependsOn` (reported by pass 6) does not add a second,
@@ -1106,7 +1140,7 @@ fn check_required_parameters_supplied(
         }
         if !missing.is_empty() {
             errors.add(
-                &path_index(&path_field(&[], "steps"), i),
+                &st.path(),
                 missing_parameters_message(&step.name, &missing, EVERY_JOB_ENVIRONMENT, &disabled),
             );
         }

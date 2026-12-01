@@ -48,7 +48,8 @@ openjd_expr                 — crate root; most commonly used items re-exported
 ├── functions               — sub-library modules (module-path-only — see below)
 │   ├── arithmetic, comparison, conversion, list, math, misc, path,
 │   │   path_parse, regex, repr, string
-├── path_mapping            — PathFormat, PathMappingRule, PathMapper, InvalidPathMappingRule, is_uri
+├── path_mapping            — PathFormat, PathMappingRule, PathMapper, InvalidPathMappingRule,
+│                             unapply_rules*, UnmapError, is_uri
 ├── profile                 — ExprProfile, ExprRevision, ExprExtension, HostContext
 ├── range_expr              — RangeExpr, IntRange, RangeExprError
 ├── symbol_table            — SymbolTable, SymbolTableEntry, SymbolTableError,
@@ -704,6 +705,11 @@ impl Float64 {
 
     pub fn value(&self) -> f64;
 
+    /// The byte length of the kept spelling (the original, or a signed
+    /// zero's unsigned text), or `None` when there is none (openjd-model
+    /// counts it in the memory a loop's values take).
+    pub fn kept_spelling_len(&self) -> Option<usize>;
+
     /// Display string: the preserved original if any, otherwise
     /// `format_float(v)`.
     pub fn to_display_string(&self) -> String;
@@ -974,6 +980,9 @@ pub struct SymbolTable { /* private field */ }
 pub enum SymbolTableEntry {
     Table(SymbolTable),
     Value(ExprValue),
+    /// A symbol whose value the host refused to build, with the reason
+    /// (see `set_refused`).
+    Refused(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1004,6 +1013,17 @@ impl SymbolTable {
     pub fn set_string(&mut self, key: &str, value: &str) -> Result<(), SymbolTableError>;
     pub fn set_table(&mut self, key: &str, subtable: SymbolTable);
 
+    /// Mark the symbol at a dotted path as refused, with `reason`: it
+    /// exists with no value, and an expression that reads it fails with
+    /// `RefusedSymbol` ("'<key>' cannot be read: <reason>"); one that only
+    /// mentions it, in a branch it does not take, does not. It propagates
+    /// as a budget error does (evaluator.md). Errors as `set` does.
+    pub fn set_refused(
+        &mut self, key: &str, reason: impl Into<String>,
+    ) -> Result<(), SymbolTableError>;
+    /// The reason the symbol at a dotted path was refused, if it was.
+    pub fn refusal(&self, key: &str) -> Option<&str>;
+
     pub fn get(&self, key: &str) -> Option<&SymbolTableEntry>;
     pub fn get_value(&self, key: &str) -> Option<&ExprValue>;
     pub fn get_table(&self, key: &str) -> Option<&SymbolTable>;
@@ -1012,7 +1032,8 @@ impl SymbolTable {
     pub fn contains(&self, key: &str) -> bool;
     pub fn keys(&self) -> impl Iterator<Item = &str>;
 
-    /// Collect every leaf path in the table in lexicographic order,
+    /// Collect every leaf path (values and refused symbols) in the table
+    /// in lexicographic order,
     /// each prefixed with `"{prefix}."` (use `""` for a top-level walk).
     /// The sort makes serialization canonical: identical tables always
     /// produce identical transport bytes.
@@ -1062,14 +1083,15 @@ impl SerializedSymbolTable {
     pub fn from_symtab(st: &SymbolTable) -> Self;
 
     /// The `{name, type, value}` entries, each with its name and type read.
+    /// A refused symbol's `{name, refused}` entry is not listed.
     /// Fails before reading any entry when the value is not an array or holds
     /// more than `MAX_SYMBOL_TABLE_ENTRIES` entries.
     pub fn entries(&self)
         -> Result<impl Iterator<Item = Result<SerializedSymbolTableEntry<'_>, SerializedSymbolTableError>>, SerializedSymbolTableError>;
 
-    /// Deserialize with the given path format applied to PATH-typed entries.
-    /// Reads the entries with `entries`; its errors are reported as their
-    /// `Display` text.
+    /// Deserialize with the given path format applied to PATH-typed entries,
+    /// and a refused symbol's entry as a refused symbol. Reads each entry as
+    /// `entries` does; its errors are reported as their `Display` text.
     pub fn to_symtab(&self, path_format: PathFormat) -> Result<SymbolTable, String>;
 
     pub fn as_value(&self) -> &serde_json::Value;
@@ -1094,11 +1116,13 @@ pub enum SerializedSymbolTableError {
     NoType(String),
     BadType { name: String, type_str: String, reason: String },
     NoValue(String),
+    BadRefusal(String),
 }
 ```
 
 Each item of `entries` is one entry read, or why it could not be: `NoName`
-carries the entry's index, and `NoType`, `BadType` and `NoValue` its name.
+carries the entry's index, and `NoType`, `BadType`, `NoValue` and
+`BadRefusal` (a `refused` reason that is not a string) its name.
 `SerializedSymbolTableError`'s `Display` is the message `to_symtab` reports
 (`SerializedSymbolTable: missing 'name' field`, ...).
 
@@ -1225,6 +1249,12 @@ impl FormatString {
     /// appear verbatim in every possible resolution; expression source
     /// text is not included (it never appears in a resolved value).
     pub fn literal_segments(&self) -> impl Iterator<Item = &str>;
+
+    /// The parsed `{{...}}` expressions, in order, so a caller can
+    /// evaluate each interpolation on its own and read its static type
+    /// (the model's null-discard warning does this; see
+    /// `specs/model/validation.md`).
+    pub fn expressions(&self) -> impl Iterator<Item = &ParsedExpression>;
 
     /// All symbol names accessed across every interpolation.
     pub fn accessed_symbols(&self) -> std::collections::HashSet<String>;
@@ -1632,6 +1662,45 @@ impl PathMapper {
     pub fn map_with_format(&self, path: &str, output_format: PathFormat) -> String;
 }
 
+/// Map a path reported on the worker back to the submission path context:
+/// the reference inverse of RFC 0012 §Path values. A URI is returned
+/// unchanged; a path that is not absolute under `worker_format` is
+/// `Relative`; with no rules an absolute path is returned unchanged;
+/// otherwise the first candidate (by decreasing normalized
+/// `destination_path` length, then `mapper.rules()` order) that
+/// `mapper.map_with_format(_, worker_format)` maps back to the reported
+/// path, compared after lexical normalization under `worker_format`, is
+/// returned, or `NoRoundTrip`. A candidate longer than `MAX_PATH_LEN` is
+/// skipped, and if one was and none maps back the result is `TooLong`.
+/// `mapper` MUST be the producing Session's own
+/// `PathMapper`, built from its full, unfiltered rules. The RFC's SHOULD
+/// source-format filter is not implemented. See path-mapping.md § Reverse
+/// mapping.
+pub fn path_mapping::unapply_rules(
+    mapper: &PathMapper, path: &str, worker_format: PathFormat,
+) -> Result<String, path_mapping::UnmapError>;
+
+/// `unapply_rules`, also returning the stored form's path format: `Uri`
+/// for a URI returned unchanged, `worker_format` for an absolute path
+/// returned unchanged with no rules, otherwise the returned candidate's
+/// rule's `source_path_format`.
+pub fn path_mapping::unapply_rules_with_source_format(
+    mapper: &PathMapper, path: &str, worker_format: PathFormat,
+) -> Result<(String, PathFormat), path_mapping::UnmapError>;
+
+/// Why `unapply_rules` or `unapply_rules_with_source_format` failed. `Display` gives a message without the path;
+/// the caller adds the path and output name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum path_mapping::UnmapError {
+    /// Neither a URI nor absolute under the worker's path format.
+    Relative,
+    /// The Session has rules and no candidate maps forward to the path.
+    NoRoundTrip,
+    /// The Session has rules, a candidate was skipped as longer than
+    /// `MAX_PATH_LEN`, and no other candidate maps back.
+    TooLong,
+}
+
 /// True iff `path` has a `scheme://` URI prefix, where the scheme matches
 /// `^[a-zA-Z][a-zA-Z0-9+.-]+://` (at least two characters, so `C://...` is a
 /// Windows drive path, not a URI). Delegates to `uri_path::is_uri`.
@@ -1704,6 +1773,10 @@ pub enum ExpressionErrorKind {
     /// `count` saturates at usize::MAX, which is over every limit, and
     /// the message then reads "at least" (evaluator.md).
     OperationLimitExceeded { count: usize, limit: usize },
+    /// Read a refused symbol (`SymbolTable::set_refused`): "'<name>'
+    /// cannot be read: <reason>". Like a budget exceedance, it is never
+    /// absorbed by a branch the evaluator cannot decide.
+    RefusedSymbol { name: String, reason: String },
     /// Exceeded `MAX_EXPRESSION_DEPTH`.
     ExpressionTooDeep { depth: usize, limit: usize },
     /// Building an `ExprType` would pass `MAX_TYPE_DEPTH` (the limit).
@@ -1873,8 +1946,8 @@ Types accessible only via their module paths:
 - `function_library::{FunctionEntry, FunctionImpl}` — the library
   registration types (`register` / `register_sig` / `merge` cover most
   use cases; these types appear only when inspecting internals).
-- `symbol_table::SymbolTableEntry` — Table-vs-Value discriminant (use
-  `get`/`get_value`/`get_table` for typed access).
+- `symbol_table::SymbolTableEntry` — Table, Value or Refused discriminant
+  (use `get`/`get_value`/`get_table`/`refusal` for typed access).
 - `range_expr::IntRange` — component of `RangeExpr` (usually accessed
   via `ranges()`).
 - `uri_path::{UriParts, is_uri, parse, name, parent, ...}` — URI helpers.
@@ -1944,8 +2017,9 @@ Enums that are intentionally closed:
 
 - `PathFormat` — Posix / Windows / Uri cover the practical space; a
   new variant would be a deliberate breaking change.
-- `SymbolTableEntry` — Table vs Value is a structural property with no
-  room to grow.
+- `SymbolTableEntry` — a node is a table, a value, or a refused symbol (a
+  leaf with no value); a new kind of node would be a deliberate breaking
+  change.
 - `HostContext` — the three-valued `None` / `Unresolved` / `WithRules`
   shape mirrors the three stages at which a library is needed
   (template validation, runtime without rules, runtime with rules) and

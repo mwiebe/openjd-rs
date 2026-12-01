@@ -139,13 +139,20 @@ pub(crate) fn validate_wrap_actions_job_template(
             .collect()
     };
     let mut steps = Vec::new();
-    for (i, step) in jt.steps.iter().enumerate() {
-        let base = path_index(&path_field(&[], "steps"), i);
+    let mut paths = Vec::new();
+    for (i, st) in jt.step_templates().enumerate() {
+        let step = st.step;
+        let base = st.path();
         let envs_path = path_field(&base, "stepEnvironments");
         for (j, env) in step.step_environments.iter().flatten().enumerate() {
             check_env(env, &path_index(&envs_path, j), active, errors);
         }
-        if !active {
+        paths.push(base);
+        // The single-layer rule is a check over a Step's whole set of
+        // Environments, so with CONTROL_FLOW it is made here only for the
+        // Steps known to be enabled (RFC 0011 `<Environment>` items 3 and
+        // 6), and otherwise when the Step is bound.
+        if !active || !known.step_known_enabled(i) {
             continue;
         }
         let mut own: Vec<String> = Vec::new();
@@ -183,7 +190,7 @@ pub(crate) fn validate_wrap_actions_job_template(
         steps.push((i, step.name.as_str(), own));
     }
     report_wrap_layers(&job_layers, steps, |i, message| {
-        errors.add(&path_index(&path_field(&[], "steps"), i), message);
+        errors.add(&paths[i], message);
     });
 }
 

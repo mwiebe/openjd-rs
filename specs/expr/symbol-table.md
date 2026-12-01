@@ -18,6 +18,7 @@ pub struct SymbolTable {
 enum SymbolTableEntry {
     Value(ExprValue),
     Table(SymbolTable),
+    Refused(String),
 }
 ```
 
@@ -76,7 +77,8 @@ Accessor summary:
 | `get_value(key)` | `Option<&ExprValue>` | When you only want a value (None if table or missing) |
 | `get_string(key)` | `Option<&str>` | When you only want a string/path, no type check |
 | `get_table(key)` | `Option<&SymbolTable>` | For subtree iteration |
-| `all_paths(prefix)` | `Vec<String>` | Collect every leaf path in lexicographic order; `prefix` is prepended to each (use `""` for top-level) |
+| `refusal(key)` | `Option<&str>` | The reason a refused symbol was refused (None if a value, a table, or missing) |
+| `all_paths(prefix)` | `Vec<String>` | Collect every leaf path (values and refused symbols) in lexicographic order; `prefix` is prepended to each (use `""` for top-level) |
 
 `all_paths` sorts its output. The backing store is a `HashMap` with
 per-instance-random iteration order, so sorting is what makes every
@@ -111,6 +113,30 @@ The evaluator's `eval_name` and `eval_attribute` methods walk the symbol tables 
 simple names and dotted paths respectively. For dotted attribute access like `Param.Frame`,
 the evaluator first tries the full dotted path as a variable lookup, then progressively
 shorter prefixes with property access on the remainder.
+
+## Refused Symbols
+
+`set_refused(key, reason)` makes `key` a leaf with no value. A host uses it
+for a value it will not build, such as a list too large for any expression
+to read within the memory limit, so that an expression fails only when it
+reads the value, as it would if the value were there:
+
+```rust
+symtab.set("Param.Use", false);
+symtab.set_refused("Steps.P.TaskParam.F", "too large");
+// `Param.Use and len(Steps.P.TaskParam.F) > 0` → false
+// `len(Steps.P.TaskParam.F)` → Err:
+//   'Steps.P.TaskParam.F' cannot be read: too large
+//     len(Steps.P.TaskParam.F)
+//         ~~~~~~~~~~~~~~~~~~^
+```
+
+`eval_name` and `eval_attribute` fail on a refused entry with
+`ExpressionErrorKind::RefusedSymbol` at the name or dotted path, as they
+find it in their walk of the tables. `get_value` returns `None` for it and
+`contains` `true`. `set` conflicts with it as with a value, `merge_from` and
+`copy_symbol_value` copy it, and the transport format carries it as
+`{"name": <key>, "refused": <reason>}`.
 
 ## Unresolved Type Entries
 
@@ -158,7 +184,9 @@ A `SymbolTable` serializes as a JSON array of entries:
 ```
 
 Each entry has `name` (dotted path), `type` (`ExprType` display string), and `value`
-(string representation).
+(string representation). A refused symbol (see "Refused Symbols") is
+`{ "name": <path>, "refused": <reason> }` instead, and is read back as one; a
+`refused` that is not a string is an error.
 
 Entries are emitted in **lexicographic order of `name`**. This is a canonical-form
 guarantee: serializing the same logical table always produces the same bytes,

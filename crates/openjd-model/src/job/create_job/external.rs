@@ -14,7 +14,7 @@
 //! [`check_environment_templates`] runs the checks that need no Job
 //! Parameter values, before any are known.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openjd_expr::ExprValue;
 
@@ -77,13 +77,16 @@ impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a> {
 
 /// A condition a submission should be warned about but that does not
 /// reject it (§3.2.1 item 4; RFC "External Environments are named
-/// implicitly").
+/// implicitly"). Template validation reports its warnings, such as RFC
+/// 0011's null-discard warning, with the same type (see
+/// [`decode_job_template_with_warnings`](crate::template::parse::decode_job_template_with_warnings)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmissionWarning {
     /// Where the condition is: relative to the Job Template when no
     /// Environment Template is attached, and otherwise starting with the
     /// document (`JobTemplate`, `EnvironmentTemplate[i]`, or the
-    /// attachment's label).
+    /// attachment's label). A template validation warning's path is
+    /// relative to the Job Template.
     pub path: Vec<PathElement>,
     /// What the condition is.
     pub message: String,
@@ -145,7 +148,20 @@ pub(crate) struct Attachments<'a> {
     /// decline it, whatever its own `enableIf` or `exclusiveGroup` (§3.2
     /// constraint 7), and [`report_unreachable`](Self::report_unreachable)
     /// reports each one that applies to some Step that is not stopped.
-    unreachable_required: Vec<(usize, Vec<PathElement>, String)>,
+    /// Each entry also says whether it is for an ambiguous name (§3.2.1
+    /// item 3) rather than for a Job Environment's name (item 4).
+    unreachable_required: Vec<(usize, Vec<PathElement>, String, bool)>,
+    /// With `CONTROL_FLOW`, the attachments whose parameters no Step can
+    /// supply because their name is ambiguous (§3.2.1 item 3), and not also
+    /// a Job Environment's (item 4), each with the error a Step it applies
+    /// to gets, at the Step's path. That is a constraint 7 error of the
+    /// Step, so it is part of its Environment selection (RFC 0011
+    /// `<Environment>` item 3), and
+    /// [`report_unreachable`](Self::report_unreachable) leaves out the
+    /// attachment-level error. Empty without `CONTROL_FLOW`.
+    ambiguous_required: HashMap<usize, String>,
+    /// Whether the Job Template lists `CONTROL_FLOW`.
+    control_flow: bool,
 }
 
 impl<'a> Attachments<'a> {
@@ -155,11 +171,16 @@ impl<'a> Attachments<'a> {
     /// then could an entry have named it; and an error when it has
     /// parameters without a `default`), an ambiguous name with such
     /// parameters that is not also a Job Environment's name, and every
-    /// literal `default` that fails its checks (§4.5 item 2).
+    /// literal `default` that fails its checks (§4.5 item 2). With
+    /// `CONTROL_FLOW` (`control_flow`), the per-Step form of the ambiguous
+    /// name's error is kept too
+    /// ([`ambiguous_required`](Self::ambiguous_required)).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         attached: &'a [AttachedEnvironmentTemplate<'a>],
         candidates: &'a [super::Candidate<'a>],
         job_lists_env_params: bool,
+        control_flow: bool,
         default_symtab: &openjd_expr::SymbolTable,
         errors: &mut ValidationErrors,
         warnings: &mut Vec<SubmissionWarning>,
@@ -178,6 +199,7 @@ impl<'a> Attachments<'a> {
             |name: &str| matches!(names.resolve(name), EntryTarget::JobEnvironment(_));
         let mut unreachable: HashSet<usize> = HashSet::new();
         let mut unreachable_required = Vec::new();
+        let mut ambiguous_required = HashMap::new();
         // How the messages below say the attachment applies to the Steps
         // (§3.2 constraint 7): whatever its `enableIf` or `exclusiveGroup`,
         // since no entry can decline it.
@@ -231,6 +253,7 @@ impl<'a> Attachments<'a> {
                             capped_name_list(required.iter().copied(), required.len()),
                             entered(env)
                         ),
+                        false,
                     ));
                 }
                 // Without ENV_PARAMS in the Job Template there are no
@@ -283,6 +306,31 @@ impl<'a> Attachments<'a> {
             {
                 continue;
             }
+            if control_flow {
+                ambiguous_required.insert(
+                    doc,
+                    format!(
+                        "Environment '{}' ({}) applies to this Step, and it is defined by {} \
+                         attached Environment Templates ({}), so no enabled 'environment:' \
+                         dependency can reach it (Template Schemas §3.2.1 item 3). It has \
+                         parameters without a default that the Step cannot supply: {} (§3.2 \
+                         constraint 7).{}",
+                        env.name,
+                        doc_names[doc],
+                        others.len(),
+                        capped_name_list(
+                            others.iter().map(|d| doc_names[*d].as_str()),
+                            others.len()
+                        ),
+                        capped_name_list(required.iter().copied(), required.len()),
+                        if env.activation() == EnvironmentActivation::ByDefault {
+                            " A disabled 'environment:' dependency of the Step can decline it."
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
             unreachable_required.push((
                 doc,
                 path_field(&own[doc].path, "envParameterDefinitions"),
@@ -317,6 +365,7 @@ impl<'a> Attachments<'a> {
                         }
                     }
                 ),
+                true,
             ));
         }
         for (de, c) in declaring.iter().zip(own) {
@@ -328,7 +377,17 @@ impl<'a> Attachments<'a> {
             names,
             unreachable,
             unreachable_required,
+            ambiguous_required,
+            control_flow,
         }
+    }
+
+    /// With `CONTROL_FLOW`, the constraint 7 error a Step that attachment
+    /// `doc` applies to gets when its name is ambiguous and it has
+    /// parameters without a `default` ([`ambiguous_required`](Self::ambiguous_required));
+    /// `None` otherwise, and for any index past the attachments.
+    pub(crate) fn ambiguous_required(&self, doc: usize) -> Option<&str> {
+        self.ambiguous_required.get(&doc).map(String::as_str)
     }
 
     /// Report the attachment-level error of each unreachable attachment
@@ -336,14 +395,19 @@ impl<'a> Attachments<'a> {
     /// `default` (see
     /// [`unreachable_required`](Self::unreachable_required)) for which
     /// `applies(doc)` holds: it applies to some Step that is not stopped
-    /// (§3.2 constraint 7). Each goes to `add` with the attachment's index,
-    /// its path and its message.
+    /// (§3.2 constraint 7). With `CONTROL_FLOW`, the error for an
+    /// ambiguous name (§3.2.1 item 3) is left out: it is filed per Step
+    /// instead ([`ambiguous_required`](Self::ambiguous_required)). Each goes
+    /// to `add` with the attachment's index, its path and its message.
     pub(crate) fn report_unreachable(
         &self,
         mut add: impl FnMut(usize, &[PathElement], String),
         applies: impl Fn(usize) -> bool,
     ) {
-        for (doc, path, message) in &self.unreachable_required {
+        for (doc, path, message, ambiguous) in &self.unreachable_required {
+            if self.control_flow && *ambiguous {
+                continue;
+            }
             if applies(*doc) {
                 add(*doc, path, message.clone());
             }
@@ -499,36 +563,19 @@ pub(crate) fn created_job(
 ) -> Result<job::Job, ModelError> {
     // The caller limits abort job creation alone, and only when no other
     // error was found, so they are reported after every other check.
-    let limits = super::check_caller_limits(&job.steps, job.job_environments.as_deref(), sub.ctx);
-    let mut environments: Vec<job::Environment> = sub.candidates[..sub.attached.len()]
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let symtab = if c.ctx.profile.has_extension(ModelExtension::Expr) {
-                sub.env_names_scope(i)
-            } else {
-                &sub.default_symtab
-            };
-            super::convert_environment_with_symtab(c.environment, Some(symtab))
-        })
-        .collect();
-    environments.extend(job.job_environments.take().unwrap_or_default());
-    debug_assert_eq!(environments.len(), sub.candidates.len());
+    let limits =
+        super::check_caller_limits(&job.steps, job.job_environments.as_deref(), true, sub.ctx);
+    let environments = combined_environments(sub, job.job_environments.take());
     for (step, state) in job.steps.iter_mut().zip(&mut states) {
-        // The values in the Job's Environment order.
-        let values: Vec<_> = state
-            .envs
-            .iter_mut()
-            .filter_map(|e| e.values.take())
-            .collect();
-        step.environment_parameters = (!values.is_empty()).then_some(values);
+        set_step_environments(sub, step, state);
     }
     check_wrap_layers(sub, &states, &mut staged);
     super::host_requirements::combine_step_host_requirements(
-        &mut job,
+        &mut job.steps,
         sub,
         &mut states,
         &mut staged,
+        None,
     );
     staged.finish(sub.model_name())?;
     limits?;
@@ -571,6 +618,60 @@ fn entered_job_environments(
     (entered.len() < job_environment_count).then_some(entered)
 }
 
+/// The Job's Environments: the attached ones, in the scheduler's order,
+/// before the Job Template's own (`own`), which is the Job's Environment
+/// order (§1.1 item 7).
+pub(super) fn combined_environments(
+    sub: &super::Submission<'_>,
+    own: Option<Vec<job::Environment>>,
+) -> Vec<job::Environment> {
+    let mut environments: Vec<job::Environment> = sub.candidates[..sub.attached.len()]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let symtab = if c.ctx.profile.has_extension(ModelExtension::Expr) {
+                sub.env_names_scope(i)
+            } else {
+                &sub.default_symtab
+            };
+            super::convert_environment_with_symtab(c.environment, Some(symtab))
+        })
+        .collect();
+    environments.extend(own.unwrap_or_default());
+    debug_assert_eq!(environments.len(), sub.candidates.len());
+    environments
+}
+
+/// Set `step`'s `environment_parameters` (its checked values, taken from
+/// `state`, in the Job's Environment order) and `environments` (the Job's
+/// Environments its Sessions enter, or `None` when they enter every one).
+pub(super) fn set_step_environments(
+    sub: &super::Submission<'_>,
+    step: &mut job::Step,
+    state: &mut StepState<'_>,
+) {
+    let values: Vec<_> = state
+        .envs
+        .iter_mut()
+        .filter_map(|e| e.values.take())
+        .collect();
+    step.environment_parameters = (!values.is_empty()).then_some(values);
+    let entered = || {
+        sub.candidates
+            .iter()
+            .enumerate()
+            .filter(|(c, _)| state.enters(*c))
+    };
+    step.entered_job_environments = (entered().count() < sub.candidates.len()).then(|| {
+        entered()
+            .map(|(_, c)| job::EnvironmentRef {
+                document: c.document.clone(),
+                environment: c.environment.name.clone(),
+            })
+            .collect()
+    });
+}
+
 /// The scope an Environment of the Job has, from its document.
 fn scope_of(document: &job::Document) -> EnvironmentScope {
     if document.is_job_template() {
@@ -582,7 +683,7 @@ fn scope_of(document: &job::Document) -> EnvironmentScope {
 
 /// What job creation decided about one Step of `sub`: every Environment it
 /// considered, with its status, and its discarded host requirements.
-fn step_statuses(
+pub(super) fn step_statuses(
     sub: &super::Submission<'_>,
     state: StepState<'_>,
 ) -> (StepEnvironmentStatuses, Vec<job::DiscardedHostRequirement>) {
@@ -668,26 +769,7 @@ fn check_wrap_layers(
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        // By `(document, name)`, as a Step's `entered_job_environments` names them.
-        let entered: HashSet<(&job::Document, &str)> = sub
-            .candidates
-            .iter()
-            .enumerate()
-            .filter(|(d, _)| state.enters(*d))
-            .map(|(_, cand)| (&cand.document, cand.environment.name.as_str()))
-            .collect();
-        let mut layers: Vec<String> = sub
-            .candidates
-            .iter()
-            .filter(|cand| {
-                cand.environment.defines_wrap_hooks()
-                    && entered.contains(&(&cand.document, cand.environment.name.as_str()))
-            })
-            .map(|cand| match &cand.document {
-                job::Document::JobTemplate => format!("'{}'", cand.environment.name),
-                other => format!("'{}' ({other})", cand.environment.name),
-            })
-            .collect();
+        let mut layers = job_wrap_layers(sub, state);
         layers.extend(
             state
                 .template
@@ -707,6 +789,63 @@ fn check_wrap_layers(
             .at(Stage::Step7, i, NO_SINGLE_INDEX)
             .add(&states[i].path, message);
     });
+}
+
+/// The wrap-hook layers the Step of `state` enters from the Job's
+/// Environments (the attachments and the Job Template's own), labelled as
+/// the single-layer message names them.
+pub(super) fn job_wrap_layers(sub: &super::Submission<'_>, state: &StepState<'_>) -> Vec<String> {
+    // By `(document, name)`, as a Step's `environments` names them.
+    let enters = |cand: &super::Candidate<'_>| {
+        sub.candidates.iter().enumerate().any(|(d, other)| {
+            state.enters(d)
+                && other.document == cand.document
+                && other.environment.name == cand.environment.name
+        })
+    };
+    sub.candidates
+        .iter()
+        .filter(|cand| cand.environment.defines_wrap_hooks() && enters(cand))
+        .map(|cand| wrap_layer_label(&cand.environment.name, &cand.document))
+        .collect()
+}
+
+/// How the single-layer message names a Job Environment or an attached one.
+fn wrap_layer_label(name: &str, doc: &job::Document) -> String {
+    match doc {
+        job::Document::JobTemplate => format!("'{name}'"),
+        other => format!("'{name}' ({other})"),
+    }
+}
+
+/// Whether `env` defines a wrap hook (RFC 0008).
+fn environment_wraps(env: &job::Environment) -> bool {
+    env.script
+        .as_ref()
+        .is_some_and(|s| s.actions.has_any_wrap_hook())
+}
+
+/// The single-layer rule's message for `step`, whose Sessions enter the
+/// wrapping Job and attached Environments `layers` and its own Step
+/// Environments: `None` when there is at most one layer.
+pub(super) fn step_wrap_layers_error(mut layers: Vec<String>, step: &job::Step) -> Option<String> {
+    layers.extend(
+        step.step_environments
+            .iter()
+            .flatten()
+            .filter(|env| environment_wraps(env))
+            .map(|env| format!("'{}' (stepEnvironments)", env.name)),
+    );
+    (layers.len() > 1).then(|| wrap_layers_message(&layers))
+}
+
+/// The single-layer rule's message for one Step whose Sessions would enter
+/// the wrapping Environments `layers` (two or more), as
+/// [`report_wrap_layers`] words it.
+pub(super) fn wrap_layers_message(layers: &[String]) -> String {
+    let mut message = String::new();
+    report_wrap_layers(&[], [(0, "", layers.to_vec())], |_, m| message = m);
+    message
 }
 
 /// Check a Job Template against the Environment Templates it would be
@@ -731,9 +870,63 @@ pub fn check_environment_templates(
     result.map(|()| warnings)
 }
 
+/// With `CONTROL_FLOW` (RFC 0011 `<Environment>` item 3, "Before Job
+/// creation"): the resolved values of each Job Environment with an
+/// `exclusiveGroup` that template validation leaves to job creation, now
+/// that the attachments show that a Step known to be enabled (`step_runs`)
+/// enters it: its `hostRequirements`, and the `default`s such a Step takes,
+/// since its entry gives no value for them. Filed after the Steps' errors of
+/// §7.4.1 step 5.
+fn check_grouped_job_environments(
+    sub: &super::Submission<'_>,
+    envs: &super::env_params::Environments<'_>,
+    states: &[StepState<'_>],
+    step_runs: &[bool],
+    staged: &mut StagedErrors,
+) {
+    let attached = sub.attached.len();
+    let none = BTreeMap::new();
+    // Per grouped Job Environment that such a Step enters: the parameters
+    // whose `default` one of them takes.
+    let mut taken: BTreeMap<usize, HashSet<String>> = BTreeMap::new();
+    for (state, runs) in states.iter().zip(step_runs) {
+        if !runs || state.stopped {
+            continue;
+        }
+        for k in 0..envs.job.len() {
+            let c = attached + k;
+            if envs.job[k].env.effective_exclusive_group().is_none() || !state.enters(c) {
+                continue;
+            }
+            let supplied = state.supplied(c, &none);
+            let entry = taken.entry(k).or_default();
+            for def in envs.job[k].env.env_parameter_definitions.iter().flatten() {
+                if supplied
+                    .as_ref()
+                    .is_none_or(|s| !s.params.contains_key(def.name()))
+                {
+                    entry.insert(def.name().to_string());
+                }
+            }
+        }
+    }
+    for (k, names) in &taken {
+        let found = crate::template::validate_v2023_09::format_strings::check_grouped_job_environment_values(
+            sub.job_template,
+            sub.ctx,
+            *k,
+            |name| names.contains(name),
+        );
+        staged
+            .at(Stage::Step5, NO_SINGLE_INDEX, 0)
+            .extend_remapped(found, |p| [sub.job_path.as_slice(), p].concat());
+    }
+}
+
 /// What [`check_environment_templates`] knows, before any Job Parameter
 /// value is, of each Step's Environments for a Job of `job_template` with
-/// exactly `attached`: for each Step, index for index, every Environment it
+/// exactly `attached`: for each Step, index for index (with `CONTROL_FLOW`, in
+/// [`JobTemplate::step_templates`] order, a loop's body Steps included), every Environment it
 /// may consider, with its status where that is certain and
 /// [`EnvironmentStatus::NotKnown`] where it is decided only when the
 /// Job is created, and for every Environment of a Step with an error from
@@ -774,23 +967,61 @@ fn known_steps(
             attached,
             &sub.candidates,
             sub.lists_env_params,
+            sub.control_flow,
             &sub.default_symtab,
             staged.at(Stage::Validation, NO_SINGLE_INDEX, 0),
             &mut warnings,
         ),
         job: super::env_params::job_environments(&sub, staged.at(Stage::Validation, 0, 0)),
     };
+    // CONTROL_FLOW (RFC 0011 `<Environment>` item 3): the checks whose
+    // outcome depends on whether a Step runs are made here only for a Step
+    // known to be enabled (Template Schemas §7.6 rule 5), and otherwise in
+    // its Environment selection, at job creation or later. Every Step is
+    // known to be enabled without CONTROL_FLOW.
+    let step_runs: Vec<bool> = (0..job_template.step_templates().count())
+        .map(|i| {
+            sub.known
+                .as_ref()
+                .is_none_or(|k| k.enable_ifs.step_known_enabled(i))
+        })
+        .collect();
+    let mut not_run = HashSet::new();
+    let mut kept_warnings = Vec::new();
     let states: Vec<StepState<'_>> = job_template
-        .steps
-        .iter()
+        .step_templates()
         .enumerate()
         .map(|(i, st)| {
-            let mut state =
-                StepState::new(&sub, i, st, openjd_expr::SymbolTable::new(), Vec::new());
-            super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
+            let path = sub.job_path.iter().cloned().chain(st.path()).collect();
+            let mut state = StepState::new(
+                &sub,
+                i,
+                st.step,
+                path,
+                openjd_expr::SymbolTable::new(),
+                Vec::new(),
+            );
+            let mut step_warnings = Vec::new();
+            super::take_job_creation_steps(
+                &sub,
+                &envs,
+                &mut state,
+                &mut staged,
+                &mut step_warnings,
+            );
+            // A Step's entry warnings are part of its Environment selection.
+            if step_runs[i] {
+                kept_warnings.extend(step_warnings);
+            } else {
+                not_run.insert(i);
+            }
             state
         })
         .collect();
+    warnings.extend(kept_warnings);
+    if sub.control_flow {
+        check_grouped_job_environments(&sub, &envs, &states, &step_runs, &mut staged);
+    }
     super::env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
     check_wrap_layers(&sub, &states, &mut staged);
     // Job creation skips the requirements of an Environment that declares
@@ -811,12 +1042,13 @@ fn known_steps(
     super::host_requirements::check_literal_combined_host_requirements(
         job_template,
         &sub.candidates,
-        |s, c| states[s].enters(c) && !skipped(s, c),
+        |s, c| step_runs[s] && states[s].enters(c) && !skipped(s, c),
         &sub.job_path,
         &job_ctx,
         sub.budgets,
         staged.at(Stage::Step8, NO_SINGLE_INDEX, 0),
     );
+    staged.drop_steps(&not_run);
     let result = staged.finish(sub.model_name());
     let statuses = states
         .into_iter()

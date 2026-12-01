@@ -4,6 +4,7 @@
 
 //! Execution phases for the `openjd run` command.
 
+use super::simulator::{Begin, IterationEnd, LoopBegin, Node, Simulator, Slot};
 use super::*;
 
 pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
@@ -15,10 +16,13 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
     let _ = crate::SESSION_START.set(started_at);
     let _ = crate::TIMESTAMP_FORMAT.set(args.timestamp_format.clone());
 
-    let prepared = prepare_run(&args)?;
+    let (prepared, job) = prepare_run(&args)?;
     // Job creation has checked the RFC 0008 single-layer rule over every
-    // Step's Environment set, attached Environments included.
-    let selection = prepare_selection(&args, &prepared.job)?;
+    // Step's Environment set, attached Environments included; with
+    // CONTROL_FLOW, step input binding checks it for a Step whose
+    // Environments are decided later.
+    let selection = prepare_selection(&args, &job, &prepared.job_template)?;
+    let mut sim = prepare_simulator(&args, &prepared, job, &selection)?;
 
     let cancel_token = CancellationToken::new();
     let session = create_session(&args, &prepared, cancel_token.clone())?;
@@ -30,12 +34,14 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
         started_at,
         tasks_run: 0,
         session_failed: false,
+        failed_environment: None,
         preserved_dir: None,
+        control_flow: sim.control_flow(),
     };
 
     println!("{}\tSession start", ctx.timestamp());
-    println!("{}\tRunning job '{}'", ctx.timestamp(), prepared.job.name);
-    let execution_result = run_workload(&mut ctx, &args, &prepared, &selection).await;
+    println!("{}\tRunning job '{}'", ctx.timestamp(), prepared.job_name);
+    let execution_result = run_workload(&mut ctx, &args, &prepared, &mut sim, &selection).await;
 
     // Once a Session exists, errors must not bypass environment cleanup.
     ctx.exit_environments_down_to(0).await;
@@ -46,14 +52,16 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
         return Err(e);
     }
 
-    report_result(&mut ctx, &args, &prepared.job);
+    report_result(&mut ctx, &args, &prepared, &sim);
     if ctx.session_failed {
         std::process::exit(1);
     }
     Ok(())
 }
 
-fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
+/// The run's inputs, and its Job, which the simulator takes, so that the run
+/// holds one copy of it (a loop's `initial` values can be large).
+fn prepare_run(args: &RunArgs) -> Result<(PreparedRun, Job), RunError> {
     let path = &args.path;
     let content = crate::common::read_input_file(path)?;
     let template_value = parse::document_string_to_object(
@@ -96,6 +104,8 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
             allow_uri_path_values: true,
         },
     )
+    // A job parameter value that is missing or invalid: the template's help
+    // text lists the parameters and how to give them.
     .map_err(|e| format!("{e}\n\n{}", crate::help::format_help(&job_template, path)))?;
 
     // Derive the profile and context from the template itself —
@@ -113,13 +123,15 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
     // Session enters them first.
     let labels = crate::common::environment_labels(&args.environments);
     let attached = crate::common::attach_environment_templates(&env_templates, &labels);
+    // An error here is not followed by the help text: the parameter values
+    // were accepted above, so it is about something the help does not
+    // describe.
     let created = openjd_model::create_job_with_environment_templates(
         &job_template,
         &attached,
         &param_values,
         &revision_ctx,
-    )
-    .map_err(|e| format!("{e}\n\n{}", crate::help::format_help(&job_template, path)))?;
+    )?;
     let environment_documents = created
         .job_environment_documents
         .clone()
@@ -130,41 +142,108 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
             ]
         });
 
-    Ok(PreparedRun {
-        job: created,
-        environment_documents,
-        param_values,
-        path_rules,
-        revision_profile,
-    })
+    Ok((
+        PreparedRun {
+            job_template,
+            validation_ctx: revision_ctx,
+            job_name: created.name.clone(),
+            environment_documents,
+            param_values,
+            path_rules,
+            revision_profile,
+        },
+        created,
+    ))
 }
 
-fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError> {
-    let selected_step_idx = if let Some(step_name) = &args.step {
-        Some(
-            job.steps
-                .iter()
-                .position(|step| step.name == *step_name)
-                .ok_or_else(|| {
-                    format!(
-                        "No Step with name '{}' is defined in the given Job Template.",
-                        step_name
+fn prepare_selection(
+    args: &RunArgs,
+    job: &Job,
+    job_template: &openjd_model::template::JobTemplate,
+) -> Result<RunSelection, RunError> {
+    // The top-level entries, Steps and loops, by name.
+    let entry = |name: &str| {
+        job.steps
+            .iter()
+            .position(|step| step.name == name)
+            .map(Node::Step)
+            .or_else(|| {
+                job.loops
+                    .iter()
+                    .position(|l| l.name == name)
+                    .map(Node::Loop)
+            })
+    };
+    // In template order.
+    let graph = StepDependencyGraph::new(job)?;
+    let entry_names: Vec<&str> = (0..graph.node_count())
+        .filter_map(|n| graph.node(n))
+        .map(|n| n.name.as_str())
+        .collect();
+    let selected = if let Some(step_name) = &args.step {
+        match entry(step_name) {
+            Some(node) => Some(node),
+            None => {
+                // RFC 0013 §Implementation Impact: a body Step runs only
+                // within its loop's iterations.
+                if let Some(l) = job
+                    .loops
+                    .iter()
+                    .find(|l| l.body.iter().any(|b| b == step_name))
+                {
+                    return Err(format!(
+                        "Step '{step_name}' is a body Step of loop '{}', so it runs only within the loop's iterations. Use --step {} to run the whole loop.",
+                        l.name, l.name
                     )
-                })?,
-        )
-    } else if job.steps.len() == 1 {
-        Some(0)
+                    .into());
+                }
+                return Err(format!(
+                    "No Step with name '{}' is defined in the given Job Template.",
+                    step_name
+                )
+                .into());
+            }
+        }
+    } else if entry_names.len() == 1 {
+        Some(if job.steps.len() == 1 {
+            Node::Step(0)
+        } else {
+            Node::Loop(0)
+        })
     } else {
         if !args.task_params.is_empty() || args.tasks.is_some() {
             return Err(format!(
                 "Providing task parameters requires a specified step or a job with a single step.\n{} steps: {:?}.",
-                job.steps.len(),
-                job.steps.iter().map(|step| &step.name).collect::<Vec<_>>()
+                entry_names.len(),
+                entry_names
             )
             .into());
         }
         None
     };
+
+    let option = if args.task_params.is_empty() {
+        "--tasks"
+    } else {
+        "--task-param"
+    };
+    if let Some(Node::Loop(li)) = selected {
+        // RFC 0013 §Implementation Impact: a loop has no Task parameters or
+        // Tasks of its own.
+        let name = &job.loops[li].name;
+        if !args.task_params.is_empty() || args.tasks.is_some() {
+            return Err(format!(
+                "Loop '{name}' has no Task parameters or Tasks of its own; {option} cannot be used."
+            )
+            .into());
+        }
+        if args.step.is_some() && args.maximum_tasks.is_some() {
+            return Err(format!(
+                "Loop '{name}' has no Tasks of its own; --maximum-tasks cannot be used with --step naming a loop. Without --step, --maximum-tasks applies to each body Step instance."
+            )
+            .into());
+        }
+    }
 
     let explicit_task_params = if !args.task_params.is_empty() {
         Some(vec![parse_task_params(&args.task_params)?])
@@ -174,37 +253,92 @@ fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError
         None
     };
     if explicit_task_params.is_some() {
-        let selected_idx = selected_step_idx.ok_or(
-            "Providing task parameters requires a specified step or a job with a single step.",
-        )?;
-        if job.steps[selected_idx].parameter_space.is_none() {
-            let option = if args.task_params.is_empty() {
-                "--tasks"
-            } else {
-                "--task-param"
-            };
+        let Some(Node::Step(selected_idx)) = selected else {
+            return Err(
+                "Providing task parameters requires a specified step or a job with a single step."
+                    .into(),
+            );
+        };
+        let selected = &job.steps[selected_idx];
+        if matches!(selected.binding, openjd_model::job::StepBinding::Skipped) {
             return Err(format!(
-                "Step '{}' does not define a parameterSpace; {option} cannot be used.",
-                job.steps[selected_idx].name
+                "Step '{}' is skipped by its enableIf; {option} cannot be used.",
+                selected.name
             )
             .into());
         }
-    }
-    let steps_to_run = if let Some(selected_idx) = selected_step_idx {
-        if args.run_dependencies {
-            resolve_step_dependencies(job, selected_idx)
-        } else {
-            vec![selected_idx]
+        // Whether the Step has a parameterSpace is fixed by the template,
+        // even for a Step pending inputs, whose space is not materialized.
+        let has_space = job_template
+            .top_level_steps()
+            .nth(selected_idx)
+            .map_or(selected.parameter_space.is_some(), |t| {
+                t.parameter_space.is_some()
+            });
+        if !has_space {
+            return Err(no_parameter_space(&selected.name, option).into());
         }
-    } else {
-        StepDependencyGraph::new(job)?.topo_sorted()?
+    }
+    let to_run = match selected {
+        Some(node) if args.run_dependencies => resolve_step_dependencies(job, node),
+        Some(node) => vec![node],
+        None => graph
+            .topo_sorted()?
+            .into_iter()
+            .map(|i| {
+                let n = graph.node(i).expect("a node of the graph");
+                match n.kind {
+                    openjd_model::step_dependency_graph::StepNodeKind::Step => {
+                        Node::Step(n.step_index)
+                    }
+                    openjd_model::step_dependency_graph::StepNodeKind::Loop => {
+                        Node::Loop(n.step_index)
+                    }
+                }
+            })
+            .collect(),
     };
 
     Ok(RunSelection {
-        selected_step_idx,
+        selected,
         explicit_task_params,
-        steps_to_run,
+        to_run,
     })
+}
+
+fn no_parameter_space(step: &str, option: &str) -> String {
+    format!("Step '{step}' does not define a parameterSpace; {option} cannot be used.")
+}
+
+/// The scheduler simulator for the run, with the `--step-inputs` values given
+/// to a Step run alone, and every `Steps.*` value it reads checked to be
+/// concrete before the Session starts.
+fn prepare_simulator(
+    args: &RunArgs,
+    prepared: &PreparedRun,
+    job: Job,
+    selection: &RunSelection,
+) -> Result<Simulator, RunError> {
+    let alone = selection.selected.filter(|_| !args.run_dependencies);
+    let step_inputs = match (&args.step_inputs, alone) {
+        (None, _) => None,
+        (Some(arg), Some(_)) => Some(parse_step_inputs(arg)?),
+        (Some(_), None) => return Err(
+            "--step-inputs requires --step (or a Job with one Step or loop) without --run-dependencies."
+                .into(),
+        ),
+    };
+    let mut sim = Simulator::new(
+        prepared.job_template.clone(),
+        prepared.param_values.clone(),
+        prepared.validation_ctx.clone(),
+        job,
+        &selection.to_run,
+    )?;
+    if let Some(target) = alone {
+        sim.give_step_inputs(target, step_inputs.as_ref())?;
+    }
+    Ok(sim)
 }
 
 fn create_session(
@@ -226,6 +360,12 @@ fn create_session(
         sticky_bit_policy: Default::default(),
         debug_collect_stdout: false,
         echo_openjd_directives: true,
+        // `revision_profile` is the Job Template's own profile, so this is
+        // whether the template lists CONTROL_FLOW.
+        control_flow: prepared
+            .revision_profile
+            .has_extension(openjd_model::types::ModelExtension::ControlFlow),
+        output_callback: None,
         // Run-time mirror of the CLI's caller-limits policy: derived from
         // the same `common::caller_limits()` value the decode/creation
         // stages use, so the two cannot drift.
@@ -291,21 +431,71 @@ async fn run_workload(
     ctx: &mut RunContext,
     args: &RunArgs,
     prepared: &PreparedRun,
+    sim: &mut Simulator,
     selection: &RunSelection,
 ) -> Result<(), RunError> {
-    let job = &prepared.job;
-    for &step_idx in &selection.steps_to_run {
-        if ctx.is_stopping() {
-            break;
-        }
-        let step = &job.steps[step_idx];
-        ctx.move_to_job_environments(&job_environment_targets(prepared, step))
-            .await;
-        if ctx.is_stopping() {
-            break;
-        }
-        execute_step(ctx, args, step, step_idx, selection).await?;
+    sim.report_initial();
+    // `--step-inputs` values can bind the Step run alone, and a job output
+    // can read them.
+    if sim.settle()? {
+        ctx.session_failed = true;
     }
+    for &node in &selection.to_run {
+        if ctx.is_stopping() {
+            break;
+        }
+        match node {
+            Node::Step(step_idx) => {
+                let explicit = selection
+                    .explicit_task_params
+                    .as_deref()
+                    .filter(|_| selection.selected == Some(node));
+                match sim.begin_step(step_idx, explicit.is_some())? {
+                    Begin::Failed => {
+                        ctx.session_failed = true;
+                        break;
+                    }
+                    Begin::NotRun => {}
+                    Begin::Run(step) if runs_no_tasks(sim, &step, explicit) => {
+                        finish_without_tasks(ctx, sim, &step.name, Slot::Top(step_idx))?;
+                    }
+                    Begin::Run(step) => {
+                        let slot = Slot::Top(step_idx);
+                        ctx.move_to_job_environments(&job_environment_targets(
+                            &sim.job,
+                            &prepared.environment_documents,
+                            &step,
+                        ))
+                        .await;
+                        if ctx.is_stopping() {
+                            ctx.record_failure_reason(sim, slot);
+                            sim.finish_step(slot, true, false)?;
+                            break;
+                        }
+                        let ran_all =
+                            execute_step(ctx, args, &step, &step.name, slot, explicit, sim).await?;
+                        ctx.record_failure_reason(sim, slot);
+                        sim.finish_step(slot, ctx.session_failed, ran_all)?;
+                    }
+                }
+            }
+            Node::Loop(li) => match sim.begin_loop(li)? {
+                LoopBegin::Failed => {
+                    ctx.session_failed = true;
+                    break;
+                }
+                LoopBegin::NotRun => {}
+                LoopBegin::Run => {
+                    run_loop(ctx, args, prepared, sim, li).await?;
+                    sim.end_loop(li);
+                }
+            },
+        }
+        if !ctx.is_stopping() && sim.settle()? {
+            ctx.session_failed = true;
+        }
+    }
+    sim.block_unreachable(ctx.interrupted.load(Ordering::SeqCst));
     Ok(())
 }
 
@@ -315,15 +505,14 @@ async fn run_workload(
 /// `exclusiveGroup`), in Job
 /// order, each with the Step's Environment parameter values for it, if any.
 fn job_environment_targets<'a>(
-    prepared: &'a PreparedRun,
+    job: &'a Job,
+    environment_documents: &'a [Document],
     step: &'a Step,
 ) -> Vec<JobEnvironmentTarget<'a>> {
-    prepared
-        .job
-        .job_environments
+    job.job_environments
         .iter()
         .flatten()
-        .zip(&prepared.environment_documents)
+        .zip(environment_documents)
         .enumerate()
         .filter(|(_, (env, document))| step.enters_job_environment(document, &env.name))
         .map(|(index, (env, document))| JobEnvironmentTarget {
@@ -332,69 +521,278 @@ fn job_environment_targets<'a>(
             // Keyed by (document, name): an attached Environment may share
             // its name with a Job Environment (§3.2.1 item 4).
             values: step.environment_parameters_for(document, &env.name),
+            // An Environment Template has not opted in to CONTROL_FLOW, so a
+            // directive in its actions is ordinary output.
+            origin: if document.is_job_template() {
+                EnvironmentOrigin::JobTemplate
+            } else {
+                EnvironmentOrigin::EnvironmentTemplate
+            },
         })
         .collect()
 }
 
+/// Run the iterations of loop `li`, one after another (RFC 0013
+/// §Iterations, plan L8): start each, run its body Step instances in body
+/// dependency order through the same path as a top-level Step, and evaluate
+/// its boundary, until the loop succeeds, fails, or is blocked by an
+/// incomplete instance.
+async fn run_loop(
+    ctx: &mut RunContext,
+    args: &RunArgs,
+    prepared: &PreparedRun,
+    sim: &mut Simulator,
+    li: usize,
+) -> Result<(), RunError> {
+    println!(
+        "{}\tRunning loop '{}'",
+        ctx.timestamp(),
+        sim.job.loops[li].name
+    );
+    let order = sim.body_order(li)?;
+    loop {
+        if ctx.is_stopping() {
+            sim.stop_loop(li, "the run stopped before its iteration completed");
+            return Ok(());
+        }
+        let started = match sim.start_next_iteration(li)? {
+            None => sim.settle_iteration()?,
+            end => end,
+        };
+        match started {
+            None => {}
+            Some(IterationEnd::Failed) => {
+                ctx.session_failed = true;
+                return Ok(());
+            }
+            Some(_) => return Ok(()),
+        }
+        for &j in &order {
+            if ctx.is_stopping() || !sim.is_running(li) {
+                break;
+            }
+            let step = match sim.begin_instance(j)? {
+                Begin::NotRun => continue,
+                Begin::Failed => {
+                    ctx.session_failed = true;
+                    return Ok(());
+                }
+                Begin::Run(step) => step,
+            };
+            let slot = Slot::Body(j);
+            let name = sim.instance_name(j);
+            if runs_no_tasks(sim, &step, None) {
+                finish_without_tasks(ctx, sim, &name, slot)?;
+                match sim.settle_iteration()? {
+                    None => {}
+                    Some(IterationEnd::Failed) => {
+                        ctx.session_failed = true;
+                        return Ok(());
+                    }
+                    Some(_) => return Ok(()),
+                }
+                continue;
+            }
+            // Step input binding has checked the RFC 0008 single-layer rule
+            // for the instance (RFC 0011 `<Environment>` item 6).
+            ctx.move_to_job_environments(&job_environment_targets(
+                &sim.job,
+                &prepared.environment_documents,
+                &step,
+            ))
+            .await;
+            if ctx.is_stopping() {
+                // The move failed an Environment action or was interrupted,
+                // so the instance fails, as a top-level Step does, and so
+                // does its loop.
+                ctx.record_failure_reason(sim, slot);
+                sim.finish_step(slot, true, false)?;
+                return Ok(());
+            }
+            let ran_all = execute_step(ctx, args, &step, &name, slot, None, sim).await?;
+            ctx.record_failure_reason(sim, slot);
+            sim.finish_step(slot, ctx.session_failed, ran_all)?;
+            if ctx.session_failed {
+                return Ok(());
+            }
+            match sim.settle_iteration()? {
+                None => {}
+                Some(IterationEnd::Failed) => {
+                    ctx.session_failed = true;
+                    return Ok(());
+                }
+                Some(_) => return Ok(()),
+            }
+        }
+        if !sim.is_running(li) {
+            return Ok(());
+        }
+        if ctx.is_stopping() {
+            sim.stop_loop(li, "the run stopped before its iteration completed");
+            return Ok(());
+        }
+        match sim.end_iteration(li)? {
+            IterationEnd::Continue => {}
+            IterationEnd::Succeeded | IterationEnd::Blocked => return Ok(()),
+            IterationEnd::Failed => {
+                ctx.session_failed = true;
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Whether `step` has zero Tasks in a `CONTROL_FLOW` run and none are
+/// given for it (`explicit`, the Tasks given with `--tasks` or
+/// `--task-param`, is absent or empty; a given Task is checked against the
+/// space and refused): it then succeeds without entering any Environment
+/// (RFC 0011 §How a Step is bound item 4, §Empty parameter spaces). Without
+/// `CONTROL_FLOW` the run enters its Environments as the base CLI does.
+fn runs_no_tasks(
+    sim: &Simulator,
+    step: &Step,
+    explicit: Option<&[HashMap<String, String>]>,
+) -> bool {
+    sim.control_flow() && explicit.is_none_or(<[_]>::is_empty) && step.tasks_known() == Some(0)
+}
+
+/// Finish `step` (`name` in the log), which has zero Tasks, as succeeded,
+/// without entering its Environments.
+fn finish_without_tasks(
+    ctx: &RunContext,
+    sim: &mut Simulator,
+    name: &str,
+    slot: Slot,
+) -> Result<(), RunError> {
+    println!("{}\tRunning step '{name}'", ctx.timestamp());
+    println!("{}\tStep '{name}' has 0 tasks", ctx.timestamp());
+    sim.finish_step(slot, false, true)
+}
+
+/// Run `step` (`name` in the log: `<Loop>[<N>].<Step>` for a body Step
+/// instance): enter its enabled Step Environments, run its Tasks (those of
+/// `explicit` when given), and exit them. Returns whether every one of its
+/// Tasks ran.
 async fn execute_step(
     ctx: &mut RunContext,
     args: &RunArgs,
     step: &Step,
-    step_idx: usize,
-    selection: &RunSelection,
-) -> Result<(), RunError> {
-    println!("{}\tRunning step '{}'", ctx.timestamp(), step.name);
+    name: &str,
+    slot: Slot,
+    explicit: Option<&[HashMap<String, String>]>,
+    sim: &mut Simulator,
+) -> Result<bool, RunError> {
+    println!("{}\tRunning step '{name}'", ctx.timestamp());
+    // A Step Environment whose enableIf is false is left out of the Step
+    // (RFC 0011 `<Environment>` item 4); say so, since with CONTROL_FLOW
+    // the decision may have been made only at step input binding.
+    if sim.control_flow() {
+        for disabled in sim.disabled_step_environments(&step.name, step) {
+            println!(
+                "{}\tStep Environment '{disabled}' is disabled by its enableIf; not entering it",
+                ctx.timestamp()
+            );
+        }
+    }
     let environment_baseline = ctx.entered_envs.len();
     if let Some(step_envs) = &step.step_environments {
+        // One copy of the Step's table for all of its Step Environments.
+        let table = step.resolved_symtab.clone().map(std::rc::Rc::new);
         for env in step_envs {
             if ctx.is_stopping() {
                 break;
             }
-            ctx.enter_environment(env, &env.name, step.resolved_symtab.clone(), None, None)
-                .await;
+            ctx.enter_environment(
+                env,
+                &env.name,
+                table.clone(),
+                None,
+                None,
+                EnvironmentOrigin::JobTemplate,
+                &step.path_inputs,
+            )
+            .await;
         }
     }
 
     let result = if ctx.session_failed {
-        Ok(())
+        Ok(false)
     } else {
-        execute_step_tasks(ctx, args, step, step_idx, selection).await
+        execute_step_tasks(ctx, args, step, name, slot, explicit, sim).await
     };
     // This unwind happens before propagating task setup/runtime errors.
     ctx.exit_environments_down_to(environment_baseline).await;
     result
 }
 
+/// Run the Step's Tasks, returning whether every one of them ran (not so
+/// after `--maximum-tasks`, or for Tasks given with `--tasks` or
+/// `--task-param`).
 async fn execute_step_tasks(
     ctx: &mut RunContext,
     args: &RunArgs,
     step: &Step,
-    step_idx: usize,
-    selection: &RunSelection,
-) -> Result<(), RunError> {
+    name: &str,
+    slot: Slot,
+    explicit: Option<&[HashMap<String, String>]>,
+    sim: &mut Simulator,
+) -> Result<bool, RunError> {
     let Some(parameter_space) = &step.parameter_space else {
+        if explicit.is_some() {
+            let option = if args.task_params.is_empty() {
+                "--tasks"
+            } else {
+                "--task-param"
+            };
+            return Err(no_parameter_space(&step.name, option).into());
+        }
         ctx.print_banner("Running Task");
-        ctx.run_task(step, None).await?;
-        return Ok(());
+        let run = ctx.run_task(step, None).await?;
+        if run.succeeded {
+            sim.record_action(slot, None, run.outputs);
+        }
+        return Ok(true);
     };
 
     let mut iter = openjd_model::StepParameterSpaceIterator::new(parameter_space)?;
-    if selection.selected_step_idx == Some(step_idx) {
-        if let Some(task_param_sets) = selection.explicit_task_params.as_deref() {
-            return execute_explicit_tasks(ctx, step, parameter_space, task_param_sets, &iter)
-                .await;
-        }
+    if let Some(task_param_sets) = explicit {
+        return execute_explicit_tasks(
+            ctx,
+            step,
+            slot,
+            parameter_space,
+            task_param_sets,
+            &iter,
+            sim,
+        )
+        .await;
     }
-    execute_parameter_space_tasks(ctx, args.maximum_tasks, step, &mut iter).await
+    // `iter.len()` is not the Task count of an adaptively chunked space.
+    if step.tasks_known() == Some(0) {
+        // Printed only for CONTROL_FLOW, so other templates' output is
+        // unchanged.
+        if sim.control_flow() {
+            println!("{}\tStep '{name}' has 0 tasks", ctx.timestamp());
+        }
+        return Ok(true);
+    }
+    let maximum_tasks = args.maximum_tasks.unwrap_or(-1);
+    execute_parameter_space_tasks(ctx, maximum_tasks, step, slot, &mut iter, sim).await
 }
 
+/// Run the Tasks given with `--tasks` or `--task-param`, returning whether
+/// they are known to be every Task of the Step ([`given_tasks_complete`]).
+/// When that is not decided, a `CONTROL_FLOW` run says so, and the Step is
+/// taken as not having run all of its Tasks.
 async fn execute_explicit_tasks(
     ctx: &mut RunContext,
     step: &Step,
+    slot: Slot,
     parameter_space: &openjd_model::job::StepParameterSpace,
     task_param_sets: &[HashMap<String, String>],
     iter: &openjd_model::StepParameterSpaceIterator,
-) -> Result<(), RunError> {
+    sim: &mut Simulator,
+) -> Result<bool, RunError> {
     let mut typed_sets = Vec::with_capacity(task_param_sets.len());
     for (index, params) in task_param_sets.iter().enumerate() {
         let values = coerce_task_params(params, parameter_space)?;
@@ -403,26 +801,122 @@ async fn execute_explicit_tasks(
         typed_sets.push(values);
     }
 
+    let mut ran = 0;
     for (params, values) in task_param_sets.iter().zip(&typed_sets) {
         if ctx.is_stopping() {
             break;
         }
+        ran += 1;
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
         for (name, value) in params {
             println!("{}\t{name} = {value}", ctx.timestamp());
         }
-        ctx.run_task(step, Some(values)).await?;
+        let run = ctx.run_task(step, Some(values)).await?;
+        if run.succeeded {
+            sim.record_action(slot, Some(values), run.outputs);
+        }
     }
-    Ok(())
+    // Only a CONTROL_FLOW run gives a Step's outputs to its consumers and
+    // job outputs, so without CONTROL_FLOW nothing is decided or printed,
+    // as before the extension. Only the Tasks that ran count: a run that
+    // stops early has not run the rest. A failed run fails the Step, so
+    // whether its Tasks are all of them is moot.
+    if !sim.control_flow() || ctx.session_failed {
+        return Ok(false);
+    }
+    match given_tasks_complete(parameter_space, iter, &typed_sets[..ran]) {
+        Some(complete) => Ok(complete),
+        None => {
+            println!(
+                "{}\tStep '{}' is not known to have run all of its Tasks: openjd run does not \
+                 decide whether the Tasks given with --tasks or --task-param are all of them \
+                 for a parameter space with adaptive chunks or a repeated value",
+                ctx.timestamp(),
+                step.name
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// Whether the Task parameter sets `given`, each accepted by
+/// `validate_containment`, are every Task of `space`, or `None` when this
+/// is not decided:
+///
+/// * With adaptive chunks, a given chunk may be any subset of the chunk
+///   parameter's range, and with a repeated value in a list range the
+///   space holds a Task more than once. Neither is decided, so the Step is
+///   never taken as complete in error.
+/// * Otherwise each given set is one of the iterator's Actions, and the
+///   Actions are distinct, so the sets are every Task exactly when the
+///   distinct ones are as many as the Actions. The cost is bounded by what
+///   was given and by the space's list ranges, which are in memory.
+fn given_tasks_complete(
+    space: &openjd_model::job::StepParameterSpace,
+    iter: &openjd_model::StepParameterSpaceIterator,
+    given: &[TaskParameterSet],
+) -> Option<bool> {
+    if iter.chunks_adaptive() || !values_are_distinct(space) {
+        return None;
+    }
+    let distinct: std::collections::HashSet<Vec<String>> = given.iter().map(set_key).collect();
+    Some(distinct.len() as u64 == iter.len())
+}
+
+/// A Task parameter set's key: every parameter's name and value, sorted by
+/// name, compared as `validate_containment` compares them. A FLOAT is
+/// compared by number, not spelling (`Float64` holds `-0.0` as `0.0`), and
+/// a `CHUNK[INT]` value by its values (the runs of its canonical form).
+fn set_key(values: &TaskParameterSet) -> Vec<String> {
+    let mut key: Vec<String> = values
+        .iter()
+        .map(|(name, v)| match &v.value {
+            openjd_expr::ExprValue::Float(f) => {
+                format!("{name}={:#x}", f.value().to_bits())
+            }
+            openjd_expr::ExprValue::RangeExpr(r) => {
+                let runs: Vec<String> = r
+                    .ranges()
+                    .iter()
+                    .map(|run| format!("{}:{}:{}", run.start(), run.end(), run.step()))
+                    .collect();
+                format!("{name}=[{}]", runs.join(","))
+            }
+            other => format!("{name}={}", other.to_display_string()),
+        })
+        .collect();
+    key.sort_unstable();
+    key
+}
+
+/// Whether every Task parameter of `space` has distinct values: a range
+/// expression's are; a list's are when it repeats none (a FLOAT compared by
+/// number).
+fn values_are_distinct(space: &openjd_model::job::StepParameterSpace) -> bool {
+    use openjd_model::job::{TaskParamRange, TaskParameter};
+    fn unique<T: Eq + std::hash::Hash>(items: impl IntoIterator<Item = T>) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        items.into_iter().all(|x| seen.insert(x))
+    }
+    space.task_parameter_definitions.values().all(|p| match p {
+        TaskParameter::Int { range, .. } | TaskParameter::ChunkInt { range, .. } => match range {
+            TaskParamRange::RangeExpr(_) => true,
+            TaskParamRange::List(v) => unique(v),
+        },
+        TaskParameter::Float { range } => unique(range.iter().map(|f| f.value().to_bits())),
+        TaskParameter::String { range } | TaskParameter::Path { range } => unique(range),
+    })
 }
 
 async fn execute_parameter_space_tasks(
     ctx: &mut RunContext,
     maximum_tasks: i64,
     step: &Step,
+    slot: Slot,
     iter: &mut openjd_model::StepParameterSpaceIterator,
-) -> Result<(), RunError> {
+    sim: &mut Simulator,
+) -> Result<bool, RunError> {
     let is_adaptive = iter.chunks_adaptive();
     let chunks_param_name = iter.chunks_parameter_name().map(String::from);
     let target_runtime_seconds = adaptive_target_runtime(step, is_adaptive);
@@ -434,8 +928,10 @@ async fn execute_parameter_space_tasks(
         i64::MAX
     };
 
+    let mut exhausted = false;
     while remaining_tasks > 0 && !ctx.is_stopping() {
         let Some(task_params) = iter.next() else {
+            exhausted = true;
             break;
         };
         ctx.print_banner("Running Task");
@@ -453,7 +949,11 @@ async fn execute_parameter_space_tasks(
             .iter()
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
-        let task_duration = ctx.run_task(step, Some(&task_values)).await?;
+        let run = ctx.run_task(step, Some(&task_values)).await?;
+        if run.succeeded {
+            sim.record_action(slot, Some(&task_values), run.outputs);
+        }
+        let task_duration = run.duration;
         remaining_tasks -= 1;
 
         if is_adaptive && !ctx.is_stopping() {
@@ -476,7 +976,11 @@ async fn execute_parameter_space_tasks(
             );
         }
     }
-    Ok(())
+    // A run stopped by --maximum-tasks may still have run every Task.
+    if !exhausted && remaining_tasks == 0 && !ctx.is_stopping() {
+        exhausted = iter.next().is_none();
+    }
+    Ok(exhausted)
 }
 
 fn adaptive_target_runtime(step: &Step, is_adaptive: bool) -> f64 {
@@ -548,7 +1052,8 @@ fn adjust_adaptive_chunk_size(
     }
 }
 
-fn report_result(ctx: &mut RunContext, args: &RunArgs, job: &Job) {
+fn report_result(ctx: &mut RunContext, args: &RunArgs, prepared: &PreparedRun, sim: &Simulator) {
+    sim.report_not_evaluated();
     println!("{}\t", ctx.timestamp());
     if ctx.session_failed {
         println!("{}\tSession ended with errors.", ctx.timestamp());
@@ -578,17 +1083,171 @@ fn report_result(ctx: &mut RunContext, args: &RunArgs, job: &Job) {
     let result = RunResult {
         status: status.to_string(),
         message,
-        job_name: job.name.clone(),
+        job_name: prepared.job_name.clone(),
         step_name: args.step.clone(),
         duration,
         chunks_run: ctx.tasks_run,
+        control_flow: prepared
+            .revision_profile
+            .has_extension(openjd_model::types::ModelExtension::ControlFlow)
+            .then(|| result::ControlFlowResult {
+                // Only `--output json|yaml` prints the Step entries.
+                steps: if matches!(args.output.as_str(), "json" | "yaml") {
+                    sim.steps_json()
+                } else {
+                    Vec::new()
+                },
+                job_outputs: sim.job_outputs_json(),
+                job_output_lines: sim.job_output_lines(),
+                not_evaluated: sim.not_evaluated(),
+            }),
     };
-    crate::common::print_cli_result(&result, &args.output);
+    match args.output.as_str() {
+        "json" => println!(
+            "{}",
+            serde_json::to_string_pretty(&result.into_json_value()).unwrap_or_default()
+        ),
+        "yaml" => print!(
+            "{}",
+            serde_saphyr::to_string(&result.into_json_value()).unwrap_or_default()
+        ),
+        _ => crate::common::print_cli_result(&result, &args.output),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::calculate_adaptive_chunk_size;
+
+    /// The loop-stopping path of `run_loop`: a run interrupted between
+    /// actions, so no action failed, stops the loop it is running with
+    /// `Simulator::stop_loop`.
+    mod stopping_a_loop {
+        use super::super::*;
+        use crate::run::simulator::SimStepState;
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: RunArgs,
+        }
+
+        const REASON: &str = "the run stopped before its iteration completed";
+
+        /// Run loop `L` of `template`, the Job's only top-level entry, with
+        /// `interrupted` as the run's interruption flag, and return the
+        /// loop's state and reason and whether the run's Session failed.
+        async fn run_the_loop(
+            template: &str,
+            dir: &std::path::Path,
+            interrupted: Arc<AtomicBool>,
+        ) -> (SimStepState, Option<String>, bool) {
+            let path = dir.join("job.yaml");
+            std::fs::write(&path, template).unwrap();
+            let args = Cli::parse_from(["openjd", path.to_str().unwrap()]).run;
+            let (prepared, job) = prepare_run(&args).unwrap();
+            let selection = prepare_selection(&args, &job, &prepared.job_template).unwrap();
+            let mut sim = prepare_simulator(&args, &prepared, job, &selection).unwrap();
+            let session = create_session(&args, &prepared, CancellationToken::new()).unwrap();
+            let mut ctx = RunContext {
+                session,
+                entered_envs: Vec::new(),
+                interrupted,
+                started_at: Instant::now(),
+                tasks_run: 0,
+                session_failed: false,
+                failed_environment: None,
+                preserved_dir: None,
+                control_flow: sim.control_flow(),
+            };
+            assert!(matches!(sim.begin_loop(0).unwrap(), LoopBegin::Run));
+            run_loop(&mut ctx, &args, &prepared, &mut sim, 0)
+                .await
+                .unwrap();
+            ctx.exit_environments_down_to(0).await;
+            ctx.session.cleanup();
+            let record = &sim.loop_records[0];
+            (record.state, record.reason.clone(), ctx.session_failed)
+        }
+
+        fn template(body_command: &str) -> String {
+            format!(
+                "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Stop
+steps:
+- name: L
+  loop:
+    until: 'false'
+    maxIterations: 3
+    steps:
+    - name: B
+      script: {{actions: {{onRun: {{command: python, args: ['-c', {body_command:?}]}}}}}}
+"
+            )
+        }
+
+        /// Interrupted before an iteration starts: the loop fails with the
+        /// reason, and no body Step instance runs.
+        #[tokio::test]
+        async fn before_an_iteration() {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("ran");
+            let command = format!("open({:?}, 'w').close()", marker.to_str().unwrap());
+            let (state, reason, failed) = run_the_loop(
+                &template(&command),
+                dir.path(),
+                Arc::new(AtomicBool::new(true)),
+            )
+            .await;
+            assert_eq!(state, SimStepState::Failed);
+            assert_eq!(reason.as_deref(), Some(REASON));
+            assert!(!failed);
+            assert!(!marker.exists());
+        }
+
+        /// Interrupted while the iteration's last body Step instance runs,
+        /// which then succeeds: the iteration does not end, and the loop
+        /// fails with the reason.
+        #[tokio::test]
+        async fn after_the_last_instance_of_an_iteration() {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let go = dir.path().join("go");
+            let count = dir.path().join("count");
+            // Record each run, say it is running, and wait (at most 60 s)
+            // until the run has been interrupted.
+            let command = format!(
+                "import os, time\nopen({count:?}, 'a').write('x')\nopen({ready:?}, 'w').close()\n\
+                 for _ in range(600):\n    if os.path.exists({go:?}): break\n    time.sleep(0.1)",
+                count = count.to_str().unwrap(),
+                ready = ready.to_str().unwrap(),
+                go = go.to_str().unwrap(),
+            );
+            let interrupted = Arc::new(AtomicBool::new(false));
+            let flag = interrupted.clone();
+            let watcher = std::thread::spawn(move || {
+                for _ in 0..600 {
+                    if ready.exists() {
+                        flag.store(true, Ordering::SeqCst);
+                        std::fs::write(&go, "").unwrap();
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                panic!("the body Step instance did not start");
+            });
+            let (state, reason, failed) =
+                run_the_loop(&template(&command), dir.path(), interrupted).await;
+            watcher.join().unwrap();
+            assert_eq!(state, SimStepState::Failed);
+            assert_eq!(reason.as_deref(), Some(REASON));
+            assert!(!failed);
+            // One instance ran, in iteration 0.
+            assert_eq!(std::fs::read_to_string(&count).unwrap(), "x");
+        }
+    }
 
     #[test]
     fn zero_duration_defers_adaptive_chunk_adjustment() {

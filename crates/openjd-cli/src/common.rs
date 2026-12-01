@@ -47,15 +47,279 @@ pub const MAX_FILE_INPUT_SIZE: u64 = 10 * 1024 * 1024;
 /// authoritative limits.
 pub const DEFAULT_MAX_ARG_LEN: usize = 32 * 1024;
 
+/// The most bytes of loop variable and loop output values one loop may
+/// hold at once in the CLI (`CallerLimits::max_loop_value_bytes`, RFC 0013
+/// §Limits item 4, which requires at least 1 MiB), measured by JSON
+/// serialization: the same number as EXPR's default memory limit, so a
+/// loop's values, by that measure, are about what one expression may
+/// build. The measures differ, so a value an expression can read may still
+/// be over it. What a loop holds in memory is a multiple of this measure
+/// ([`DEFAULT_MAX_LOOP_MEMORY_BYTES`] bounds that).
+pub const DEFAULT_MAX_LOOP_VALUE_BYTES: usize = openjd_expr::DEFAULT_MEMORY_LIMIT;
+
+/// The most bytes of job output values one Job may hold at once in the CLI
+/// (`CallerLimits::max_job_output_bytes`, RFC 0011 §Job outputs item 7, which
+/// requires at least 1 MiB), measured by JSON serialization: the same number
+/// as [`DEFAULT_MAX_LOOP_VALUE_BYTES`], for the same reason.
+pub const DEFAULT_MAX_JOB_OUTPUT_BYTES: usize = openjd_expr::DEFAULT_MEMORY_LIMIT;
+
+/// The most bytes of memory one loop's values may take in the CLI
+/// (`CallerLimits::max_loop_memory_bytes`), an openjd-rs limit that RFC 0013
+/// does not state: 16 GiB, measured as the process holds the values and the
+/// symbol tables of the body Step instances, each copy counted. It is well
+/// above what a loop within RFC 0013's 1 MiB floor takes: it can refuse one
+/// only when its body Step instances' tables hold many copies of its values,
+/// counting each copy in the running instance's table 8 times and 2 more for
+/// each of its Step Environments (a few copies for floats that keep
+/// spellings near 1,024 characters, such as one copy with 5 Step
+/// Environments, and hundreds for short values), or when they hold other
+/// large values the body Steps read. That departs from §Limits item 4's
+/// MUST (`specs/model/job-creation.md` § Limits gives the exact
+/// condition). The 64-byte slot it counts per element is more than a
+/// stored `list[int]` (8 bytes) or `list[bool]` (1 byte) element takes, so
+/// such lists are refused well before they hold 16 GiB. The limit is per loop, and a Job holds every bound loop's
+/// start values at once.
+/// `usize::MAX` where `usize` cannot hold 16 GiB.
+pub const DEFAULT_MAX_LOOP_MEMORY_BYTES: usize = {
+    const BYTES: u64 = 16 << 30;
+    if BYTES > usize::MAX as u64 {
+        usize::MAX
+    } else {
+        BYTES as usize
+    }
+};
+
 /// The CLI's opinionated caller limits: library defaults plus
-/// `max_resolved_arg_len` set to [`DEFAULT_MAX_ARG_LEN`]. Library
+/// `max_resolved_arg_len` set to [`DEFAULT_MAX_ARG_LEN`],
+/// `max_loop_value_bytes` set to [`DEFAULT_MAX_LOOP_VALUE_BYTES`],
+/// `max_loop_memory_bytes` set to [`DEFAULT_MAX_LOOP_MEMORY_BYTES`] and
+/// `max_job_output_bytes` set to [`DEFAULT_MAX_JOB_OUTPUT_BYTES`]. Library
 /// callers of `openjd-model` default to no cap (spec-conforming
-/// permissiveness); the CLI applies the default cap at every stage it
-/// drives so a hopeless argument fails early with a field-path error.
+/// permissiveness); the CLI applies the default caps at every stage it
+/// drives so a hopeless argument fails early with a field-path error, one
+/// loop's values cannot grow without bound, by RFC 0013's measure or in
+/// memory, and a Job's job output values cannot either.
 pub fn caller_limits() -> openjd_model::CallerLimits {
     openjd_model::CallerLimits {
         max_resolved_arg_len: Some(DEFAULT_MAX_ARG_LEN),
+        max_loop_value_bytes: Some(DEFAULT_MAX_LOOP_VALUE_BYTES),
+        max_loop_memory_bytes: Some(DEFAULT_MAX_LOOP_MEMORY_BYTES),
+        max_job_output_bytes: Some(DEFAULT_MAX_JOB_OUTPUT_BYTES),
         ..Default::default()
+    }
+}
+
+/// The Steps and loops whose `Steps.*` symbols something in `job` reads: a
+/// Step's groups, script, or Step Environments, a pending loop's groups, a
+/// job output, or a loop's body or boundary. A loop's body and boundary read
+/// only its dependencies outside the loop (RFC 0013 §`Steps.*` in and around
+/// a loop), and its body Steps are not instantiated until it runs, so every
+/// dependency of a loop counts as read.
+pub fn read_producers(job: &openjd_model::job::Job) -> std::collections::BTreeSet<String> {
+    let mut producers: std::collections::BTreeSet<String> = job
+        .steps
+        .iter()
+        .flat_map(|step| step.input_producers())
+        .collect();
+    for l in &job.loops {
+        producers.extend(l.input_producers());
+        producers.extend(
+            l.dependencies
+                .iter()
+                .flatten()
+                .map(|d| d.depends_on.clone()),
+        );
+    }
+    for i in 0..job.outputs.as_ref().map_or(0, Vec::len) {
+        for symbol in openjd_model::job_output_inputs(job, i) {
+            if let Some(step) = step_of_symbol(&symbol) {
+                producers.insert(step.to_string());
+            }
+        }
+    }
+    producers
+}
+
+/// `P` for a `Steps.P.<Member>.<Name>` symbol.
+pub fn step_of_symbol(symbol: &str) -> Option<&str> {
+    symbol.strip_prefix("Steps.")?.split('.').next()
+}
+
+/// Whether `Steps.*` symbol `symbol` (`Steps.<Step>.<Member>.<Name>`) is
+/// concrete once `create_job` returns: every symbol of a skipped Step or
+/// loop, and the `TaskParam` and `TaskRawParam` symbols of a Step whose Tasks
+/// are known. Decided from the bindings, without building any value.
+pub fn concrete_at_creation(job: &openjd_model::job::Job, symbol: &str) -> bool {
+    let mut parts = symbol.strip_prefix("Steps.").unwrap_or("").splitn(3, '.');
+    let (Some(p), Some(member)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    if let Some(l) = job.loops.iter().find(|l| l.name == p) {
+        return matches!(l.binding, openjd_model::job::LoopBinding::Skipped);
+    }
+    let Some(step) = job.steps.iter().find(|s| s.name == p) else {
+        return false;
+    };
+    matches!(step.binding, openjd_model::job::StepBinding::Skipped)
+        || (matches!(member, "TaskParam" | "TaskRawParam") && step.tasks_known().is_some())
+}
+
+/// What is known of a pending Step, one line per group, as RFC 0011
+/// §Implementation strategy asks a tool to report it (plan C2):
+///
+/// * `Enabled: yes` or `Enabled: determined at run time from <symbols>`;
+/// * `Tasks: <N> (known)`, with `; Step pending inputs for <symbols>` when
+///   another group still waits, or `Tasks: determined at run time from
+///   <symbols>` (`and enableIf`, or `(waiting for enableIf)` alone);
+/// * `Host requirements: known`, or as for Tasks.
+///
+/// Empty for a Step that is not pending.
+pub fn binding_lines(step: &openjd_model::job::Step) -> Vec<String> {
+    use openjd_model::job::GroupReport;
+    let Some(report) = step.binding_report() else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    lines.push(match &report.enablement {
+        GroupReport::Known => "Enabled: yes".to_string(),
+        other => format!("Enabled: {}", waiting_text(other)),
+    });
+    lines.push(match (&report.tasks, step.tasks_known()) {
+        (GroupReport::Known, Some(n)) => {
+            let mut others: Vec<&String> = Vec::new();
+            for group in [&report.host_requirements, &report.remaining] {
+                if let GroupReport::Waiting { on, .. } = group {
+                    others.extend(on);
+                }
+            }
+            others.sort();
+            others.dedup();
+            if others.is_empty() {
+                format!("Tasks: {n} (known)")
+            } else {
+                let others: Vec<&str> = others.iter().map(|s| s.as_str()).collect();
+                format!(
+                    "Tasks: {n} (known; Step pending inputs for {})",
+                    others.join(", ")
+                )
+            }
+        }
+        (group, _) => format!("Tasks: {}", waiting_text(group)),
+    });
+    lines.push(match &report.host_requirements {
+        GroupReport::Known => "Host requirements: known".to_string(),
+        other => format!("Host requirements: {}", waiting_text(other)),
+    });
+    lines
+}
+
+/// `determined at run time from <symbols>`, with `and enableIf` (or
+/// `(waiting for enableIf)` alone) when the group also waits for `enableIf`.
+fn waiting_text(group: &openjd_model::job::GroupReport) -> String {
+    use openjd_model::job::GroupReport;
+    match group {
+        GroupReport::Known => String::new(),
+        GroupReport::Waiting { on, for_enablement } => match (on.is_empty(), for_enablement) {
+            (true, _) => "determined at run time (waiting for enableIf)".to_string(),
+            (false, false) => format!("determined at run time from {}", on.join(", ")),
+            (false, true) => {
+                format!("determined at run time from {} and enableIf", on.join(", "))
+            }
+        },
+    }
+}
+
+/// What is known of a pending loop, one line per group (RFC 0013 §Loop
+/// binding), as [`binding_lines`] reports a Step's:
+///
+/// * `Enabled: yes` or `Enabled: determined at run time from <symbols>`;
+/// * `maxIterations: <N>`, or as for `Enabled`;
+/// * `Start (initial values and first while): known`, or as for `Enabled`.
+///
+/// Empty for a loop that is not pending.
+pub fn loop_binding_lines(job_loop: &openjd_model::job::Loop) -> Vec<String> {
+    use openjd_model::job::{GroupReport, GroupState, LoopBinding};
+    let Some(report) = job_loop.binding_report() else {
+        return Vec::new();
+    };
+    let bound = match &job_loop.binding {
+        LoopBinding::PendingInputs(p) => match p.bound {
+            GroupState::Known(n) => Some(n),
+            GroupState::Waiting { .. } => None,
+        },
+        _ => None,
+    };
+    vec![
+        match &report.enablement {
+            GroupReport::Known => "Enabled: yes".to_string(),
+            other => format!("Enabled: {}", waiting_text(other)),
+        },
+        match (&report.bound, bound) {
+            (GroupReport::Known, Some(n)) => format!("maxIterations: {n}"),
+            (other, _) => format!("maxIterations: {}", waiting_text(other)),
+        },
+        match &report.start {
+            GroupReport::Known => "Start (initial values and first while): known".to_string(),
+            other => format!(
+                "Start (initial values and first while): {}",
+                waiting_text(other)
+            ),
+        },
+    ]
+}
+
+/// A value as JSON, for `--output json|yaml`: a `RangeExpr` as its string,
+/// a path as its text.
+pub fn expr_value_to_json(value: &openjd_expr::ExprValue) -> serde_json::Value {
+    use openjd_expr::ExprValue;
+    match value {
+        ExprValue::Null => serde_json::Value::Null,
+        ExprValue::Bool(b) => (*b).into(),
+        ExprValue::Int(i) => (*i).into(),
+        ExprValue::Float(f) => serde_json::Number::from_f64(f.value())
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| f.to_display_string().into()),
+        v if v.is_list() => serde_json::Value::Array(
+            v.list_elements()
+                .unwrap_or_default()
+                .iter()
+                .map(expr_value_to_json)
+                .collect(),
+        ),
+        other => other.to_display_string().into(),
+    }
+}
+
+/// A value for a log line: JSON-style, with strings and paths quoted and a
+/// float in its own spelling, so `"a=b"` and `1.50` read as reported.
+pub fn display_value(value: &openjd_expr::ExprValue) -> String {
+    use openjd_expr::ExprValue;
+    match value {
+        ExprValue::Null => "null".to_string(),
+        ExprValue::String(s) | ExprValue::Path { value: s, .. } => {
+            serde_json::Value::String(s.clone()).to_string()
+        }
+        ExprValue::RangeExpr(r) => serde_json::Value::String(r.to_string()).to_string(),
+        v if v.is_list() => format!(
+            "[{}]",
+            v.list_elements()
+                .unwrap_or_default()
+                .iter()
+                .map(display_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => other.to_display_string(),
+    }
+}
+
+/// `value` followed by ` <unit>` when there is one.
+pub fn with_unit(value: &openjd_expr::ExprValue, unit: Option<&str>) -> String {
+    match unit {
+        Some(unit) if !matches!(value, openjd_expr::ExprValue::Null) => {
+            format!("{} {unit}", display_value(value))
+        }
+        _ => display_value(value),
     }
 }
 
@@ -341,11 +605,16 @@ mod limits_tests {
     }
 
     #[test]
-    fn cli_caller_limits_cap_resolved_args_only() {
-        // CLI policy: an opinionated resolved-argument cap; everything
-        // else stays at the library default (None).
+    fn cli_caller_limits_cap_resolved_args_loop_values_and_job_outputs_only() {
+        // CLI policy: an opinionated resolved-argument cap, loop values and
+        // job output values capped at EXPR's default memory limit, and the
+        // memory loop values take at 16 GiB; everything else stays at the
+        // library default (None).
         let limits = caller_limits();
         assert_eq!(limits.max_resolved_arg_len, Some(DEFAULT_MAX_ARG_LEN));
+        assert_eq!(limits.max_loop_value_bytes, Some(100_000_000));
+        assert_eq!(limits.max_loop_memory_bytes, Some(16 << 30));
+        assert_eq!(limits.max_job_output_bytes, Some(100_000_000));
         assert_eq!(limits.max_resolved_data_len, None);
         assert_eq!(limits.max_eval_memory_bytes, None);
         assert_eq!(limits.max_eval_operations, None);

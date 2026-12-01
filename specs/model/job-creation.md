@@ -182,7 +182,10 @@ pub fn create_job_with_environment_templates(
 Full template instantiation pipeline. `create_job` is
 `create_job_with_environment_templates` with no attached Environment Templates; both return
 the Job, report no warnings, and run every stage below, including [the §7.4.1
-steps](#environments-and-their-values-env_params). Environment templates should already be
+steps](#environments-and-their-values-env_params). A loop (`CONTROL_FLOW`, RFC 0013) becomes a
+`job::Loop` in `job::Job::loops`, bound with the Steps in dependency order, and its body Steps
+are not evaluated (see [Loops](#loops-control_flow-rfc-0013) below); the rest of this section
+is about the top-level Steps. Environment templates should already be
 merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
 function. `ctx` carries the model profile and the `CallerLimits` that apply to this job
 instance (it has no path policy: every TEMPLATE-scope field evaluates with POSIX semantics,
@@ -291,6 +294,14 @@ finished, which drops its template scope before the next Step's is built.
      not allowed (Template Schemas §3.3.2)", followed, when the requirements' document
      lists ENV_PARAMS, by a hint that an expression resolving to `null` has no
      requirement.
+
+     With `CONTROL_FLOW` two of these rules are relaxed, both decided in
+     `ranges::RangeRules`. A list literal emptied by drops or empty lists is not an
+     error: the result follows the rules for a format-string range and may be empty
+     (RFC 0011 §Empty parameter spaces). The 1024-element limit applies only to a
+     list literal's items as written, which the structure pass checks, and not to
+     resolved values (RFC 0011 §Range length), so neither a flattened list nor a
+     whole-field list expression is capped.
 
      Without EXPR an INT, CHUNK[INT] or FLOAT element is the base 2023-09
      `<TaskParameterStringValue>` and resolves to a string. A base format string
@@ -433,6 +444,21 @@ finished, which drops its template scope before the next Step's is built.
 10. Once every Step is decided, check the single-layer rule of §7.4.1 step 7, take step 8, and
     build the combined Job (see [The
     result](#the-result)), with the attached Environment Templates (possibly none)
+11. With `CONTROL_FLOW` (RFC 0011, RFC 0012): copy each Step's `outputVariables` onto
+   `job::Step::output_variables` as `job::OutputVariable` values, work out each
+   Step's Environment selection (steps 8 and 10, for every Step whatever its
+   `enableIf`), and bind each Step as far as the values concrete at job creation
+   allow, in dependency order. This replaces the per-Step parts of steps 2, 5, 8 and 9
+   above (host requirements, ranges, step `let`, each Step's checks, and its symbol
+   table); the job name and the Job Environments are resolved and checked as before.
+   See [Environment selection](#environment-selection-control_flow) and
+   [Step input binding](#step-input-binding-control_flow) below.
+12. With `CONTROL_FLOW`, after the Steps: store each `jobOutputDefinitions` entry in
+    `job::Job::outputs`, and evaluate each one whose `Steps.*` inputs are concrete given
+    the Steps just built (none; a skipped Step's `null`s; `TaskParam` of a Step whose
+    Tasks are known, bound or not). A job output that fails fails `create_job`, every
+    such failure reported together in template order. The rest stay pending. See
+    [job-outputs.md](job-outputs.md).
 
 #### Resolved-value checks on carried-forward fields
 
@@ -503,6 +529,24 @@ time, with everything only a session can know left `Unresolved`:
   at pass 8 with everything unresolved, so a failure here comes from
   the real parameter values and would deterministically recur in every
   session that enters the environment.
+- **`Steps.*`** (`CONTROL_FLOW` only; RFC 0011): both tables of a Step,
+  and those of its Step Environments, also hold the `Steps.*` symbols of
+  the Step's direct dependencies: the concrete value for each symbol its
+  materialization groups read that is concrete, and an `Unresolved` value
+  of its RFC type for every other, seeded by `add_control_flow_scope`
+  exactly as pass 8 seeds them (see `specs/model/validation.md` § The
+  `Steps.*` scope; it keeps a key the table already holds). For a body Step
+  instance (RFC 0013), the tables also hold the iteration's concrete
+  `Loop.*` values, and, in the host-scope tables, an `Unresolved` path for a
+  path-typed `Loop.<V>`, whose concrete form is `RawLoop.<V>`. Without
+  them, every script that reads `Steps.*` would fail here with `Undefined
+  variable`, so a template that passes `openjd check` would fail
+  `create_job`. The template-scope table that the carried-forward
+  `timeout` / `cancelation` fields resolve against gets the same symbols
+  with path types only in their `Raw` forms, as at pass 8. Job
+  Environments get none. The placeholders are added to clones of the
+  Step's symbol table, and no `Steps.*` value goes into `resolved_symtab`:
+  `attach_step_inputs` adds the ones a Step's Tasks read.
 
 **`let` bindings.** Every `let` block job creation evaluates —
 step-level (template scope, `HostContext::None`), step-script and
@@ -575,7 +619,11 @@ its `stepEnvironments` in order (`let`, `variables`, every action's
 parameter constraints are checked before any check failure is
 collected, and the caller task-count / size caps are reported only when
 no error at all was found, after every §7.4.1 step, so a cap is never
-reported together with a check failure. Resolving a step's host
+reported together with a check failure. (This paragraph describes a
+template without `CONTROL_FLOW`. With it, the per-Step task-count cap is checked
+in each Step's Task enumeration group and aborts alone, discarding check
+failures collected from Steps bound earlier, and the size caps are checked
+after binding; see [Step input binding](#step-input-binding-control_flow).) Resolving a step's host
 requirements or parameter space for real (a value that cannot coerce,
 a duplicate resolved capability name, an association length mismatch,
 …) aborts immediately, discarding any check failures collected from
@@ -684,9 +732,18 @@ lengths.
   can supply them, so each such attachment gets one error at `<attachment> -> environment ->
   envParameterDefinitions`, saying which of the two cases it is; the parameters are not
   reported again per Step. The error is reported when the attachment applies to some Step that
-  is not stopped, and filed under step 5 after every Step's step 5 errors. One with
+  is not stopped, or, with `CONTROL_FLOW`, to any Step (RFC 0011 `<Environment>` item 3, "What
+  stays at Job creation"), and filed under step 5 after every Step's step 5 errors. One with
   `activation: ON_REQUEST` never applies, so it is no error. Attachments that share a name with
-  each other and with a Job Environment are the first case.
+  each other and with a Job Environment are the first case. With `CONTROL_FLOW`, the second case
+  is instead a constraint 7 error of each Step the attachment applies to, at the Step's path
+  ("Environment 'X' (<attachment>) applies to this Step, and it is defined by N attached
+  Environment Templates (...) ... It has parameters without a default that the Step cannot
+  supply: ...", with, for a `BY_DEFAULT` one, "A disabled 'environment:' dependency of the
+  Step can decline it."), filed under the Step's step 5. So it is part of the Step's
+  Environment selection: a skipped Step, or one whose selection is made at step input binding
+  or in a loop iteration, does not report it at Job creation (RFC 0011 `<Environment>` item 3,
+  "A `SKIPPED` Step"). The first case stays at Job creation. `Attachments::ambiguous_required` finds them.
 
 #### Step 2: entry enableIf
 
@@ -1080,6 +1137,16 @@ are interleaved in step order, so they cannot be split into a Job Template error
 Submission error that each read in order, and the shape then depends only on the inputs, never on
 which errors occurred. `check_environment_templates`'s warnings have the same paths.
 
+With `CONTROL_FLOW` the same shape holds for an error found after Job creation, so it does
+not depend on when a group was evaluated: a job output that fails at creation, and every
+`ModelValidation` error of `advance_step_binding`, `advance_loop_binding`,
+`start_iteration`, `advance_body_step_binding`, `evaluate_iteration_boundary` and
+`evaluate_job_output`. Those functions take no attachments, so they tell from the Job: a Job
+created with attachments has more Job Environments than its template declares (the
+attached ones come first). `end_without_iterations` takes the template too, so its
+`minLength` error is shaped the same way. A caller error (`ModelError::Compatibility`) is not
+shaped.
+
 For example, take a Job Template `lic.yaml` that lists `ENV_PARAMS`, with a BOOL Job Parameter
 `UseLic`, the Job Environment `Lic`, whose `enableIf` is `Param.UseLic`, with the INT parameter
 `Seats` without a `default`, and a Step `S` with the entry `{environment: Lic, enableIf:
@@ -1155,7 +1222,13 @@ It takes the same steps as [job creation](#environments-and-their-values-env_par
 Job Template's own context with `ctx`'s caller limits, reading what is known before the Job is
 created (§7.6 rule 5) in place of the values: the Job Template's `enableIf`s as template
 validation knows them, and each attachment's own as its Environment Template's validation
-knows it. Each Step's states are computed once, and every later check reads them:
+knows it. With `CONTROL_FLOW`, the per-Step checks below are made only for a Step known to be
+enabled (see [validation.md](validation.md#known-to-be-enabled-control_flow)); the
+attachment-level errors are reported for every Step, except an ambiguous attachment's
+parameters that no Step can supply, which are reported, in their per-Step form, for each Step
+known to be enabled that the attachment applies to. An enabled entry's ambiguous name is a
+per-Step check too, since Template Schemas §3.2.1 item 3 makes it an error only for an enabled
+entry. Each Step's states are computed once, and every later check reads them:
 
 - before any Step, and step 3: as at job creation; only an entry known to be enabled is reported
   at step 3;
@@ -1180,7 +1253,13 @@ knows it. Each Step's states are computed once, and every later check reads them
 - step 7: the value checks are reported for each Environment certainly `Entered`, and the
   single-layer rule counts the Environments and Step Environments certainly entered, including
   one entered because its `enableIf` is not evaluated, as job creation counts it, although that
-  error goes away once its values are fixed and the `enableIf` disables it;
+  error goes away once its values are fixed and the `enableIf` disables it. With `CONTROL_FLOW`,
+  a Job Environment with an `exclusiveGroup` that the attachments leave first of its group for
+  a Step known to be enabled also gets the checks of its own resolved values that template
+  validation left to job creation: its `hostRequirements`, and the non-literal `default` of
+  each parameter such a Step does not supply, once per Environment, after the Steps' value
+  checks (see [validation.md](validation.md)), with
+  `check_grouped_job_environment_values`;
 - step 8: the literal requirements of the Step and of each Environment certainly entered are
   combined, leaving out those job creation skips: one whose `enableIf` is not evaluated, and one
   with parameters that gets no values (an attachment an entry not known to be disabled names
@@ -1202,6 +1281,806 @@ Step that may request it. With no attachments it describes a Job with none. A su
 passes `check_environment_templates` can still be rejected at job creation, for a format-string
 value, a non-literal `default` or host requirement, or an `enableIf` that is not known before
 then.
+
+### Step input binding (`CONTROL_FLOW`)
+
+RFC 0011 §Step input binding. A Step's materialization expressions — its
+format strings resolved before a Session exists, plus `enableIf`, an expression
+field — fall into
+four groups, evaluated separately (`MaterializationGroup`), and in this order
+when more than one can be:
+
+| Group | Fields | Result |
+|---|---|---|
+| Enablement | the Step's `enableIf`, then applying its Environment selection | `true` (or absent): the selection is applied, and its errors fail the group; `false`: `StepBinding::Skipped` |
+| Task enumeration | each Task parameter's `range` (whole field or list items) and `chunks` fields | the materialized `StepParameterSpace`: the Step's Tasks are known |
+| Host selection | every `hostRequirements` format string | the evaluated `HostRequirements` |
+| Remaining | each Step Environment's `enableIf` and TEMPLATE-scope fields (action `timeout`, cancelation `notifyPeriodInSeconds` and format-string `mode`), and the script's | the Step Environments whose `enableIf` is `true`, in `step_environments`, and the carried-forward checks of the script and of every enabled Step Environment |
+
+There is no Task graph group: `TASK_DEPENDENCIES` is not implemented.
+
+**Group inputs** come from static analysis (`binding::StepGroups`), not from
+evaluating with `Unresolved` values: a group's inputs are the `Steps.*`
+symbols its fields reference, as `Steps.<Step>.<Member>.<Name>` (a read such
+as `Steps.P.Output.X.name` counts as `Steps.P.Output.X`), including in a branch
+that is never taken. A field that reads a step `let` name also reads that
+binding's symbols, transitively, and the group *uses* the binding. The
+remaining group uses every step `let` binding. `enableIf` may not read `let`.
+
+**The core** (`binding::bind_step`) serves both `create_job` and
+`advance_step_binding`. Given the Step, its earlier `PendingBinding` (none at
+creation), and a `StepInputs`:
+
+1. It builds the Step's table: the job table, `Step.Name`, and every concrete
+   `Steps.*` value its groups read.
+2. Enablement first. If its inputs are not all concrete, the Step is
+   `PendingInputs` with every group `Waiting` and nothing else evaluated, so a
+   failing range in a Step whose `enableIf` is undecided is not reported. Each
+   group's `on` still lists its own inputs that are not concrete (not counting
+   the enablement group's), so a report shows what is missing. `enableIf` is
+   an expression field of type `bool` (RFC 0010's Template Schemas §7.6),
+   evaluated by `expr_field::resolve` under the template's profile with no
+   host context (`binding::evaluate_condition`). An evaluation error is
+   reported at `steps[i] -> enableIf` as `could not be evaluated: <error>`
+   with the expression and a caret, and a `null` result, which a `bool?`
+   expression can produce, as `resolved to null, which does not fit type bool
+   (Template Schemas §7.6).` followed by the expression, so the message names
+   the field and the expression (RFC 0011 §How a Step is bound item 3). `false` makes the Step `Skipped`: nothing else of it
+   is evaluated, including its `let` bindings and carried-forward checks, so a
+   skipped Step's `let` may assume that the Step runs, and its Environment
+   selection is not applied. `true` (or no `enableIf`) applies the Step's
+   Environment selection (see [Environment selection](#environment-selection-control_flow)):
+   its errors fail the Step in this group, and otherwise its Environment set and
+   values move into `job::Step::environments` and `environment_parameters`, and
+   its host requirements and wrap layers into the `PendingBinding` for the
+   host selection and remaining groups.
+3. Then each other group that has not evaluated and whose inputs are concrete,
+   in the order above. A group first evaluates the `let` bindings it uses that
+   this call has not evaluated yet, in declaration order. A known group is
+   kept as it is and never evaluated again. The first group that fails stops
+   the Step.
+   * Task enumeration resolves the parameter space with the `CONTROL_FLOW`
+     range rules, validates its combination (associated ranges must have
+     equal lengths, so an empty range associated with a non-empty one is an
+     error and associated empty ranges give an empty space), checks that a
+     `CHUNK[INT]` range in a Step that declares `outputVariables` has distinct
+     values (`must have distinct values in a Step with outputVariables, so that
+     each value names one Task; value 1 appears more than once.`), and checks
+     the Task-count limits (below). Every error is located at its field, as RFC
+     0011 §How a Step is bound item 3 asks ("the failure message names the
+     field and the expression"). An error raised while an expression evaluates
+     also quotes the expression with a caret, and so does a range string that
+     fails to parse after its expressions are evaluated. A value that
+     evaluates but then fails a field's own check names the field and the
+     problem, not the expression, in the same words as at Job creation
+     without `CONTROL_FLOW` (`chunks.defaultTaskCount: resolved to 0, but must
+     be >= 1`, a host requirement's `must be non-negative.`, an action's
+     `timeout must be > 0.`); this is a known gap against item 3. A range
+     string names both, and each symbol it reads that is `null`:
+     `'1-{{Steps.P.Output.V}}' resolved to '1-' ('Steps.P.Output.V' is null),
+     which is not a range expression: Unexpected end of expression: '1-'`.
+     A list item of the wrong type is reported with the coercion error of its
+     list-item target, its type and caret (see the parameter space ranges
+     above), as without `CONTROL_FLOW`. The paths: a range or `chunks` error at
+     `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` (or
+     `-> chunks`), with the expression and caret where evaluating one failed;
+     a combination error at `steps[i] -> parameterSpace`; a Task-count limit
+     at `steps[i]`. A whole-field range expression that resolves to `null` (a
+     conditional producer's `T?` output, say) is `Task parameter 'X' range
+     must not resolve to null`; without `CONTROL_FLOW` the earlier messages
+     are kept.
+   * Host selection resolves `hostRequirements` with the discard rules of
+     Template Schemas §3.3 (`host_requirements::resolve_host_requirements`), and
+     combines them with the entered Environments' resolved requirements from the
+     Step's Environment selection (§3.3.3); a resolution or post-resolution
+     error is a `JobTemplate` validation error at the field's own path, such as
+     `steps[i] -> hostRequirements -> amounts[0] -> min` (`hostRequirements
+     amount min: Division by zero`, with the expression and caret) or
+     `... -> attributes[0] -> allOf` (`single-valued attribute cannot have more
+     than 1 element after resolution`). Without `CONTROL_FLOW` a resolution error
+     is the bare format-string error, with no path, and a post-resolution error is
+     a `DecodeValidation` text that names the path. A conflict with an
+     Environment's requirements is reported as without `CONTROL_FLOW`.
+   * The remaining group evaluates every `let` binding, then the script's
+     carried-forward checks, then each Step Environment: its `enableIf`, an
+     expression field of type `bool` evaluated as the Step's is (an error is
+     reported at `steps[i] -> stepEnvironments[j] -> enableIf`), and its
+     carried-forward checks if it is enabled. A disabled Step Environment is left
+     out of `job::Step::step_environments`, as without `CONTROL_FLOW`, so it is never
+     entered and its fields are not checked. Last, the group checks the
+     `WRAP_ACTIONS` single-wrap-layer rule over the Step's set (RFC 0011
+     `<Environment>` item 6): the wrap layers of the Job Environments in its
+     Environment selection and those of its enabled Step Environments
+     (`external::step_wrap_layers_error`). Item 6 asks for the check as soon as its
+     outcome is determined, so while the remaining group still waits on inputs, each
+     call also checks it over what is already certain
+     (`binding::early_wrap_layers_error`): the selection's wrap layers and each
+     wrapping Step Environment whose `enableIf` is known to be `true` by Template
+     Schemas §7.6 rule 5, with the waiting `Steps.*` symbols, and the `let` bindings
+     that read them, unresolved. More than one layer fails the remaining group then,
+     at Job creation for a Step whose `enableIf` is decided there.
+4. When every group is known, the parameter space and host requirements move
+   into the Step's own fields, `resolved_symtab` is built from the Step's
+   table (every `let` binding evaluated, no `Steps.*` value), and the Step is
+   `Bound`. Otherwise it is `PendingInputs` with the groups' states; a pending
+   Step keeps `parameter_space`, `host_requirements`, and `resolved_symtab`
+   as `None`, so a caller that reads those fields never sees a partial Step.
+
+Step `let` bindings are re-evaluated in each call rather than cached in
+`PendingBinding`; a binding whose inputs are concrete always gives the same
+value, so this is observably RFC 0011's "evaluated once"
+(§Materialization groups).
+
+**At job creation**
+(`instantiate_steps_with_binding`), Steps are bound in dependency order
+(`validate_v2023_09::step_dependency_order`: Kahn's algorithm with ties broken by
+template index), and stored in template order. Each Step's
+`StepInputs` come from the Steps processed before it, for the producers its groups read: a
+skipped producer contributes `null`s, and a producer whose Tasks are known (bound, or
+pending with `tasks: Known`) its `TaskParam`s when the groups read its `TaskParam` or
+`TaskRawParam`. Nothing else is added, because building a producer's `TaskParam` lists
+walks its whole parameter space. `Output` is never concrete at creation
+except as a skipped producer's `null`. A group failure is reported by the
+error it holds:
+
+* A step `let` error (whichever group's evaluation raised it) and the
+  remaining group's check errors are collected per Step and reported
+  together with the other Steps' and the Job Environments' errors, in
+  template order, as one `ModelValidation` error. So
+  `violations_across_steps_and_environments_are_reported_together` keeps
+  its errors.
+* A Step's `enableIf` error, a range or host requirement error, a repeated `CHUNK[INT]` value, and a Task-count limit
+  abort `create_job` with that error alone (a Step Environment's `enableIf`
+  belongs to the remaining group, so its error is collected), as an invalid parameter does — also for a Step that would
+  stay pending. Because Steps are bound in dependency order, the error
+  reported is the first in that order. It is reported with every error found before it:
+  the Job Environments' and the earlier Steps' collected errors, and the selection errors
+  of the Steps whose selections were applied before it (as `ENV_PARAMS` reports every
+  Step's), filed with its own Step's selection errors. The aborting Step's own selection is
+  not reported when its `enableIf` failed, since it was never made. The collected errors
+  are listed before the staged ones, as without an abort; the order is not specified
+  (Template Schemas §7.4.1).
+* A Step whose Environment selection is applied with errors fails its enablement group
+  with them and evaluates nothing else; at Job creation they are reported with the other
+  selection errors, in §7.4.1 order (`Failure::Selection`).
+
+Whether this path is taken, and whether the `CONTROL_FLOW` range rules apply, is decided
+by the template's own `extensions`, not by the context, which may enable more: a template
+that does not list `CONTROL_FLOW` behaves exactly as before (RFC 0011 Technical
+Requirement 1). A template that lists `CONTROL_FLOW` but uses none of its features takes
+this path too, so its *errors* can differ from the same template without the extension:
+a Step stops at its first failing group, so after a step `let` error its script and Step
+Environment checks are not reported, and the abort reported is the first in dependency
+order. The Job fails either way. This is a prototype choice; RFC TR1 does not say whether
+error reporting counts as behavior (compare plan ambiguity A3). Without `CONTROL_FLOW`, `instantiate_step` keeps today's behavior: Steps in
+template order; a failed step `let` still lets that Step's carried-forward
+checks run; host requirements resolve before the parameter space; and the
+job-total Task-count limit is checked once, after every Step.
+
+**Task-count limits** (RFC 0011 §Limits item 1) are checked in the Task
+enumeration group, when a Step's Tasks become known: `max_step_task_count`
+against the Step's Tasks (`Step 'S' has 5 Tasks, which exceeds the caller
+limit of 4 Tasks per Step.`), and `max_task_count` against the Step's Tasks
+plus the committed count of the other Steps whose Tasks are known (`Total
+task count (11) exceeds caller limit of 10: Step 'C' has 9 Tasks, and the
+Steps whose Tasks are known before it have 2.`). In `create_job` the
+committed count is the running total over the Steps processed before it
+whose Tasks are known (bound, or pending with `tasks: Known`); for
+`advance_step_binding` the caller passes it. The total is summed in `u128`,
+as without `CONTROL_FLOW`, so it is compared and reported exactly: two Steps of
+18446744073709551614 Tasks each exceed a limit of `u64::MAX` with `Total task
+count (36893488147419103228) ...`. Without `CONTROL_FLOW`,
+`max_step_task_count` is checked for every Step after it is instantiated.
+
+#### Environment selection (`CONTROL_FLOW`)
+
+RFC 0011 `<Environment>` items 1–8. `CONTROL_FLOW` requires `ENV_PARAMS`, so every Step has
+an **Environment selection** (`job::EnvironmentSelection`): the part of RFC 0010's job
+creation for one Step whose outcome depends on whether the Step runs, made once its
+`enableIf` is `true` (Template Schemas §7.4.1 steps 2 and 4–8, less the Step Environments' `enableIf`, the checks over the whole
+set, and the Step's own host requirements). It is the Job Environments the Step's Sessions
+enter, with its effective Environment parameter values for them, the entered
+Environments' host requirements resolved with those values
+(`job::EnvironmentHostRequirements`), their wrap-hook layers, and any errors found.
+
+Its inputs are concrete at job creation: an `environment:` entry's values and `enableIf`,
+and the `let` bindings they read, may not read `Steps.*`, `Loop.*`, or `RawLoop.*`
+(template validation pass 8, RFC 0011 `<Environment>` item 2). So `create_job` works out
+the selection of every Step, top-level and loop body, whatever its `enableIf`:
+
+1. For each Step template it evaluates the Step's entries (§7.4.1 step 2) in a table
+   holding the Step's `let` bindings that read no run-time symbol
+   (`binding::creation_scope_symtab`), and leaves the Step Environments' `enableIf`
+   undecided, since that belongs to the Step's remaining group.
+2. It takes §7.4.1 steps 3–7 for the Step over those entries, as `ENV_PARAMS` job creation
+   does (see [Environments and their values](#environments-and-their-values-env_params)):
+   external Environment resolution against the attached Environment Templates, the Step's
+   Environment set, its effective values with constraint 7, each Job Environment's
+   `enableIf` and `exclusiveGroup`, and the checks of the values. Its errors are filed per
+   Step, including an enabled entry's ambiguous Environment name, which Template Schemas
+   §3.2.1 item 3 makes an error only for an enabled entry, so a skipped Step never reports it
+   (RFC 0011 `<Environment>` item 3). `StagedErrors::errors_by_step` takes each Step's errors
+   for its selection.
+3. `combine_step_host_requirements` resolves each entered Environment's host requirements
+   for the Step, and keeps them per source rather than combining them with the Step's own.
+
+An error that holds for several Steps, such as an Environment's `enableIf` that fails, or is
+`false` for an `ALWAYS` Environment, its `hostRequirements` failing to resolve, or a
+non-literal parameter `default` that fails its definition, is filed once per Step, naming
+only that Step ("Resolved for Step 'A'.", "for Step 'T', which does not supply this
+parameter"), since each Step's selection is applied or never made on its own. Without
+`CONTROL_FLOW` it is filed once, naming every Step it holds for (a failed `default`, the
+first). A Step's selection errors keep the paths and order `create_job` reports
+them in (`JobTemplate ->` first when Environment Templates are attached).
+
+The Steps are then bound (see [Step input binding](#step-input-binding-control_flow)) with
+their selections. A selection is applied when its Step's `enableIf` is decided `true`, at
+creation or later, and its errors then fail the Step's enablement group. A top-level Step
+whose `enableIf` is decided at creation has its selection applied there, and its errors are
+reported with the others of `create_job`. A Step still pending its `enableIf` keeps its
+selection in `PendingBinding::environment_selection`; one with nothing to apply is not
+stored (`EnvironmentSelection::is_empty`). A loop's body Steps' selections are kept in
+`job::Loop::body_environment_selections`, body order, when any has something to apply, and
+each body Step instance applies its Step's. A skipped Step never applies its selection, so
+its errors are not reported. A Step's own discarded host requirements (§3.3), found by its
+host selection group, are listed first in `CreatedJob::discarded_host_requirements` when
+that group is evaluated at creation; `advance_step_binding` has nowhere to report them.
+`CreatedJob`'s per-Step lists (`environment_statuses`, `discarded_host_requirements`) are
+for the top-level Steps, and are empty for a Step whose selection was not applied at
+creation. For a Step whose selection was applied, a Step Environment's status is what its
+remaining group decided (`Entered` or `Disabled`) when that group was evaluated at creation;
+when it was not, the Step Environments are left out of `environment_statuses`, since their
+`enableIf` is not decided yet. A warning about a Step's entry (Template Schemas §3.2.1 items 1 and 2) is
+part of its selection, so `CreatedJob::warnings` holds it only for a Step whose selection is
+applied at creation, and `check_environment_templates` only for a Step known to be enabled;
+each selection also carries its own in `EnvironmentSelection::warnings`, for the caller to
+report when it applies a selection made later (`openjd run` prints them then);
+one about an attachment (item 4) is reported whatever the Steps' `enableIf`. A `let` binding that an entry reads and that fails at
+Job creation (`10 // Param.D` with D 0) fails the Step's selection with the binding's error at
+`steps[i] -> let[j]`, as it stops an `ENV_PARAMS` Step before its entries are resolved
+(`binding::creation_scope_symtab`); its entries are then not evaluated, and a skipped Step
+reports nothing.
+
+The checks that depend on whether a Step runs are made before job creation only for a Step
+known to be enabled (see [validation.md](validation.md#known-to-be-enabled-control_flow)):
+the error for a disabled entry of an `ALWAYS` Environment, constraints 5–7, the
+single-wrap-layer rule, and literal combined host requirements. Job creation makes them for
+every Step whose selection is applied.
+
+#### advance_step_binding
+
+```rust
+pub fn advance_step_binding(
+    job_template: &JobTemplate,
+    job_parameter_values: &JobParameterValues,
+    ctx: &ValidationContext,
+    job: &job::Job,
+    step_index: usize,
+    inputs: &StepInputs,
+    committed_task_count: u64,
+) -> Result<job::Step, BindingError>
+```
+
+The public wrapper over the core for a pending Step of an existing Job. It
+rebuilds the job table from the parameter values and `job.name`, and the
+limits and budgets from `ctx`. It returns a new Step for the caller to swap
+in: more known, `Bound`, or `Skipped`; a `Bound` or `Skipped` Step, or a
+call with no new inputs, comes back unchanged. On every call, `inputs` must
+hold each producer in the Step's `input_producers()` whose state is known
+(Tasks known, succeeded, or skipped), including producers whose values
+`create_job` used and those of groups already known, because the Step's table
+and its `let` bindings are rebuilt from `inputs`. A known group whose input
+is missing from `inputs` is a caller error. On the first failing group it
+returns `BindingError { step, subject, group, errors }` (`subject` is
+`BindingSubject::Step`): the Step is `FAILED` at once.
+`errors` holds the group's `ModelError`, a `ModelValidation` error with a
+path per field (see each group above); where evaluating an expression
+failed, the message quotes it with a caret. Its `Display` is `Step '<name>' failed in its
+<group> group:` followed by each error. A caller error says nothing about the
+Step and does not fail it: its error is a `ModelError::Compatibility`,
+`BindingError::is_caller_error()` is `true`, and its `Display` begins
+`Binding Step '<name>' was refused in its <group> group:`. These
+are a Step index past the Job's (with `step` `#<index>`), a template whose
+Step there has another name (both in the enablement group), and a known
+group's input missing from `inputs` (in that group: `the remaining group of
+Step 'C' was evaluated with 'Steps.P.Output.Gpu', which the given inputs do
+not hold; on each call, pass every producer in the Step's input_producers() whose Tasks are known or that has succeeded or been skipped.`).
+
+#### StepInputs and add_producer
+
+`StepInputs` holds the concrete `Steps.*` values a binding reads, per
+producer. `add_producer(producer, state)` fills them, typed as RFC 0011 §The
+`Steps.*` scope table types them:
+
+* `ProducerState::Succeeded { task_outputs }` (a bound producer):
+  `Output.<V>` and `RawOutput.<V>` for each declared output — the Task's
+  value for a producer without a `parameterSpace`, otherwise a list with one
+  element per Task in iteration order (chunking disabled), typed by the
+  declared type, so zero Tasks give a typed `[]`. Each value is converted to
+  the declared type with EXPR coercion. Plus its `TaskParam`s.
+* `ProducerState::TasksKnown` (bound, or pending with `tasks: Known`):
+  `TaskParam.<N>` and `TaskRawParam.<N>` for each Task parameter, a list
+  with one element per Task from `StepParameterSpaceIterator::
+  new_with_chunk_override(space, Some(1))`; a `CHUNK[INT]` parameter's
+  one-value range becomes its `int`. A pending producer's parameter space is
+  read from `PendingBinding.tasks`, so a consumer's Tasks can become known
+  before its producer is bound.
+* `ProducerState::Given { task_outputs }` (a bound producer): as
+  `Succeeded`, for a caller that simulates the producer with only some of its
+  outputs (`openjd run --step-inputs`). A declared output absent from every
+  Task's map stays unknown (not concrete), so a binding that reads it still
+  waits on it; one present in some Tasks' maps but not others is refused. A
+  producer with zero Tasks gives every output, a typed `[]`.
+* `ProducerState::Skipped` (a skipped producer): every symbol is `null`.
+
+A type that is or contains `path` gets a value only in its `Raw` form (the
+submission-context form, as a `path` value in the Posix format the model
+evaluates in, with its text unchanged, since the EXPR evaluator refuses a
+`path` value in another format than its own ("Path format mismatch"). A
+reported URI output carries `PathFormat::Uri`; EXPR recognizes a URI by its
+text, so nothing else changes. A path stored through a reverse rule whose
+source format is WINDOWS (a Windows submitter, RFC 0012 §Path values) carries
+`PathFormat::Windows`. It is relabelled too, so a group, a `null` check, and a
+job output read it, with its text exact, as a Windows submitter's `PATH` job
+parameter is used. This is a prototype choice: a path operation such as `.name`
+parses such a value as a POSIX path, the format the model evaluates in, as for
+a `PATH` job parameter from a Windows submitter (`P:\shot\out.exr` has no
+`/`, so its `.name` is the whole text). Path operations in the value's own
+format would need the EXPR evaluator to accept other formats. A `PATH` Task
+parameter's values are `path` values in the Posix format); its `Output` or `TaskParam`
+is concrete (`is_concrete`) but has no value (`get` returns `None`), because
+it is derived on the worker host. `add_producer` replaces a producer added
+before. `TasksKnown` on a skipped producer is the same as `Skipped`, since its
+`TaskParam` is concrete as `null` (and `tasks_known()` is `Some(0)`). It
+refuses, as a `ModelError::Compatibility`, a state that does not match the
+producer's binding, a `task_outputs` without one map per Task, a Task that
+lacks a declared output (under `Given`, one another Task has), a value for a name the
+Step does not declare, an `ExprValue::Unresolved`
+value at any depth of a list (an output value is concrete), and a value that does not convert. It does not check that the producer is a
+dependency of anything, because job outputs read any Step.
+
+A producer's `TaskParam` lists hold one value per Task, so adding them (`TasksKnown`, and
+`create_job`, `advance_step_binding` and `start_iteration` for a Step whose groups read
+`Steps.P.TaskParam.*` or `TaskRawParam.*`) costs memory linear in the producer's Task count,
+before any expression reads them (`openjd run` peaked at 0.67 GB for one `INT` list of
+12,000,000 Tasks, just within the default limit below: the list is held as its `i64`s, in a
+`TaskParam` and a `TaskRawParam` copy, and copied into each reader's inputs and symbol table). An expression that reads such a list, even one element
+of it, counts the whole list toward EXPR's memory limit (`CallerLimits::max_eval_memory_bytes`,
+EXPR's default 100,000,000 bytes when unset; RFC 0011 §Limits item 2): 64 bytes and, per
+value, 8 for an `int`, 24 for a `float` (not counting its spelling), and a string's size and
+length. So
+`StepInputs::add_tasks_known_within`, which `create_job`, `start_iteration` and `openjd run`
+use, does not build a producer's lists when they need more than that limit together, counted
+as EXPR counts them (`task_param_list_bytes`): for each Task parameter, 64 bytes and, per Task,
+8 for an `INT` or `CHUNK[INT]` value, a `Float64`'s size and the length of a `FLOAT`'s
+spelling, if it keeps one, or a `String`'s size and the length of a `STRING` or `PATH` value:
+what the lists hold. A `FLOAT` element keeps its range spelling (at most 1,024 characters), as
+EXPR passes a copied float through (Expression Language §1.3.4), so
+`{{Steps.P.TaskParam.F}}` renders a range written `1.50` as `1.50`. EXPR's own count of a
+`float` list leaves its spellings out, so for spelled floats the bound is stricter than EXPR's
+limit (an openjd-rs limit, in the safe direction). When every
+parameter's values have one size the count is arithmetic; otherwise the space is walked
+without building anything, and the walk stops once the count passes the limit, so it costs no
+more than building the lists would. A producer added for several consumers is counted
+once (`add_tasks_known_cached` reuses the count). Counting their sum, not each list, bounds what is built
+whatever the number of parameters and the length of their values; the lists are built in one
+walk of the space, an `INT` or `CHUNK[INT]` column as its `i64`s. One `StepInputs` also holds at most that limit of such lists in all:
+a producer whose lists fit alone but would take the lists the `StepInputs` already holds from
+other producers over the limit is refused too. The bound applies to every way a producer's
+lists are added: `add_tasks_known_within` (`TasksKnown`), and `add_producer_within` for any
+state, including `Succeeded` and `Given`, whose outputs are added either way; only
+`add_producer` itself builds them unbounded. `create_job` and `start_iteration` keep one
+`StepInputs` that builds each producer once for every consumer and counts the lists of the
+inputs it is given (an iteration's instance starts from its loop's inputs), a job output
+evaluation builds one, and `openjd run` keeps one for the run and adds succeeded producers
+and `--step-inputs` with `add_producer_within`, so each of these holds at most the limit,
+however many producers a template has. **This total is an openjd-rs limit that the RFCs do not
+state**: a template whose consumers each read a different producer that fits the limit can
+fail here when a scheduler with more memory would run it, and which producer is refused
+depends on the order the producers are added in (template order at Job creation). It fails
+in the safe direction, never with a wrong value. Such a producer's `TaskParam` and
+`TaskRawParam` symbols are concrete with no value, and `StepInputs::refusal` gives `Step 'P'
+has <n> Tasks, so its Steps.P.TaskParam lists need more than the expression memory limit of
+<m> bytes together; they are not built, and no expression can read them.`, or, for the total,
+`Step 'P' has <n> Tasks, so its Steps.P.TaskParam lists need <b> bytes together, and with the
+<h> bytes of other Steps' TaskParam lists already built that is more than the expression
+memory limit of <m> bytes; they are not built, and no expression can read them.` Each reader puts such a symbol in its symbol table
+as a refused symbol (`SymbolTable::set_refused`, through the crate-private `StepInputs::put`),
+so an expression fails only when it reads it, as EXPR's memory limit would fail it if the
+list were there: `'<symbol>' cannot be read: <that message>`, with the expression line and a
+caret under the symbol, at the field of the expression and the stage that evaluates it
+(Template Schemas §3). An expression that only mentions it, in a branch it does not take
+(`Param.Use and len(Steps.P.TaskParam.F) > 0` with `Use` false), does not fail. So a group of a
+Step or loop fails as that group's failure at the field that reads it (`enableIf`, a task
+parameter's `range`, a loop variable's `initial`), and a skipped reader never fails, one that
+runs from the start fails Job creation, and a pending one fails at binding; an iteration
+boundary fails at the field that reads it; and a job output at its `value`. A script or Step
+Environment's expressions are resolved on the worker, so `attach_step_inputs` stores the
+refused symbol in the Step's `resolved_symtab`, whose transport format carries it, and the
+session fails the action whose expression reads it. The message is not shortened as an
+evaluation message holding a value is (`StepInputs` writes it from the template's names and a
+count). A caller that adds such a producer with plain
+`add_producer(TasksKnown)` builds its lists. Each producer's lists
+are built once per `create_job` call and once per iteration start, however many consumers
+read them.
+
+#### attach_step_inputs
+
+```rust
+pub fn attach_step_inputs(step: &job::Step, inputs: &StepInputs) -> Result<job::Step, ModelError>
+```
+
+A bound Step that reads `Steps.*` in its script or Step Environments (its
+host-scope fields) needs those values in `resolved_symtab` before its Tasks
+run; `create_job` and `advance_step_binding` put none there.
+`attach_step_inputs` finds the symbols those fields read
+(`collect_all_accessed_symbols`) and copies each value from `inputs`. For a
+path-typed `Steps.P.Output.X` or `TaskParam.N`, `inputs` holds only the `Raw`
+twin, so the twin is stored instead, as `include_raw_param_fallbacks` does
+for `PATH` `Param.*`. Every path-typed `Raw` value it stores is stored as a
+`string` (or list of strings, or list of lists of strings) and recorded in
+`job::Step::path_inputs` with its type (`path`, `list[path]`, or
+`list[list[path]]`), which the session uses to build the `path` values and
+map `Output` and `TaskParam` forward. A skipped producer's `null`s are
+stored as they are and are not recorded. A symbol whose value `inputs` refused
+(`StepInputs::refusal`) is stored as a refused symbol, which fails the action whose expression
+reads it on the worker. Every `Steps.*` value in
+`resolved_symtab` and every `path_inputs` record comes from this call's
+`inputs`, so attaching again replaces an earlier call's (calling it again with
+the same inputs gives the same Step). It errors, as a `ModelError::Compatibility`,
+on a Step that is not bound and on a symbol that is not concrete in `inputs`,
+naming it.
+
+#### Reporting
+
+`job::Step::tasks_known()` is the Task count once Tasks are known (`Some(0)`
+for a skipped Step). `job::Step::binding_report()` is, for a pending Step,
+each group's `GroupReport`: `Known`, or `Waiting { on, for_enablement }`
+with its missing `Steps.*` symbols and whether it also waits for the
+undecided `enableIf`. `job::Step::input_producers()` lists the producers
+whose `Steps.*` symbols the Step reads: those its host-scope fields read (for
+`attach_step_inputs`) and, for a pending Step, those any of its groups read,
+known or not (`PendingBinding::producers`, which `create_job` and
+`advance_step_binding` record). It is what a caller passes on each call; none
+for a skipped Step. `job::Step::input_symbols()` lists the
+`Steps.<Step>.<Member>.<Name>` symbols themselves: those its host-scope fields
+read (what `attach_step_inputs` needs concrete) and, for a pending Step, those
+its groups still wait on (a known group's inputs are not listed); none for a
+skipped Step.
+
+### Loops (`CONTROL_FLOW`, RFC 0013)
+
+A loop is a node of the step graph, bound like a Step (RFC 0013 §Loop binding). Its body
+Steps run once per iteration: each iteration has an instance of every body Step, which is
+a `job::Step` bound by the same core as a top-level Step (`bind_step`, over a `StepSite`
+that names the Step's template, its location, its error path, and for an instance its
+iteration's `Loop.*` values). The caller keeps the loop's progress between iterations,
+as it keeps a Step's state. The functions are in `create_job/loops.rs`.
+
+#### Loop binding
+
+`create_job` and `advance_loop_binding` bind a loop with three groups, in order:
+
+1. **Enablement** (`MaterializationGroup::Enablement`): `enableIf`, an expression field
+   of type `bool` evaluated as a Step's is (see Step input binding), with `Step.Name` the
+   loop's name. While its `Steps.*` inputs are not concrete, the loop is `PendingInputs`
+   and nothing else of it is evaluated. `false` makes it `Skipped`.
+2. **Bound** (`LoopBound`): `maxIterations`, a literal or a format string of type `int`,
+   from 1 to 1,000 (`maxIterations must be from 1 to 1000; it is <n>.`, with the
+   expression on a line after it for a format string). It reads no `Steps.*` symbol, so it
+   is evaluated as soon as `enableIf` is `true`.
+3. **Start** (`LoopStart`): each variable's `initial`, in declaration order, with its
+   type as the target type, converted with EXPR's implicit coercion and checked against
+   its constraints (messages prefixed `Loop variable '<V>': `), a RANGE_EXPR value's
+   lengths in its canonical form and as written, as a job output's are
+   ([job-outputs.md](job-outputs.md) step 3), which also holds for `next` and for a loop
+   output's `value`; then
+   `CallerLimits::max_loop_memory_bytes` after each of them, then
+   `CallerLimits::max_loop_value_bytes` on the initial values (see Limits); then, for a
+   `while` loop, the first `while` with `Loop.Iteration` 0 and the initial values. Its
+   inputs are the `Steps.*` symbols of the `initial`s and the `while`. `while` and
+   `until` are expression fields of type `bool`, evaluated and reported as an `enableIf`
+   is (at `steps[i] -> loop -> while` or `-> until`); `maxIterations`, `initial`, `next`,
+   and the output `value`s are format strings.
+
+A group whose inputs are concrete at Job creation is evaluated then, and a failure in any
+of the three fails `create_job` (it is reported alone, as an `enableIf` error is). Later,
+`advance_loop_binding(job_template, job_parameter_values, ctx, job, loop_index, inputs)`
+evaluates the rest as the loop's dependencies (`job::Loop::input_producers()`) become
+known, and returns the loop `PendingInputs` with more known, `Bound`, or `Skipped`, or a
+`BindingError` (step: the loop's name) that fails the loop finally. Called on a bound or
+skipped loop it returns it unchanged. `create_job` evaluates nothing of a body Step,
+including the carried-forward checks it runs for every other Step: those are evaluation,
+found when iteration 0 starts (RFC 0013 Open Question 6). A body Step's Tasks are not
+counted in `max_task_count` at creation, and the `minLength` of a loop's `APPEND` outputs
+is never checked there.
+
+A bound loop whose first `while` is `false` has zero iterations
+(`BoundLoop::has_iterations`): once its dependencies are satisfied, the caller calls
+`end_without_iterations(job_template, job, loop_index)`, which checks each `APPEND` output's `minLength`
+against `[]` and gives a `LoopResult` with zero iterations, each `LAST` output `null`, and
+each `APPEND` output `[]`.
+
+`job::Loop::tasks_known()` is `Some(0)` for a skipped loop and `None` otherwise, since a
+loop's Tasks are not known until it ends. `job::Loop::binding_report()` reports the three
+groups as `job::Step::binding_report()` does a Step's.
+
+#### Iterations
+
+`LoopProgress::new(&job_loop)` gives iteration 0 with the `initial` values and no outputs.
+Every loop function that takes a `LoopProgress` checks its shape: exactly the loop's
+variables, each of its declared type, and exactly its outputs (`LAST` `null` or of its
+type, `APPEND` a list of its type); anything else is a caller error, so a progress
+restored from a scheduler's records cannot be mistaken for a loop failure.
+`start_iteration(.., loop_index, &progress, inputs, committed_task_count)` creates an
+instance of every body Step for `progress.iteration`, in body dependency order, each bound
+as `create_job` binds a top-level Step: every group whose inputs are concrete then is
+evaluated (RFC 0013 §Iterations item 3), including the carried-forward checks of its
+script and Step Environments. `inputs` holds the loop's dependencies; an instance skipped
+by its `enableIf`, or whose Tasks are known, makes its symbols concrete for the instances
+of the same iteration that read them. The result is a `LoopIteration` with one instance
+per body Step, in body order.
+
+- An instance is named by its body Step's name, unique in the template, so
+  `StepInputs::add_producer`, `attach_step_inputs`, and `Step::input_producers()` work
+  on it unchanged, and `Steps.<Body>.*` within the iteration needs no new symbol form.
+  `Step.Name` in an instance is the body Step's name (plan A20).
+  `LoopIteration::instance_name(j)` is `<Loop>[<N>].<Step>`, and a `BindingError` from
+  an instance names it so.
+- Its symbol table is the job table, `Step.Name`, the iteration's `Loop.Iteration`,
+  `Loop.<V>`, and `RawLoop.<V>`, and the concrete `Steps.*` values its groups read. A
+  variable whose type is or contains `path` has only `RawLoop.<V>` there, in the
+  submission path context. When the instance is bound, a path-typed variable that its
+  worker-resolved fields read, as `Loop.<V>` or `RawLoop.<V>`, is stored in its
+  `resolved_symtab` as `RawLoop.<V>`, a `string` or list of strings, and recorded in
+  `job::Step::path_inputs`; the Session derives `Loop.<V>` from it (see
+  [../sessions/session.md](../sessions/session.md)). `attach_step_inputs` keeps these
+  records and replaces only the `Steps.*` ones.
+- Task-count limits apply per instance as its Tasks become known:
+  `max_step_task_count`, and `max_task_count` with `committed_task_count`, which counts
+  the Tasks of every Step and earlier instance whose Tasks are known; `start_iteration`
+  adds each instance's Tasks to it as it goes (plan A19). An instance over a limit fails,
+  and the message names it as `<Loop>[<N>].<Step>`.
+- `CallerLimits::max_loop_memory_bytes` is checked as each instance is bound, with the
+  iteration's values and the symbol tables of its instances so far (see Limits); an
+  instance that takes the loop over it fails in its remaining group.
+
+`advance_body_step_binding(.., loop_index, &progress, &iteration, body_index, inputs,
+committed_task_count)` is `advance_step_binding` for a pending instance: `inputs` holds the
+loop's dependencies and the instances of the same iteration in the instance's
+`input_producers()` whose state is known. The caller swaps the result into
+`iteration.steps`. Every instance group error is a `BindingError` that fails the
+instance, and so the loop, finally (RFC 0013 §Failure); so does going over
+`max_loop_memory_bytes` with the bound instance's tables in place of the pending one's.
+
+#### The iteration boundary
+
+When every instance of the iteration has succeeded or been skipped, the caller calls
+`evaluate_iteration_boundary(.., loop_index, &progress, inputs)`, with `inputs` holding
+the loop's dependencies and every instance of the iteration (`add_producer`, succeeded or
+skipped). With `Loop.*` holding the iteration's values, it evaluates, in RFC 0013's
+order:
+
+1. Each loop output's `value`, with its type (under `APPEND` its element type) as the
+   target type, converted, and checked: under `LAST` every constraint property, under
+   `APPEND` the `item` constraints on the new element (`check_element`) and `maxLength`
+   on the grown list, then `max_loop_memory_bytes` with it in place of the output's value
+   (see Limits). It becomes the iteration's value. Then the size limit.
+2. `until`, if present: `true` ends the loop, with no `next`, and it succeeds with `N + 1`
+   iterations once each `APPEND` output's `minLength` holds.
+3. Every variable's `next`, each reading iteration `N`'s values, converted and checked
+   against its constraints, then `max_loop_memory_bytes` with it in place of the
+   variable's value. Then the size limit on the new values and the outputs so far
+   (plan A21).
+4. `while`, if present, with the new values and `Loop.Iteration` `N + 1`: `false` ends the
+   loop as in step 2.
+5. The bound: if `N + 1` is `maxIterations`, the loop fails (`Loop '<L>' has run
+   maxIterations (<n>) iterations without ending, so it fails.`, followed by a line holding
+   the expression when `maxIterations` is a format string).
+
+It returns `BoundaryOutcome::Continue(LoopProgress)` for iteration `N + 1`, or
+`Succeeded(LoopResult { iterations, ended_by, outputs })`. The first error stops it and
+fails the loop finally: a `LoopError` with the loop's name, the iteration, the field
+(`LoopErrorField`), and the error, a `ModelValidation` at the field's path
+(`steps[i] -> outputVariables[k] -> value`, `steps[i] -> loop -> until`,
+`steps[i] -> loop -> variables[k] -> next`, `steps[i] -> loop -> while`,
+`steps[i] -> loop -> maxIterations`, `steps[i] -> outputVariables[k] -> minLength`, or
+`steps[i]` for either size limit). An evaluation error quotes the expression with a caret;
+a conversion or constraint error ends with a line holding the expression. A symbol a
+boundary expression reads that is not concrete in `inputs` is a caller error.
+
+A loop's outputs reach its consumers like a Step's:
+`StepInputs::add_loop_producer(&job_loop, LoopProducerState::Succeeded { outputs })` (or
+`Skipped`) sets `Output.<V>` and `RawOutput.<V>` to each value itself, with no per-Task
+list; a path-typed output is held only in its `Raw` form and derived on the worker, unless
+it is `null`. `LoopProducerState::Given { outputs }` is the same for only the outputs
+`outputs` holds; the others stay unknown (`openjd run --step-inputs`). As `add_producer`,
+it refuses an `ExprValue::Unresolved` value and a name the loop does not declare as a
+`ModelError::Compatibility`, and under
+`Succeeded` it refuses a `null` `LAST` output of an `until` loop, which ran at least one
+iteration (RFC 0013 §`Steps.*` in and around a loop); `Given` accepts one, for the `T?`
+type an `enableIf` gives it. `create_job` uses a skipped loop's `null`s for the Steps and job outputs
+that read it.
+
+#### Failure, recovery, and consumption
+
+Every error the loop functions return for a loop is final (RFC 0013 §Failure): a loop
+group, an instance group, a Task-count limit, the boundary, `minLength`, the size limit,
+and the bound. The model never sees a Task attempt, so the one recoverable failure, of
+the Tasks of an instance of the iteration in progress, is the caller's to handle; the CLI
+has no retries. `BindingError::is_caller_error()` and `LoopError::is_caller_error()` tell
+a caller error, which says nothing about the loop, from a failure. A loop's own
+`BindingError` has `subject` `BindingSubject::Loop` and names the loop as one (`Loop 'L'
+failed in its start group:`, or `Binding loop 'L' was refused in its enablement group:`
+for a caller error, whose group is always `Enablement`). A body Step instance's has
+`BindingSubject::Step` (`Step 'L[0].B' failed in its Task enumeration group:`).
+
+`job::Loop::expression_inputs(job_template, &LoopExpression)` lists the `Steps.*` symbols
+that one of the loop's expressions (`enableIf`, an `initial`, `while`, `until`, a `next`,
+or an output `value`) references, by symbol collection, so a scheduler that allows
+re-runs can mark them consumed when it evaluates the field (RFC 0013 §Retries and
+re-runs, RFC 0012 rule 3).
+
+#### Limits
+
+`CallerLimits::max_loop_value_bytes` (RFC 0013 §Limits item 4) bounds the total of a
+loop's variable and output values, each measured as its JSON serialization (numbers,
+strings, booleans, and arrays; a string or path as a JSON string with its quotes and RFC 8785
+escapes; a float as its number, whatever spelling it keeps): each variable's value; each `LAST`
+output's value, or nothing while it is `null`; and the sum of each `APPEND` output's
+elements, so an `APPEND` output with no elements counts nothing (its brackets and commas
+are not counted). It is checked
+after the `initial` values, and at each boundary after step 1 and after step 3. `None`
+is no limit; the CLI sets 100,000,000 bytes (`specs/cli/check.md` § Caller-Limits Policy).
+This is RFC 0013's measure, so a loop the RFC says every scheduler must accept (at least
+1 MiB by it) is never refused. It does not bound what a loop holds in memory, which is a
+multiple of it: a list element measured as 2 bytes (`1,`) is held as an `ExprValue` slot or a
+typed element of 8 to 64 bytes, a float with its spelling of up to 1,024 characters (see
+`outputs.md`), and each value is held in several copies.
+
+The measure is computed without building the JSON (`loops::json_len`), and follows RFC
+8785 rather than `serde_json`, whose number forms differ (`serde_json` writes the float
+`2.0` as `2.0`, RFC 8785 as `2`): a float in ECMAScript's `Number::toString` form, an int
+in plain decimal (RFC 0011 §Limits), and a string with RFC 8785's escapes, which are
+`serde_json`'s too. The float form was checked against Node's `JSON.stringify` on about
+20,000 floats from `5e-324` to `1.8e308`, with no difference; the unit test
+`loop_value_size_uses_rfc_8785_forms` pins the forms at their boundaries. A `PATH` output's
+stored-form size (RFC 0012 §Limits item 2) is a JSON string, which `serde_json`
+serializes as RFC 8785 does. The same measure bounds a Job's job output values
+(`CallerLimits::max_job_output_bytes`, [job-outputs.md](job-outputs.md)).
+
+`CallerLimits::max_loop_memory_bytes` bounds that memory. **It is an openjd-rs limit that the
+RFCs do not state** (`job/create_job/loop_memory.rs`). It measures what the process holds for
+a loop:
+
+- **One copy** of a value (`held_len`) is a 64-byte slot (at least an `ExprValue`, a
+  `serde_json::Value`, a `Float64` and a `String`), plus each of its heap allocations: a
+  string or path's buffer (its capacity, which can be more than its text), a float's kept
+  spelling (`Float64::kept_spelling_len`), and a list's buffer of a 64-byte slot per element
+  (an upper bound for every form a list takes: its typed elements of 1 to 24 bytes, the
+  `ExprValue` buffer EXPR builds a typed list from (EXPR-1), and the `serde_json::Value`
+  elements of a resolved symbol table), with each element's own allocations. The loop
+  shrinks each list buffer of a value it evaluates to the list's length before it stores
+  the value (`loop_memory::shrink_lists`), since a list EXPR builds by `+` keeps a buffer
+  of about twice its length; a `LIST[BOOL]`'s 1-byte elements never reuse EXPR's
+  `ExprValue` buffer, so its own is left as it is. An `APPEND` output grows by one slot. A
+  `RANGE_EXPR` value held in its own form counts its heap as EXPR's `memory_size` does:
+  both of its buffers as one block, which leaves out up to 16 bytes of the second block's
+  header and rounding. An allocation
+  of `n` bytes counts as glibc lays out its block: `n + 8` rounded up to 16, and at least 32.
+  A `null` `LAST` output counts its slot. One copy of a resolved symbol table (`table_len`)
+  is measured the same way over its JSON: a slot per JSON value, a string's block, an
+  array's buffer of a slot per element, and an object's B-tree (`serde_json::Map` is a
+  `BTreeMap`): one 736-byte node for up to 11 entries, and past 11 one node per 5 entries
+  in all, with each key's block.
+- **The loop's values.** Each loop variable and loop output value counts 12 times
+  (`loop_memory::COPIES`): the Job's start values (in iteration 0; later they are the
+  `initial` values, which were checked when the loop was bound), the loop's progress, the simulator's
+  record of the iteration, the `Loop.<V>` and `RawLoop.<V>` symbols of each table a body
+  Step instance is bound and checked with, the boundary's table and its new values, and
+  the transient copies the log line and the CLI's iteration-0 probe for `--step-inputs`
+  build.
+- **The body Step instances' tables.** A body Step instance's resolved symbol table holds
+  every value its fields read, its Step Environments' included (they have no table of
+  their own): `Loop.*` and `RawLoop.*` values (each key its own copy), `Param.*` values,
+  and the values of its step-level `let` bindings, however they were computed. Each
+  instance's table counts once. The instance whose Task runs holds more: `RUNNING_COPIES`
+  (7) more copies of its table (a caller's copy of the instance, the Session's table built
+  from it, and the copies binding it took), and 2 more (`ENVIRONMENT_COPIES`) for each of
+  its Step Environments (a Session keeps a table built from the Step's for each Environment
+  it has entered, and maps a path value forward). Since `openjd run` runs one Task at a
+  time, only the largest instance's counts; a caller that runs several instances' Tasks at
+  once holds more.
+
+The numbers were measured: over `openjd run` of loops of large `LIST[FLOAT]`, `LIST[INT]`,
+`LIST[BOOL]`, `LIST[STRING]`, `LIST[PATH]` and `STRING` values (`until` and `while` loops,
+`LAST` and `APPEND` outputs, floats of 1,024-character spellings, body Steps with up to 40
+Step Environments, `let` bindings that copy or build large values, and a pending instance
+bound at run time), the peak heap, counted with an allocator that counts each block as glibc
+lays it out, was at most 80% of this measure, with one exception: the iteration's log line
+prints its values with JSON's escapes, so a string of control characters takes up to 6 times
+its bytes there, and the line is built in several full copies. A run of such a `STRING`
+value reached 1.54 times the measure (about 100 MB more, at the CLI's 100 MB RFC limit), and
+one of a `LIST[STRING]` of such strings 2.62 times (about 300 MB more), so the excess is a
+few times the RFC limit at most. The ended iterations `openjd run` keeps for its
+result are not counted here; they have their own budget (`specs/cli/run.md`, the
+**Limits** paragraph of "CONTROL_FLOW: loops").
+The boundary's check counts only the loop's values: `openjd run` drops the instances' tables
+once they have all ended, before it evaluates the boundary. A caller that keeps them holds
+more.
+
+It is checked as each value is evaluated, so a loop over it fails without taking more than
+the value or table it has just made:
+
+- after each `initial`, so a loop over it fails before it evaluates the rest;
+- at each boundary, after each output's `value` and each `next`, with the new value counted
+  in place of the one it replaces;
+- as each body Step instance is bound, by `start_iteration` and by
+  `advance_body_step_binding`, with the iteration's values and the tables of its instances
+  so far. The instance's table is built before it is measured, so this check fails a loop
+  that already holds it.
+
+Exceeding it fails the loop, or Job creation. After an `initial` or at a boundary the message
+is `Loop 'L': its loop variable and loop output values take <n> bytes of memory, counting
+each copy this implementation holds, over its limit of <m> bytes.`, at `steps[i]`; at a
+boundary the loop error names the size of its values (`LoopErrorField::ValueSize`), as for
+`max_loop_value_bytes`. As an instance is bound it is `Loop 'L': the loop variable and loop
+output values of iteration <N>, with the symbol tables of its body Step instances so far,
+take <n> bytes of memory, counting each copy this implementation holds, over its limit of
+<m> bytes.`, at the body Step's path (`steps[i] -> loop -> steps[j]`), as a failure of the
+instance's remaining group, the group whose evaluation builds its tables. When the values
+evaluated so far are over both limits, the memory limit's error comes first: the RFC
+measure's check after the loop outputs comes before `next` is evaluated, so a loop whose
+outputs are over only the RFC limit fails with its error. `None` is no limit. The CLI sets 16
+GiB (`specs/cli/check.md` § Caller-Limits Policy).
+
+**Not counted.** Three kinds of memory a run holds for a loop are not in this measure, because
+they are another Step's values, or are made only as a Session runs an action, and the same
+holds for any Step:
+
+- the `Steps.*` values `attach_step_inputs` adds to an instance's table before its Tasks
+  run: other instances' `TaskParam` lists, which may be built from `Loop.*` values, and
+  Task outputs. They are bounded as for any Step: one set of Step inputs holds at most
+  EXPR's memory limit of `TaskParam` lists (`max_eval_memory_bytes`, 100 MB by default),
+  and a Task's outputs RFC 0012's limit. The same holds for the `Steps.*` values the
+  iteration boundary copies into its table for its own expressions;
+- values a Session computes for an action: script-level `let` bindings (a Step's script's,
+  and each Step Environment's), which may copy `Loop.*` values, and resolved arguments.
+  Each is one expression's result, bounded by EXPR's per-expression memory limit, and a
+  script has at most 50 `let` bindings;
+- the growth of a path value that the host's path mapping rules map to a longer one.
+
+Each loop is measured on its own: the limit is per loop, not per Job. The Job holds every
+bound loop's start values from Job creation, whether it has run yet or not, so a Job of
+many large loops can hold many times the limit. After a loop ends, the Job still holds its
+start values and the run its outputs, and the Steps and job outputs that read them hold
+their own copies, as they would of any Step's outputs.
+
+**Loops within RFC 0013's floor.** The most memory per JSON byte is a float list element
+written `0,` that keeps a 1,024-character spelling: 1,104 bytes held for 2 JSON bytes. One
+copy of 524,287 such elements, 1,048,575 bytes as JSON, is 578,812,928 bytes, and 16 GiB
+(17,179,869,184 bytes) holds 29 of them. The loop's values count 12. A body Step instance's
+table counts one for each copy it holds (a `Loop.<V>` or `RawLoop.<V>` key, or a step-level
+`let` binding whose value is the variable's), and the running instance's counts 7 more times,
+and 2 more for each of its Step Environments. So with `r` copies in the running instance's
+table, `E` Step Environments of it, and `o` copies in the other tables, such a loop is
+refused when 12 + r × (8 + 2E) + o > 29, or sooner when the tables also hold other large
+values (`Param.*` values the Steps read, or other `let` values). For example, a body Step
+whose table holds `Loop.V` and `RawLoop.V` (r = 2: 28) fits, and one that also has
+`let: ['y = Loop.V']` and reads `{{y}}` (r = 3: 36) is refused (a table keeps only the
+symbols the Step's fields read, so a `let` nothing reads adds nothing). A scalar float, or an `APPEND` element written
+`0`, is 1,104 bytes for 1 JSON byte; a loop has at most 32 variables and 32 outputs and runs at
+most 1,000 iterations, so it has at most 32,032 of these, and a loop at the floor that has
+them all fits one copy fewer (28). For floats that keep spellings of at most 24 bytes, a list
+element is 96 bytes held for 2 JSON bytes (no other element is more), and the sum may be up
+to 341, or 331 with 32,032 such scalars and `APPEND` elements (96 bytes for 1 JSON byte). So
+the limit can refuse a loop within the floor whose values are small, but only when the sum
+is hundreds: when its body Step instances' tables hold hundreds of copies of them, or the
+running instance has many Step Environments. Step Environments alone can do it, since each
+counts every copy in the running instance's table twice more: one body Step whose table
+holds only `Loop.V` (r = 1) is refused with 5 Step Environments at 1,024-character spellings
+(12 + 18 = 30), and with 161 at short ones (12 + 330 = 342). Either way it departs from §Limits
+item 4's MUST in those templates.
 
 ### convert_environment
 

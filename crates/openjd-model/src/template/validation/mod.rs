@@ -38,10 +38,11 @@ use crate::types::{SpecificationRevision, ValidationContext};
 pub use crate::template::validate_v2023_09::{EffectiveLimits, EffectiveRules};
 
 /// Validate a job template, dispatching to the per-revision pipeline.
+/// Returns the warnings of a valid template.
 pub(crate) fn validate_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
-) -> Result<(), ModelError> {
+) -> Result<Vec<crate::SubmissionWarning>, ModelError> {
     match ctx.profile.revision() {
         SpecificationRevision::V2023_09 => {
             crate::template::validate_v2023_09::validate_job_template(jt, ctx)

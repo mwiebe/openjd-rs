@@ -744,7 +744,12 @@ fn step_dependency_target_and_required_default() {
   script: {actions: {onRun: {command: x}}}
 parameterDefinitions: [{name: T, type: STRING, default: latest}]
 "#));
-    let deps = jt.steps[1].dependencies.as_ref().unwrap();
+    let deps = jt.steps[1]
+        .as_step()
+        .unwrap()
+        .dependencies
+        .as_ref()
+        .unwrap();
     assert_eq!(deps[0], StepDependency::on_step("A"));
     assert_eq!(deps[0].step(), Some("A"));
     assert_eq!(deps[0].environment(), None);
@@ -949,7 +954,12 @@ fn a_step_entry_names_a_step_as_depends_on_does() {
         "extensions: [ENV_PARAMS, EXPR]\n",
         "[{step: A}]",
     ));
-    let dep = &jt.steps[1].dependencies.as_ref().unwrap()[0];
+    let dep = &jt.steps[1]
+        .as_step()
+        .unwrap()
+        .dependencies
+        .as_ref()
+        .unwrap()[0];
     assert_eq!(dep.step.as_deref(), Some("A"));
     assert_eq!(dep.depends_on, None);
     assert_eq!(dep.step(), Some("A"));

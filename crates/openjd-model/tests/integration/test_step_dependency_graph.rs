@@ -52,10 +52,15 @@ fn make_job(steps: Vec<(&str, Vec<&str>)>) -> Job {
                 entered_job_environments: None,
                 environment_statuses: None,
                 discarded_host_requirements: Vec::new(),
+                output_variables: None,
+                binding: Default::default(),
+                path_inputs: Vec::new(),
             })
             .collect(),
+        loops: Vec::new(),
         job_environments: None,
         job_environment_documents: None,
+        outputs: None,
     }
 }
 
