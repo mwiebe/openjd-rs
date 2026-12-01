@@ -831,7 +831,7 @@ impl ExprValue {
     /// A `ListList` written out as the variant through the Rust API can
     /// hold one, at any depth. This returns `false` for such a value, and
     /// for an evaluation that passes a symbol bound to one through
-    /// (`X if c else []`); [`find_unresolved`](Self::find_unresolved)
+    /// (`X if true else []`); [`find_unresolved`](Self::find_unresolved)
     /// checks every depth.
     pub fn is_unresolved(&self) -> bool {
         matches!(self, Self::Unresolved(_))
