@@ -13,8 +13,8 @@
 //! size, so a read that copies it has a peak that grows with the list.
 
 use openjd_expr::{
-    value::Float64, ExprProfile, ExprType, ExprValue, FunctionLibrary, ParsedExpression,
-    PathFormat, SymbolTable, DEFAULT_OPERATION_LIMIT,
+    value::Float64, ExprProfile, ExprType, ExprValue, FunctionLibrary, HostContext,
+    ParsedExpression, PathFormat, PathMappingRule, SymbolTable, DEFAULT_OPERATION_LIMIT,
 };
 
 /// `n` strings of one length, so every element costs the same.
@@ -96,6 +96,64 @@ fn reading_the_whole_list_still_charges_it() {
     assert!(long > short, "the result is the list: {short} vs {long}");
     let (short, long) = peaks("Param.L + []", int_list);
     assert!(long > short, "an operator takes a copy: {short} vs {long}");
+}
+
+#[test]
+fn reads_in_place_with_each_profile_library() {
+    // Template validation, job creation and a session each evaluate with
+    // a library from `for_profile` (no host context, unresolved host
+    // functions, and path mapping rules); each keeps the default
+    // overloads and reads in place.
+    let profiles = [
+        ExprProfile::current(),
+        ExprProfile::current().with_host_context(HostContext::Unresolved),
+        ExprProfile::current()
+            .with_host_context(HostContext::with_rules(Vec::<PathMappingRule>::new()).unwrap()),
+    ];
+    for profile in profiles {
+        let lib = FunctionLibrary::for_profile(&profile);
+        let peak_with = |st: &SymbolTable, expr: &str| {
+            ParsedExpression::new(expr)
+                .and_then(|p| p.with_library(&lib).evaluate_with_metrics(&[st]))
+                .unwrap_or_else(|e| panic!("{expr}: {e}"))
+                .peak_memory
+        };
+        for expr in ["Param.L[0]", "len(Param.L)", "Param.L[1:2]"] {
+            let short = peak_with(&table_with(string_list(4)), expr);
+            let long = peak_with(&table_with(string_list(20_000)), expr);
+            assert_eq!(short, long, "{expr}: peak grew with the list's length");
+        }
+    }
+}
+
+#[test]
+fn the_result_of_a_read_in_place_is_charged() {
+    // A chained comparison holds two elements at once: they are charged,
+    // so two 1,000,000-byte elements exceed a 1,500,000-byte limit.
+    let items = (0..4)
+        .map(|i| ExprValue::String(format!("{i}").repeat(1_000_000)))
+        .collect();
+    let st = table_with(ExprValue::make_list(items, ExprType::STRING).unwrap());
+    let err = ParsedExpression::new("Param.L[0] < Param.L[1] < Param.L[2]")
+        .and_then(|p| p.with_memory_limit(1_500_000).evaluate(&[&st]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with("Expression memory usage (2000128 bytes) exceeded limit (1500000 bytes)"),
+        "{err}"
+    );
+    // The stand-in an unresolved index dispatches with is charged too, as
+    // its result is (64 bytes each, like the unresolved index): the peak
+    // of one read is the stand-in and the index; of three, two held
+    // results and the third read's stand-in and index.
+    let mut st = table_with(int_list(100));
+    st.set("Task.U", ExprValue::Unresolved(ExprType::INT))
+        .unwrap();
+    assert_eq!(peak("Param.L[Task.U]", &st), 128);
+    assert_eq!(
+        peak("[Param.L[Task.U], Param.L[Task.U], Param.L[Task.U]]", &st),
+        256
+    );
 }
 
 #[test]

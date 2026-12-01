@@ -142,7 +142,8 @@ are evaluated:
   its place (`Evaluator::receiver_for_dispatch`). `FunctionLibrary::call` types a call
   with an unresolved argument from the argument types alone and runs no implementation,
   so the stand-in is typed exactly as the list would be.
-- Any other index or bound (a `bool`, a `float`, a `string`): the list is copied and
+- Any other index or bound (an index that is not an `int`, or a bound that is neither an
+  `int` nor omitted: a `bool`, a `float`, a `string`, a list): the list is copied and
   tracked, under the receiver's caret context as `eval_node` tracks it, and the
   subscript continues as for any receiver. The copy is made after the index or bounds
   are evaluated, so a memory-limit error names a figure that includes them.
@@ -297,7 +298,7 @@ for float literals (e.g., `3.14` stores both the f64 and `"3.14"`) for lossless
 round-tripping.
 
 ### Name (`eval_name`)
-Looks up a simple name in the symbol tables (searched in order) and returns a copy of
+Looks up a simple name in the symbol tables (searched last to first) and returns a copy of
 its value (see [Reading a symbol in place](#reading-a-symbol-in-place) for the reads
 that do not copy). Also handles JSON literal normalization (`null`, `true`, `false`)
 and comprehension loop variables.

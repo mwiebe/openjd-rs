@@ -619,8 +619,9 @@ impl FormatString {
 /// rather than once per argument. The kept value is the one a copy would
 /// give when `dest` is filled from `source` alone, as `openjd-model`'s
 /// `filter_symtab_for_step` and `filter_symtab_for_environment` fill it
-/// (each starts empty and copies from one table). A caller that fills
-/// `dest` from several sources keeps the first value copied at each path.
+/// (each starts empty and copies from one table). A `symbol` that names a
+/// table, not a value, copies the whole table, replacing what `dest` holds
+/// under that name, kept values included.
 ///
 /// E.g. for "Param.Name.upper", if source has Param.Name = "hello" (a Value),
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a
@@ -1565,8 +1566,8 @@ mod tests {
             Some(&ExprValue::ListInt(vec![9]))
         );
         assert_eq!(dest.get_value("Param.N"), Some(&ExprValue::Int(7)));
-        // A one-segment symbol naming a table copies the whole table over
-        // what dest holds at that name.
+        // A symbol naming a table copies the whole table over what dest
+        // holds under that name, the kept value included.
         copy_symbol_value("Param", &src, &mut dest);
         assert_eq!(
             dest.get_value("Param.L"),
