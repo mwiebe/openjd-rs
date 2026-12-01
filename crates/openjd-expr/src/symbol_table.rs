@@ -452,8 +452,8 @@ impl SerializedSymbolTable {
     /// # Errors
     ///
     /// Returns an error naming the symbol if [`Self::to_symtab`] could not
-    /// read a value's type back, such as a type nested deeper than
-    /// [`ExprType::parse`] reads.
+    /// read a value's type back as the same type, such as a type nested
+    /// deeper than [`ExprType::parse`] reads.
     pub fn from_symtab(st: &SymbolTable) -> Result<Self, String> {
         serde_json::to_value(st)
             .map(Self)

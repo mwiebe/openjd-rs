@@ -160,11 +160,14 @@ A `SymbolTable` serializes as a JSON array of entries:
 Each entry has `name` (dotted path), `type` (`ExprType` display string), and `value`
 (string representation).
 
-Serialization refuses a value whose `type` string `ExprType::parse` cannot read back,
-which includes any type nested more than 10 levels as `parse` counts them (`list[...]`,
+Serialization refuses a value whose `type` string `ExprType::parse` cannot read back, or
+reads back as a different type. The first includes any type nested more than 10 levels as
+`parse` counts them (`list[...]`,
 `unresolved[...]`, `T?`, a union and a signature each add a level, so an empty list 11
-lists deep fails). `from_symtab` returns `SerializedSymbolTable: cannot serialize
-'<name>': the transport format cannot read back its type: <parse error>`, the
+lists deep fails). The second only types built through the Rust API reach, such as a
+bare `unresolved` inside a list, or a union holding a signature. `from_symtab` returns
+`SerializedSymbolTable: cannot serialize '<name>': the transport format cannot read back
+its type: <parse error>` (or `... reads its type '<type>' back as a different type`), the
 `Serialize` impl returns the same text without the prefix as a serializer error, and
 `ExprValue::to_json_transport` returns it without the name.
 

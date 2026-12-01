@@ -1503,8 +1503,8 @@ impl ExprValue {
     /// # Errors
     ///
     /// Returns an error if [`Self::from_json_transport`] could not read the
-    /// value's type back, such as a type nested deeper than
-    /// [`ExprType::parse`] reads.
+    /// value's type back as the same type, such as a type nested deeper
+    /// than [`ExprType::parse`] reads.
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String> {
         let type_str = self.transport_type()?;
         let value = self.transport_value();
@@ -1512,17 +1512,26 @@ impl ExprValue {
     }
 
     /// The `type` field of this value's transport form: its type as
-    /// [`ExprType`] displays it. Fails, with [`ExprType::parse`]'s error,
-    /// when `parse` cannot read that string back, so no type is written
-    /// that the transport readers refuse (`serialized_symtab_*` and
+    /// [`ExprType`] displays it. Fails when [`ExprType::parse`], which the
+    /// transport readers use, cannot read that string back (with `parse`'s
+    /// error), or reads it back as a different type, so every type written
+    /// is read back as itself (`serialized_symtab_*` and
     /// `transport_refuses_a_type_past_the_parse_limit` test it). This
     /// checks the type only: the readers still refuse an `Unresolved`
     /// value, which `SymbolTable`'s `Serialize` impl skips. Shared by
     /// [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {
-        let type_str = self.expr_type().to_string();
-        ExprType::parse(&type_str)
+        let ty = self.expr_type();
+        let type_str = ty.to_string();
+        let back = ExprType::parse(&type_str)
             .map_err(|e| format!("the transport format cannot read back its type: {e}"))?;
+        if back != ty {
+            // `back` may display the same as `ty` (a union holding a
+            // signature), so the message does not show it.
+            return Err(format!(
+                "the transport format reads its type '{type_str}' back as a different type"
+            ));
+        }
         Ok(type_str)
     }
 

@@ -1104,3 +1104,33 @@ fn serialized_symtab_counts_depth_as_parse_does() {
          back its type: Type nesting depth exceeded"
     );
 }
+
+/// A type that `ExprType::parse` reads back as a different type is refused
+/// too, so a table never changes type in transit: `ExprType` displays a
+/// bare `unresolved` and a union holding a signature in forms `parse` reads
+/// differently.
+#[test]
+fn serialized_symtab_refuses_a_type_that_reads_back_differently() {
+    let bare_unresolved = ExprType::new(openjd_expr::TypeCode::Unresolved, vec![]).unwrap();
+    let sig = ExprType::signature(vec![ExprType::INT], ExprType::INT).unwrap();
+    let sig_or_string = ExprType::union(vec![sig, ExprType::STRING]).unwrap();
+    // `list[list[unresolved]]` reads back as `unresolved[list[list[any]]]`;
+    // `list[list[(int) -> int | string]]` reads back as a list of lists of
+    // signatures returning `int | string`, which displays the same.
+    for (elem, written) in [
+        (bare_unresolved, "list[list[unresolved]]"),
+        (sig_or_string, "list[list[(int) -> int | string]]"),
+    ] {
+        let mut st = SymbolTable::new();
+        let elem = ExprType::list(elem).unwrap();
+        st.set("x", ExprValue::make_list(vec![], elem).unwrap())
+            .unwrap();
+        assert_eq!(
+            openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap_err(),
+            format!(
+                "SerializedSymbolTable: cannot serialize 'x': the transport format reads \
+                 its type '{written}' back as a different type"
+            )
+        );
+    }
+}

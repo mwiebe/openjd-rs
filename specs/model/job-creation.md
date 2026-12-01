@@ -116,10 +116,12 @@ given for a parameter the job template defines, against that definition (`create
 doesn't check a value for any other name, such as a parameter only an environment template defines.
 
 For `PATH` this holds because both passes check constraints against the same resolved value: the
-first pass joins a relative default and checks the joined path, and the second pass receives that
-absolute path as a submitted value, leaves it as written, and checks it again. So a relative default
-is checked as the joined path in both passes, and a default that passes the first pass under a
-`maxLength` passes the second.
+first pass joins a relative default to an absolute job template directory and checks the joined
+path, and the second pass receives that absolute path as a submitted value, leaves it as written,
+and checks it again. The exception is a relative job template directory, which only
+`allow_job_template_dir_walk_up` permits: the first pass leaves the default as written, and the
+second pass, seeing a relative submitted value, joins it to the current working directory, so a
+default under a `maxLength` in the first pass can exceed it in the second.
 
 For lists it holds by construction, because **a job parameter stores a path as a string.** A path is
 context-sensitive: the same value does not denote the same file on a Windows submitter and a Linux

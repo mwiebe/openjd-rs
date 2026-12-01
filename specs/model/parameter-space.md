@@ -456,5 +456,5 @@ intermediate products.
 The Python iterator mutates a passed-in dict rather than allocating a new one per iteration.
 The Rust iterator returns a new `TaskParameterSet` (an `IndexMap`) per call to `next()`.
 Each node writes its values into the map it is given rather than returning its own. A
-product node keeps one map per child, which it clears and refills as that child advances,
-so those maps are allocated once and reused across iterations.
+product or association node keeps one map per child, which it clears and refills as that
+child advances, so those maps are allocated once and reused across iterations.

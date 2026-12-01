@@ -886,8 +886,8 @@ pub fn env_gen(data: &[u8]) {
         let v = crate::gen::value::value_of(&mut u, &p.ty, PathFormat::Posix);
         let _ = st.set(&format!("Param.{}", p.name), v);
     }
-    // Parameter values are at most two lists deep, a type the transport
-    // reads back, so the conversion succeeds.
+    // `gen::value::value_of` builds concrete values at most two lists deep,
+    // types the transport reads back, so the conversion succeeds.
     match openjd_model::convert_environment_with_symtab(t.environment(), Some(&st)) {
         Ok(env) => {
             if let Some(rs) = &env.resolved_symtab {

@@ -494,13 +494,13 @@ fn env_template_embedded_file_lengths() {
     }
 }
 
-/// Embedded file limits name each file by its index, and count a filename's
-/// length in characters, not bytes: in a Step Script, the second file's
-/// 65-character filename (130 bytes) is reported at `embeddedFiles[1]`,
-/// and a 64-character one (128 bytes) is accepted.
+/// Embedded file limits name each file by its index, and count a name's and
+/// a filename's length in characters, not bytes: in a Step Script, the
+/// second file's 65-character name or filename (130 bytes) is reported at
+/// `embeddedFiles[1]`, and a 64-character one (128 bytes) is accepted.
 #[test]
 fn step_embedded_file_limits_name_the_file_and_count_characters() {
-    let job_template = |filename: &str| {
+    let job_template = |name: &str, filename: &str| {
         format!(
             r#"{{
         "specificationVersion": "jobtemplate-2023-09",
@@ -509,7 +509,7 @@ fn step_embedded_file_limits_name_the_file_and_count_characters() {
             "actions": {{"onRun": {{"command": "c"}}}},
             "embeddedFiles": [
                 {{"name": "A", "type": "TEXT", "filename": "a.txt", "data": "d"}},
-                {{"name": "B", "type": "TEXT", "filename": "{filename}", "data": "d"}}
+                {{"name": "{name}", "type": "TEXT", "filename": "{filename}", "data": "d"}}
             ]
         }}}}]
     }}"#
@@ -517,16 +517,22 @@ fn step_embedded_file_limits_name_the_file_and_count_characters() {
     };
     assert_message(
         &[],
-        &job_template(&"é".repeat(65)),
+        &job_template("B", &"é".repeat(65)),
         "Model validation error: 1 validation error for JobTemplate\n\
          steps[0] -> script -> embeddedFiles[1] -> filename:\n\texceeds 64 characters.",
     );
+    assert_message(
+        &[],
+        &job_template(&"é".repeat(65), "b.txt"),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> script -> embeddedFiles[1] -> name:\n\texceeds 64 characters.",
+    );
     decode_job_template(
-        yaml_val(&job_template(&"é".repeat(64))),
+        yaml_val(&job_template(&"é".repeat(64), &"é".repeat(64))),
         None,
         &CallerLimits::default(),
     )
-    .expect("a 64-character filename must be accepted");
+    .expect("a 64-character name and filename must be accepted");
 }
 
 // ══════════════════════════════════════════════════════════════
