@@ -1623,6 +1623,71 @@ fn every_value_preprocess_gives_is_in_its_stored_form() {
 }
 
 #[test]
+fn merged_check_constraints_refuses_a_path_value_with_no_text() {
+    // `MergedParameterDefinition::check_constraints` is public, so it refuses a PATH or
+    // LIST[PATH] value with no text itself. create_job refuses one earlier, by its
+    // stored form, so only a direct call reaches this check.
+    use openjd_expr::{ExprType, ExprValue};
+    let jt = decode_job_template(
+        minimal_expr_job_template(
+            r#"{"name": "P", "type": "PATH"}, {"name": "L", "type": "LIST[PATH]"}"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let merged = merge_job_parameter_definitions(&jt, &[]).expect("definitions merge");
+    let definition = |name: &str| {
+        merged
+            .iter()
+            .find(|d| d.name == name)
+            .expect("the parameter is defined")
+    };
+    let cases = [
+        ("P", ExprValue::Bool(true), "bool", "PATH"),
+        (
+            "P",
+            ExprValue::make_list(vec![ExprValue::String("a".into())], ExprType::STRING).unwrap(),
+            "list[string]",
+            "PATH",
+        ),
+        (
+            "L",
+            ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap(),
+            "list[int]",
+            "LIST[PATH]",
+        ),
+        (
+            "L",
+            ExprValue::String(r#"["/a"]"#.into()),
+            "string",
+            "LIST[PATH]",
+        ),
+    ];
+    for (name, value, kind, ty) in cases {
+        let err = definition(name)
+            .check_constraints(&value)
+            .expect_err(&format!("{value:?} has no text"));
+        assert_eq!(
+            err.to_string(),
+            format!("Validation error: Parameter '{name}': Cannot coerce {kind} to {ty}"),
+        );
+    }
+    for (name, value) in [
+        ("P", ExprValue::String("/a".into())),
+        ("P", ExprValue::new_path("/a", PathFormat::Posix)),
+        (
+            "L",
+            ExprValue::make_list(vec![ExprValue::String("/a".into())], ExprType::STRING).unwrap(),
+        ),
+    ] {
+        definition(name)
+            .check_constraints(&value)
+            .unwrap_or_else(|e| panic!("{value:?} has text: {e}"));
+    }
+}
+
+#[test]
 fn create_job_fills_no_default_and_keeps_a_name_the_job_template_does_not_define() {
     // create_job takes preprocessed values: it leaves defaults and unknown names to
     // preprocess, which knows the environment templates.
