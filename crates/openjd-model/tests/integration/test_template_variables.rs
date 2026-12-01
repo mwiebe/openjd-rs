@@ -209,3 +209,114 @@ fn step_name_in_parameter_space_range() {
     }"#,
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// Error order within one Environment's variables
+// ══════════════════════════════════════════════════════════════
+
+/// A decoded template's `variables` are in byte-wise name order, so their
+/// errors are too, on every decode.
+#[test]
+fn environment_variable_errors_come_in_name_order() {
+    let template = r#"
+specificationVersion: jobtemplate-2023-09
+name: Test
+jobEnvironments:
+- name: Env
+  variables:
+    Z_VAR: "{{Param.NopeZ}}"
+    "9BAD": ok
+    M_VAR: fine
+    A_VAR: "{{Param.NopeA}}"
+    "1BAD": ok
+steps:
+- name: S
+  script:
+    actions:
+      onRun: {command: run}
+"#;
+    let first = decode_job_template(yaml_val(template), None, &CallerLimits::default())
+        .expect_err("invalid variables")
+        .to_string();
+    assert_eq!(
+        first,
+        concat!(
+            "Model validation error: 4 validation errors for JobTemplate\n",
+            "jobEnvironments[0] -> variables -> 1BAD:\n",
+            "\tvariable name '1BAD' cannot start with a digit.\n",
+            "jobEnvironments[0] -> variables -> 9BAD:\n",
+            "\tvariable name '9BAD' cannot start with a digit.\n",
+            "jobEnvironments[0] -> variables -> A_VAR:\n",
+            "\tFailed to parse interpolation expression at [0, 15]. Undefined variable: 'Param.NopeA'.\n",
+            "  Param.NopeA\n",
+            "  ~~~~~~^~~~~\n",
+            "jobEnvironments[0] -> variables -> Z_VAR:\n",
+            "\tFailed to parse interpolation expression at [0, 15]. Undefined variable: 'Param.NopeZ'.\n",
+            "  Param.NopeZ\n",
+            "  ~~~~~~^~~~~",
+        )
+    );
+    for run in 0..16 {
+        let again = decode_job_template(yaml_val(template), None, &CallerLimits::default())
+            .expect_err("invalid variables")
+            .to_string();
+        assert_eq!(again, first, "run {run}");
+    }
+}
+
+/// The same holds for the values `create_job` checks once parameters have
+/// values: a variable over 2048 characters only after interpolation.
+#[test]
+fn environment_variable_errors_at_job_creation_come_in_name_order() {
+    let long = "x".repeat(1000);
+    let template = r#"
+specificationVersion: jobtemplate-2023-09
+name: Test
+parameterDefinitions:
+- {name: S, type: STRING}
+jobEnvironments:
+- name: Env
+  variables:
+    Z_VAR: "{{Param.S}}{{Param.S}}{{Param.S}}"
+    M_VAR: fine
+    A_VAR: "{{Param.S}}{{Param.S}}{{Param.S}}"
+    Q_VAR: "{{Param.S}}{{Param.S}}{{Param.S}}"
+steps:
+- name: S
+  script:
+    actions:
+      onRun: {command: run}
+"#;
+    let messages: Vec<String> = (0..16)
+        .map(|_| {
+            let jt = decode_job_template(yaml_val(template), None, &CallerLimits::default())
+                .expect("template decodes");
+            let mut values = openjd_model::JobParameterValues::new();
+            values.insert(
+                "S".into(),
+                openjd_model::JobParameterValue {
+                    param_type: openjd_model::JobParameterType::String,
+                    value: openjd_expr::ExprValue::String(long.clone()),
+                },
+            );
+            openjd_model::create_job(&jt, &values, &jt.default_validation_context())
+                .expect_err("over-long variables")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        messages[0],
+        concat!(
+            "Model validation error: 3 validation errors for JobTemplate\n",
+            "jobEnvironments[0] -> variables -> A_VAR:\n",
+            "\tresolves to at least 3000 characters, exceeding the maximum of 2048.\n",
+            "jobEnvironments[0] -> variables -> Q_VAR:\n",
+            "\tresolves to at least 3000 characters, exceeding the maximum of 2048.\n",
+            "jobEnvironments[0] -> variables -> Z_VAR:\n",
+            "\tresolves to at least 3000 characters, exceeding the maximum of 2048.",
+        )
+    );
+    for (run, m) in messages.iter().enumerate() {
+        assert_eq!(m, &messages[0], "run {run}");
+    }
+}

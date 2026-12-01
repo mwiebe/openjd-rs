@@ -264,7 +264,9 @@ collecting user input.
 
 [`job_parameter_values_in_order`] lists a `JobParameterValues` map in
 the order `Job::parameters` uses: the job template's parameters in
-definition order, then every other entry in byte-wise name order.
+definition order, then every other entry in byte-wise name order. For a
+template that has not been validated and defines a name twice, that
+entry is listed once per definition.
 `create_job` builds `Job::parameters` with it, and bindings that hand
 the values of [`preprocess_job_parameters`] on to callers use it so
 that the order is the same on every run.
