@@ -192,8 +192,6 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 | `preprocessJobParameters` | `(template: JobTemplate, rawValues: Record<string, string>, pathOptions: PathParameterOptions) → Map<string, Map<"type" \| "value", string>>` | Coerce raw string parameter values per the parameter definitions, filling defaults. Each entry maps `type` to the parameter type's Rust variant name (such as `Float`) and `value` to the coerced value's display string. The map lists the parameters in definition order, as `Job.parameters` does. |
 | `mergeJobParameterDefinitions` | `(templates: (JobTemplate \| EnvironmentTemplate)[]) → JobParameterDefinition[]` | Merge parameter definitions from multiple templates per the spec's merging rules. |
 | `evaluateLetBindings` | `(bindings: string[], symbols: SymbolTable) → SymbolTable` | Evaluate `let` bindings and add results to the symbol table. |
-| `createEnvironment` | `(envTemplate: EnvironmentTemplate, params: Record<string, string>) → Environment` | Create a resolved Environment from a template. |
-| `deserializeStep` | `(obj: object) → StepTemplate` | Deserialize a step from a JS object. |
 
 #### Expression Engine
 
@@ -354,8 +352,8 @@ Returned by `createJob`. All format strings are resolved.
 | Constructor | `new StepParameterSpaceIterator(job: Job, stepName: string)` — the tasks of the named step; throws `Job has no step named '<name>'` for an unknown name. A step with no parameter space has one task with no parameters. |
 |-------------|------|
 | `count` (getter) | `bigint` — Total task count (chunks, for a `CHUNK[INT]` parameter); `0n` for adaptive chunking (`targetRuntimeSeconds > 0`), whose chunk count depends on sizes chosen while running |
-| `get(index: bigint)` | `Map<string, string>` — Task `index`'s parameter values as display strings. Throws `Index <n> out of range` for a negative index, one past the last task, and any index under adaptive chunking, which has no random access; throws `Index must be a bigint` for a non-`bigint`. The index is range-checked as a `bigint`, never wrapped modulo 2^64. |
-| `names` (getter) | `string[]` — Parameter names |
+| `get(index: bigint)` | `Map<string, string>` — Task `index`'s parameter values as display strings, in the step's task parameter definition order (not the order of the `combination` expression). Throws `Index <n> out of range` for a negative index, one past the last task, and any index under adaptive chunking, which has no random access; throws `Index must be a bigint` for a non-`bigint`. The index is range-checked as a `bigint`, never wrapped modulo 2^64. |
+| `names` (getter) | `string[]` — The step's task parameter names, in definition order |
 
 Counts and indices are `bigint` (`u64`). WebAssembly is a 32-bit target, so a
 `usize` count would truncate: `"1-5000000000"` has more values than a 32-bit

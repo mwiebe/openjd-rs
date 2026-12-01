@@ -1330,6 +1330,21 @@ describe("StepParameterSpaceIterator", () => {
         },
         script: { actions: { onRun: { command: "x" } } },
       },
+      {
+        name: "Ordered",
+        parameterSpace: {
+          // The combination lists the parameters in another order than
+          // their definitions, so neither it nor name order can pass.
+          taskParameterDefinitions: [
+            { name: "Zeta", type: "INT", range: "1-2" },
+            { name: "Alpha", type: "STRING", range: ["a", "b"] },
+            { name: "Mid", type: "FLOAT", range: ["1.5"] },
+            { name: "Beta", type: "PATH", range: ["/p"] },
+          ],
+          combination: "(Alpha, Zeta) * Beta * Mid",
+        },
+        script: { actions: { onRun: { command: "x" } } },
+      },
       { name: "Bare", script: { actions: { onRun: { command: "x" } } } },
     ],
   });
@@ -1354,6 +1369,30 @@ describe("StepParameterSpaceIterator", () => {
       expect(iter.names).toEqual(["F"]);
       expect(iter.get(2n).get("F")).toBe("3");
       expect(() => iter.get(3n)).toThrow(new Error("Index 3 out of range"));
+      iter.free();
+    });
+  });
+
+  it("lists task parameters in definition order", () => {
+    withIter("Ordered", (make) => {
+      const iter = make();
+      expect(iter.names).toEqual(["Zeta", "Alpha", "Mid", "Beta"]);
+      // A map built from a fresh hash map could change order between
+      // calls, so read each task many times.
+      for (let run = 0; run < 32; run++) {
+        expect([...iter.get(0n)]).toEqual([
+          ["Zeta", "1"],
+          ["Alpha", "a"],
+          ["Mid", "1.5"],
+          ["Beta", "/p"],
+        ]);
+        expect([...iter.get(1n)]).toEqual([
+          ["Zeta", "2"],
+          ["Alpha", "b"],
+          ["Mid", "1.5"],
+          ["Beta", "/p"],
+        ]);
+      }
       iter.free();
     });
   });

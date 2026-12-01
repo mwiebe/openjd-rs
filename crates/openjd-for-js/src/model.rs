@@ -391,6 +391,10 @@ impl JsStepDependencyGraph {
 #[wasm_bindgen(js_name = "StepParameterSpaceIterator")]
 pub struct JsStepParameterSpaceIterator {
     inner: openjd_model::StepParameterSpaceIterator,
+    /// The step's task parameter names in definition order, which
+    /// [`task`](Self::task) and [`names`](Self::names) list them in. The
+    /// model's task sets follow the combination expression instead.
+    definition_order: indexmap::IndexSet<String>,
 }
 
 #[wasm_bindgen(js_class = "StepParameterSpaceIterator")]
@@ -411,7 +415,11 @@ impl JsStepParameterSpaceIterator {
         };
         let space = step.parameter_space.as_ref().unwrap_or(&empty);
         let inner = openjd_model::StepParameterSpaceIterator::new(space).map_err(to_js_error)?;
-        Ok(JsStepParameterSpaceIterator { inner })
+        let definition_order = space.task_parameter_definitions.keys().cloned().collect();
+        Ok(JsStepParameterSpaceIterator {
+            inner,
+            definition_order,
+        })
     }
 
     /// Total number of tasks (chunks, for a chunked parameter), as a
@@ -424,7 +432,8 @@ impl JsStepParameterSpaceIterator {
     }
 
     /// Get a specific task's parameter set as a JS `Map` from parameter
-    /// name to value string. The index is a `bigint`, so every task is
+    /// name to value string, in the step's task parameter definition
+    /// order ([`task`](Self::task)). The index is a `bigint`, so every task is
     /// reachable; one that is negative or past the last task throws
     /// `Index <n> out of range`, and a non-`bigint` throws.
     ///
@@ -436,18 +445,9 @@ impl JsStepParameterSpaceIterator {
         if !index.is_bigint() {
             return Err(JsError::new("Index must be a bigint"));
         }
-        let task = u64::try_from(index.clone())
-            .ok()
-            .and_then(|i| self.inner.get(i));
+        let task = u64::try_from(index.clone()).ok().and_then(|i| self.task(i));
         match task {
-            Some(params) => {
-                // Convert TaskParameterSet to a simple {name: value_string} object
-                let map: HashMap<String, String> = params
-                    .into_iter()
-                    .map(|(k, v)| (k, v.value.to_display_string()))
-                    .collect();
-                serde_wasm_bindgen::to_value(&map).map_err(serde_wasm_to_js_error)
-            }
+            Some(map) => serde_wasm_bindgen::to_value(&map).map_err(serde_wasm_to_js_error),
             None => {
                 let shown = js_sys::BigInt::unchecked_from_js(index)
                     .to_string(10)
@@ -458,10 +458,33 @@ impl JsStepParameterSpaceIterator {
         }
     }
 
-    /// Get parameter names.
+    /// The step's task parameter names, in definition order.
     #[wasm_bindgen(getter)]
     pub fn names(&self) -> Vec<String> {
-        self.inner.names().iter().cloned().collect()
+        self.definition_order.iter().cloned().collect()
+    }
+}
+
+impl JsStepParameterSpaceIterator {
+    /// Rust-native helper for [`get`](Self::get): task `index`'s parameter
+    /// values as display strings, keyed by name in the step's task
+    /// parameter definition order. `None` when `index` is past the last
+    /// task, and for adaptive chunking, which has no random access.
+    pub fn task(&self, index: u64) -> Option<indexmap::IndexMap<String, String>> {
+        let mut params = self.inner.get(index)?;
+        // A stable sort, so a name outside the definitions (none is
+        // expected) is kept, after the defined ones, rather than dropped.
+        params.sort_by_cached_key(|name, _| {
+            self.definition_order
+                .get_index_of(name)
+                .unwrap_or(usize::MAX)
+        });
+        Some(
+            params
+                .into_iter()
+                .map(|(name, v)| (name, v.value.to_display_string()))
+                .collect(),
+        )
     }
 }
 
