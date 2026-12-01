@@ -26,8 +26,8 @@ pub use instantiate::{
     convert_environment, convert_environment_with_symtab, evaluate_let_bindings,
 };
 pub use parameters::{
-    build_symbol_table, merge_job_parameter_definitions, preprocess_job_parameters,
-    MergedParameterDefinition, PathParameterOptions,
+    build_symbol_table, job_parameter_values_in_order, merge_job_parameter_definitions,
+    preprocess_job_parameters, MergedParameterDefinition, PathParameterOptions,
 };
 
 /// Caller evaluation budgets applied to every expression evaluation job
@@ -215,31 +215,20 @@ pub fn create_job(
         symtab.set("Job.Name", openjd_expr::ExprValue::String(job_name.clone()))?;
     }
 
-    // `job_parameter_values` is a HashMap, so its iteration order can
-    // differ from one map to the next. List the job template's parameters in
-    // definition order (`merged` is in that order), then the rest, such
-    // as those environment templates contribute, in byte-wise name order.
-    let defined: std::collections::HashSet<&str> = merged.iter().map(|p| p.name.as_str()).collect();
-    let mut others: Vec<_> = job_parameter_values
-        .iter()
-        .filter(|(name, _)| !defined.contains(name.as_str()))
-        .collect();
-    others.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let parameters: IndexMap<String, job::JobParameter> = merged
-        .iter()
-        .filter_map(|p| job_parameter_values.get_key_value(&p.name))
-        .chain(others)
-        .map(|(name, pv)| {
-            (
-                name.clone(),
-                job::JobParameter {
-                    name: name.clone(),
-                    param_type: pv.param_type,
-                    value: pv.value.clone(),
-                },
-            )
-        })
-        .collect();
+    let parameters: IndexMap<String, job::JobParameter> =
+        parameters::job_parameter_values_in_order(job_template, job_parameter_values)
+            .into_iter()
+            .map(|(name, pv)| {
+                (
+                    name.clone(),
+                    job::JobParameter {
+                        name: name.clone(),
+                        param_type: pv.param_type,
+                        value: pv.value.clone(),
+                    },
+                )
+            })
+            .collect();
 
     // Re-run the carried-forward resolved-value checks (and evaluate the
     // `let` bindings feeding them) against check symbol tables where job

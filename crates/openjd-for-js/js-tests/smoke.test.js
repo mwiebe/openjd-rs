@@ -848,6 +848,36 @@ describe("preprocessJobParameters", () => {
     opts.free();
     template.free();
   });
+
+  it("lists parameters in definition order", () => {
+    const template = mod.decodeJobTemplate(
+      JSON.stringify({
+        specificationVersion: "jobtemplate-2023-09",
+        name: "T",
+        parameterDefinitions: [
+          { name: "Zeta", type: "STRING", default: "z" },
+          { name: "Alpha", type: "INT", default: 1 },
+          { name: "Mid", type: "STRING", default: "m" },
+          { name: "Beta", type: "FLOAT", default: 2.5 },
+        ],
+        steps: [
+          { name: "S", script: { actions: { onRun: { command: "x" } } } },
+        ],
+      })
+    );
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    const result = mod.preprocessJobParameters(template, { Beta: "3.5" }, opts);
+    expect(result).toBeInstanceOf(Map);
+    expect([...result.keys()]).toEqual(["Zeta", "Alpha", "Mid", "Beta"]);
+    expect(result.get("Beta")).toEqual(
+      new Map([
+        ["type", "Float"],
+        ["value", "3.5"],
+      ])
+    );
+    opts.free();
+    template.free();
+  });
 });
 
 // ── CallerLimits ────────────────────────────────────────────────────

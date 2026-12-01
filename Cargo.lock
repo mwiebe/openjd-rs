@@ -2292,6 +2292,7 @@ dependencies = [
 name = "openjd-for-js"
 version = "0.5.2"
 dependencies = [
+ "indexmap",
  "js-sys",
  "openjd-expr",
  "openjd-model",
