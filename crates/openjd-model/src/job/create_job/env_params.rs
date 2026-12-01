@@ -1172,9 +1172,9 @@ pub(crate) fn step2_entry_enable_ifs(
 /// attachments define, are errors; an optional one that resolves to nothing
 /// has no effect, with a warning (item 2). An enabled entry's `parameters`
 /// are checked at step 5 whatever `required` says, so one for an
-/// Environment that declares none is an error (§3.2 constraint 5). Any
-/// other entry supplies nothing, so it is resolved only to learn what it
-/// may mean (step 4): one that
+/// Environment that declares none is an error (§3.2 constraint 5). A
+/// disabled entry, or one whose `enableIf` is not known, supplies nothing,
+/// so it is resolved only to learn what it may mean (step 4): one that
 /// resolves to nothing has no effect, whatever `required` says, and a name
 /// two or more attachments define refers to each of them (item 3).
 pub(crate) fn step3_resolve_entries(

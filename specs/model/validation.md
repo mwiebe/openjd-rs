@@ -926,8 +926,9 @@ For each Step's `environment:` entries (§3.2), with constraint 1 checked in pas
     A, B.". Job creation and `check_environment_templates` give the same error, whatever the
     entry's `required` says, for an attached Environment that declares none, including one whose
     Environment Template does not list `ENV_PARAMS`
-    ([job-creation.md](job-creation.md#step-5-effective-values)). Otherwise each undeclared key gets "Environment 'E' declares no parameter
-    'K'.", and the entry's first one adds " Declared: P, Q.".
+    ([job-creation.md](job-creation.md#step-5-effective-values)). Otherwise each undeclared key
+    gets "Environment 'E' declares no parameter 'K'.", and the entry's first one adds " Declared:
+    P, Q.".
   - Constraint 6 against literal values, as a literal value above, and the rule that a
     format-string value for a list type is a single `{{ }}` expression. This applies only
     where the Environment is known not to be disabled for the Step (§3.2.2): it has no
