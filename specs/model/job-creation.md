@@ -202,8 +202,8 @@ preprocess reads as JSON text, and a list whose element type differs from the pa
 a list of strings or of floats for `LIST[INT]`. An empty list built with an element type must be
 the parameter's list variant: an empty `list[int]` is refused for `LIST[LIST[INT]]`, and so is a
 `ListList` with no elements and the hint `int` for `LIST[INT]` (`Cannot coerce list[int] to
-LIST[INT]`), which `make_list` never builds. One value preprocess refuses is taken: a list of paths for `LIST[PATH]`
-(`Cannot coerce list[path] to LIST[PATH]` from preprocess; see
+LIST[INT]`), which `make_list` never builds. One value preprocess refuses is taken: a list of
+paths for `LIST[PATH]` (`Cannot coerce list[path] to LIST[PATH]` from preprocess; see
 [parameters.md](parameters.md#value-coercion) for why preprocess refuses it).
 **Divergence from openjd-model (Python):** Python's `create_job` refuses a `PATH` or
 `LIST[PATH]` value with no text with its own messages (`Parameter L: list items must be strings,
