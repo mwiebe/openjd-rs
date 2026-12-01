@@ -2080,12 +2080,16 @@ impl<'a> Evaluator<'a> {
     /// receiver is passed as it is. A list read in place
     /// ([`Self::symbol_in_place`]) whose index or bounds the in-place
     /// paths do not take is passed as one of two tracked stand-ins. When
-    /// an index or bound is unresolved (`operand_unresolved`), the call
-    /// is typed from its arguments' types alone, so an unresolved value
-    /// of the list's type takes its place and the list is not copied.
-    /// Otherwise the implementation reads the list, so it gets a copy,
-    /// tracked under `receiver_node`'s caret context as
-    /// [`Self::eval_node`] would have tracked it.
+    /// an index or bound is unresolved (`operand_unresolved`),
+    /// [`FunctionLibrary::call`] types the call from its arguments' types
+    /// alone and runs no implementation, so an unresolved value of the
+    /// list's type takes its place and the list is not copied. Otherwise
+    /// (a `bool`, `float`, `string` or `null` index or bound) the default
+    /// library refuses the call on its argument types, and the list is
+    /// copied anyway, so that an overload that takes such an index reads
+    /// the real list. The copy is tracked under `receiver_node`'s caret
+    /// context as [`Self::eval_node`] would have tracked it, so a
+    /// memory-limit error is placed on the receiver.
     fn receiver_for_dispatch(
         &mut self,
         receiver_node: &ast::Expr,

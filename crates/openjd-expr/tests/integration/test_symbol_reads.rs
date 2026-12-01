@@ -190,6 +190,13 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
     .unwrap();
     // `true` and `null` parse as names, which a table can hold; they still
     // read as the literals.
+    // The same, as a bare name (a comprehension variable reaches the
+    // in-place read this way).
+    st.set(
+        "W",
+        ExprValue::ListPath(vec!["C:\\a".into()], PathFormat::Windows, 0),
+    )
+    .unwrap();
     st.set("true", int_list(2)).unwrap();
     st.set("null", int_list(2)).unwrap();
     st.set("Task.S", ExprValue::Unresolved(ExprType::STRING))
@@ -220,6 +227,8 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "Param.F[-1]",
         "Param.Z[0]",
         "Param.W[0]",
+        "W[0]",
+        "[x[0] for x in [W]][0]",
         "true[0]",
         "null[1]",
         // an unresolved index
@@ -249,6 +258,7 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "Param.F[::-1]",
         "Param.Z[:]",
         "Param.W[0:]",
+        "W[:1]",
         "null[0:1]",
         // an unresolved bound
         "Param.L[Task.U:Task.U]",
@@ -267,6 +277,7 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "len(Param.F)",
         "len(Param.Z)",
         "len(Param.W)",
+        "len(W)",
         "len(true)",
         "len(Param.N)",
         // a name that is not in the table
@@ -314,6 +325,34 @@ fn an_unresolved_index_or_bound_does_not_copy_the_list() {
         let short = peak(expr, &with_task(string_list(4)));
         let long = peak(expr, &with_task(string_list(20_000)));
         assert_eq!(short, long, "{expr}: peak grew with the list's length");
+    }
+}
+
+#[test]
+fn a_concrete_index_of_another_type_copies_the_list() {
+    // An index or bound that is neither an int nor omitted (nor
+    // unresolved) goes to the dispatch with a copy of the list, tracked on
+    // the receiver: a list over the memory limit fails there, before the
+    // dispatch's type error. Each figure is the copy (64 + 5,000 × 8 =
+    // 40,064 bytes) and the evaluated index or bounds.
+    let st = table_with(int_list(5000));
+    for (expr, figure, caret) in [
+        ("Param.L['a']", 40136, "  ~~~~~~^"),
+        ("Param.L[True]", 40128, "  ~~~~~~^"),
+        ("L[1.0:]", 40259, "  ^"),
+        ("Param.L[None:2.5]", 40259, "  ~~~~~~^"),
+    ] {
+        let err = ParsedExpression::new(expr)
+            .and_then(|p| p.with_memory_limit(1000).evaluate(&[&st]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            format!(
+                "Expression memory usage ({figure} bytes) exceeded limit (1000 bytes)\n  {expr}\n{caret}"
+            ),
+            "{expr}"
+        );
     }
 }
 

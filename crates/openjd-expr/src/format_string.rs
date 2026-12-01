@@ -1560,18 +1560,18 @@ mod tests {
 
     #[test]
     fn copy_used_symtab_values_keeps_a_value_behind_a_property() {
-        // The kept path is the value's, not the symbol's whole text.
+        // The kept path is the value's (`Param.P`), not the accessed
+        // symbol's whole text (`Param.P.name`, a property access).
         let mut src = SymbolTable::new();
-        src.set("Param.Name", ExprValue::String("hello".into()))
-            .unwrap();
+        src.set("Param.P", ExprValue::String("a/b".into())).unwrap();
+        let fs = FormatString::new("{{Param.P.name}}").unwrap();
+        assert!(fs.accessed_symbols().contains("Param.P.name"));
         let mut dest = SymbolTable::new();
-        dest.set("Param.Name", ExprValue::String("kept".into()))
+        dest.set("Param.P", ExprValue::String("kept".into()))
             .unwrap();
-        FormatString::new("{{Param.Name.upper()}}")
-            .unwrap()
-            .copy_used_symtab_values(&src, &mut dest);
+        fs.copy_used_symtab_values(&src, &mut dest);
         assert_eq!(
-            dest.get_value("Param.Name"),
+            dest.get_value("Param.P"),
             Some(&ExprValue::String("kept".into()))
         );
     }
