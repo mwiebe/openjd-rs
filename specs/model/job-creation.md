@@ -53,10 +53,10 @@ Validates and coerces user-provided parameter values against merged definitions.
 
 ```rust
 pub struct PathParameterOptions<'a> {
-    pub job_template_dir: &'a Path,
-    pub current_working_dir: &'a Path,
-    pub allow_template_dir_walk_up: bool,
+    pub job_template_dir: &'a str,
+    pub current_working_dir: &'a str,
     pub path_format: PathFormat,
+    pub allow_template_dir_walk_up: bool,
     pub allow_uri_path_values: bool,
 }
 ```
@@ -77,7 +77,7 @@ pub struct PathParameterOptions<'a> {
   user-provided path may walk up out of `current_working_dir`.
 - Default relative paths joined to `job_template_dir` and lexically normalized. An absolute default is
   an error. A relative `job_template_dir`, which only `allow_template_dir_walk_up` permits, leaves a
-  relative default as written, as the Python implementation does (see Round trip below).
+  relative default as written, as the Python implementation does for `PATH` (see Round trip below).
 - URI paths (`s3://`, `https://`) preserved as-is when EXPR extension is enabled and
   `allow_uri_path_values` is set; rejected otherwise. URIs are never joined.
 - `allow_template_dir_walk_up` controls whether paths can traverse above `job_template_dir`. When `false`, a default is rejected unless its normalized form is `job_template_dir` itself or a descendant. Containment is checked per path component, not by raw string prefix. When `true`, absolute and escaping defaults are accepted.
@@ -124,9 +124,13 @@ and checks it again. The exception is a relative job template directory, which o
 second pass, seeing a relative submitted value, joins it to the current working directory when
 one is given, so a default under a `maxLength` in the first pass can exceed it in the second
 (default `a`, `maxLength` 4, current working directory `/abcdefghij`: `Parameter 'P': value length
-13 exceeds maximum 4`). The Python implementation behaves the same way, and its own `create_job`
-runs the second pass with empty directories, which leaves the value as written. `create_job` here
-re-checks constraints without joining, so it accepts the first pass's value.
+13 exceeds maximum 4`). The Python implementation does the same for `PATH`: it joins a default
+only to an absolute template directory, and its second pass joins a relative submitted value to the
+current working directory. (It joins no `LIST[PATH]` element, default or submitted, which this
+implementation does by Template Schemas §2.12.) Python's own `create_job` runs that second pass with
+`Path()` for both directories, which doesn't join but does normalize through `pathlib` (`x/./y`
+becomes `x/y`). `create_job` here re-checks constraints on the value as given, without joining or
+normalizing, so it accepts the first pass's value.
 
 For lists it holds by construction, because **a job parameter stores a path as a string.** A path is
 context-sensitive: the same value does not denote the same file on a Windows submitter and a Linux

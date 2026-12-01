@@ -155,7 +155,9 @@ PATH parameters have special handling throughout the pipeline:
    `ExprValue::Path`.
 
 3. **Relative path resolution** (Template Schemas §2.2): User-provided relative paths are joined
-   to `current_working_dir`; default relative paths are joined to `job_template_dir`, and an
+   to `current_working_dir`; default relative paths are joined to `job_template_dir` when it is
+   absolute (a relative one, which only `allow_template_dir_walk_up` permits, leaves them as
+   written), and an
    absolute default or one that resolves outside `job_template_dir` is an error (unless
    `allow_template_dir_walk_up`). Joined paths are lexically normalized. URI paths (`s3://`,
    `https://`) are never joined, and are preserved as-is when the EXPR extension is enabled and

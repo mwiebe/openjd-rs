@@ -1152,3 +1152,22 @@ fn serialized_symtab_refuses_a_list_with_no_type() {
          depth exceeded limit (64)"
     );
 }
+
+/// Serialization skips an `Unresolved` entry, but refuses a list written
+/// out as the variant that holds an unresolved element, naming the symbol.
+#[test]
+fn serialized_symtab_refuses_a_list_holding_an_unresolved_value() {
+    let list_int = ExprType::list(ExprType::INT).unwrap();
+    let mut st = SymbolTable::new();
+    st.set("u", ExprValue::Unresolved(ExprType::INT)).unwrap();
+    st.set(
+        "x",
+        ExprValue::ListList(vec![ExprValue::Unresolved(list_int.clone())], list_int, 0),
+    )
+    .unwrap();
+    assert_eq!(
+        openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap_err(),
+        "SerializedSymbolTable: cannot serialize 'x': the transport format cannot carry an \
+         unresolved value (type 'unresolved[list[int]]')"
+    );
+}

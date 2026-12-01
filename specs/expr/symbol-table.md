@@ -177,7 +177,10 @@ its type: <parse error>` (or `... reads its type '<type>' back as a different ty
 `ExprValue::to_json_transport` returns it without the name. Serialization also refuses a
 `ListList` built through the enum variant with an element type hint already
 `MAX_TYPE_DEPTH` deep, which has no type (type-system.md § Depth limit), with `the value
-has no type: Type nesting depth exceeded limit (64)` in place of the parse error.
+has no type: Type nesting depth exceeded limit (64)` in place of the parse error, and a value
+whose type is unresolved that is not skipped (below), such as a `ListList` built through the
+variant with an unresolved element or element type hint, with `the transport format cannot
+carry an unresolved value (type '<type>')`. Both are refused as a list element at any depth.
 
 Entries are emitted in **lexicographic order of `name`**. This is a canonical-form
 guarantee: serializing the same logical table always produces the same bytes,

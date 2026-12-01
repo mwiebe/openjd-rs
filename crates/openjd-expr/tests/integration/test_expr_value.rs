@@ -1925,6 +1925,66 @@ fn transport_refuses_an_unresolved_value() {
         v.to_json_transport().unwrap_err(),
         "the transport format cannot carry an unresolved value (type 'unresolved[list[path]]')"
     );
+    // The unresolved check comes first, even for a type past the parse limit.
+    let mut deep = ExprType::INT;
+    for _ in 0..11 {
+        deep = ExprType::list(deep).unwrap();
+    }
+    let err = ExprValue::Unresolved(deep).to_json_transport().unwrap_err();
+    assert!(
+        err.starts_with(
+            "the transport format cannot carry an unresolved value (type 'unresolved[list["
+        ),
+        "{err}"
+    );
+}
+
+/// A `ListList` written out as the variant can hold what `make_list`
+/// refuses: an unresolved element, an unresolved element type hint (which
+/// makes the list's own type unresolved), or an element list with no type.
+/// `to_json_transport` refuses each, at any depth.
+#[test]
+fn transport_refuses_what_a_hand_written_list_holds() {
+    let list_int = ExprType::list(ExprType::INT).unwrap();
+    let unresolved_elem = ExprValue::ListList(
+        vec![ExprValue::Unresolved(list_int.clone())],
+        list_int.clone(),
+        0,
+    );
+    assert_eq!(
+        unresolved_elem.to_json_transport().unwrap_err(),
+        "the transport format cannot carry an unresolved value (type 'unresolved[list[int]]')"
+    );
+    let nested = ExprValue::ListList(vec![unresolved_elem], ExprType::list(list_int).unwrap(), 0);
+    assert_eq!(
+        nested.to_json_transport().unwrap_err(),
+        "the transport format cannot carry an unresolved value (type 'unresolved[list[int]]')"
+    );
+
+    let unresolved_hint =
+        ExprValue::ListList(vec![], ExprType::unresolved(ExprType::INT).unwrap(), 0);
+    assert_eq!(
+        unresolved_hint.expr_type().to_string(),
+        "unresolved[list[int]]"
+    );
+    assert_eq!(
+        unresolved_hint.to_json_transport().unwrap_err(),
+        "the transport format cannot carry an unresolved value (type 'unresolved[list[int]]')"
+    );
+
+    let mut hint = ExprType::INT;
+    for _ in 1..openjd_expr::MAX_TYPE_DEPTH {
+        hint = ExprType::list(hint).unwrap();
+    }
+    let no_type_elem = ExprValue::ListList(
+        vec![ExprValue::ListList(vec![], hint, 0)],
+        ExprType::list(ExprType::ANY).unwrap(),
+        0,
+    );
+    assert_eq!(
+        no_type_elem.to_json_transport().unwrap_err(),
+        "the value has no type: Type nesting depth exceeded limit (64)"
+    );
 }
 
 /// A `ListList` whose element type hint is already `MAX_TYPE_DEPTH` deep

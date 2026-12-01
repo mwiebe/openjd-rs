@@ -152,9 +152,10 @@ such a value as `list[any]`, so typing can accept an expression on it that a
 run rejects: with `LL` such a value and `U` an `unresolved[list[int]]`,
 `LL + U` types as `unresolved[list[any]]`, while a run with `U = []` fails
 with `TypeTooDeep`. `ExprValue::to_json_transport` and `SymbolTable`
-serialization refuse such a value (`the value has no type: Type nesting depth
-exceeded limit (64)`), since its transport type `list[any]` would read back as
-a different value: an empty one as `list[nulltype]`.
+serialization refuse such a value, also as a list element at any depth (`the
+value has no type: Type nesting depth exceeded limit (64)`), since its
+transport type `list[any]` would read back as a different value: an empty one
+as `list[nulltype]`.
 
 Fixed types written from constants (`list[string]`, `int | nulltype`) use
 crate-private helpers, `ExprType::fixed` in openjd-expr, `types::fixed_type`

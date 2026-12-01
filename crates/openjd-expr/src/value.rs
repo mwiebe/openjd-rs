@@ -1503,9 +1503,11 @@ impl ExprValue {
     /// # Errors
     ///
     /// Returns an error if [`Self::from_json_transport`] could not read the
-    /// value back: an `Unresolved` value, which has no concrete value to
-    /// carry, or a value whose type it could not read back as the same type,
-    /// such as a type nested deeper than [`ExprType::parse`] reads.
+    /// value back: a value whose type is unresolved, which has no concrete
+    /// value to carry; a `ListList` with no type (see [`Self::expr_type`]);
+    /// a list holding either of those as an element; or a value whose type
+    /// it could not read back as the same type, such as a type nested deeper
+    /// than [`ExprType::parse`] reads.
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String> {
         let type_str = self.transport_type()?;
         let value = self.transport_value();
@@ -1517,22 +1519,33 @@ impl ExprValue {
     /// transport readers use, cannot read that string back (with `parse`'s
     /// error), or reads it back as a different type, so every type written
     /// is read back as itself (`serialized_symtab_*` and
-    /// `transport_refuses_a_type_past_the_parse_limit` test it). Also fails
-    /// for an `Unresolved` value, which the readers refuse
-    /// (`SymbolTable`'s `Serialize` impl skips those before calling this),
-    /// and for a `ListList` whose element type hint is too deep for the
-    /// list to have a type, which [`Self::expr_type`] reads as `list[any]`.
-    /// Shared by [`Self::to_json_transport`] and that impl.
+    /// `transport_refuses_a_type_past_the_parse_limit` test it). Before
+    /// that, it fails if the value or any list element in it (at any depth)
+    /// has an unresolved type, which the readers refuse, or is a `ListList`
+    /// whose element type hint is too deep for the list to have a type,
+    /// which [`Self::expr_type`] reads as `list[any]`. A list the library
+    /// builds holds neither (`make_list` refuses both), but a `ListList`
+    /// written out as the variant can. `SymbolTable`'s `Serialize` impl
+    /// skips an `Unresolved` entry before calling this. Shared by
+    /// [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {
-        if self.is_unresolved() {
-            return Err(format!(
-                "the transport format cannot carry an unresolved value (type '{}')",
-                self.expr_type()
-            ));
+        // A work list rather than recursion: a `ListList` written out as
+        // the variant can nest without limit.
+        let mut pending = vec![self];
+        while let Some(v) = pending.pop() {
+            let ty = v
+                .exact_expr_type()
+                .map_err(|e| format!("the value has no type: {e}"))?;
+            if ty.code() == TypeCode::Unresolved {
+                return Err(format!(
+                    "the transport format cannot carry an unresolved value (type '{ty}')"
+                ));
+            }
+            if let Self::ListList(elements, _, _) = v {
+                pending.extend(elements.iter());
+            }
         }
-        let ty = self
-            .exact_expr_type()
-            .map_err(|e| format!("the value has no type: {e}"))?;
+        let ty = self.expr_type();
         let type_str = ty.to_string();
         let back = ExprType::parse(&type_str)
             .map_err(|e| format!("the transport format cannot read back its type: {e}"))?;
@@ -1731,10 +1744,10 @@ impl ExprValue {
     /// type read as unknown. No list the language builds has such a hint
     /// (list values nest at most two lists), and `make_list` refuses one
     /// with `TypeTooDeep`, so only a `ListList` written out as the variant
-    /// through the Rust API gets the fallback. Static typing then reads such a value as
-    /// `list[any]`, so it can accept an expression on it that a run rejects
-    /// with `TypeTooDeep`. [`Self::to_json_transport`] refuses it, since
-    /// `list[any]` would read back as a different value.
+    /// through the Rust API gets the fallback. Static typing then reads
+    /// such a value as `list[any]`, so it can accept an expression on it
+    /// that a run rejects with `TypeTooDeep`. [`Self::to_json_transport`]
+    /// refuses it, since `list[any]` would read back as a different value.
     pub fn expr_type(&self) -> ExprType {
         self.exact_expr_type().unwrap_or_else(|_| match self {
             // `unresolved[T]` is as deep as `T`, so this cannot fail; the
