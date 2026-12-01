@@ -1046,3 +1046,52 @@ fn simple_action_malformed_format_string_behavior() {
         "Validation should catch malformed format string"
     );
 }
+
+/// Every embedded file that sets `endOfLine` is reported, at its own path:
+/// in Step Scripts (after that step's simple-action errors), then in Job
+/// Environments, then in each step's Step Environments. A file without it
+/// is not reported.
+#[test]
+fn end_of_line_without_extension_reports_every_script_in_order() {
+    let file = |name: &str, eol: bool| {
+        let eol = if eol { r#", "endOfLine": "LF""# } else { "" };
+        format!(r#"{{"name": "{name}", "type": "TEXT", "data": "x"{eol}}}"#)
+    };
+    let env = |name: &str| {
+        format!(
+            r#"{{"name": "{name}", "script": {{"actions": {{"onEnter": {{"command": "x"}}}}, "embeddedFiles": [{}, {}]}}}}"#,
+            file("a", false),
+            file("b", true)
+        )
+    };
+    let template = format!(
+        r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "name": "Test",
+        "jobEnvironments": [{je}],
+        "steps": [
+            {{"name": "S0", "bash": {{"script": "x"}}, "script": {{"actions": {{"onRun": {{"command": "x"}}}}, "embeddedFiles": [{f0}, {f1}, {f2}]}}, "stepEnvironments": [{se}]}},
+            {{"name": "S1", "script": {{"actions": {{"onRun": {{"command": "x"}}}}, "embeddedFiles": [{f3}]}}}}
+        ]
+    }}"#,
+        je = env("JE"),
+        se = env("SE"),
+        f0 = file("a", true),
+        f1 = file("b", false),
+        f2 = file("c", true),
+        f3 = file("d", true),
+    );
+    let err = decode_job_template(yaml_val(&template), Some(&[]), &CallerLimits::default())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "Model validation error: 6 validation errors for JobTemplate\n\
+         steps[0] -> bash:\n\t'bash' requires the FEATURE_BUNDLE_1 extension.\n\
+         steps[0] -> script -> embeddedFiles[0] -> endOfLine:\n\trequires the FEATURE_BUNDLE_1 extension.\n\
+         steps[0] -> script -> embeddedFiles[2] -> endOfLine:\n\trequires the FEATURE_BUNDLE_1 extension.\n\
+         steps[1] -> script -> embeddedFiles[0] -> endOfLine:\n\trequires the FEATURE_BUNDLE_1 extension.\n\
+         jobEnvironments[0] -> script -> embeddedFiles[1] -> endOfLine:\n\trequires the FEATURE_BUNDLE_1 extension.\n\
+         steps[0] -> stepEnvironments[0] -> script -> embeddedFiles[1] -> endOfLine:\n\trequires the FEATURE_BUNDLE_1 extension."
+    );
+}

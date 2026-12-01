@@ -49,17 +49,12 @@ pub fn validate_feature_bundle_1(
 
         // endOfLine on embedded files
         if let Some(script) = &step.script {
-            if let Some(files) = &script.embedded_files {
-                let files_path = path_field(&path_field(&step_path, "script"), "embeddedFiles");
-                for (j, f) in files.iter().enumerate() {
-                    if let Some(_eol) = &f.end_of_line {
-                        let eol_path = path_field(&path_index(&files_path, j), "endOfLine");
-                        if !active {
-                            errors.add(&eol_path, "requires the FEATURE_BUNDLE_1 extension.");
-                        }
-                    }
-                }
-            }
+            check_embedded_files_eol(
+                &script.embedded_files,
+                &path_field(&step_path, "script"),
+                active,
+                errors,
+            );
         }
     }
 
@@ -116,16 +111,33 @@ fn check_single_env_embedded_eol(
     errors: &mut ValidationErrors,
 ) {
     if let Some(script) = &env.script {
-        if let Some(files) = &script.embedded_files {
-            let files_path = path_field(&path_field(env_path, "script"), "embeddedFiles");
-            for (j, f) in files.iter().enumerate() {
-                if let Some(_eol) = &f.end_of_line {
-                    let eol_path = path_field(&path_index(&files_path, j), "endOfLine");
-                    if !active {
-                        errors.add(&eol_path, "requires the FEATURE_BUNDLE_1 extension.");
-                    }
-                }
-            }
+        check_embedded_files_eol(
+            &script.embedded_files,
+            &path_field(env_path, "script"),
+            active,
+            errors,
+        );
+    }
+}
+
+/// `endOfLine` on a Step Script's or an Environment Script's embedded files
+/// requires FEATURE_BUNDLE_1. Reports each file that sets it, in file order,
+/// at `<script_path> -> embeddedFiles[j] -> endOfLine`.
+fn check_embedded_files_eol(
+    files: &Option<Vec<EmbeddedFile>>,
+    script_path: &[PathElement],
+    active: bool,
+    errors: &mut ValidationErrors,
+) {
+    if active {
+        return;
+    }
+    let Some(files) = files else { return };
+    let files_path = path_field(script_path, "embeddedFiles");
+    for (j, f) in files.iter().enumerate() {
+        if f.end_of_line.is_some() {
+            let eol_path = path_field(&path_index(&files_path, j), "endOfLine");
+            errors.add(&eol_path, "requires the FEATURE_BUNDLE_1 extension.");
         }
     }
 }
