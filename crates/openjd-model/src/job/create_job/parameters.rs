@@ -388,20 +388,20 @@ impl MergedParameterDefinition {
     /// definitions whose document lists `ENV_PARAMS`, and against no lengths
     /// when none does (§2.10).
     ///
-    /// A `PATH` or `LIST[PATH]` value is checked as its text, so a value with none (a bool
+    /// A `PATH` or `LIST[PATH]` value must have text, so a value with none (a bool
     /// for `PATH`, a list of ints for `LIST[PATH]`) fails first, with the message
     /// [`build_symbol_table`] gives for it (`Parameter 'P': Cannot coerce bool to PATH`).
     /// That is [`preprocess_job_parameters`]'s message for the same native value, except
     /// for a string, number or bool given for `LIST[PATH]`, which preprocess reads as
     /// JSON text.
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
-        let text;
-        let value = match self.param_type {
+        // The value itself is checked below: its `Path` and `ListPath` arms read the same
+        // text that `path_parameter_text` gives.
+        match self.param_type {
             JobParameterType::Path | JobParameterType::ListPath => {
-                text = path_parameter_text(value, self.param_type).map_err(|e| {
+                path_parameter_text(value, self.param_type).map_err(|e| {
                     ModelError::DecodeValidation(format!("Parameter '{}': {e}", self.name))
                 })?;
-                text.as_ref()
             }
             JobParameterType::String
             | JobParameterType::Int
@@ -412,8 +412,8 @@ impl MergedParameterDefinition {
             | JobParameterType::ListInt
             | JobParameterType::ListFloat
             | JobParameterType::ListBool
-            | JobParameterType::ListListInt => value,
-        };
+            | JobParameterType::ListListInt => {}
+        }
         match value {
             openjd_expr::ExprValue::Int(v) => {
                 if let Some(min) = self.min_value_i64 {
@@ -1579,8 +1579,9 @@ pub(super) fn coerce_json_to_job_parameter_type(
             coerce_list_elements(arr, element_type, coerce_json_to_job_parameter_type)
         }
         // A list type whose value is not a list. Refused here because nothing downstream
-        // does: `check_constraints` has no arm for a scalar under a list type, so passing it
-        // through leaves a value that contradicts its own declared type.
+        // does for most list types: `check_constraints` has no arm for a scalar under a list
+        // type other than `LIST[PATH]`, so passing it through leaves a value that
+        // contradicts its own declared type.
         (other, Some(_)) => Err(format!(
             "Value is not a list for parameter type {}. Got {}.",
             param_type.as_spec_str(),
@@ -2131,9 +2132,10 @@ mod tests {
 
         #[test]
         fn a_scalar_under_a_list_type_is_refused() {
-            // A list type needs a list. Nothing downstream checks this -- check_constraints has
-            // no arm for a scalar under a list type -- so a value that parses as a JSON scalar
-            // has to be refused here or it survives as a value contradicting its own type.
+            // A list type needs a list. Nothing downstream checks this for these types --
+            // check_constraints has no arm for a scalar under a list type other than
+            // LIST[PATH] -- so a value that parses as a JSON scalar has to be refused here or
+            // it survives as a value contradicting its own type.
             for (json, param_type, expected_got) in [
                 ("5", JobParameterType::ListInt, "a number"),
                 ("true", JobParameterType::ListBool, "a boolean"),

@@ -626,7 +626,8 @@ impl JobParameterDefinition {
                 openjd_expr::ExprValue::Float(v) => v.to_string().into(),
                 openjd_expr::ExprValue::Bool(v) => v.to_string().into(),
                 openjd_expr::ExprValue::Path { value: v, .. } => v.as_str().into(),
-                _ => "".into(), // List types — base constraint checking doesn't apply
+                // A list or null, for STRING, INT or FLOAT, is checked as "".
+                _ => "".into(),
             }
         };
         match self {

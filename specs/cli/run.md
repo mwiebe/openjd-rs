@@ -197,8 +197,10 @@ definition order and the first that fails is reported. The task's parameter set,
 `Parameter values:` banner before each task, list the values in the order given, as
 `<name>(<TYPE>) = <value>` with each value's text as given (a JSON number as written by
 `serde_json`, `1.50` as `1.5`), as openjd-cli (Python) prints them. Python writes a JSON float as
-its `str`, which differs from `serde_json` for small and large exponents (`1e-7` is `1e-07` in
-Python, `0.00001` is `1e-05`); the same text is a STRING task parameter's value.
+its `str`, which differs from `serde_json` for some small numbers (`1e-7` is `1e-07` in Python,
+`0.00001` is `1e-05`), and a JSON integer beyond 64 bits as its digits, where `serde_json` reads it
+as a float (`123456789012345678901234567890` is `1.2345678901234568e+29`); the same text is a
+STRING task parameter's value.
 
 **Divergence from openjd-cli (Python):** Python checks every task set before the session
 starts and reports all of them in one message (`Errors defining task parameter values:` then

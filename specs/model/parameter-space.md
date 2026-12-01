@@ -454,6 +454,6 @@ intermediate products.
 ### Reusable TaskParameterSet
 
 The Python iterator mutates a passed-in dict rather than allocating a new one per iteration.
-The Rust iterator returns a new `TaskParameterSet` (HashMap) per call to `next()`, but the
+The Rust iterator returns a new `TaskParameterSet` (an `IndexMap`) per call to `next()`, but the
 node tree's `fill()` method writes into a pre-allocated map to minimize allocation. The
-HashMap itself is allocated once and reused across iterations.
+map itself is allocated once and reused across iterations.

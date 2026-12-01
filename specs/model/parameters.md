@@ -159,7 +159,7 @@ pub struct TaskParameterValue {
 ```rust
 pub type JobParameterInputValues = HashMap<String, ExprValue>;   // Raw user input
 pub type JobParameterValues = HashMap<String, JobParameterValue>; // Processed/typed
-pub type TaskParameterSet = HashMap<String, TaskParameterValue>;  // Single task's params
+pub type TaskParameterSet = IndexMap<String, TaskParameterValue>; // Single task's params
 pub type Extensions = HashSet<KnownExtension>;                    // Enabled extensions
 ```
 
