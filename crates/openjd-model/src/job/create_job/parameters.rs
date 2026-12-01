@@ -818,15 +818,29 @@ pub(super) fn coerce_to_job_parameter_type(
         ExprValue::Bool(b) => {
             return coerce_from_str(if *b { "true" } else { "false" }, param_type);
         }
-        other => {
-            return Err(format!(
-                "Cannot coerce {} to {}",
-                other.type_name(),
-                param_type.as_spec_str()
-            ));
-        }
+        other => return Err(cannot_coerce(other, param_type)),
     };
     coerce_from_str(s, param_type)
+}
+
+/// The message for a native `value` that no rule coerces to `param_type`.
+fn cannot_coerce(value: &openjd_expr::ExprValue, param_type: JobParameterType) -> String {
+    format!(
+        "Cannot coerce {} to {}",
+        value.type_name(),
+        param_type.as_spec_str()
+    )
+}
+
+/// The text of a native value for a scalar PATH parameter: a string or a path.
+/// Any other value is refused with [`cannot_coerce`]'s message, so it is never
+/// rendered into path text.
+fn path_input_text(value: &openjd_expr::ExprValue) -> Result<&str, String> {
+    match value {
+        openjd_expr::ExprValue::String(s) => Ok(s),
+        openjd_expr::ExprValue::Path { value, .. } => Ok(value),
+        other => Err(cannot_coerce(other, JobParameterType::Path)),
+    }
 }
 
 /// Coerce a string value to the target type.
@@ -1042,10 +1056,15 @@ pub fn preprocess_job_parameters(
         if let Some(input_val) = input_values.get(&param.name) {
             let coerced_opt: Option<openjd_expr::ExprValue> =
                 if param.param_type == JobParameterType::Path {
-                    let s = input_val.as_str_repr();
-                    match resolver.resolve(&s, PathOrigin::Submitted, &param.name, None) {
-                        Ok(Some(resolved)) => Some(openjd_expr::ExprValue::String(resolved)),
-                        Ok(None) => Some(input_val.clone()),
+                    let resolved = path_input_text(input_val)
+                        .map_err(|e| format!("Parameter '{}': {e}", param.name))
+                        .and_then(|s| {
+                            resolver
+                                .resolve(s, PathOrigin::Submitted, &param.name, None)
+                                .map(|r| r.unwrap_or_else(|| s.to_string()))
+                        });
+                    match resolved {
+                        Ok(text) => Some(openjd_expr::ExprValue::String(text)),
                         Err(e) => {
                             errors.push(e);
                             None

@@ -10102,3 +10102,102 @@ fn job_parameter_values_in_order_lists_a_name_defined_twice_once_per_definition(
         ["Zed", "Alp", "Zed", "B_extra", "a_extra", "b_extra"]
     );
 }
+
+// === A native value for a scalar PATH parameter ===
+
+/// Preprocess one native `value` for the scalar PATH parameter `P`.
+fn preprocess_native_path(
+    td: &TestDirs,
+    value: openjd_expr::ExprValue,
+) -> Result<openjd_model::JobParameterValues, String> {
+    let jt = decode_job_template(
+        minimal_expr_job_template(r#"{"name": "P", "type": "PATH"}"#),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let mut input = JobParameterInputValues::new();
+    input.insert("P".into(), value);
+    preprocess_job_parameters(&jt, &input, &[], &round_trip_options(td)).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_scalar_path_parameter_refuses_a_native_value_that_is_not_a_string_or_path() {
+    // A PATH value is path text. A native value of another kind is refused, as STRING
+    // refuses a list, rather than rendered into a path such as `<cwd>/["a", "b"]`.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let cases = [
+        (
+            ExprValue::make_list(
+                vec![ExprValue::String("a".into()), ExprValue::String("b".into())],
+                ExprType::STRING,
+            )
+            .unwrap(),
+            "list",
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
+            "list",
+        ),
+        (
+            ExprValue::make_list(
+                vec![ExprValue::new_path("/a", PathFormat::Posix)],
+                ExprType::PATH,
+            )
+            .unwrap(),
+            "list",
+        ),
+        (ExprValue::Bool(true), "bool"),
+        (ExprValue::Int(5), "int"),
+        (
+            ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            "float",
+        ),
+        (ExprValue::RangeExpr("1-3".parse().unwrap()), "range_expr"),
+        (ExprValue::Null, "null"),
+    ];
+    for (value, kind) in cases {
+        let err = preprocess_native_path(&td, value.clone())
+            .expect_err(&format!("{value:?} is not a PATH value"));
+        assert_eq!(
+            err,
+            format!("Validation error: Parameter 'P': Cannot coerce {kind} to PATH"),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scalar_path_parameter_accepts_a_native_string_or_path() {
+    use openjd_expr::ExprValue;
+    let td = TestDirs::new();
+    let absolute = TestDirs::join_normalized(td.template(), "abs.txt");
+    let relative_resolved = TestDirs::join_normalized(td.cwd(), "rel.txt");
+    let cases = [
+        (
+            ExprValue::String("rel.txt".into()),
+            relative_resolved.clone(),
+        ),
+        (ExprValue::String(absolute.clone()), absolute.clone()),
+        (ExprValue::String(String::new()), String::new()),
+        (
+            ExprValue::String("s3://bucket/key".into()),
+            "s3://bucket/key".into(),
+        ),
+        (
+            ExprValue::new_path("rel.txt", PathFormat::host()),
+            relative_resolved,
+        ),
+        (ExprValue::new_path(&absolute, PathFormat::host()), absolute),
+        (
+            ExprValue::new_path("s3://bucket/key", PathFormat::host()),
+            "s3://bucket/key".into(),
+        ),
+    ];
+    for (value, expected) in cases {
+        let got = preprocess_native_path(&td, value.clone())
+            .unwrap_or_else(|e| panic!("{value:?} is a PATH value: {e}"));
+        assert_eq!(got["P"].value, ExprValue::String(expected), "{value:?}");
+    }
+}

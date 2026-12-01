@@ -215,7 +215,11 @@ two input modes:
   constraints, which it reads as `Decimal`.
 
 - **Library input** (typed ExprValue): Validated via `coerce_to_job_parameter_type` — checks type
-  compatibility, performs numeric widening (int → float), validates list element types. A native
+  compatibility, performs numeric widening (int → float), validates list element types. A scalar
+  PATH value is a string or a path, and its text is resolved as a submitted string's is. Any other
+  native value is refused before it is resolved, with the message STRING gives a list
+  (`Parameter 'P': Cannot coerce bool to PATH`), where STRING takes a native int, float or bool as
+  its text. openjd-model-for-python refuses these too: its `Path()` raises `TypeError`. A native
   list under `LIST[INT]`, `LIST[FLOAT]` or `LIST[LIST[INT]]` is coerced element by element through
   the same rule as the JSON text form (`coerce_list_elements`), so `[" 1", "2 "]` as a list of
   strings is `[1, 2]`, exactly as the text `'[" 1", "2 "]'` is, and a FLOAT string keeps its
