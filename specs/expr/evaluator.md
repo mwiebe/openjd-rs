@@ -115,7 +115,8 @@ decides it, and it applies only when all of these hold:
   (`FunctionLibrary::has_default_overloads`): the evaluator then runs that default
   implementation itself, on the borrowed list, so a library that adds or replaces an
   overload, or lacks the function, gets the ordinary dispatch;
-- for `len`, the call has one argument and no argument target.
+- for `len`, the call is a function call (not a method call such as `x.len(L)`) with one
+  argument and no argument target.
 
 The read is otherwise the same as through dispatch: the receiver is looked up under the
 same depth bound and caret context, a dotted path counts its one operation, a name or a
@@ -904,7 +905,8 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   `target_type=int` must not coerce the `list[int]` receiver or the index
   (issue #291, case A)
 - A slice's four operands (receiver, start, stop, step) are tracked and
-  released symmetrically. An omitted bound is passed to `__getitem__` as
+  released symmetrically; a receiver read in place is neither, since it was never
+  copied. An omitted bound is passed to `__getitem__` as
   a `Null` placeholder, which is tracked when created so that dispatch's
   release of every operand matches. When a concrete list or string with an
   unresolved bound gives its own type (see above), the operands are released before the

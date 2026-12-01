@@ -188,7 +188,7 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         ExprValue::ListPath(vec!["C:\\a".into()], PathFormat::Windows, 0),
     )
     .unwrap();
-    // `true` and `null` parse as names, which a table can hold; they still
+    // `true`, `false` and `null` parse as names, which a table can hold; they still
     // read as the literals.
     // The same, as a bare name (a comprehension variable reaches the
     // in-place read this way).
@@ -198,6 +198,7 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
     )
     .unwrap();
     st.set("true", int_list(2)).unwrap();
+    st.set("false", int_list(2)).unwrap();
     st.set("null", int_list(2)).unwrap();
     st.set("Task.S", ExprValue::Unresolved(ExprType::STRING))
         .unwrap();
@@ -230,6 +231,7 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "W[0]",
         "[x[0] for x in [W]][0]",
         "true[0]",
+        "false[0]",
         "null[1]",
         // an unresolved index
         "Param.L[Task.U]",
@@ -260,6 +262,11 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "Param.W[0:]",
         "W[:1]",
         "null[0:1]",
+        "false[:1]",
+        // a bool bound
+        "Param.L[True:]",
+        "Param.L[::True]",
+        "Param.L[:False]",
         // an unresolved bound
         "Param.L[Task.U:Task.U]",
         "Param.L[:Task.U:2]",
@@ -279,6 +286,11 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "len(Param.W)",
         "len(W)",
         "len(true)",
+        "len(false)",
+        // `len` as a method takes the receiver as its first argument
+        "Param.S.len(Param.L)",
+        "Param.L.len()",
+        "len(Param.L, Param.L)",
         "len(Param.N)",
         // a name that is not in the table
         "Param.Missing[0]",
@@ -326,6 +338,53 @@ fn an_unresolved_index_or_bound_does_not_copy_the_list() {
         let long = peak(expr, &with_task(string_list(20_000)));
         assert_eq!(short, long, "{expr}: peak grew with the list's length");
     }
+}
+
+#[test]
+fn an_unresolved_slice_of_a_list_read_in_place_releases_only_its_bounds() {
+    // The list read in place was never charged, so only the bounds are
+    // released. The peak comes after the slice, with both `Param.J` values
+    // live and no copy of `Param.L` in either evaluation, so it is the
+    // same in place as copied; releasing the list too would lower it.
+    let mut st = table_with(int_list(10_000));
+    st.set("Param.J", int_list(20_000)).unwrap();
+    st.set("Task.U", ExprValue::Unresolved(ExprType::INT))
+        .unwrap();
+    let lib = copying_library();
+    let expr = "[Param.J, Param.L[Task.U:], Param.J]";
+    let parsed = ParsedExpression::new(expr).unwrap();
+    let in_place = parsed.evaluate_with_metrics(&[&st]).unwrap();
+    let copied = parsed
+        .with_library(&lib)
+        .evaluate_with_metrics(&[&st])
+        .unwrap();
+    assert_eq!(in_place.value, copied.value);
+    assert_eq!(in_place.peak_memory, copied.peak_memory, "{expr}");
+    assert_eq!(
+        in_place.peak_memory,
+        2 * int_list(20_000).memory_size() + 64
+    );
+}
+
+#[test]
+fn the_last_symbol_table_wins() {
+    // Tables are searched last to first, for a read in place as for a
+    // copy: a comprehension's variable shadows a table symbol of its name.
+    let outer = table_with(int_list(3));
+    let mut inner = SymbolTable::new();
+    inner.set("L", ExprValue::ListInt(vec![9])).unwrap();
+    for (expr, want) in [("L[0]", 9), ("len(L)", 1), ("len(L[0:])", 1)] {
+        let got = ParsedExpression::new(expr)
+            .and_then(|p| p.with_memory_limit(10_000).evaluate(&[&outer, &inner]))
+            .unwrap();
+        assert_eq!(got, ExprValue::Int(want), "{expr}");
+    }
+    let mut st = SymbolTable::new();
+    st.set("x", int_list(3)).unwrap();
+    let got = ParsedExpression::new("[x[0] for x in [[9]]]")
+        .and_then(|p| p.evaluate(&st))
+        .unwrap();
+    assert_eq!(got, ExprValue::ListInt(vec![9]));
 }
 
 #[test]
