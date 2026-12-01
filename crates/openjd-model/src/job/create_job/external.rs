@@ -14,13 +14,13 @@
 //! [`check_environment_templates`] runs the checks that need no Job
 //! Parameter values, before any are known.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use openjd_expr::ExprValue;
 
 use crate::error::{path_field, path_to_string, ModelError, PathElement, ValidationErrors};
 use crate::job;
-use crate::template::{EnvironmentParameterValue, EnvironmentTemplate, JobTemplate};
+use crate::template::{EnvironmentTemplate, JobTemplate};
 use crate::types::{ModelExtension, ValidationContext};
 
 use super::env_params::{DeclaringEnvironment, ResolvePolicy, StepState};
@@ -112,9 +112,7 @@ pub struct CreatedJob {
     /// `ENV_PARAMS` (without it no entry exists, and the submission gets
     /// no warning it did not get before the extension); an enabled `required: false`
     /// entry that resolves to no Environment (RFC "External Environments
-    /// are named implicitly" item 3); and an enabled `required: false`
-    /// entry whose `parameters` an attached Environment that declares none
-    /// ignores (§3.2.1 item 1).
+    /// are named implicitly" item 3).
     pub warnings: Vec<SubmissionWarning>,
     /// For each Step of `job`, index for index, every Environment the Step
     /// considered, in the Job's Environment order, with whether its
@@ -541,34 +539,6 @@ impl<'a> Attachments<'a> {
         }
     }
 
-    /// §3.2.1 item 1: whether an enabled entry that resolved to attachment
-    /// `doc` has its `parameters` ignored, which is when the attachment
-    /// declares no `envParameterDefinitions`, the entry has
-    /// `required: false`, and it supplies parameters. An ignored entry
-    /// supplies no values: its values are not resolved, and constraints 5
-    /// and 6 do not apply to them. It still refers to the attachment, so it
-    /// still requests an `ON_REQUEST` one. Each ignored entry gets a
-    /// warning at its `parameters`, naming the Environment and the ignored
-    /// keys. `entry_path` is the entry's full path.
-    pub(crate) fn ignores_parameters(
-        &self,
-        doc: usize,
-        required: bool,
-        params: &BTreeMap<String, EnvironmentParameterValue>,
-        entry_path: &[PathElement],
-        warnings: &mut Vec<SubmissionWarning>,
-    ) -> bool {
-        let de = &self.declaring[doc];
-        if required || params.is_empty() || de.declares_parameters() {
-            return false;
-        }
-        warnings.push(SubmissionWarning {
-            path: path_field(entry_path, "parameters"),
-            message: ignored_parameters_message(&de.label, params),
-        });
-        true
-    }
-
     /// What an entry naming `environment` refers to (§3.2.1).
     pub(crate) fn resolve(&self, environment: &str) -> EntryTarget {
         self.names.resolve(environment)
@@ -683,21 +653,6 @@ impl<'a> Attachments<'a> {
             missing.push((de.label.clone(), names));
         }
     }
-}
-
-/// The warning for an entry whose `parameters` an attachment that declares
-/// none ignores (§3.2.1 item 1), naming the Environment by `label` and the
-/// ignored keys, capped as the other name lists are.
-fn ignored_parameters_message(
-    label: &str,
-    params: &BTreeMap<String, EnvironmentParameterValue>,
-) -> String {
-    format!(
-        "Environment {label} declares no parameters, and this entry has 'required: false', so \
-         its parameters are ignored: {}. The Step's Sessions get no values from it (Template \
-         Schemas §3.2.1 item 1).",
-        capped_name_list(params.keys().map(String::as_str), params.len())
-    )
 }
 
 /// The names of `env`'s parameters without a `default`.

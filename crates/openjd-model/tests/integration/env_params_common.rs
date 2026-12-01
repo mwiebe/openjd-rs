@@ -438,13 +438,13 @@ pub fn undeclared(entry: &str, key: &str, label: &str, declared: &str) -> String
     )
 }
 
-/// The §3.2.1 item 2 error at `path` for a required entry naming `name`, which is not a Job Environment.
-pub fn missing_entry(path: &str, name: &str) -> String {
+/// The constraint 5 error at `entry` for its `keys` (a sorted, comma-separated list), which the
+/// Environment `label` takes none of, since it declares no parameters, whatever the entry's
+/// `required` says.
+pub fn none_declared(entry: &str, label: &str, keys: &str) -> String {
     format!(
-        "{path}:\n\tnames Environment '{name}', which is not a jobEnvironments entry of the Job \
-         Template, and no Environment Template is attached. The entry is required; set \
-         'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 \
-         item 2)."
+        "{entry} -> parameters:\n\tEnvironment {label} declares no parameters, so this entry must \
+         not supply any; it supplies {keys}."
     )
 }
 
