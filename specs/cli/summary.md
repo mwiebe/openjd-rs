@@ -150,9 +150,8 @@ Total environments: 1
 
 The JSON output includes a `status` and `message` field for consistency with the Python
 CLI's `OpenJDCliResult` pattern, plus structured data for all summary fields.
-`print_cli_result` writes it with `serde_json::to_string_pretty`, which indents 2 spaces.
-The objects are `serde_json::Map`s, and without serde_json's `preserve_order` feature a
-`Map` keeps its keys in byte-wise order, so every object's keys are listed in that order.
+Every object's keys are in byte-wise order, and the JSON is indented 2 spaces (see
+[output-formatting.md](output-formatting.md#key-order-and-indentation)).
 
 Besides `status`, `message` and `name`, the job summary object has `parameter_definitions`
 (each `{"name", "description", "type", "value"}`, `description` omitted when the template

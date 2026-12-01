@@ -148,7 +148,7 @@ Chunks run: 100
 ```json
 {
   "chunks_run": 100,
-  "duration": 42.123,
+  "duration": 42.123456789,
   "job_name": "MyJob",
   "message": "Session ended successfully",
   "status": "success",
@@ -159,7 +159,7 @@ Chunks run: 100
 **YAML:**
 ```yaml
 chunks_run: 100
-duration: 42.123
+duration: 42.123456789
 job_name: MyJob
 message: Session ended successfully
 status: success
@@ -204,9 +204,10 @@ This mirrors the Python CLI, whose result dataclasses (`OpenJDCliResult`,
 
 ## Conditional Fields
 
-Both JSON and human-readable formats omit empty optional fields:
+Some fields appear only when they have a value, and some outputs always show them:
 
-- `description` — omitted if the step/environment has no description
+- `description` — omitted if the parameter, step or environment has none, in the outputs
+  that show it (not every output shows every description; see summary.md)
 - `environments` — omitted if the step has no environments
 - `dependencies` — omitted if the step has no dependencies
 - `total_environments` — omitted if zero in the job summary's JSON and YAML; the `--step`
@@ -232,6 +233,7 @@ indents JSON 2 spaces.
 | JSON/YAML parity | Full structured output in both formats | Identical — same value, different serializer |
 | JSON and YAML key order | Dataclass field order | Byte-wise order of the key names |
 | JSON indentation | 4 spaces | 2 spaces |
+| Run output `step_name` with no `--step` | Omitted, except for a job with one step, where it is that step's name | `null` |
 | Error output | Structured error in chosen format | Plain text to stderr |
 | Check command | Supports `--output` | No `--output` support |
 

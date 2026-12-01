@@ -357,7 +357,7 @@ Chunks run: 100
 ```json
 {
   "chunks_run": 100,
-  "duration": 42.123,
+  "duration": 42.123456789,
   "job_name": "MyJob",
   "message": "Session ended successfully",
   "status": "success",
@@ -369,7 +369,7 @@ Chunks run: 100
 
 ```yaml
 chunks_run: 100
-duration: 42.123
+duration: 42.123456789
 job_name: MyJob
 message: Session ended successfully
 status: success
@@ -378,7 +378,9 @@ step_name: Render
 
 The keys are in byte-wise order (see
 [output-formatting.md](output-formatting.md#key-order-and-indentation)). Without `--step`,
-`step_name` is `null` and the human-readable output has no `Step:` line.
+`step_name` is `null` and the human-readable output has no `Step:` line. `duration` is
+the elapsed time in seconds, unrounded; only the human-readable output rounds it to 3
+decimals.
 
 ## Error Handling and Exit Codes
 
