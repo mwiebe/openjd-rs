@@ -1563,8 +1563,9 @@ pub fn check_job_parameters_resolved(params: &JobParameterValues) -> Result<(), 
 /// 'unresolved[int]'), and a task parameter needs a concrete value`); with
 /// several, it names the first by name. openjd-sessions'
 /// `Session::build_symbol_table` runs this check on the task parameter
-/// values it is given. The values a step's parameter space produces are
-/// always concrete.
+/// values it is given. The values a step's parameter space produces pass
+/// it: a [`crate::job::TaskParameter`] range holds only `i64`, `Float64`
+/// and `String` values.
 pub fn check_task_parameters_resolved(params: &TaskParameterSet) -> Result<(), ModelError> {
     let mut names: Vec<&String> = params.keys().collect();
     names.sort_unstable();

@@ -2945,8 +2945,9 @@ impl Session {
         use openjd_model::types::TaskParameterType;
 
         // A task parameter value that is or holds an unresolved value has no
-        // concrete value to bind. Job parameter values were checked in
-        // `with_config`.
+        // concrete value to bind. `with_config` checked the job parameter
+        // values (the test-only `set_job_parameter_values_for_test` skips
+        // that check).
         if let Some(task_params) = task_parameter_values {
             openjd_model::check_task_parameters_resolved(task_params)
                 .map_err(|e| SessionError::Runtime(e.to_string()))?;

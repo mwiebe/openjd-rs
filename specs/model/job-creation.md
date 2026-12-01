@@ -174,6 +174,14 @@ the transport format cannot carry one, so a step's `resolved_symtab` would leave
 and the job would fail at run time instead. `create_job` reports it through this function, and
 `preprocess_job_parameters` refuses a submitted value with the same message, from the same check.
 
+The check is public on its own as `check_job_parameters_resolved(&JobParameterValues)`, which
+`build_symbol_table` runs and openjd-sessions' `Session::with_config` runs on a session's job
+parameter values. `check_task_parameters_resolved(&TaskParameterSet)` is the same check for task
+parameter values, with `Task parameter '<name>': ` and "a task parameter needs a concrete value" in
+its message; openjd-sessions' `Session::build_symbol_table` runs it on the task parameter values an
+action is given. The values a step's parameter space produces pass it, since a `job::TaskParameter`
+range holds only `i64`, `Float64` and `String` values.
+
 PATH and LIST[PATH] values get no `Param.*` entry, since the source path format may differ
 from the host path format — the value must be preserved exactly as a string until path
 mapping is applied at session time. `RawParam.*` for PATH types is forced to STRING.

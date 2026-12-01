@@ -4838,6 +4838,45 @@ mod unresolved_parameters {
         }
     }
 
+    /// The task check runs before anything is built: with a job parameter
+    /// value that fails coercion too (which `with_config` accepts), the
+    /// unresolved task value is the error, in both branches.
+    #[test]
+    fn unresolved_task_parameter_is_refused_before_job_parameters_are_bound() {
+        use openjd_model::types::{TaskParameterSet, TaskParameterType, TaskParameterValue};
+        let tmp = TempDir::new().unwrap();
+        let s = Session::with_config(config_with_params(
+            tmp.path(),
+            params(vec![(
+                "I",
+                JobParameterType::Int,
+                ExprValue::String("abc".into()),
+            )]),
+        ))
+        .unwrap();
+        let tp: TaskParameterSet = [(
+            "F".to_string(),
+            TaskParameterValue {
+                param_type: TaskParameterType::Int,
+                value: ExprValue::unresolved(ExprType::INT),
+            },
+        )]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            s.build_symbol_table(None, None).unwrap_err().to_string(),
+            "Failed to coerce parameter 'RawParam.I': Cannot convert 'abc' to int: \
+             invalid digit found in string"
+        );
+        assert_eq!(
+            s.build_symbol_table(Some(&tp), None)
+                .unwrap_err()
+                .to_string(),
+            "Validation error: Task parameter 'F': the value is or holds an unresolved \
+             value (type 'unresolved[int]'), and a task parameter needs a concrete value"
+        );
+    }
+
     /// Concrete values of every shape are accepted.
     #[test]
     fn concrete_values_are_accepted() {

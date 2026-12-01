@@ -277,7 +277,9 @@ name. `build_symbol_table` runs it, and openjd-sessions'
 `TaskParameterSet`, with `Task parameter '<name>': ` and "a task
 parameter needs a concrete value" in its message. openjd-sessions'
 `Session::build_symbol_table` runs it on the task parameter values it is
-given; a step's parameter space produces only concrete values.
+given. The values a step's parameter space produces pass it, since a
+`job::TaskParameter` range holds only `i64`, `Float64` and `String`
+values.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the

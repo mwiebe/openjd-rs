@@ -569,8 +569,9 @@ by name (`Validation error: Task parameter 'Frame': the value is or holds an unr
 value (type 'unresolved[int]'), and a task parameter needs a concrete value`). Such a
 value has no concrete value to bind. `run_task` reports it as a failed action, like any
 other symbol table failure. Job parameter values are checked the same way when the
-session is created (see [Session Construction](#session-construction)), so none reaches
-this point.
+session is created (see [Session Construction](#session-construction)), so none given to
+`with_config` reaches this point; only the test-only `set_job_parameter_values_for_test`
+sets values without that check.
 
 ### Pre-resolved symbol table path
 
