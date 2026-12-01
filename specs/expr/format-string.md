@@ -346,6 +346,11 @@ contains dots, which `get` does not find (item 18 of §3 of
 Used by the model layer to build minimal symbol tables for session handoff — only the
 parameters actually referenced by a step's format strings are included.
 
+A value `dest` already holds at the path is kept rather than copied again
+(`copy_symbol_value`). `dest` is meant to be filled from one `source`, so the value is
+the same, and a step whose arguments all reference one long list copies the list once
+rather than once per argument.
+
 ### accessed_symbols — collect referenced symbol names
 
 ```rust

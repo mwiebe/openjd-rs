@@ -166,7 +166,13 @@ pub fn len_path(_: Ctx, a: &[ExprValue]) -> R {
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub fn len_list(_: Ctx, a: &[ExprValue]) -> R {
-    match &a[0] {
+    list_length(&a[0])
+}
+
+/// `len(list)`: the body of [`len_list`], taking the list by reference so
+/// the evaluator can measure a symbol table's list in place.
+pub(crate) fn list_length(list: &ExprValue) -> R {
+    match list {
         val if val.is_list() => Ok(ExprValue::Int(val.list_len().unwrap() as i64)),
         _ => Err(ExpressionError::type_error("type error")),
     }
@@ -268,17 +274,23 @@ pub fn path_join_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub fn getitem_list(_: Ctx, a: &[ExprValue]) -> R {
-    let len = a[0]
+    index_list(&a[0], &a[1])
+}
+
+/// `list[index]`: the body of [`getitem_list`], taking the list by
+/// reference so the evaluator can index a symbol table's list in place.
+pub(crate) fn index_list(list: &ExprValue, index: &ExprValue) -> R {
+    let len = list
         .list_len()
         .ok_or_else(|| ExpressionError::new("indexing requires list"))?;
-    let idx = match &a[1] {
+    let idx = match index {
         ExprValue::Int(i) => *i,
         _ => return Err(ExpressionError::new("index must be int")),
     };
-    a[0].list_get(idx).ok_or_else(|| {
+    list.list_get(idx).ok_or_else(|| {
         ExpressionError::index_out_of_bounds(format!(
             "Index {} out of bounds for list of length {}",
-            a[1].to_display_string(),
+            index.to_display_string(),
             len
         ))
     })

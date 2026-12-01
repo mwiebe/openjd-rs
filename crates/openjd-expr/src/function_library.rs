@@ -227,6 +227,27 @@ impl FunctionLibrary {
         }
     }
 
+    /// Whether this library's overloads of `name` are the default
+    /// library's own, unchanged: the same shared overload list. A library
+    /// derived from the default one by cloning, or by
+    /// [`for_profile`](Self::for_profile), keeps that list until a
+    /// registration, a merge or [`make_unresolved`](Self::make_unresolved)
+    /// on `name` copies it; a library built some other way, even with the
+    /// same signatures, never has it. When this holds, dispatching `name`
+    /// selects the default implementation for the argument types, so the
+    /// evaluator may run that implementation on a symbol table's value
+    /// in place instead of on a copy (see `specs/expr/evaluator.md`,
+    /// "Reading a symbol in place").
+    pub(crate) fn has_default_overloads(&self, name: &str) -> bool {
+        match (
+            self.functions.get(name),
+            crate::default_library::DEFAULT_LIBRARY.functions.get(name),
+        ) {
+            (Some(ours), Some(default)) => Arc::ptr_eq(ours, default),
+            _ => false,
+        }
+    }
+
     /// Merge another library's registrations into this one.
     #[must_use]
     pub fn merge(mut self, other: FunctionLibrary) -> Self {

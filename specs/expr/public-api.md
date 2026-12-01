@@ -1223,6 +1223,10 @@ impl std::hash::Hash for FormatString;    // hashes the raw source only
 impl<'de> serde::Deserialize<'de> for FormatString;  // accepts a string only
 ```
 
+`copy_used_symtab_values` keeps a value `dest` already holds at a path rather than
+copying it again, so a list that many format strings reference is copied once (see
+[format-string.md](format-string.md#copy_used_symtab_values--build-minimal-symbol-tables)).
+
 `FormatString` deserializes from a string and parses it with `FormatString::new`.
 Any other value, such as a JSON or YAML number, boolean, or `null`, fails with
 serde's `invalid type: ..., expected a string` error, because a Format String

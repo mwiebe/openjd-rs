@@ -94,6 +94,43 @@ patterns compiled after the cap is reached, or whose charge would not fit the
 memory budget, are used once and discarded without a persistent memory charge.
 See the [Regex Cache](#regex-cache) section below.
 
+A name or dotted path read from a symbol table (`eval_name`, `eval_attribute`) is a
+copy of the table's value, and the copy is tracked like any other value, except for
+the reads below.
+
+### Reading a symbol in place
+
+An index (`L[i]`), a slice (`L[a:b:c]`) and `len(L)` of a list held in a symbol table
+read the table's value in place instead of copying it, so their cost does not depend on
+the list's length. Without this, a template whose many arguments each index one long
+list parameter would cost the list's length per argument. `Evaluator::symbol_in_place`
+decides it, and it applies only when all of these hold:
+
+- the receiver (the argument, for `len`) is written as a name (other than `True`,
+  `None` and the other literals) or a dotted path, and a symbol table holds it as a
+  value (a comprehension's variable included);
+- the value is a concrete list (not unresolved, a string, a path or a range);
+- the library's overloads of the function that would run (`__getitem__`, or `len`) are
+  the default library's own, unchanged
+  (`FunctionLibrary::has_default_overloads`): the evaluator then runs that default
+  implementation itself, on the borrowed list, so a library that adds or replaces an
+  overload, or lacks the function, gets the ordinary dispatch;
+- for an index, the index evaluates to an `int`; for a slice, every bound evaluates to an
+  `int` or is omitted; for `len`, the call has one argument and no argument target.
+
+The read is otherwise the same as through dispatch: the receiver is looked up under the
+same depth bound and caret context, a dotted path counts its one operation and gets the
+path-format check, the subscript or call counts its operation, the index or bounds are
+released, the result is tracked, and an error is placed on the subscript or call node.
+The default implementations are shared with the library's (`index_list`,
+`slice_list_of`, `list_length`). What differs is the memory account: the list is never
+materialized, so it is not charged. `peak_memory` for `Param.L[0]` is the element's
+size rather than the list's, and a list larger than the memory limit can be indexed,
+sliced and measured, while `Param.L` itself, or any other use of it, still copies and
+charges it. When the receiver qualifies but the index or a bound does not (an unresolved
+or non-`int` index, say), the list is copied and tracked after the index or bounds are
+evaluated, and the subscript continues as for any receiver.
+
 ### Operation Counting
 
 Every function call increments the operation counter:
@@ -244,8 +281,10 @@ for float literals (e.g., `3.14` stores both the f64 and `"3.14"`) for lossless
 round-tripping.
 
 ### Name (`eval_name`)
-Looks up a simple name in the symbol tables (searched in order). Also handles JSON
-literal normalization (`null`, `true`, `false`) and comprehension loop variables.
+Looks up a simple name in the symbol tables (searched in order) and returns a copy of
+its value (see [Reading a symbol in place](#reading-a-symbol-in-place) for the reads
+that do not copy). Also handles JSON literal normalization (`null`, `true`, `false`)
+and comprehension loop variables.
 
 ### Attribute (`eval_attribute`)
 Handles dotted access like `Param.Frame` or `path.name`. Resolution order:
@@ -596,6 +635,9 @@ which describes the call's result. Method-call receivers and arguments
 are evaluated unconstrained; coercion is signature-driven inside
 `dispatch` in both cases.
 
+`len(L)` of a list symbol is read in place (see [Reading a symbol in
+place](#reading-a-symbol-in-place)).
+
 Rejects:
 - Direct dunder calls (`__add__(1, 2)` — use `1 + 2` instead)
 - Calling properties as methods (`path.name()` — use `path.name` instead).
@@ -782,6 +824,9 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
 
 ### Subscript (`eval_subscript`)
 Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
+
+- A list symbol indexed by an `int`, or sliced by `int` or omitted bounds, is read in
+  place (see [Reading a symbol in place](#reading-a-symbol-in-place)).
 
 - The receiver is not implicitly coerced (2026-02 §2.1.7 and §2.1.8 define
   `__getitem__` for `list`, `range_expr` and `string` only, and §1.3.8 says a

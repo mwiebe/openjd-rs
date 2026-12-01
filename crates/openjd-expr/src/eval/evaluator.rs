@@ -801,6 +801,72 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The value `key` (a simple name, or a dotted path with keyword
+    /// renames resolved) holds in the symbol tables, searched last to
+    /// first, or `None` when no table holds it. [`Self::eval_name`],
+    /// [`Self::eval_attribute`] and [`Self::symbol_in_place`] look symbols
+    /// up through here.
+    fn find_symbol(&self, key: &str) -> Option<&'a ExprValue> {
+        let symtabs: &'a [&'a SymbolTable] = self.symtabs;
+        symtabs
+            .iter()
+            .rev()
+            .find_map(|symtab| symtab.get_value(key))
+    }
+
+    /// The concrete list a receiver node names in the symbol tables, read
+    /// in place rather than copied, for a subscript or a `len()` whose
+    /// cost does not depend on the list's length. `function` is the
+    /// library function the caller will run (`__getitem__` or `len`):
+    /// reading in place is allowed only while its overloads are the
+    /// default library's own ([`FunctionLibrary::has_default_overloads`]),
+    /// since the caller runs the default implementation directly.
+    ///
+    /// A name or a dotted path held in the tables is read as
+    /// [`Self::eval_name`] and [`Self::eval_attribute`] read it — under
+    /// [`Self::eval_node`]'s depth bound and caret context, one operation
+    /// for a dotted path, then the path-format check — but not copied or
+    /// tracked. `None`, with nothing counted or checked, for anything
+    /// else: a node that is not such a name or path, a value that is
+    /// unresolved or not a list, or a library that replaced `function`.
+    /// The caller then evaluates the node with [`Self::eval_node`], as
+    /// for any other receiver.
+    ///
+    /// See `specs/expr/evaluator.md`, "Reading a symbol in place".
+    fn symbol_in_place(
+        &mut self,
+        node: &ast::Expr,
+        function: &str,
+    ) -> Result<Option<&'a ExprValue>, ExpressionError> {
+        if !self.library.has_default_overloads(function) {
+            return Ok(None);
+        }
+        let (key, counts_op) = match node {
+            ast::Expr::Name(n) => match n.id.as_str() {
+                "True" | "true" | "False" | "false" | "None" | "null" => return Ok(None),
+                id => (id.to_string(), false),
+            },
+            ast::Expr::Attribute(a) => match build_dotted_name_from_attr(a) {
+                Some(path) => (resolve_keyword_renames(&path, self.keyword_renames), true),
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let Some(val) = self.find_symbol(&key) else {
+            return Ok(None);
+        };
+        if !val.is_list() {
+            return Ok(None);
+        }
+        self.in_node(node, |ev| {
+            if counts_op {
+                ev.count_op()?;
+            }
+            ev.check_path_format(val, &key)?;
+            Ok(Some(val))
+        })
+    }
+
     fn eval_name(&mut self, n: &ast::ExprName) -> Result<ExprValue, ExpressionError> {
         let name = n.id.as_str();
         match name {
@@ -809,11 +875,9 @@ impl<'a> Evaluator<'a> {
             "None" | "null" => return self.track(ExprValue::Null),
             _ => {}
         }
-        for symtab in self.symtabs.iter().rev() {
-            if let Some(val) = symtab.get_value(name) {
-                self.check_path_format(val, name)?;
-                return self.track(val.clone());
-            }
+        if let Some(val) = self.find_symbol(name) {
+            self.check_path_format(val, name)?;
+            return self.track(val.clone());
         }
         let available = self.collect_symbol_names();
         let suggestion = crate::edit_distance::suggest_closest(
@@ -833,12 +897,10 @@ impl<'a> Evaluator<'a> {
         let dotted_path = build_dotted_name_from_attr(a);
         if let Some(ref path) = dotted_path {
             let resolved = resolve_keyword_renames(path, self.keyword_renames);
-            for symtab in self.symtabs.iter().rev() {
-                if let Some(val) = symtab.get_value(&resolved) {
-                    self.count_op()?;
-                    self.check_path_format(val, &resolved)?;
-                    return self.track(val.clone());
-                }
+            if let Some(val) = self.find_symbol(&resolved) {
+                self.count_op()?;
+                self.check_path_format(val, &resolved)?;
+                return self.track(val.clone());
             }
         }
         // Fall back: evaluate the value, then access the attribute via library.
@@ -1560,6 +1622,19 @@ impl<'a> Evaluator<'a> {
             target,
             c.arguments.args.len(),
         );
+        // `len()` of a list held in the symbol tables is read in place.
+        // See `specs/expr/evaluator.md`, "Reading a symbol in place".
+        if let (false, Some("len"), [arg], [None]) = (
+            is_method_call,
+            func_name.as_deref(),
+            &*c.arguments.args,
+            arg_targets.as_slice(),
+        ) {
+            if let Some(list) = self.symbol_in_place(arg, "len")? {
+                let result = crate::functions::misc::list_length(list);
+                return self.track_dispatch_result(result, || ast::Expr::Call(c.clone()));
+            }
+        }
         let mut args = Vec::new();
         for (arg, arg_target) in c.arguments.args.iter().zip(&arg_targets) {
             args.push(self.eval_node(arg, arg_target.as_ref())?);
@@ -1796,7 +1871,16 @@ impl<'a> Evaluator<'a> {
         // unconstrained. The caller's target describes the subscript's
         // *result* (`[10, 20, 30][0]` with an `int` target must not try
         // to coerce the `list[int]` receiver or the index to int).
-        let value = self.eval_node(&s.value, None)?;
+        //
+        // A list held in the symbol tables is read in place, and copied
+        // (and tracked) only if the index or bounds turn out to need the
+        // general path below. See `specs/expr/evaluator.md`, "Reading a
+        // symbol in place".
+        let in_place = self.symbol_in_place(&s.value, "__getitem__")?;
+        let value = match in_place {
+            Some(_) => None,
+            None => Some(self.eval_node(&s.value, None)?),
+        };
 
         // Handle slice syntax: value[start:stop:step]
         if let ast::Expr::Slice(sl) = &*s.slice {
@@ -1821,6 +1905,17 @@ impl<'a> Evaluator<'a> {
             if let ExprValue::Int(0) = &step {
                 return Err(ExpressionError::new("Slice step cannot be zero"));
             }
+            let value = match (in_place, value) {
+                (_, Some(value)) => value,
+                (Some(list), None) => {
+                    let concrete = |b: &ExprValue| matches!(b, ExprValue::Int(_) | ExprValue::Null);
+                    if concrete(&start) && concrete(&stop) && concrete(&step) {
+                        return self.slice_in_place(s, list, [start, stop, step]);
+                    }
+                    self.track(list.clone())?
+                }
+                (None, None) => unreachable!("the receiver is read in place or evaluated"),
+            };
             let value = match self.check_subscript_receiver(&[&value, &start, &stop, &step])? {
                 Some(narrowed) => narrowed,
                 None => value,
@@ -1869,6 +1964,16 @@ impl<'a> Evaluator<'a> {
         }
 
         let slice = self.eval_node(&s.slice, None)?;
+        let value = match (in_place, value) {
+            (_, Some(value)) => value,
+            (Some(list), None) => {
+                if matches!(slice, ExprValue::Int(_)) {
+                    return self.index_in_place(s, list, slice);
+                }
+                self.track(list.clone())?
+            }
+            (None, None) => unreachable!("the receiver is read in place or evaluated"),
+        };
 
         // Check index type for unresolved values
         if slice.is_unresolved() {
@@ -1949,6 +2054,61 @@ impl<'a> Evaluator<'a> {
             });
         }
         Ok(result)
+    }
+
+    /// `list[index]` for a list read in place ([`Self::symbol_in_place`])
+    /// and an `Int` index: what dispatching `__getitem__` to the default
+    /// library gives, without copying the list. Like the dispatch, it
+    /// counts one operation, releases the index on success and failure,
+    /// tracks the element, and puts an error on the subscript node.
+    fn index_in_place(
+        &mut self,
+        s: &ast::ExprSubscript,
+        list: &ExprValue,
+        index: ExprValue,
+    ) -> Result<ExprValue, ExpressionError> {
+        self.count_op()?;
+        let result = crate::functions::misc::index_list(list, &index);
+        self.release(&index);
+        self.track_dispatch_result(result, || ast::Expr::Subscript(s.clone()))
+    }
+
+    /// `list[start:stop:step]` for a list read in place
+    /// ([`Self::symbol_in_place`]) and bounds that are each an `Int` or
+    /// `Null`: what dispatching the 4-argument `__getitem__` to the
+    /// default library gives, without copying the list. Like the
+    /// dispatch, it counts one operation, releases the bounds on success
+    /// and failure, tracks the slice, and puts an error on the subscript
+    /// node.
+    fn slice_in_place(
+        &mut self,
+        s: &ast::ExprSubscript,
+        list: &ExprValue,
+        bounds: [ExprValue; 3],
+    ) -> Result<ExprValue, ExpressionError> {
+        self.count_op()?;
+        let [start, stop, step] = &bounds;
+        let result = crate::functions::comparison::slice_list_of(self, list, [start, stop, step]);
+        for bound in &bounds {
+            self.release(bound);
+        }
+        self.track_dispatch_result(result, || ast::Expr::Subscript(s.clone()))
+    }
+
+    /// Track a library function's result, or put its error on `node`, as
+    /// [`Self::dispatch_with_node`] does once the operands are released.
+    fn track_dispatch_result(
+        &mut self,
+        result: Result<ExprValue, ExpressionError>,
+        node: impl FnOnce() -> ast::Expr,
+    ) -> Result<ExprValue, ExpressionError> {
+        result.and_then(|v| self.track(v)).map_err(|e| {
+            if let Some(src) = self.expr_source {
+                e.with_node(src, &node())
+            } else {
+                e
+            }
+        })
     }
 
     /// Create a child evaluator with an extra symbol table for local scope.

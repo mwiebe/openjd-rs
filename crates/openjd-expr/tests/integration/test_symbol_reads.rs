@@ -1,0 +1,293 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! Reading part of a list held in a symbol table: an index, a slice and
+//! `len()` of a list symbol read the symbol table's value in place, so
+//! their cost does not grow with the list's length. A format string that
+//! indexes a long list parameter in every one of many arguments would
+//! otherwise cost the list's length per argument.
+//!
+//! The cost is pinned by `peak_memory`, which counts every value an
+//! evaluation materializes: a copy of the list is charged at its full
+//! size, so a read that copies it has a peak that grows with the list.
+
+use openjd_expr::{
+    ExprProfile, ExprType, ExprValue, FunctionLibrary, ParsedExpression, PathFormat, SymbolTable,
+    DEFAULT_OPERATION_LIMIT,
+};
+
+/// `n` strings of one length, so every element costs the same.
+fn string_list(n: usize) -> ExprValue {
+    let items = (0..n)
+        .map(|i| ExprValue::String(format!("item{i:05}")))
+        .collect();
+    ExprValue::make_list(items, ExprType::STRING).unwrap()
+}
+
+fn int_list(n: usize) -> ExprValue {
+    ExprValue::ListInt((0..n as i64).collect())
+}
+
+/// A table holding `value` both as `Param.L` (an attribute path) and as
+/// `L` (a bare name).
+fn table_with(value: ExprValue) -> SymbolTable {
+    let mut st = SymbolTable::new();
+    st.set("Param.L", value.clone()).unwrap();
+    st.set("L", value).unwrap();
+    st
+}
+
+fn peak(expr: &str, st: &SymbolTable) -> usize {
+    ParsedExpression::new(expr)
+        .and_then(|p| {
+            p.with_memory_limit(usize::MAX)
+                .with_operation_limit(DEFAULT_OPERATION_LIMIT)
+                .evaluate_with_metrics(&[st])
+        })
+        .unwrap_or_else(|e| panic!("{expr}: {e}"))
+        .peak_memory
+}
+
+/// The peak of `expr` against a short and a long list symbol: equal when
+/// the read does not copy the list.
+fn peaks(expr: &str, list: fn(usize) -> ExprValue) -> (usize, usize) {
+    (
+        peak(expr, &table_with(list(4))),
+        peak(expr, &table_with(list(20_000))),
+    )
+}
+
+#[test]
+fn index_of_a_list_symbol_does_not_copy_it() {
+    for expr in [
+        "Param.L[0]",
+        "Param.L[-1]",
+        "L[2]",
+        "Param.L[len(Param.L) - 1]",
+    ] {
+        let (short, long) = peaks(expr, string_list);
+        assert_eq!(short, long, "{expr}: peak grew with the list's length");
+        let (short, long) = peaks(expr, int_list);
+        assert_eq!(short, long, "{expr}: peak grew with the list's length");
+    }
+}
+
+#[test]
+fn slice_of_a_list_symbol_does_not_copy_it() {
+    for expr in ["Param.L[1:3]", "L[:2]", "Param.L[-2:]", "Param.L[3:0:-1]"] {
+        let (short, long) = peaks(expr, string_list);
+        assert_eq!(short, long, "{expr}: peak grew with the list's length");
+    }
+}
+
+#[test]
+fn len_of_a_list_symbol_does_not_copy_it() {
+    for expr in ["len(Param.L)", "len(L)"] {
+        let (short, long) = peaks(expr, int_list);
+        assert_eq!(short, long, "{expr}: peak grew with the list's length");
+    }
+}
+
+#[test]
+fn reading_the_whole_list_still_charges_it() {
+    // The list itself is the result, so it is materialized and charged.
+    let (short, long) = peaks("Param.L", string_list);
+    assert!(long > short, "the result is the list: {short} vs {long}");
+    let (short, long) = peaks("Param.L + []", int_list);
+    assert!(long > short, "an operator takes a copy: {short} vs {long}");
+}
+
+#[test]
+fn index_of_a_list_symbol_larger_than_the_memory_limit() {
+    // A list read in place is never materialized, so it does not count
+    // against the limit; the list itself as the result does.
+    let st = table_with(string_list(20_000));
+    let eval = |expr: &str| {
+        ParsedExpression::new(expr).and_then(|p| p.with_memory_limit(10_000).evaluate(&[&st]))
+    };
+    assert_eq!(
+        eval("Param.L[7]").unwrap(),
+        ExprValue::String("item00007".into())
+    );
+    assert_eq!(eval("len(L[100:102])").unwrap(), ExprValue::Int(2));
+    let err = eval("Param.L").unwrap_err().to_string();
+    assert!(err.contains("memory usage"), "{err}");
+}
+
+/// The default library, rebuilt so that no overload list is shared with
+/// it: an evaluator using it reads every symbol by copying, through the
+/// library's dispatch.
+fn copying_library() -> FunctionLibrary {
+    FunctionLibrary::new().merge((*FunctionLibrary::for_profile(&ExprProfile::current())).clone())
+}
+
+/// Evaluate `expr` once reading symbols in place and once through the
+/// copying library: the value, or the error text, must be the same.
+fn assert_same_as_copying(expr: &str, st: &SymbolTable) {
+    let parsed = ParsedExpression::new(expr).unwrap();
+    let lib = copying_library();
+    let in_place = parsed
+        .with_path_format(PathFormat::Posix)
+        .evaluate(&[st])
+        .map_err(|e| e.to_string());
+    let copied = parsed
+        .with_library(&lib)
+        .with_path_format(PathFormat::Posix)
+        .evaluate(&[st])
+        .map_err(|e| e.to_string());
+    assert_eq!(in_place, copied, "{expr}");
+}
+
+#[test]
+fn reads_in_place_give_what_the_copying_dispatch_gives() {
+    let mut st = table_with(string_list(5));
+    st.set("Param.I", int_list(3)).unwrap();
+    st.set("Param.E", ExprValue::ListInt(Vec::new())).unwrap();
+    st.set(
+        "Param.P",
+        ExprValue::ListPath(vec!["/a/b".into(), "/c".into()], PathFormat::Posix, 0),
+    )
+    .unwrap();
+    st.set(
+        "Param.LL",
+        ExprValue::make_list(
+            vec![int_list(2), int_list(3)],
+            ExprType::list(ExprType::INT).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    st.set("Param.S", ExprValue::String("hello".into()))
+        .unwrap();
+    st.set("Param.N", ExprValue::Int(2)).unwrap();
+    st.set("Task.U", ExprValue::Unresolved(ExprType::INT))
+        .unwrap();
+    for expr in [
+        // index
+        "Param.L[0]",
+        "Param.L[4]",
+        "Param.L[-5]",
+        "Param.L[5]",
+        "Param.L[-6]",
+        "L[Param.N]",
+        "Param.I[True]",
+        "Param.I[1.0]",
+        "Param.I['a']",
+        "Param.I[Task.U]",
+        "Param.E[0]",
+        "Param.P[0]",
+        "Param.P[1].name",
+        "Param.LL[1]",
+        "Param.LL[1][2]",
+        "Param.S[1]",
+        "Param.I[-9223372036854775808]",
+        "Param.I[9223372036854775807]",
+        // slice
+        "Param.L[1:3]",
+        "Param.L[::-1]",
+        "Param.L[::2]",
+        "Param.L[10:20]",
+        "Param.L[-100:2]",
+        "Param.L[::0]",
+        "Param.L[Param.N:]",
+        "Param.L[:Task.U]",
+        "Param.L['a':]",
+        "Param.L[1.0:]",
+        "Param.E[:]",
+        "Param.P[1:]",
+        "Param.LL[:1]",
+        "Param.I[-9223372036854775808:9223372036854775807:9223372036854775807]",
+        // len
+        "len(Param.L)",
+        "len(Param.E)",
+        "len(Param.P)",
+        "len(Param.LL)",
+        "len(Param.S)",
+        "len(Task.U)",
+        "len(Param.N)",
+        // a name that is not in the table
+        "Param.Missing[0]",
+        "len(Param.Missing)",
+        "Missing[0:1]",
+    ] {
+        assert_same_as_copying(expr, &st);
+    }
+}
+
+#[test]
+fn a_library_overriding_getitem_is_called() {
+    // A host overload more specific than the default one wins dispatch;
+    // an in-place read must not bypass it.
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("__getitem__", "(list[string], int) -> string", |_, _| {
+        Ok(ExprValue::String("host".into()))
+    })
+    .unwrap();
+    lib.register_sig(
+        "__getitem__",
+        "(list[string], int | nulltype, int | nulltype, int | nulltype) -> list[string]",
+        |_, _| ExprValue::make_list(Vec::new(), ExprType::STRING),
+    )
+    .unwrap();
+    lib.register_sig("len", "(list[string]) -> int", |_, _| {
+        Ok(ExprValue::Int(-1))
+    })
+    .unwrap();
+    let st = table_with(string_list(3));
+    let eval = |expr: &str| {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
+            .unwrap()
+    };
+    assert_eq!(eval("Param.L[0]"), ExprValue::String("host".into()));
+    assert_eq!(eval("len(Param.L[0:2])"), ExprValue::Int(-1));
+    assert_eq!(eval("len(L)"), ExprValue::Int(-1));
+}
+
+#[test]
+fn a_library_without_getitem_refuses_the_subscript() {
+    let lib = FunctionLibrary::new();
+    let st = table_with(int_list(3));
+    for expr in ["Param.L[0]", "L[0:1]"] {
+        let err = ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Cannot subscript type list[int]"),
+            "{expr}: {err}"
+        );
+    }
+}
+
+#[test]
+fn reads_in_place_count_the_same_operations() {
+    let st = table_with(string_list(50));
+    let lib = copying_library();
+    for expr in [
+        "Param.L[3]",
+        "L[3]",
+        "Param.L[1:40:3]",
+        "len(Param.L)",
+        "Param.L[len(L) - 1]",
+    ] {
+        let parsed = ParsedExpression::new(expr).unwrap();
+        let in_place = parsed.evaluate_with_metrics(&[&st]).unwrap();
+        let copied = parsed
+            .with_library(&lib)
+            .evaluate_with_metrics(&[&st])
+            .unwrap();
+        assert_eq!(in_place.value, copied.value, "{expr}");
+        assert_eq!(
+            in_place.operation_count, copied.operation_count,
+            "{expr}: operation count"
+        );
+        assert!(
+            in_place.peak_memory <= copied.peak_memory,
+            "{expr}: {} > {}",
+            in_place.peak_memory,
+            copied.peak_memory
+        );
+    }
+}
