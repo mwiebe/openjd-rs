@@ -470,9 +470,11 @@ pub(crate) fn resolve_action_timeout(
 /// This is the conversion openjd-expr's `ExprValue::from_str_coerce` makes to
 /// `int`, which template validation reads these fields through
 /// (openjd-model's `numeric::parse_intstring`), so the session runs exactly
-/// the values `openjd check` accepts. `string_to_int_matches_openjd_expr`
-/// pins the two equal. The error kind says whether the string was an integer
-/// above the range (`PosOverflow`).
+/// the values `openjd check` accepts. It is a second copy because
+/// `parse_intstring` is private to openjd-model and `from_str_coerce` does
+/// not say why it refused a string; `string_to_int_matches_openjd_expr` pins
+/// the two equal. The error kind says whether the string was an integer
+/// above the range (`PosOverflow`) or below it (`NegOverflow`).
 fn parse_resolved_intstring(s: &str) -> Result<i64, IntErrorKind> {
     s.trim().parse::<i64>().map_err(|e| *e.kind())
 }
@@ -525,6 +527,13 @@ pub(crate) fn resolve_notify_period_seconds(
                 return Err(SessionError::FormatString {
                     context: "notifyPeriodInSeconds".into(),
                     reason: format!("notifyPeriodInSeconds must not exceed 600, got '{s}'"),
+                })
+            }
+            // Below the 64-bit range is below the minimum.
+            Err(IntErrorKind::NegOverflow) => {
+                return Err(SessionError::FormatString {
+                    context: "notifyPeriodInSeconds".into(),
+                    reason: format!("notifyPeriodInSeconds must be positive, got '{s}'"),
                 })
             }
             Err(_) => {
@@ -855,17 +864,20 @@ mod tests {
                 "{field}"
             );
         }
-        let err = resolve_notify_period_seconds(
-            Some(&fs("99999999999999999999{{ '' }}")),
-            &symtab,
-            None,
-            &Default::default(),
-        )
-        .unwrap_err();
+        let notify = |field: &str| {
+            resolve_notify_period_seconds(Some(&fs(field)), &symtab, None, &Default::default())
+                .unwrap_err()
+                .to_string()
+        };
         assert_eq!(
-            err.to_string(),
+            notify("99999999999999999999{{ '' }}"),
             "Failed to resolve notifyPeriodInSeconds: notifyPeriodInSeconds must not exceed \
              600, got '99999999999999999999'"
+        );
+        assert_eq!(
+            notify("-99999999999999999999{{ '' }}"),
+            "Failed to resolve notifyPeriodInSeconds: notifyPeriodInSeconds must be positive, \
+             got '-99999999999999999999'"
         );
     }
 

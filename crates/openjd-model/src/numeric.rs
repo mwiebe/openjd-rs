@@ -44,7 +44,10 @@ pub(crate) enum IntStringError {
 /// also reads a value submitted for an INT parameter, so a numeric string reads
 /// the same in a template field, in a resolved format string and as a submitted
 /// value. The error says whether the string was an integer above or below the
-/// range, so each caller can say so in its own located message.
+/// range, so each caller can say so in its own located message. openjd-sessions
+/// reads a resolved `timeout` or `notifyPeriodInSeconds` string with its own
+/// copy of this rule (`runner::parse_resolved_intstring`), pinned equal to
+/// `from_str_coerce`.
 pub(crate) fn parse_intstring(s: &str) -> Result<i64, IntStringError> {
     match ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix) {
         Ok(ExprValue::Int(i)) => Ok(i),

@@ -250,7 +250,8 @@ range of the `int?` that `WrappedAction.Timeout` carries. Zero is rejected with
 
 The same target-typing applies to the other numeric/enum cancelation fields:
 `resolve_notify_period_seconds` resolves with `int?` (§5.3.2; additionally enforcing
-the 600-second maximum, which a string above the 64-bit range also gets), and `resolve_effective_cancelation` resolves a deferred
+the 600-second maximum; a string above the 64-bit range gets the maximum's message and
+one below it the message for a value that is not positive), and `resolve_effective_cancelation` resolves a deferred
 `mode` with `string?` (a `null` drops the whole cancelation object).
 
 ## Runner Builder Methods

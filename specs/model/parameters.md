@@ -225,14 +225,19 @@ numeric string (`'9223372036854775808'`). It is never rounded or saturated to an
 An action's `timeout` and a cancelation's `notifyPeriodInSeconds` (Template Schemas §5, §5.3.2)
 are 64-bit too. Each is a number or a numeric format string
 ([template-types.md](template-types.md)), so a number in one is checked by validation rather than
-refused at decode, at the field's own path (see [validation.md](validation.md#pass-6-structural-validation)).
-A `timeout` above `i64::MAX` fails with `timeout must not exceed 9223372036854775807.`, and one
-below `i64::MIN` with `timeout must be > 0.`. A `notifyPeriodInSeconds` outside the range fails
-with its own maximum and minimum messages, `notifyPeriodInSeconds must not exceed 600.` and
-`notifyPeriodInSeconds must be > 0.`. The bound is the range of the `int?` that a whole-field
-expression in either field resolves to and that `WrappedAction.Timeout` carries (Template
-Schemas §5, Expression Language 2026-02 §1.2.1). The session runtime reads a resolved
-`timeout` or `notifyPeriodInSeconds` string the same way (`specs/sessions/runners.md`).
+refused at decode. A literal value is reported at the action's path, and a format string that
+resolves to text at the field's path (`timeout`, or `cancelation` for `notifyPeriodInSeconds`;
+see [validation.md](validation.md#pass-6-structural-validation) and the resolved-value table in
+[validation.md](validation.md#spec-mandated-resolved-value-constraints)). There, a `timeout`
+above `i64::MAX` fails with `timeout must not exceed 9223372036854775807.`, and one below
+`i64::MIN` with `timeout must be > 0.`. A `notifyPeriodInSeconds` outside the range fails with
+its own maximum and minimum messages, `notifyPeriodInSeconds must not exceed 600.` and
+`notifyPeriodInSeconds must be > 0.`. A whole-field expression (`"{{ ... }}"`) resolves to
+`int?`, so a value it cannot hold, such as `{{ '9223372036854775808' }}`, is refused by that
+conversion with the expression's own message. The bound is the range of that `int?`, which
+`WrappedAction.Timeout` also carries (Template Schemas §5, Expression Language 2026-02 §1.2.1).
+The session runtime reads a resolved `timeout` or `notifyPeriodInSeconds` string the same way
+(`specs/sessions/runners.md`).
 
 The rules live in `src/numeric.rs`:
 

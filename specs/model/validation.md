@@ -478,9 +478,12 @@ deferring it to job submission or the worker. Two stages of checking:
 | action `args[*]` (Template Schemas §5.2) — **opt-in** `CallerLimits::max_resolved_arg_len` | none (resolution is `resolve_with` with no target) | when certainly a string: ≤ cap | ≤ cap per final argv entry (a list flattens into one entry per element; `null` skips) |
 | embedded file `data` (Template Schemas §6.1.2) — **opt-in** `CallerLimits::max_resolved_data_len` | none (resolution is `resolve_string_with`) | ≤ cap, unconditionally | (length is the whole constraint) |
 
-For the integer rows, a resolved string is read by `numeric::parse_intstring`. An integer below
-the 64-bit range gets the field's minimum message, and one above it gets the field's maximum
-message, or its not-an-integer message when the field has no maximum (`chunks`).
+For the integer rows, a resolved string (a format string with more than one segment) is read by
+`numeric::parse_intstring`. An integer below the 64-bit range gets the field's minimum message,
+and one above it gets the field's maximum message, or its not-an-integer message when the field
+has no maximum (`chunks`). A whole-field expression is converted to the target type instead,
+and a value the target cannot hold (`{{ '9223372036854775808' }}` for `int?`) fails that
+conversion with the expression's message.
 
 The three opt-in rows are **caller policy, not spec constraints**: §5.1,
 §5.2 and §6.1.2 deliberately set no maximum (the OS imposes its own on
