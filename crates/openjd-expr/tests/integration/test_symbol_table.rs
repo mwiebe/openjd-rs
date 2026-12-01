@@ -1134,3 +1134,21 @@ fn serialized_symtab_refuses_a_type_that_reads_back_differently() {
         );
     }
 }
+
+/// A `ListList` built through the variant with an element type hint already
+/// `MAX_TYPE_DEPTH` deep has no type, so serialization refuses it, naming
+/// the symbol, rather than writing `list[any]`.
+#[test]
+fn serialized_symtab_refuses_a_list_with_no_type() {
+    let mut hint = ExprType::INT;
+    for _ in 1..openjd_expr::MAX_TYPE_DEPTH {
+        hint = ExprType::list(hint).unwrap();
+    }
+    let mut st = SymbolTable::new();
+    st.set("x", ExprValue::ListList(vec![], hint, 0)).unwrap();
+    assert_eq!(
+        openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap_err(),
+        "SerializedSymbolTable: cannot serialize 'x': the value has no type: Type nesting \
+         depth exceeded limit (64)"
+    );
+}

@@ -1519,7 +1519,9 @@ impl ExprValue {
     /// is read back as itself (`serialized_symtab_*` and
     /// `transport_refuses_a_type_past_the_parse_limit` test it). Also fails
     /// for an `Unresolved` value, which the readers refuse
-    /// (`SymbolTable`'s `Serialize` impl skips those before calling this).
+    /// (`SymbolTable`'s `Serialize` impl skips those before calling this),
+    /// and for a `ListList` whose element type hint is too deep for the
+    /// list to have a type, which [`Self::expr_type`] reads as `list[any]`.
     /// Shared by [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {
         if self.is_unresolved() {
@@ -1528,7 +1530,9 @@ impl ExprValue {
                 self.expr_type()
             ));
         }
-        let ty = self.expr_type();
+        let ty = self
+            .exact_expr_type()
+            .map_err(|e| format!("the value has no type: {e}"))?;
         let type_str = ty.to_string();
         let back = ExprType::parse(&type_str)
             .map_err(|e| format!("the transport format cannot read back its type: {e}"))?;
@@ -1725,12 +1729,27 @@ impl ExprValue {
     /// [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH) deep there is no such type
     /// and the `ListList` is `list[any]`: still a list, with the elements'
     /// type read as unknown. No list the language builds has such a hint
-    /// (list values nest at most two lists), so only a `ListList` built
-    /// through the Rust API with one gets the fallback. Static typing then
-    /// reads such a value as `list[any]`, so it can accept an expression on
-    /// it that a run rejects with `TypeTooDeep`.
+    /// (list values nest at most two lists), and `make_list` refuses one
+    /// with `TypeTooDeep`, so only a `ListList` written out as the variant
+    /// through the Rust API gets the fallback. Static typing then reads such a value as
+    /// `list[any]`, so it can accept an expression on it that a run rejects
+    /// with `TypeTooDeep`. [`Self::to_json_transport`] refuses it, since
+    /// `list[any]` would read back as a different value.
     pub fn expr_type(&self) -> ExprType {
-        match self {
+        self.exact_expr_type().unwrap_or_else(|_| match self {
+            // `unresolved[T]` is as deep as `T`, so this cannot fail; the
+            // fallback keeps the method total all the same.
+            Self::Unresolved(_) => ExprType::fixed(ExprType::unresolved(ExprType::ANY)),
+            _ => ExprType::fixed(ExprType::list(ExprType::ANY)),
+        })
+    }
+
+    /// The [`ExprType`] of this value, or `TypeTooDeep` for the one value
+    /// that has none: a `ListList` whose element type hint is already
+    /// [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH) deep. [`Self::expr_type`]
+    /// reads that as `list[any]`, and [`Self::transport_type`] refuses it.
+    fn exact_expr_type(&self) -> Result<ExprType, crate::error::ExpressionError> {
+        Ok(match self {
             Self::Null => ExprType::NULLTYPE,
             Self::Bool(_) => ExprType::BOOL,
             Self::Int(_) => ExprType::INT,
@@ -1742,14 +1761,10 @@ impl ExprValue {
             Self::ListFloat(_) => ExprType::fixed(ExprType::list(ExprType::FLOAT)),
             Self::ListString(_, _) => ExprType::fixed(ExprType::list(ExprType::STRING)),
             Self::ListPath(_, _, _) => ExprType::fixed(ExprType::list(ExprType::PATH)),
-            Self::ListList(_, elem_type, _) => ExprType::list(elem_type.clone())
-                .unwrap_or_else(|_| ExprType::fixed(ExprType::list(ExprType::ANY))),
+            Self::ListList(_, elem_type, _) => ExprType::list(elem_type.clone())?,
             Self::RangeExpr(_) => ExprType::RANGE_EXPR,
-            // `unresolved[T]` is as deep as `T`, so this cannot fail; the
-            // fallback keeps the method total all the same.
-            Self::Unresolved(t) => ExprType::unresolved(t.clone())
-                .unwrap_or_else(|_| ExprType::fixed(ExprType::unresolved(ExprType::ANY))),
-        }
+            Self::Unresolved(t) => ExprType::unresolved(t.clone())?,
+        })
     }
 
     /// Get a string representation for use in path manipulation and constraint checking.

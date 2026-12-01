@@ -824,7 +824,7 @@ impl ExprValue {
     /// The value's type. A `ListList` whose element type hint is already
     /// `MAX_TYPE_DEPTH` deep (only a value built through the enum variant
     /// can hold one; `make_list` rejects such a list) is `list[any]`, since
-    /// `list[hint]` would be too deep.
+    /// `list[hint]` would be too deep. `to_json_transport` refuses it.
     pub fn expr_type(&self) -> ExprType;
     pub fn type_name(&self) -> &'static str;
     pub fn is_list(&self) -> bool;
@@ -848,9 +848,10 @@ impl ExprValue {
 
     // ── JSON transport (template-scope → session-scope boundary) ──
 
-    /// Errors for an `Unresolved` value, and if `from_json_transport` could
-    /// not read the value's type back as the same type (see
-    /// symbol-table.md, Wire Format).
+    /// Errors for an `Unresolved` value, for a value with no type (see
+    /// `expr_type`), and if `from_json_transport` could not read the
+    /// value's type back as the same type (see symbol-table.md, Wire
+    /// Format).
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String>;
     pub fn transport_value(&self) -> serde_json::Value;
     /// Reads a `{"type", "value"}` object that `to_json_transport` wrote.

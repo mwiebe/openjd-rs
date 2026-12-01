@@ -174,7 +174,10 @@ types deeply, but serialization skips those (below). `from_symtab` returns
 `SerializedSymbolTable: cannot serialize '<name>': the transport format cannot read back
 its type: <parse error>` (or `... reads its type '<type>' back as a different type`), the
 `Serialize` impl returns the same text without the prefix as a serializer error, and
-`ExprValue::to_json_transport` returns it without the name.
+`ExprValue::to_json_transport` returns it without the name. Serialization also refuses a
+`ListList` built through the enum variant with an element type hint already
+`MAX_TYPE_DEPTH` deep, which has no type (type-system.md § Depth limit), with `the value
+has no type: Type nesting depth exceeded limit (64)` in place of the parse error.
 
 Entries are emitted in **lexicographic order of `name`**. This is a canonical-form
 guarantee: serializing the same logical table always produces the same bytes,

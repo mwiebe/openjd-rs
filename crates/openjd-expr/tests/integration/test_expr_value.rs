@@ -1926,3 +1926,23 @@ fn transport_refuses_an_unresolved_value() {
         "the transport format cannot carry an unresolved value (type 'unresolved[list[path]]')"
     );
 }
+
+/// A `ListList` whose element type hint is already `MAX_TYPE_DEPTH` deep
+/// (only the variant written out by hand holds one) has no type.
+/// `expr_type` reads it as `list[any]`, and `to_json_transport` refuses it,
+/// since `list[any]` reads back as a different value: an empty one as
+/// `list[nulltype]`.
+#[test]
+fn transport_refuses_a_list_with_no_type() {
+    let mut hint = ExprType::INT;
+    for _ in 1..openjd_expr::MAX_TYPE_DEPTH {
+        hint = ExprType::list(hint).unwrap();
+    }
+    assert!(ExprType::list(hint.clone()).is_err());
+    let v = ExprValue::ListList(vec![], hint, 0);
+    assert_eq!(v.expr_type().to_string(), "list[any]");
+    assert_eq!(
+        v.to_json_transport().unwrap_err(),
+        "the value has no type: Type nesting depth exceeded limit (64)"
+    );
+}
