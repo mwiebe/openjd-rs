@@ -120,18 +120,21 @@ pub struct PathParameterOptions<'a> {
   `Parameter 'S': Cannot coerce path to STRING`, and likewise `list[string]` or `nulltype`.
   **Divergence from the Python reference:** the pure-Python `openjd.model` of
   openjd-model-for-python 0.14 renders any value as text for `STRING`, so `PurePosixPath("/a")` is
-  `/a`, `["a", "b"]` is `['a', 'b']`, and `None` is `None`. openjd-rs refuses them, as the Python
+  `/a`, `["a", "b"]` is `['a', 'b']`, and `None` is `None`, and a bool is `True` where openjd-rs
+  gives `true`. openjd-rs refuses the path, list and null, as the Python
   bindings (`openjd.model._v1`) do, so that a wrong-typed value is an error at submission rather
   than text no one intended.
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
-`create_job` re-runs `check_constraints` over each value it is given, before anything else, which
-holds for every caller. A RANGE_EXPR value reaches it as a `range_expr`, whose spelling as
-submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
-template that lists `ENV_PARAMS`; `preprocess_job_parameters` has already checked the value as
-written and in canonical form against the same lengths. For a RANGE_EXPR Job Parameter in a template
-that does not list `ENV_PARAMS`, neither pass enforces length bounds.
+`create_job` re-runs `check_constraints` over the stored form of each value the job template
+defines (`create_job/mod.rs`, the "Validate parameter values against template constraints" loop,
+after the type and form checks), which holds for every caller. A RANGE_EXPR value reaches it as a
+`range_expr`, whose spelling as submitted is gone, so the re-check tests only its canonical form,
+and only against the lengths of a template that lists `ENV_PARAMS`; `preprocess_job_parameters` has
+already checked the value as written and in canonical form against the same lengths. For a
+RANGE_EXPR Job Parameter in a template that does not list `ENV_PARAMS`, neither pass enforces
+length bounds.
 
 For `PATH` this holds because both passes check constraints against the same resolved value: the
 first pass joins a relative default and checks the joined path, and the second pass receives that
@@ -197,8 +200,8 @@ Nothing else is coerced, so some values preprocess accepts are refused here: a s
 number, bool or range (`"5"` for `INT`), an int for `FLOAT`, a string, number or bool for a list
 type, which preprocess reads as JSON text, and a list whose element type differs from the
 parameter's, such as a list of strings for `LIST[INT]` or a list of paths for `LIST[STRING]`.
-An empty list that has an element type keeps it, so an empty `list[int]` is refused for
-`LIST[LIST[INT]]`. One value preprocess refuses is taken: a list of paths for `LIST[PATH]`
+An empty list that has an element type must have the parameter's, so an empty `list[int]` is
+refused for `LIST[LIST[INT]]`. One value preprocess refuses is taken: a list of paths for `LIST[PATH]`
 (`Cannot coerce list[path] to LIST[PATH]` from preprocess; see
 [parameters.md](parameters.md#value-coercion) for why preprocess refuses it).
 **Divergence from openjd-model (Python):** Python's `create_job` refuses a `PATH` or

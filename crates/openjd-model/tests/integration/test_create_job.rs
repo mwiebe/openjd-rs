@@ -1152,6 +1152,12 @@ fn create_job_refuses_a_value_that_is_not_in_the_form_preprocess_gives_its_type(
         (
             "LIST_LIST_INT",
             T::ListListInt,
+            ExprValue::ListList(vec![], ExprType::STRING, 0),
+            "list[string]",
+        ),
+        (
+            "LIST_LIST_INT",
+            T::ListListInt,
             list(
                 vec![strings.clone()],
                 ExprType::list(ExprType::STRING).unwrap(),
@@ -1277,6 +1283,24 @@ fn create_job_refuses_a_value_typed_differently_from_its_definition() {
             ),
         );
     }
+    // With two, the first by name is reported, not the first the template defines.
+    let mut values = good.clone();
+    for name in ["PATH", "INT"] {
+        values.insert(
+            name.to_string(),
+            openjd_model::JobParameterValue {
+                param_type: T::String,
+                value: ExprValue::String("x".into()),
+            },
+        );
+    }
+    let err = create_job(&jt, &values, &jt.default_validation_context())
+        .expect_err("the values are refused");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'INT': the value is typed STRING, \
+         but the job template defines it as INT"
+    );
 }
 
 #[test]
@@ -1371,12 +1395,157 @@ fn create_job_stores_a_value_in_the_form_preprocess_gives_it() {
         let kept = &job.parameters[name].value;
         assert_eq!(kept, &stored, "{name} = {value:?}");
         assert_eq!(kept.expr_type(), stored.expr_type(), "{name} = {value:?}");
+        assert_eq!(
+            kept.memory_size(),
+            stored.memory_size(),
+            "{name} = {value:?}"
+        );
         let symtab = build_symbol_table(&values).expect("the table builds");
         let raw = symtab
             .get_value(&format!("RawParam.{name}"))
             .expect("RawParam is set");
         assert_eq!(raw.expr_type(), stored.expr_type(), "RawParam.{name}");
         assert_eq!(raw, &stored, "RawParam.{name}");
+    }
+}
+
+#[test]
+fn create_job_checks_constraints_on_the_stored_form() {
+    // An untyped empty inner list is stored as an empty list of ints, so the
+    // `item.minLength` of a LIST[LIST[INT]] applies to it.
+    use openjd_expr::{ExprType, ExprValue};
+    let jt = decode_job_template(
+        minimal_expr_job_template(
+            r#"{"name": "L", "type": "LIST[LIST[INT]]", "item": {"minLength": 1}}"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
+    let empty = ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap();
+    let values: openjd_model::JobParameterValues = [(
+        "L".to_string(),
+        openjd_model::JobParameterValue {
+            param_type: openjd_model::JobParameterType::ListListInt,
+            value: ExprValue::ListList(
+                vec![ints, empty],
+                ExprType::list(ExprType::INT).unwrap(),
+                0,
+            ),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let err = create_job(&jt, &values, &jt.default_validation_context())
+        .expect_err("the inner list is too short");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'L': item[1] length 0 is less than minimum 1"
+    );
+}
+
+#[test]
+fn every_value_preprocess_gives_is_in_its_stored_form() {
+    // `stored_job_parameter_value` checks the form preprocess builds. For each type, a
+    // submitted value, a default, and a value only an environment template defines,
+    // create_job stores preprocess's value unchanged and build_symbol_table binds it.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let types = [
+        ("STRING", r#""s""#, ExprValue::String("t".into())),
+        ("PATH", r#""d""#, ExprValue::String("rel".into())),
+        ("INT", "3", ExprValue::String(" 4 ".into())),
+        ("FLOAT", r#""2.50""#, ExprValue::Int(2)),
+        ("BOOL", "true", ExprValue::String("off".into())),
+        ("RANGE_EXPR", r#""1-3""#, ExprValue::String("2,4".into())),
+        (
+            "LIST[STRING]",
+            r#"["a"]"#,
+            ExprValue::String(r#"["b", "c"]"#.into()),
+        ),
+        (
+            "LIST[PATH]",
+            r#"["d"]"#,
+            ExprValue::String(r#"["e", "/f"]"#.into()),
+        ),
+        (
+            "LIST[INT]",
+            "[1]",
+            ExprValue::make_list(vec![ExprValue::String("2".into())], ExprType::STRING).unwrap(),
+        ),
+        (
+            "LIST[FLOAT]",
+            "[1.5]",
+            ExprValue::String("[2, 2.50]".into()),
+        ),
+        (
+            "LIST[BOOL]",
+            "[true]",
+            ExprValue::String("[1, \"no\"]".into()),
+        ),
+        (
+            "LIST[LIST[INT]]",
+            "[[1], []]",
+            ExprValue::String("[[2, 3], []]".into()),
+        ),
+    ];
+    let name = |ty: &str| ty.replace(['[', ']'], "_");
+    let definitions = |suffix: &str, with_default: bool| {
+        types
+            .iter()
+            .map(|(ty, default, _)| {
+                let default = if with_default {
+                    format!(r#", "default": {default}"#)
+                } else {
+                    String::new()
+                };
+                format!(
+                    r#"{{"name": "{}{suffix}", "type": "{ty}"{default}}}"#,
+                    name(ty)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let jt = decode_job_template(
+        minimal_expr_job_template(&format!(
+            "{}, {}",
+            definitions("Given", false),
+            definitions("Default", true)
+        )),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let mut env = minimal_env_template(&definitions("Env", true));
+    env["extensions"] = serde_json::json!(["EXPR"]);
+    let env = decode_environment_template(env, Some(&["EXPR"]), &CallerLimits::default())
+        .expect("environment template decodes");
+    let input: JobParameterInputValues = types
+        .iter()
+        .map(|(ty, _, value)| (format!("{}Given", name(ty)), value.clone()))
+        .collect();
+    let values = preprocess_job_parameters(&jt, &input, &[env], &round_trip_options(&td))
+        .expect("preprocess accepts the values");
+    assert_eq!(values.len(), 3 * types.len());
+    let job = create_job(&jt, &values, &jt.default_validation_context())
+        .expect("create_job accepts preprocess's values");
+    let symtab = build_symbol_table(&values).expect("the table builds");
+    for (name, pv) in &values {
+        let kept = &job.parameters[name];
+        assert_eq!(kept.param_type, pv.param_type, "{name}");
+        assert_eq!(kept.value, pv.value, "{name}");
+        assert_eq!(kept.value.expr_type(), pv.value.expr_type(), "{name}");
+        if pv.param_type == openjd_model::JobParameterType::ListPath {
+            // A list of strings records its heap size, which the memory budget reads.
+            assert_eq!(kept.value.memory_size(), pv.value.memory_size(), "{name}");
+        }
+        let raw = symtab
+            .get_value(&format!("RawParam.{name}"))
+            .expect("RawParam is set");
+        assert_eq!(raw.expr_type(), pv.value.expr_type(), "RawParam.{name}");
+        assert_eq!(raw, &pv.value, "RawParam.{name}");
     }
 }
 

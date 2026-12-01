@@ -252,9 +252,29 @@ pub fn pipeline(
                     "template validated but create_job fails with an error no value can cause: {x}"
                 );
             }
+            // preprocess gives every value in the stored form create_job checks
+            // (`stored_job_parameter_value` in openjd-model), typed as its definition.
+            if let ModelError::DecodeValidation(m) = &e {
+                oracle!(
+                    !m.contains(": Cannot coerce ") && !m.contains(": the value is typed "),
+                    "create_job refuses a value preprocess gave: {m}"
+                );
+            }
             return;
         }
     };
+    // ... so it stores each value as preprocess gave it.
+    for (name, pv) in &values {
+        let kept = job.parameters.get(name);
+        oracle!(
+            kept.is_some_and(|k| k.param_type == pv.param_type
+                && k.value == pv.value
+                && k.value.expr_type() == pv.value.expr_type()),
+            "create_job changed preprocess's value for {name:?}: {:?} -> {:?}",
+            pv.value,
+            kept.map(|k| &k.value)
+        );
+    }
     match create_job(template, &values, &ctx) {
         Ok(j2) => {
             oracle!(j2 == job, "create_job is nondeterministic");

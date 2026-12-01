@@ -72,11 +72,12 @@ impl EvalBudgets {
 /// Environment template parameters should already be merged into `job_parameter_values`
 /// via [`preprocess_job_parameters`] before calling this function.
 ///
-/// `job_parameter_values` is checked, not processed again. A value whose
-/// `param_type` differs from the job template's definition of its parameter, or
-/// that is not in the form preprocess gives a value of its type (see
-/// [`build_symbol_table`]), fails with `ModelError::DecodeValidation` naming the
-/// parameter, the first by name. `Job::parameters` holds that form, so a path
+/// `job_parameter_values` is checked, not processed again. First, a value whose
+/// `param_type` differs from the job template's definition of its parameter
+/// fails with `ModelError::DecodeValidation` naming the parameter, the first by
+/// name. Then a value that is not in the form preprocess gives a value of its
+/// type (see [`build_symbol_table`]) fails the same way, again the first by
+/// name. `Job::parameters` holds that form, so a path
 /// value is kept as its text. No default is filled in, so a field that
 /// references a parameter with no value fails, and a value under a name the job
 /// template does not define, such as one only an environment template defines,

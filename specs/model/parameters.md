@@ -239,12 +239,11 @@ two input modes:
   type's `[]` text does. Otherwise the other list types need their exact list variant: a `ListPath`
   value, empty or not, is refused for `LIST[STRING]` and `LIST[PATH]` by design: a stored `LIST[PATH]`
   is a `ListString` at every length (see [job-creation.md](job-creation.md), "Round trip"), and
-  no caller builds a `ListPath` from user input, since the Python bindings (`openjd.model._v1` in
-  openjd-model-for-python 0.14) turn a Python list of strings into a `ListString` and refuse a
-  `pathlib` object (`Cannot convert PurePosixPath to ExprValue`). The pure-Python
-  `openjd.model` refuses a list of `PurePath` values for `LIST[PATH]` in the same way (`list
-  items must be strings, got PurePosixPath`), while it takes a single one for PATH.
-  `build_symbol_table` and `create_job`,
+  the pure-Python `openjd.model` of openjd-model-for-python 0.14 refuses a list of `PurePath`
+  values for `LIST[PATH]` (`list items must be strings, got PurePosixPath`) while it takes a
+  single one for PATH, so the two rules match it. A caller holding a `ListPath`, such as a Python
+  caller with the value `openjd.expr.evaluate_expression` returns for `[path('/a')]`, passes its
+  elements as strings. `build_symbol_table` and `create_job`,
   which take processed values, take a `ListPath` for `LIST[PATH]` as its text (see
   [job-creation.md](job-creation.md#build_symbol_table)). **Known gaps:** a native `LIST[BOOL]`
   value is not coerced element by element, so a native list of `"true"` strings is refused while

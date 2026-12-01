@@ -763,6 +763,12 @@ impl MergedParameterDefinition {
 }
 
 /// Coerce an `ExprValue` to the target `JobParameterType`.
+///
+/// Every value it returns, and every value [`preprocess_job_parameters`] returns,
+/// is in the stored form [`stored_job_parameter_value`] checks.
+/// `every_value_preprocess_gives_is_in_its_stored_form` in `test_create_job.rs`
+/// and the `create_job` oracles of the openjd-model fuzz target pin the two
+/// together.
 pub(super) fn coerce_to_job_parameter_type(
     value: &openjd_expr::ExprValue,
     param_type: JobParameterType,
@@ -1791,8 +1797,10 @@ pub(super) fn stored_job_parameter_values(
 ///
 /// A value already in that form is returned as it is: a string for STRING, an
 /// int for INT, a float for FLOAT, a bool for BOOL, a range for RANGE_EXPR, and
-/// the list variant of its element type for a list type, with each inner list of
-/// a `LIST[LIST[INT]]` a list of ints. Three other forms are taken and converted:
+/// the list variant of its element type for a list type other than
+/// `LIST[LIST[INT]]`. A `LIST[LIST[INT]]` value is a list of lists of ints, typed
+/// `list[list[int]]` when it is empty, and is rebuilt so that its element type
+/// is `list[int]`. Three other forms are taken and converted:
 ///
 /// - a path for PATH, and a list of paths for `LIST[PATH]`, become their text
 ///   ([`path_parameter_text`]), because a job parameter
@@ -1805,7 +1813,9 @@ pub(super) fn stored_job_parameter_values(
 /// and refuses a list of paths for `LIST[PATH]`.
 ///
 /// Any other value is refused with [`cannot_coerce`]'s message, which names the
-/// value's type. Unlike preprocess, this coerces nothing else: it reads no string
+/// value's type. The forms are the ones [`coerce_to_job_parameter_type`] and
+/// preprocess build, pinned as that function says. Unlike preprocess, this
+/// coerces nothing else: it reads no string
 /// as a number, a bool, a range or JSON text, and widens no int to a float.
 pub(super) fn stored_job_parameter_value(
     value: &openjd_expr::ExprValue,
@@ -1817,12 +1827,17 @@ pub(super) fn stored_job_parameter_value(
             return path_parameter_text(value, param_type).map(std::borrow::Cow::into_owned);
         }
         JobParameterType::ListListInt => {
-            // Rebuilt from its inner lists, so that its element type is `list[int]`
-            // whatever the outer list was built with.
-            if let ExprValue::ListList(elements, _, _) = value {
-                let inner_lists_are_ints = elements
-                    .iter()
-                    .all(|e| matches!(e, ExprValue::ListInt(_)) || is_untyped_empty_list(e));
+            // A list of lists of ints, rebuilt from its inner lists so that its element
+            // type is `list[int]` whatever the outer list was built with. An empty one
+            // must already be typed `list[list[int]]`; an untyped one is taken below.
+            if let ExprValue::ListList(elements, element_type, _) = value {
+                let inner_lists_are_ints = if elements.is_empty() {
+                    *element_type == JobParameterType::ListInt.expr_type()
+                } else {
+                    elements
+                        .iter()
+                        .all(|e| matches!(e, ExprValue::ListInt(_)) || is_untyped_empty_list(e))
+                };
                 if inner_lists_are_ints {
                     return coerce_to_job_parameter_type(value, param_type);
                 }
