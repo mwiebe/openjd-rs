@@ -738,7 +738,8 @@ async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
 
 /// A resolved symbol table that does not deserialize fails the action
 /// after the Environment is recorded with its values, and its onExit binds
-/// them.
+/// them. The exit passes a table that deserializes: one with no table
+/// would resolve against the bad table stored at enter and fail too.
 #[tokio::test]
 async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
     let (_tmp, mut session) = bare_session();
@@ -764,8 +765,9 @@ async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
     );
     assert_eq!(session.environments_entered(), ["e"]);
     assert_eq!(session.environment_parameters("e"), Some(&values));
+    let empty_symtab = SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new());
     let out = session
-        .exit_environment(&"e".to_string(), None, false, None)
+        .exit_environment(&"e".to_string(), Some(&empty_symtab), false, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit t");
