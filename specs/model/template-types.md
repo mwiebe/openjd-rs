@@ -286,7 +286,7 @@ case (`always`) included, is a decode error naming the three values.
 
 `variables` keeps the order it was built in. Decoding builds it from a `serde_json::Value`,
 whose maps are key-sorted, so a decoded template's `variables` are in byte-wise name
-order. `convert_environment` and `create_job` copy this order into `job::Environment`.
+order (document order if the final build enables serde_json's `preserve_order` feature). `convert_environment` and `create_job` copy this order into `job::Environment`.
 
 ### EnvironmentScript (§4.1)
 

@@ -69,7 +69,8 @@ pub struct Environment {
     pub script: Option<EnvironmentScript>,
     /// Environment variables to set. Decoding builds this from a
     /// `serde_json::Value`, whose maps are key-sorted, so a decoded
-    /// template lists them in byte-wise name order.
+    /// template lists them in byte-wise name order (document order if the
+    /// final build enables serde_json's `preserve_order` feature).
     pub variables: Option<IndexMap<String, FormatString>>,
 }
 

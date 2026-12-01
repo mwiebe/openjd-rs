@@ -214,8 +214,8 @@ fn step_name_in_parameter_space_range() {
 // Error order within one Environment's variables
 // ══════════════════════════════════════════════════════════════
 
-/// A decoded template's `variables` are in byte-wise name order, so their
-/// errors are too, on every decode.
+/// One Environment's `variables` errors come in the same order on every
+/// decode: each validation pass reports them in name order.
 #[test]
 fn environment_variable_errors_come_in_name_order() {
     let template = r#"

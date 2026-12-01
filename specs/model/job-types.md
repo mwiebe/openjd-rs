@@ -174,8 +174,9 @@ pub struct EnvironmentActions {
 `variables` is an `IndexMap` in the order of the template's `variables`, so iteration
 and serialization are the same on every run. Equality and hashing ignore the order. A
 decoded template's `variables` are in byte-wise name order, because decoding goes through
-`serde_json::Value`, whose maps are key-sorted (serde_json's `preserve_order` feature is
-not enabled). The Python reference keeps document order.
+`serde_json::Value`, whose maps are key-sorted unless the final build enables serde_json's
+`preserve_order` feature, which gives document order instead. No crate in this repository
+enables it. The Python reference keeps document order.
 
 `resolved_symtab` on `Environment` serves the same purpose as on `Step`: transporting
 symbol values to the worker host. It is filtered to contain only the symbols referenced

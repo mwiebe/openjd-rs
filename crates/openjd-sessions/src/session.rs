@@ -1808,9 +1808,9 @@ impl Session {
             return Ok(Vec::new());
         };
         // Resolve in sorted key order, so that when more than one variable
-        // is invalid, the error reported is the first in name order. Nothing
-        // observable depends on the order the valid ones are returned in
-        // (they go into a map).
+        // is invalid, the error reported is the first in name order. The
+        // sort also fixes which value wins when two names normalize to the
+        // same key (on Windows, where names are case-insensitive).
         let mut entries: Vec<(&String, &openjd_model::FormatString)> = vars.iter().collect();
         entries.sort_by(|a, b| a.0.cmp(b.0));
         let mut resolved = Vec::with_capacity(entries.len());
