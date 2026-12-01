@@ -969,6 +969,8 @@ impl EntryScope {
             let name = binding[..eq_pos].trim();
             let reads_run_time = ParsedExpression::new(binding[eq_pos + 1..].trim())
                 .map(|p| {
+                    // A binding read through a property (`p.name`) is read by
+                    // its root name.
                     p.accessed_symbols().iter().any(|s| {
                         is_run_time_symbol(s)
                             || run_time_lets.contains(s.split('.').next().unwrap_or(s))
@@ -997,31 +999,42 @@ impl EntryScope {
 
     /// The errors for the `symbols` an entry's field reads that it may not:
     /// a `Steps.*`, `Loop.*`, or `RawLoop.*` symbol, or a `let` binding that
-    /// reads one. One per symbol, in symbol order, as
+    /// reads one, directly or through a property (`p.name` reads `p`). One per
+    /// symbol or binding, in that order (symbols first, each sorted), as
     /// [`control_flow_ref_errors`] orders its own.
     fn run_time_references(&self, symbols: impl Iterator<Item = String>) -> Vec<String> {
-        let mut out = Vec::new();
-        let symbols: std::collections::BTreeSet<String> = symbols.collect();
+        let mut run_time = std::collections::BTreeSet::new();
+        let mut lets = std::collections::BTreeSet::new();
         for sym in symbols {
             if is_run_time_symbol(&sym) {
-                out.push(format!(
-                    "'{sym}': an environment entry may not read Steps.*, Loop.*, or RawLoop.* \
-                     (RFC 0011 <Environment> item 2): which Environments a Step's Sessions \
-                     enter, and its Environment parameter values, depend only on values known \
-                     when the Job is created."
-                ));
-            } else if self
-                .run_time_lets
-                .contains(sym.split('.').next().unwrap_or(&sym))
-            {
-                out.push(format!(
-                    "'{sym}' is a let binding that reads Steps.*, Loop.*, or RawLoop.*, which an \
-                     environment entry may not read, directly or through a let binding (RFC 0011 \
-                     <Environment> item 2)."
-                ));
+                run_time.insert(sym);
+            } else if let Some(binding) = self.run_time_let(&sym) {
+                lets.insert(binding.to_string());
             }
         }
-        out
+        let run_time = run_time.into_iter().map(|sym| {
+            format!(
+                "'{sym}': an environment entry may not read Steps.*, Loop.*, or RawLoop.* \
+                 (RFC 0011 <Environment> item 2): which Environments a Step's Sessions \
+                 enter, and its Environment parameter values, depend only on values known \
+                 when the Job is created."
+            )
+        });
+        let lets = lets.into_iter().map(|binding| {
+            format!(
+                "'{binding}' is a let binding that reads Steps.*, Loop.*, or RawLoop.*, which an \
+                 environment entry may not read, directly or through a let binding (RFC 0011 \
+                 <Environment> item 2)."
+            )
+        });
+        run_time.chain(lets).collect()
+    }
+
+    /// The `let` binding that reads a run-time symbol which `sym` reads: the
+    /// binding itself, or one whose property `sym` is.
+    fn run_time_let<'s>(&self, sym: &'s str) -> Option<&'s str> {
+        let root = sym.split('.').next().unwrap_or(sym);
+        self.run_time_lets.contains(root).then_some(root)
     }
 }
 

@@ -2125,6 +2125,45 @@ async fn environments_read_path_inputs_on_enter_and_exit() {
     );
 }
 
+/// When the exit-time table does not build, the onExit runs with the table
+/// the Environment was entered with, and still maps its `Steps.*` path
+/// inputs forward.
+#[tokio::test]
+async fn an_exit_that_falls_back_to_the_entered_table_maps_path_inputs() {
+    let mut f = fixture_with(
+        true,
+        true,
+        Some(vec![rule("/src", "/mnt/dst")]),
+        Default::default(),
+    );
+    let (base, inputs) = consumer_symtab();
+    let trace = f.wd().join("trace");
+    let mut e = env("E", None, None);
+    e.script.as_mut().unwrap().actions.on_exit = Some(sh_action(&format!(
+        "echo exit={{{{Steps.P.Output.X}}}} >> {}",
+        trace.display()
+    )));
+    let options = EnvironmentOptions {
+        origin: EnvironmentOrigin::JobTemplate,
+        path_inputs: &inputs,
+    };
+    let id = f
+        .session
+        .enter_environment(&e, Some(&base), None, None, &options)
+        .await
+        .unwrap();
+    let bad: openjd_expr::SerializedSymbolTable =
+        serde_json::from_value(serde_json::json!({"not": "an array"})).unwrap();
+    f.session
+        .exit_environment(&id, Some(&bad), true, None, &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&trace).unwrap(),
+        "exit=/mnt/dst/shot/out\n"
+    );
+}
+
 #[tokio::test]
 async fn exit_environment_follows_its_origin() {
     // An Environment Template's onExit may print a directive; a Job
