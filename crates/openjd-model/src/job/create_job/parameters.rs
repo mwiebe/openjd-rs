@@ -390,7 +390,10 @@ impl MergedParameterDefinition {
     ///
     /// A `PATH` or `LIST[PATH]` value is checked as its text, so a value with none (a bool
     /// for `PATH`, a list of ints for `LIST[PATH]`) fails first, with the message
-    /// [`build_symbol_table`] and [`preprocess_job_parameters`] give for it.
+    /// [`build_symbol_table`] gives for it (`Parameter 'P': Cannot coerce bool to PATH`).
+    /// That is [`preprocess_job_parameters`]'s message for the same native value, except
+    /// for a string, number or bool given for `LIST[PATH]`, which preprocess reads as
+    /// JSON text.
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
         let text;
         let value = match self.param_type {
@@ -398,7 +401,7 @@ impl MergedParameterDefinition {
                 text = path_parameter_text(value, self.param_type).map_err(|e| {
                     ModelError::DecodeValidation(format!("Parameter '{}': {e}", self.name))
                 })?;
-                &text
+                text.as_ref()
             }
             JobParameterType::String
             | JobParameterType::Int
@@ -1748,7 +1751,7 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
         // refused with the message preprocess gives for the same native value.
         let raw_value = match pv.param_type {
             JobParameterType::Path | JobParameterType::ListPath => {
-                path_parameter_text(&pv.value, pv.param_type)
+                path_parameter_text(&pv.value, pv.param_type).map(std::borrow::Cow::into_owned)
             }
             JobParameterType::String
             | JobParameterType::Int
@@ -1775,27 +1778,43 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
 /// message, as [`preprocess_job_parameters`] refuses the same native value. Unlike
 /// preprocess, this reads no string as JSON text for LIST[PATH], since a processed
 /// value is never text, and takes a list of paths. [`build_symbol_table`] and
-/// [`MergedParameterDefinition::check_constraints`] (so `create_job`) apply it.
+/// [`MergedParameterDefinition::check_constraints`] (so `create_job`) apply it. A value
+/// that is already a string or a list of strings is returned as it is.
 ///
 /// openjd-sessions maps a LIST[PATH] value by a wider rule
 /// (`Session::map_list_path_param` in `crates/openjd-sessions/src/session.rs`): it also
-/// takes a path, an empty list of any element type, and a list of lists of paths or
-/// strings. `list_path_values_accepted_by_create_job_are_accepted_by_the_session` there
-/// pins every value this accepts to be accepted by the session too, and names the
-/// values only the session takes.
+/// takes a path, an empty list of any element type, and a list of paths or strings
+/// built as the generic `ListList` variant.
+/// `list_path_values_accepted_by_create_job_are_accepted_by_the_session` there pins
+/// every value this accepts to be accepted by the session too, and names the values
+/// only the session takes. `JobListPathParameterDefinition::check_value_constraints`
+/// (`template/expr_parameters.rs`), which the template-level `check_constraints` uses,
+/// is narrower: it refuses the empty `list[nulltype]`, and words its refusal
+/// `expected list[path], got <type>`.
 fn path_parameter_text(
     value: &openjd_expr::ExprValue,
     param_type: JobParameterType,
-) -> Result<openjd_expr::ExprValue, String> {
-    use openjd_expr::ExprValue;
+) -> Result<std::borrow::Cow<'_, openjd_expr::ExprValue>, String> {
+    use openjd_expr::{ExprType, ExprValue};
+    use std::borrow::Cow;
+    let strings = |elements: &[String]| {
+        ExprValue::make_list(
+            elements.iter().cloned().map(ExprValue::String).collect(),
+            ExprType::STRING,
+        )
+        .map(Cow::Owned)
+        .map_err(|e| e.to_string())
+    };
     if param_type == JobParameterType::Path {
-        return path_input_text(value).map(|s| ExprValue::String(s.to_string()));
+        return match value {
+            ExprValue::String(_) => Ok(Cow::Borrowed(value)),
+            other => path_input_text(other).map(|s| Cow::Owned(ExprValue::String(s.to_string()))),
+        };
     }
     match value {
-        ExprValue::ListString(elements, _) | ExprValue::ListPath(elements, _, _) => {
-            Ok(ExprValue::ListString(elements.clone(), 0))
-        }
-        _ if is_untyped_empty_list(value) => Ok(ExprValue::ListString(Vec::new(), 0)),
+        ExprValue::ListString(..) => Ok(Cow::Borrowed(value)),
+        ExprValue::ListPath(elements, _, _) => strings(elements),
+        _ if is_untyped_empty_list(value) => strings(&[]),
         other => Err(cannot_coerce(other, param_type)),
     }
 }

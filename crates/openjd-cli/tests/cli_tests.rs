@@ -3644,8 +3644,9 @@ steps:
         f
     }
 
-    // Each of these tests runs the CLI several times, so that an order taken from a
-    // HashMap, whose iteration order is seeded per map, would differ between runs.
+    // The ordering tests below that run the CLI several times do so because an order
+    // taken from a HashMap, whose iteration order is seeded per map, would differ
+    // between runs.
 
     #[test]
     fn test_tasks_report_the_first_bad_value_in_definition_order() {
@@ -3799,7 +3800,8 @@ steps:
     #[test]
     fn test_tasks_from_the_parameter_space_print_parameter_values_in_definition_order() {
         // The iterator's combination tree for `(Alpha, Zeta) * Mid` gives Mid first; the
-        // banner lists the step's definition order, as openjd-cli (Python) does.
+        // banner lists the step's definition order (see specs/cli/run.md for how
+        // openjd-cli (Python) differs when the combination reorders the names).
         let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
         write!(
             f,

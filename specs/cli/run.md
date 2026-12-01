@@ -187,15 +187,18 @@ requires and as the chunks the CLI computes itself are.
 The values of a task keep the order given: the order of the `--task-param` arguments, or of a
 `--tasks` map's keys in the JSON or YAML document. A JSON key given twice keeps its first position
 and its last value, as a Python `dict` does; a YAML document with a key given twice is refused
-(`duplicate mapping key`), where Python takes the last value. A YAML merge key (`<<`) contributes
-its keys where the merge appears, where Python's YAML reader lists merged keys first. Errors come
+(`duplicate mapping key`), where Python takes the last value. The keys a YAML merge key (`<<`)
+brings in come after the map's own keys, wherever the merge appears, where Python's YAML reader
+lists them first. Errors come
 in a fixed order. Names the step does not define are reported first, in byte-wise name order
 (`Unknown task parameter 'X'.`), then defined names with no value, in definition order (`Missing
 task parameter 'C'.`), all in one error. When the names match, the values are coerced in
 definition order and the first that fails is reported. The task's parameter set, and the
 `Parameter values:` banner before each task, list the values in the order given, as
 `<name>(<TYPE>) = <value>` with each value's text as given (a JSON number as written by
-`serde_json`, `1.50` as `1.5`), as openjd-cli (Python) prints them.
+`serde_json`, `1.50` as `1.5`), as openjd-cli (Python) prints them. Python writes a JSON float as
+its `str`, which differs from `serde_json` for small and large exponents (`1e-7` is `1e-07` in
+Python, `0.00001` is `1e-05`); the same text is a STRING task parameter's value.
 
 **Divergence from openjd-cli (Python):** Python checks every task set before the session
 starts and reports all of them in one message (`Errors defining task parameter values:` then

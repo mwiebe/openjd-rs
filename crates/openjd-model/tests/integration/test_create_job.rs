@@ -593,10 +593,15 @@ fn build_symbol_table_binds_a_path_parameter_as_raw_text_only() {
         format!("{raw:?}"),
         format!("{:?}", ExprValue::String(r"C:\a".into()))
     );
+    // A list of strings built by `make_list`, which also records its memory size for the
+    // evaluator's budget.
     let raw_list = symtab.get_value("RawParam.L").expect("RawParam.L is set");
     assert_eq!(
         format!("{raw_list:?}"),
-        format!("{:?}", ExprValue::ListString(vec!["/a".into()], 0))
+        format!(
+            "{:?}",
+            ExprValue::make_list(vec![ExprValue::String("/a".into())], ExprType::STRING).unwrap()
+        )
     );
 }
 
@@ -722,6 +727,12 @@ fn build_symbol_table_refuses_a_list_path_value_that_is_not_a_list_of_strings_or
         (
             ExprValue::Unresolved(ExprType::list(ExprType::PATH).unwrap()),
             "unresolved[list[path]]",
+        ),
+        // Of no element type but not empty, which only direct construction of the
+        // variant gives: not the empty list of any list type.
+        (
+            ExprValue::ListList(vec![ExprValue::Null], ExprType::NULLTYPE, 0),
+            "list[nulltype]",
         ),
     ];
     for (value, kind) in same_as_preprocess {

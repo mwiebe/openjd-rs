@@ -182,9 +182,11 @@ with an element type other than string or path (`list[int]`) is refused, as prep
 Two values differ from preprocess: a list of paths, of any length, which preprocess refuses
 (`Cannot coerce list[path] to LIST[PATH]`), is taken here; and a string, number or bool for
 `LIST[PATH]`, which preprocess reads as JSON text, is refused here, since a processed value is
-never text. **Divergence from openjd-model (Python):** Python's `create_job` refuses these values
-with its own messages (`Parameter L: list items must be strings, got int.`, or a `TypeError` for
-a PATH value that is not text), and refuses a list of paths for `LIST[PATH]`.
+never text. **Divergence from openjd-model (Python):** Python's `create_job` refuses a value with
+no text with its own messages (`Parameter L: list items must be strings, got int.`,
+`Parameter L: value must be a list, got int.`, or a `TypeError` for a PATH value that is not
+text), refuses a list of paths for `LIST[PATH]`, and reads a string for `LIST[PATH]` as JSON
+text (`'["/a"]'` is the list `["/a"]`), which openjd-rs refuses here.
 
 ### create_job
 
@@ -342,6 +344,12 @@ budgets template validation and the session runtime apply.
      that integer: `"+5"` renders `5`, where the same text as a `<floatstring>`, or
      as the element without EXPR, keeps its sign and renders `+5`. A decimal string
      keeps its spelling either way (`"+2.5"` renders `+2.5`).
+
+     A whole-field INT or FLOAT range expression whose list holds a member that is not
+     a number (a `LIST[LIST[INT]]` parameter's inner list, say) fails naming the
+     member's expression type: `Expected int in range, got list[int]`, or `Expected
+     float in range, got ...` for FLOAT. **Divergence from openjd-model (Python):**
+     Python names the kind only (`Expected int in range, got list`).
 
      The §3.4.2 limit of 1024 characters after resolution is not applied to INT or
      FLOAT elements, only to STRING and PATH ones. An INT element only has to parse,

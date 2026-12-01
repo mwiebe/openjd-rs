@@ -525,6 +525,9 @@ impl JobListPathParameterDefinition {
         reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
     )]
     pub fn check_value_constraints(&self, value: &ExprValue) -> Result<(), String> {
+        // `create_job` decides which LIST[PATH] values have text by a wider rule
+        // (`path_parameter_text` in `job/create_job/parameters.rs`), which also takes an
+        // empty `list[nulltype]` and words its refusal `Cannot coerce <type> to LIST[PATH]`.
         let items = match value {
             ExprValue::ListString(v, _) | ExprValue::ListPath(v, _, _) => v,
             _ => {
