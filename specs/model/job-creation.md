@@ -709,13 +709,10 @@ first, and, for one that names none, against the attached Environments by `envir
 A disabled entry is resolved to learn the `activation` that decides what it means (§3.2 item
 3.2).
 
-- **One match:** the entry refers to it, whatever `required` says (§3.2.1 item 1). When the
-  match is an attachment that declares no parameters, such as one whose Environment Template does
-  not list `ENV_PARAMS`, and the entry is enabled, has `required: false` and supplies parameters,
-  the parameters are ignored (§3.2.1 item 1): the entry still requests an `ON_REQUEST` attachment,
-  and a warning at `steps[i] -> dependencies[j] -> parameters` names the Environment and the
-  ignored keys. The keys of an entry with `required` true or absent for such an attachment are
-  constraint 5 errors (step 5).
+- **One match:** the entry refers to it, whatever `required` says (§3.2.1 item 1). An enabled
+  entry's `parameters` are checked at step 5 whatever `required` says, so one that supplies
+  parameters to an attachment that declares none, such as one whose Environment Template does not
+  list `ENV_PARAMS`, is a constraint 5 error.
 - **No match:** for an enabled entry with `required` true or absent, an error at `steps[i] ->
   dependencies[j] -> environment` naming the Environment and the attached documents (or saying
   that none is attached); with `required: false`, the entry is ignored (§3.2.1 item 2), and
@@ -795,8 +792,11 @@ no value from it.
   value for `Step::environment_values_equal`, for `openjd run`'s choice of Environments to
   re-enter, and for the shared resolutions of step 6 and step 8.
 - **Constraint 5:** a key that the Environment does not declare, including any key of an entry
-  for an Environment that declares no parameters (but see step 3 for a `required: false` one),
-  is an error at the entry, reported whatever the Environment's own `enableIf` or group.
+  for an Environment that declares no parameters, is an error at the entry, whatever the entry's
+  `required` says, reported whatever the Environment's own `enableIf` or group. An Environment that
+  declares none gets one error at `steps[i] -> dependencies[j] -> parameters`, the message
+  template validation gives ([validation.md](validation.md)), naming the Environment by its label
+  and the supplied keys.
 - **Constraint 7:** a parameter with neither a supplied value nor a `default`, of an
   Environment that applies to the Step, superseded or disabled included, is reported at
   `steps[i]`, before any Environment's `enableIf` is evaluated, in at most two errors per Step,

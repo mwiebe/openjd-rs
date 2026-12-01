@@ -15,10 +15,10 @@ use openjd_model::{check_environment_templates, EnvironmentStatus, ModelError};
 use crate::env_params_common::{
     always_disabled, ambiguous, amount_conflict, assert_errors, at, attached_env,
     attribute_conflict, c7_attached, check, check_err, check_err_same_as_create, check_ok, create,
-    create_err, create_ok, ext_attachment, ext_missing, missing_entry, model, rendered_values,
-    requests_ext, submission, table, template_ctx, two_wrap_layers, undeclared,
-    unreachable_by_name, warnings, Submission, CONDA, DOCKER, ENV_HEAD, HEAD, PLAIN_HEAD, RUN,
-    STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
+    create_err, create_ok, ext_attachment, ext_missing, job_err, job_ok, missing_entry, model,
+    none_declared, rendered_values, requests_ext, submission, table, template_ctx, two_wrap_layers,
+    undeclared, unreachable_by_name, warnings, Submission, CONDA, DOCKER, ENV_HEAD, HEAD,
+    PLAIN_HEAD, RUN, STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
 };
 
 /// What `openjd run` reports for the same submission: the warnings of
@@ -341,6 +341,28 @@ fn the_sample_job_passes_with_each_sample_environment_and_with_none() {
     assert_eq!(warnings, apply(VIDEO, &[], &[]).unwrap());
 }
 
+#[test]
+fn the_sample_job_is_rejected_with_a_conda_environment_that_declares_none() {
+    // Each Step's enabled `required: false` Conda entry supplies parameters
+    // that an Environment Template without ENV_PARAMS does not declare
+    // (§3.2 constraint 5): one error per entry.
+    let label = "'Conda' (EnvironmentTemplate[0])";
+    let expected = [
+        (0, 0, "Packages"),
+        (1, 1, "Packages"),
+        (2, 1, "Channels, Packages"),
+        (3, 1, "Packages"),
+    ]
+    .map(|(step, dep, keys)| {
+        none_declared(
+            &format!("JobTemplate -> steps[{step}] -> dependencies[{dep}]"),
+            label,
+            keys,
+        )
+    });
+    check_err_same_as_create(VIDEO, &[OLD_CONDA], &strs(&expected));
+}
+
 // ── §3.2.1 items 1–5: resolution and the attachments' names ──────────
 
 /// §3.2.1 items 2 to 5 at `check`, as at job creation. A required entry
@@ -484,59 +506,102 @@ fn labels_name_the_attachments() {
     );
 }
 
-// ── §3.2.1 item 1: an entry's parameters to an Environment that declares none ───
+// ── §3.2 constraint 5: an entry's parameters to an Environment that declares none ───
 
-/// §3.2.1 item 1 at `check`, as at job creation. An optional entry's
-/// parameters to an Environment that declares none are ignored with one
-/// warning, and a wrong-typed literal in the ignored values is not
-/// checked; a required entry's are rejected, and `required` absent means
-/// `true`; and the rule applies to an enabled entry only, since a disabled
-/// one supplies nothing whatever it names (§3.2 item 3.2), so neither warns
-/// about its parameters.
+/// `ENV_HEAD`'s `Conda`, which lists `ENV_PARAMS` and declares no
+/// parameters.
+fn bare_conda(activation: &str) -> String {
+    format!(
+        "{ENV_HEAD}environment: {{name: Conda,{activation} script: {{actions: {{onEnter: \
+         {{command: x}}}}}}}}\n"
+    )
+}
+
+/// Constraint 5 at `check`, as at job creation, for an enabled entry that
+/// supplies parameters to an attached Environment that declares none: it is
+/// rejected whatever `required` says (`required` absent means `true`), with
+/// one error naming the entry, the Environment and the keys, whether or
+/// not the Environment Template lists `ENV_PARAMS`, and before any value is
+/// checked, so a wrong-typed literal adds no error. A `required: false`
+/// entry naming an Environment no one attached is still accepted with its
+/// warning (§3.2.1 item 2), and a disabled entry supplies nothing, so its
+/// parameters are not checked (§3.2 item 3.2).
 #[test]
 fn an_entrys_parameters_to_an_environment_that_declares_none() {
-    let required = [
-        "JobTemplate -> steps[0] -> dependencies[0] -> parameters:\n\tEnvironment \
-                     'Conda' (EnvironmentTemplate[0]) declares no parameters, so this entry must \
-                     not supply any; it supplies Packages.",
-    ];
+    let entry = "JobTemplate -> steps[0] -> dependencies[0]";
+    let label = "'Conda' (EnvironmentTemplate[0])";
+    let packages = none_declared(entry, label, "Packages");
+    let both = none_declared(entry, label, "Channels, Packages");
+    let optional = steps_naming("Conda", false, "{Packages: [a, b], Channels: x}");
     let required_jt = steps_naming("Conda", true, "{Packages: x}");
+    let bare = bare_conda("");
+    let other = OLD_CONDA.replace("name: Conda", "name: Other");
     table(
         &[
             (
-                "optional: ignored",
-                case(
-                    &steps_naming("Conda", false, "{Packages: [a, b], Channels: x}"),
-                    &[OLD_CONDA],
-                    Gives::Warns(own(&[
-                        "JobTemplate -> steps[0] -> dependencies[0] -> parameters: Environment \
-                         'Conda' (EnvironmentTemplate[0]) declares no parameters, and this entry \
-                         has 'required: false', so its parameters are ignored: Channels, \
-                         Packages. The Step's Sessions get no values from it (Template Schemas \
-                         §3.2.1 item 1).",
-                    ])),
-                ),
+                "optional, without ENV_PARAMS: rejected",
+                rejected(&optional, &[OLD_CONDA], &[&both]),
+            ),
+            (
+                "optional, with ENV_PARAMS and no definitions: rejected",
+                rejected(&optional, &[&bare], &[&both]),
             ),
             (
                 "required: rejected",
-                rejected(&required_jt, &[OLD_CONDA], &required),
+                rejected(&required_jt, &[OLD_CONDA], &[&packages]),
             ),
             (
                 "required absent: rejected",
                 rejected(
                     &required_jt.replace("    required: true\n", ""),
                     &[OLD_CONDA],
-                    &required,
+                    &[&packages],
                 ),
             ),
             (
-                "optional and disabled: no warning",
+                "optional, enabled by an expression: rejected at job creation",
                 case(
-                    &steps_naming("Conda", false, "{Packages: x}").replace(
+                    &optional.replace(
+                        "    required: false\n",
+                        "    required: false\n    enableIf: \"Job.Name == 'J'\"\n",
+                    ),
+                    &[OLD_CONDA],
+                    Gives::Deferred(vec![fails(&[], own(&[&both]))]),
+                ),
+            ),
+            (
+                "optional, no such attachment: accepted",
+                case(
+                    &optional,
+                    &[&other],
+                    Gives::Warns(own(&[
+                        "JobTemplate -> steps[0] -> dependencies[0] -> environment: names \
+                         Environment 'Conda', which is not a jobEnvironments entry of the Job \
+                         Template, and none of the attached Environment Templates \
+                         (EnvironmentTemplate[0]) defines it. The entry has 'required: false', \
+                         so it has no effect.",
+                    ])),
+                ),
+            ),
+            (
+                "optional and disabled: unchecked",
+                case(
+                    &optional.replace(
                         "    required: false\n",
                         "    required: false\n    enableIf: false\n",
                     ),
                     &[OLD_CONDA],
+                    Gives::Warns(vec![]),
+                ),
+            ),
+            (
+                "required and disabled: unchecked",
+                case(
+                    &required_jt.replace(
+                        "    required: true\n",
+                        "    required: true\n    enableIf: false\n",
+                    ),
+                    &[&bare_conda(" activation: BY_DEFAULT,")],
                     Gives::Warns(vec![]),
                 ),
             ),
@@ -546,33 +611,67 @@ fn an_entrys_parameters_to_an_environment_that_declares_none() {
 }
 
 #[test]
-fn an_always_environment_that_declares_none_ignores_an_optional_entrys_parameters() {
-    // §3.2.1 item 1 holds whatever the attachment's `activation`.
-    let always = format!(
-        "{ENV_HEAD}environment: {{name: Conda, activation: ALWAYS, script: {{actions: {{onEnter: \
-         {{command: x}}}}}}}}\n"
-    );
+fn an_environment_that_declares_none_rejects_an_optional_entrys_parameters_whatever_its_activation()
+{
+    // Constraint 5 holds whatever the attachment's `activation`.
     let jt = steps_naming("Conda", false, "{Packages: [a, b]}");
-    let expected = [
-        "JobTemplate -> steps[0] -> dependencies[0] -> parameters: Environment 'Conda' \
-                     (EnvironmentTemplate[0]) declares no parameters, and this entry has \
-                     'required: false', so its parameters are ignored: Packages. The Step's \
-                     Sessions get no values from it (Template Schemas §3.2.1 item 1).",
-    ];
-    assert_eq!(check_ok(&jt, &[&always]), expected);
-    let created = create_ok(&jt, &[&always], &[]);
-    assert_eq!(warnings(&created), expected);
-    assert_eq!(
-        created.environment_statuses[0].environments[0].status,
-        EnvironmentStatus::Entered
+    let expected = none_declared(
+        "JobTemplate -> steps[0] -> dependencies[0]",
+        "'Conda' (EnvironmentTemplate[0])",
+        "Packages",
     );
+    for activation in ["ALWAYS", "BY_DEFAULT", "ON_REQUEST"] {
+        let env = bare_conda(&format!(" activation: {activation},"));
+        check_err_same_as_create(&jt, &[&env], &[&expected]);
+    }
+    // Without the parameters, the Step's Sessions enter it, an `ON_REQUEST`
+    // one because the entry requests it.
+    let jt = jt.replace("    parameters: {Packages: [a, b]}\n", "");
+    for activation in ["ALWAYS", "BY_DEFAULT", "ON_REQUEST"] {
+        let env = bare_conda(&format!(" activation: {activation},"));
+        assert_eq!(check_ok(&jt, &[&env]), Vec::<String>::new(), "{activation}");
+        let created = create_ok(&jt, &[&env], &[]);
+        assert_eq!(warnings(&created), Vec::<String>::new(), "{activation}");
+        assert_eq!(
+            created.environment_statuses[0].environments[0].status,
+            EnvironmentStatus::Entered,
+            "{activation}"
+        );
+    }
 }
 
 #[test]
-fn ignored_parameters_warnings_keep_entry_order_among_the_other_warnings() {
+fn a_job_environment_that_declares_none_rejects_an_entrys_parameters() {
+    // Template validation reports constraint 5 for an enabled entry naming
+    // a Job Environment, which must not have `required: false` (constraint
+    // 8), and leaves a disabled one unchecked (§3.2 item 3.2).
+    let jt = |required: &str, enable_if: &str| {
+        format!(
+            "{HEAD}jobEnvironments:\n- {{name: Plain, activation: BY_DEFAULT, variables: {{V: \
+             x}}}}\nsteps:\n- name: S\n  dependencies:\n  - {{environment: \
+             Plain{required}{enable_if}, parameters: {{A: x, B: y}}}}\n  {RUN}\n"
+        )
+    };
+    let expected = none_declared("steps[0] -> dependencies[0]", "'Plain'", "A, B");
+    for required in ["", ", required: true"] {
+        job_err(&jt(required, ""), &[&expected]);
+    }
+    job_err(
+        &jt(", required: false", ""),
+        &[
+            "steps[0] -> dependencies[0] -> required:\n\tmust not be false: 'Plain' is a \
+             jobEnvironments entry, which is always present.",
+            &expected,
+        ],
+    );
+    job_ok(&jt("", ", enableIf: false"));
+}
+
+#[test]
+fn warnings_keep_step_and_entry_order_in_check_and_job_creation() {
     // An unreachable attachment's warning comes first, then each Step's
-    // entries' warnings in Step and entry order, whatever their kind, in
-    // both check and job creation.
+    // entries' warnings in Step and entry order, in both check and job
+    // creation.
     let jt = [
         HEAD,
         r#"jobEnvironments:
@@ -581,12 +680,12 @@ steps:
 - name: S
   dependencies:
   - {environment: Missing, required: false}
-  - {environment: Conda, required: false, parameters: {P: a}}
+  - {environment: Conda, required: false}
+  - {environment: Missing3, required: false}
   script: {actions: {onRun: {command: x}}}
 - name: T
   dependencies:
   - {environment: Missing2, required: false}
-  - {environment: Conda, required: false, parameters: {Q: b}}
   script: {actions: {onRun: {command: x}}}
 "#,
     ]
@@ -606,17 +705,16 @@ steps:
         [
             "EnvironmentTemplate[1] -> environment -> name",
             "JobTemplate -> steps[0] -> dependencies[0] -> environment",
-            "JobTemplate -> steps[0] -> dependencies[1] -> parameters",
+            "JobTemplate -> steps[0] -> dependencies[2] -> environment",
             "JobTemplate -> steps[1] -> dependencies[0] -> environment",
-            "JobTemplate -> steps[1] -> dependencies[1] -> parameters",
         ]
     );
 }
 
 #[test]
-fn every_ignored_entry_of_a_later_step_gets_its_own_warning_with_the_documents_label() {
-    // Each enabled `required: false` entry is decided on its own, on any
-    // Step, and the warning names the attachment by its label.
+fn every_optional_entry_of_any_step_gets_its_own_error_with_the_documents_label() {
+    // Each enabled `required: false` entry is checked on its own, on any
+    // Step, and the error names the attachment by its label.
     let jt = [
         HEAD,
         "steps:\n- name: S\n  ",
@@ -631,66 +729,25 @@ fn every_ignored_entry_of_a_later_step_gets_its_own_warning_with_the_documents_l
     let s = submission(&jt, &[OLD_CONDA, &other], &[]);
     let labels = ["queue/conda.yaml"];
     let expected = [
-        "JobTemplate -> steps[1] -> dependencies[0] -> parameters: Environment 'Conda' \
-         (queue/conda.yaml) declares no parameters, and this entry has 'required: false', so its \
-         parameters are ignored: P. The Step's Sessions get no values from it (Template Schemas \
-         §3.2.1 item 1).",
-        "JobTemplate -> steps[1] -> dependencies[1] -> parameters: Environment 'Other' \
-         (EnvironmentTemplate[1]) declares no parameters, and this entry has 'required: false', \
-         so its parameters are ignored: Q. The Step's Sessions get no values from it (Template \
-         Schemas §3.2.1 item 1).",
+        none_declared(
+            "JobTemplate -> steps[1] -> dependencies[0]",
+            "'Conda' (queue/conda.yaml)",
+            "P",
+        ),
+        none_declared(
+            "JobTemplate -> steps[1] -> dependencies[1]",
+            "'Other' (EnvironmentTemplate[1])",
+            "Q",
+        ),
     ];
-    assert_eq!(check_labelled(&s, &labels).unwrap(), expected);
-    let created = s.create_with(&labels, &template_ctx(&s.jt)).unwrap();
-    assert_eq!(warnings(&created), expected);
-}
-
-#[test]
-fn an_ignored_entry_still_requests_an_on_request_environment() {
-    // §3.2.1 item 1: the entry still refers to the attachment, so the Step
-    // requests the ON_REQUEST `Lic`, and its literal host requirements
-    // combine with the Step's (§3.3.3). They conflict, which both `check`
-    // and job creation report.
-    let lic = format!(
-        "{ENV_HEAD}environment: {{name: Lic, activation: ON_REQUEST, hostRequirements: \
-         {{amounts: [{{name: amount.worker.vcpu, min: 8}}]}}, script: {{actions: {{onEnter: \
-         {{command: x}}}}}}}}\n"
-    );
-    let jt = steps_naming("Lic", false, "{Product: maya}").replace(
-        "  script:",
-        "  hostRequirements: {amounts: [{name: amount.worker.vcpu, max: 4}]}\n  script:",
-    );
-    let checked = check(&jt, &[&lic]).expect_err("expected a host requirements conflict");
-    let applied = apply(&jt, &[&lic], &[]).expect_err("expected a host requirements conflict");
-    assert_eq!(checked.to_string(), applied.to_string());
-    assert_errors(
-        &checked.to_string(),
-        "Submission",
-        &[&amount_conflict(
-            "JobTemplate -> steps[0]",
-            "S",
-            "amount.worker.vcpu",
-            "EnvironmentTemplate[0] -> environment -> hostRequirements (Environment 'Lic') \
-             requires min 8, and JobTemplate -> steps[0] -> hostRequirements requires max 4",
-        )],
-    );
-    // Without the conflict, both accept it with the warning, and the
-    // Step's Sessions enter `Lic`.
-    let jt = jt.replace("max: 4", "max: 16");
-    assert_eq!(
-        check_ok(&jt, &[&lic]),
-        [
-            "JobTemplate -> steps[0] -> dependencies[0] -> parameters: Environment 'Lic' \
-          (EnvironmentTemplate[0]) declares no parameters, and this entry has 'required: false', \
-          so its parameters are ignored: Product. The Step's Sessions get no values from it \
-          (Template Schemas §3.2.1 item 1)."
-        ]
-    );
-    let created = create_ok(&jt, &[&lic], &[]);
-    assert_eq!(
-        created.environment_statuses[0].environments[0].status,
-        EnvironmentStatus::Entered
-    );
+    let expected = strs(&expected);
+    let checked = check_labelled(&s, &labels).unwrap_err().to_string();
+    assert_errors(&checked, "Submission", &expected);
+    let created = s
+        .create_with(&labels, &template_ctx(&s.jt))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(checked, created);
 }
 
 // ── §3.2 constraints 5–7 against the resolved Environment ────────────

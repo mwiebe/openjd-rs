@@ -995,9 +995,6 @@ pub(crate) struct Entry<'a> {
     enabled: Option<bool>,
     /// What its name refers to (step 3).
     target: EntryTarget,
-    /// Whether the attachment it refers to ignores its `parameters`
-    /// (§3.2.1 item 1, step 3).
-    ignored: bool,
 }
 
 impl Entry<'_> {
@@ -1102,8 +1099,7 @@ impl<'a> StepState<'a> {
     }
 
     /// What the Step's enabled entry for Environment `c` supplies, if it
-    /// has one: nothing when the attachment ignores the entry's
-    /// `parameters`.
+    /// has one.
     pub(crate) fn supplied<'s>(
         &'s self,
         c: usize,
@@ -1114,8 +1110,8 @@ impl<'a> StepState<'a> {
                 && matches!(e.target, EntryTarget::JobEnvironment(t) | EntryTarget::Attached(t) if t == c)
         })?;
         let params = match &entry.dep.parameters {
-            Some(p) if !entry.ignored => &p.0,
-            _ => none,
+            Some(p) => &p.0,
+            None => none,
         };
         Some(Supplied {
             params,
@@ -1165,7 +1161,6 @@ pub(crate) fn step2_entry_enable_ifs(
             path,
             enabled,
             target: EntryTarget::Absent,
-            ignored: false,
         });
     }
 }
@@ -1175,10 +1170,11 @@ pub(crate) fn step2_entry_enable_ifs(
 /// A Job Environment comes first, then the attachments. For an enabled
 /// entry, a required one that resolves to nothing, and a name two or more
 /// attachments define, are errors; an optional one that resolves to nothing
-/// has no effect, with a warning (item 2); and one whose attachment
-/// declares no parameters, with `required: false`, has its `parameters`
-/// ignored, with a warning (item 1). Any other entry supplies nothing, so
-/// it is resolved only to learn what it may mean (step 4): one that
+/// has no effect, with a warning (item 2). An enabled entry's `parameters`
+/// are checked at step 5 whatever `required` says, so one for an
+/// Environment that declares none is an error (§3.2 constraint 5). Any
+/// other entry supplies nothing, so it is resolved only to learn what it
+/// may mean (step 4): one that
 /// resolves to nothing has no effect, whatever `required` says, and a name
 /// two or more attachments define refers to each of them (item 3).
 pub(crate) fn step3_resolve_entries(
@@ -1204,15 +1200,11 @@ pub(crate) fn step3_resolve_entries(
         );
         // A required entry that names nothing is an error, which stops the
         // Step, so only an optional one's `not_found` is ever returned.
-        match (&e.target, &e.dep.parameters) {
-            (EntryTarget::Absent, _) => state.not_found.push(OptionalEntryNotFound {
+        if matches!(e.target, EntryTarget::Absent) {
+            state.not_found.push(OptionalEntryNotFound {
                 dependency_index: e.index,
                 environment: e.name.to_string(),
-            }),
-            (EntryTarget::Attached(d), Some(params)) => {
-                e.ignored = set.ignores_parameters(*d, required, &params.0, &e.path, warnings);
-            }
-            _ => {}
+            });
         }
     }
 }
