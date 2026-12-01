@@ -665,7 +665,7 @@ pub(super) fn coerce_to_job_parameter_type(
     // A native empty list of no element type (`list[nulltype]`, which the Python
     // bindings pass for `[]`) is an empty list of any list type, as `[]` text is. An
     // empty list that has an element type keeps the rules below, so an empty
-    // `ListPath` is still refused for `LIST[STRING]` and `LIST[PATH]`.
+    // `ListPath` is refused for `LIST[STRING]` and `LIST[PATH]`.
     if let (Some(element_type), ExprValue::ListList(elements, element_expr_type, _)) =
         (list_element_type(param_type), value)
     {
@@ -864,6 +864,9 @@ impl<'a> PathParameterOptions<'a> {
 /// List `values` in job parameter order: the entries for the job template's
 /// parameters in definition order, then every other entry (such as one only an
 /// environment template defines) in byte-wise name order.
+///
+/// A template that has not been validated can define a name twice; its entry is
+/// then listed once per definition.
 ///
 /// `JobParameterValues` is a `HashMap`, whose iteration order is seeded per map.
 /// [`create_job`](crate::create_job()) builds `Job::parameters` in this order, and

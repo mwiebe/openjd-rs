@@ -452,7 +452,7 @@ fn duplicate_env_name_across_job_and_step_rejected() {
 }
 
 // ══════════════════════════════════════════════════════════════
-// HashMap ordering in Environment.variables
+// Environment.variables entries
 // ══════════════════════════════════════════════════════════════
 
 #[test]

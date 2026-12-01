@@ -264,25 +264,29 @@ pub fn pipeline(
     }
     // `==` ignores map order, and a cloned map keeps its order, so compare
     // the serialized job with one created from a fresh decode of the source.
-    let redecoded = serde_json::from_str(source)
-        .ok()
-        .and_then(|v| decode_job_template(v, Some(&all_extensions()), &limits()).ok());
-    if let Some(again) = redecoded {
-        match create_job(&again, &values, &ctx) {
-            Ok(j3) => match (serde_json::to_string(&job), serde_json::to_string(&j3)) {
-                (Ok(a), Ok(b)) => oracle!(
-                    a == b,
-                    "create_job serializes differently for a fresh decode:\n{a}\n{b}"
-                ),
-                (Err(e), _) | (_, Err(e)) => {
-                    oracle!(false, "a created job fails to serialize: {e}")
-                }
-            },
-            Err(e) => oracle!(
-                false,
-                "create_job fails for a fresh decode of its template: {e}"
+    // Every caller passes JSON text that ends with the job template's
+    // document (`env_gen` puts an environment template's first). The
+    // template decoded with at most these extensions, so it decodes again.
+    let again = match serde_json::Deserializer::from_str(source)
+        .into_iter::<serde_json::Value>()
+        .last()
+    {
+        Some(Ok(v)) => decode_job_template(v, Some(&all_extensions()), &limits())
+            .map_err(|e| format!("a decoded job template fails to decode again: {e}")),
+        other => Err(format!("the pipeline source is not JSON text: {other:?}")),
+    };
+    match again.and_then(|t| {
+        create_job(&t, &values, &ctx)
+            .map_err(|e| format!("create_job fails for a fresh decode of its template: {e}"))
+    }) {
+        Ok(j3) => match (serde_json::to_string(&job), serde_json::to_string(&j3)) {
+            (Ok(a), Ok(b)) => oracle!(
+                a == b,
+                "create_job serializes differently for a fresh decode:\n{a}\n{b}"
             ),
-        }
+            (Err(e), _) | (_, Err(e)) => oracle!(false, "a created job fails to serialize: {e}"),
+        },
+        Err(e) => oracle!(false, "{e}"),
     }
 
     surface(template, &job, &ctx);

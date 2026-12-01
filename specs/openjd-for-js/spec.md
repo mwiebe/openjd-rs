@@ -189,7 +189,7 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `createJob` | `(template: JobTemplate, params: Record<string, string>, pathOptions: PathParameterOptions, limits?: CallerLimits) → Job` | Create a fully resolved Job from a template and parameter values. Resolves all format strings, expands parameter spaces. `limits.maxTaskCount` is checked after expansion. |
-| `preprocessJobParameters` | `(template: JobTemplate, rawValues: Record<string, string>, pathOptions: PathParameterOptions) → Map<string, ExprValue>` | Coerce raw string parameter values to typed ExprValues per the parameter definitions. The map lists the parameters in definition order, as `Job.parameters` does. |
+| `preprocessJobParameters` | `(template: JobTemplate, rawValues: Record<string, string>, pathOptions: PathParameterOptions) → Map<string, Map<"type" \| "value", string>>` | Coerce raw string parameter values per the parameter definitions, filling defaults. Each entry maps `type` to the parameter type's Rust variant name (such as `Float`) and `value` to the coerced value's display string. The map lists the parameters in definition order, as `Job.parameters` does. |
 | `mergeJobParameterDefinitions` | `(templates: (JobTemplate \| EnvironmentTemplate)[]) → JobParameterDefinition[]` | Merge parameter definitions from multiple templates per the spec's merging rules. |
 | `evaluateLetBindings` | `(bindings: string[], symbols: SymbolTable) → SymbolTable` | Evaluate `let` bindings and add results to the symbol table. |
 | `createEnvironment` | `(envTemplate: EnvironmentTemplate, params: Record<string, string>) → Environment` | Create a resolved Environment from a template. |
@@ -273,7 +273,7 @@ Returned by `createJob`. All format strings are resolved.
 |----------|------|
 | `name` | `string` |
 | `script` | `EnvironmentScript \| undefined` |
-| `variables` | `Map<string, string>` |
+| `variables` | `Map<string, string>`, in the template's order, which is name order for a decoded template |
 
 #### `Action`
 

@@ -7866,7 +7866,8 @@ fn an_empty_list_path_still_meets_its_length_constraints() {
 fn a_native_empty_list_is_accepted_for_every_list_type() {
     // A native `[]` (the Python bindings pass one) is a `list[nulltype]`, a ListList of
     // no elements. It comes out the way the same parameter's `[]` text does, for every
-    // list type. An empty ListPath stays refused (see the two tests above).
+    // list type. An empty ListPath is refused (see
+    // `a_submitted_list_path_value_is_refused_at_any_length`).
     let td = TestDirs::new();
     let empty = openjd_expr::ExprValue::make_list(vec![], openjd_expr::ExprType::NULLTYPE)
         .expect("an empty list");

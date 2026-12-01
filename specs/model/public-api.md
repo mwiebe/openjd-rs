@@ -661,7 +661,9 @@ pub struct job::Environment {
     pub name: String,
     pub description: Option<String>,
     pub script: Option<EnvironmentScript>,
-    /// In the order of the template's `variables`.
+    /// In the order of the template's `variables`: byte-wise name order
+    /// for a decoded template, where the Python reference keeps document
+    /// order.
     pub variables: Option<IndexMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references.
     pub resolved_symtab: Option<SerializedSymbolTable>,

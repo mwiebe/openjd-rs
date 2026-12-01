@@ -405,23 +405,22 @@ async fn enter_with_overlong_variable_fails_the_action() {
     .await;
 }
 
-/// When more than one variable is invalid, the error reported is
-/// deterministic: variables resolve in sorted key order, so the
-/// alphabetically-first invalid one is reported regardless of the
-/// `variables` HashMap's iteration order. Pins the sort (a mutant that
-/// drops it reports whichever the map happens to visit first).
+/// When more than one variable is invalid, the error reported is the
+/// alphabetically-first invalid one, because variables resolve in sorted
+/// key order rather than in the order of the `variables` map. Pins the
+/// sort: the map lists `ZZZ_BAD` first, which a mutant that drops the sort
+/// reports.
 #[tokio::test]
 async fn enter_with_several_bad_variables_reports_the_sorted_first() {
     let root = TempDir::new().unwrap();
     let (mut s, _seen) = session(&root, JobParameterValues::new());
-    // Several invalid variables; AAA_BAD sorts first. On correct (sorted)
-    // code AAA_BAD is always reported; a mutant that drops the sort reports
-    // whichever the HashMap visits first, so more invalid keys raise the
-    // chance it is caught.
+    // Several invalid variables, listed out of name order; AAA_BAD sorts
+    // first.
     let e = env_with_variables(
         "Env",
         Some(action("echo exited")),
         &[
+            ("ZZZ_BAD", "{{Param.Missing}}"),
             ("MMM_GOOD", "set"),
             ("AAA_BAD", "{{Param.Missing}}"),
             ("BBB_BAD", "{{Param.Missing}}"),
@@ -431,7 +430,6 @@ async fn enter_with_several_bad_variables_reports_the_sorted_first() {
             ("FFF_BAD", "{{Param.Missing}}"),
             ("GGG_BAD", "{{Param.Missing}}"),
             ("HHH_BAD", "{{Param.Missing}}"),
-            ("ZZZ_BAD", "{{Param.Missing}}"),
         ],
     );
     let err = s
@@ -447,15 +445,14 @@ async fn enter_with_several_bad_variables_reports_the_sorted_first() {
 }
 
 /// A failed variable resolution sets none of the environment's variables,
-/// as in Python, so its onExit doesn't see a partial set. `variables` is a
-/// HashMap, so without this the outcome would depend on iteration order.
+/// as in Python, so its onExit doesn't see a partial set.
 #[tokio::test]
 async fn enter_with_one_bad_variable_sets_none_of_them() {
     let root = TempDir::new().unwrap();
     let (mut s, _seen) = session(&root, JobParameterValues::new());
-    // Variables resolve in sorted key order, so a bad variable that sorts
-    // last still leaves none set: this kills a mutant that sets each as it
-    // resolves regardless of HashMap iteration order.
+    // A bad variable that comes last, both in the map and in sorted key
+    // order, still leaves none set: this kills a mutant that sets each as
+    // it resolves.
     let vars: Vec<(String, String)> = (0..8)
         .map(|i| (format!("GOOD{i}"), "set".to_string()))
         .chain([("ZZZ_BAD".to_string(), "{{Param.Missing}}".to_string())])

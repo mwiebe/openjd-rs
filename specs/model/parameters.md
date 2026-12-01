@@ -200,7 +200,7 @@ two input modes:
   spelling. A list of lists is always rebuilt this way, so it comes out as `list[list[int]]` even
   when empty. A native empty list with no element type (`list[nulltype]`, which the Python
   bindings pass for `[]`) is accepted for every list type and comes out as that type's `[]` text
-  does. Otherwise the other list types still need their exact list variant: a `ListPath` value,
+  does. Otherwise the other list types need their exact list variant: a `ListPath` value,
   empty or not, is refused for `LIST[STRING]` and `LIST[PATH]` by design. **Known gaps:** a native `LIST[BOOL]`
   value is not coerced element by element, so a native list of `"true"` strings is refused while
   the text `'["true"]'` is accepted. A native path element under an INT or FLOAT element type
