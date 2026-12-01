@@ -3702,6 +3702,35 @@ fn check_environment_templates_checks_a_grouped_job_environment_it_knows_is_ente
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// The grouped Job Environment a Step known to be enabled enters is found
+/// among the Job's Environments after the attached ones, and a Step not
+/// known to be enabled is not counted (RFC 0011 `<Environment>` item 3).
+/// `Other` is attached and requested by no Step, so it is not entered;
+/// `E1` is the second Job Environment.
+#[test]
+fn check_environment_templates_finds_the_grouped_environment_after_the_attachments() {
+    let body = |step_enable_if: &str| {
+        format!(
+            "parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\njobEnvironments:\n- name: E0\n  variables: {{U: u}}\n- name: E1\n  exclusiveGroup: G\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: '{{{{1 // 0}}}}'}}\n  variables: {{V: v}}\nsteps:\n- name: S\n{step_enable_if}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let other = env_ok(
+        "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nenvironment:\n  name: Other\n  activation: ON_REQUEST\n  variables: {W: w}\n",
+    );
+    let attached = [AttachedEnvironmentTemplate::new(&other)];
+    let jt = jt_ok(&body(""), HEADER);
+    let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &["JobTemplate -> jobEnvironments[1] -> envParameterDefinitions[0] -> default:\n\tFailed to parse interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~"],
+    );
+    // S is not known to be enabled, so nothing knows E1 is entered.
+    let pending = jt_ok(&body("  enableIf: \"Param.Run\"\n"), HEADER);
+    check_environment_templates(&pending, &attached, &template_ctx(&pending))
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
 fn fb1_like_check_err(hr: &str, expected: &str) {
     let src = format!(
         "{HR_HEADER}steps:\n- name: S\n  hostRequirements: {hr}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"

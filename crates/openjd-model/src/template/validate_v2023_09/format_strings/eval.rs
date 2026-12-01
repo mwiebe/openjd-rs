@@ -390,8 +390,8 @@ pub(super) fn add_fs_validation_error(
 /// Report the unavailable `Steps.*` references of a format string that
 /// pass 8 does not otherwise evaluate: a whole-field expression `range` of a
 /// `STRING`, `PATH`, or `FLOAT` Task parameter. Those fields are checked only
-/// when job creation resolves them, a gap that predates `CONTROL_FLOW`; RFC
-/// 0011's `Steps.*` scope rules are still enforced on them here.
+/// when job creation resolves them, with or without `CONTROL_FLOW`; RFC
+/// 0011's `Steps.*` scope rules are enforced on them here.
 pub(super) fn check_steps_refs_only(
     fs: &FormatString,
     symtab: &SymbolTable,

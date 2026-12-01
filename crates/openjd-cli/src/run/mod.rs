@@ -133,7 +133,7 @@ struct RunContext {
     /// The template lists CONTROL_FLOW: a Task whose Action fails to set up
     /// (an expression that fails to resolve) fails the Task, and the run
     /// reports it as for a Task that exits non-zero. Without CONTROL_FLOW
-    /// the run stops with the error, as before.
+    /// the run stops with the error.
     control_flow: bool,
 }
 

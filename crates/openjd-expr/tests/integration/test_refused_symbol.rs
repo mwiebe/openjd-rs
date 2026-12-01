@@ -220,3 +220,21 @@ fn a_keyword_named_symbol_is_named_as_written() {
         )
     );
 }
+
+/// `entries`, the reader a host uses for values it binds, does not accept a
+/// refused symbol's entry: it has no `type`. Only `to_symtab` restores one.
+#[test]
+fn entries_reject_a_refused_entry() {
+    use openjd_expr::SerializedSymbolTableError;
+    let ser =
+        SerializedSymbolTable::from_value(serde_json::json!([{"name": "Big", "refused": WHY}]));
+    let read: Vec<_> = ser.entries().unwrap().collect();
+    assert_eq!(
+        read,
+        [Err(SerializedSymbolTableError::NoType("Big".to_string()))]
+    );
+    assert_eq!(
+        ser.to_symtab(PathFormat::Posix).unwrap().refusal("Big"),
+        Some(WHY)
+    );
+}

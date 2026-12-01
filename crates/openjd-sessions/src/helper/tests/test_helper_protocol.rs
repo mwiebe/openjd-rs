@@ -527,8 +527,8 @@ fn test_helper_resolves_output_file() {
 }
 
 /// Without `outputFiles` the helper leaves the line alone, and only the
-/// line terminator is stripped: trailing spaces, tabs, and a form feed stay
-/// (the Unix runner used to trim all trailing whitespace).
+/// line terminator is stripped: trailing spaces, tabs, and a form feed stay,
+/// as on the Windows runner and the direct path.
 #[cfg(unix)]
 #[test]
 fn test_helper_without_output_files_sends_out_unchanged() {
