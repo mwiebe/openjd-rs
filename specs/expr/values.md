@@ -652,7 +652,9 @@ correct format for the receiving process.
 
 `to_json_transport` fails for a value whose type `from_json_transport` could not read
 back as the same type, such as a type nested more than 10 levels deep (see
-symbol-table.md, [Wire Format](symbol-table.md#wire-format)).
+symbol-table.md, [Wire Format](symbol-table.md#wire-format)). It also fails for an
+`Unresolved` value, which has no concrete value to carry and which `from_json_transport`
+refuses: `the transport format cannot carry an unresolved value (type 'unresolved[int]')`.
 
 Decoding parses a string value as [from_str_coerce](#from_str_coerce) does, except that an
 `int` or `float` value must be the number exactly: the white space a numeric string may

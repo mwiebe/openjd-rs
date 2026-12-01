@@ -1503,9 +1503,9 @@ impl ExprValue {
     /// # Errors
     ///
     /// Returns an error if [`Self::from_json_transport`] could not read the
-    /// value's type back as the same type, such as a type nested deeper
-    /// than [`ExprType::parse`] reads. This checks the type only: an
-    /// `Unresolved` value encodes, but `from_json_transport` refuses it.
+    /// value back: an `Unresolved` value, which has no concrete value to
+    /// carry, or a value whose type it could not read back as the same type,
+    /// such as a type nested deeper than [`ExprType::parse`] reads.
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String> {
         let type_str = self.transport_type()?;
         let value = self.transport_value();
@@ -1517,11 +1517,17 @@ impl ExprValue {
     /// transport readers use, cannot read that string back (with `parse`'s
     /// error), or reads it back as a different type, so every type written
     /// is read back as itself (`serialized_symtab_*` and
-    /// `transport_refuses_a_type_past_the_parse_limit` test it). This
-    /// checks the type only: the readers still refuse an `Unresolved`
-    /// value, which `SymbolTable`'s `Serialize` impl skips. Shared by
-    /// [`Self::to_json_transport`] and that impl.
+    /// `transport_refuses_a_type_past_the_parse_limit` test it). Also fails
+    /// for an `Unresolved` value, which the readers refuse
+    /// (`SymbolTable`'s `Serialize` impl skips those before calling this).
+    /// Shared by [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {
+        if self.is_unresolved() {
+            return Err(format!(
+                "the transport format cannot carry an unresolved value (type '{}')",
+                self.expr_type()
+            ));
+        }
         let ty = self.expr_type();
         let type_str = ty.to_string();
         let back = ExprType::parse(&type_str)

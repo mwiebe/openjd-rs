@@ -1909,3 +1909,20 @@ fn transport_refuses_a_type_past_the_parse_limit() {
         "the transport format cannot read back its type: Type nesting depth exceeded"
     );
 }
+
+/// `to_json_transport` refuses an `Unresolved` value, which
+/// `from_json_transport` cannot read back, rather than writing its display
+/// text as the value.
+#[test]
+fn transport_refuses_an_unresolved_value() {
+    let v = ExprValue::Unresolved(ExprType::INT);
+    assert_eq!(
+        v.to_json_transport().unwrap_err(),
+        "the transport format cannot carry an unresolved value (type 'unresolved[int]')"
+    );
+    let v = ExprValue::Unresolved(ExprType::list(ExprType::PATH).unwrap());
+    assert_eq!(
+        v.to_json_transport().unwrap_err(),
+        "the transport format cannot carry an unresolved value (type 'unresolved[list[path]]')"
+    );
+}
