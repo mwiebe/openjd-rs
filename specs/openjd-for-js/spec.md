@@ -717,16 +717,20 @@ The JS bindings are considered production-ready when:
 
 ```
 crates/openjd-for-js/
-├── tests/               ← Rust (rlib) integration tests for wasm_bindgen wrappers
-├── js-tests/            ← JS-side integration tests (run via vitest)
-│   ├── conformance/     ← Conformance suite adapted for JS
-│   ├── expr/            ← Ported from Python expr binding tests
-│   ├── model/           ← Ported from Python model binding tests
-│   ├── boundary/        ← WASM serialization boundary edge cases
-│   └── memory/          ← Memory leak / lifecycle tests
-├── TEST_PORT_CHECKLIST.md
+├── tests/                         ← Rust (rlib) integration tests for wasm_bindgen wrappers
+├── js-tests/                      ← JS-side tests; vitest runs js-tests/**/*.test.{js,ts}
+│   ├── smoke.test.js              ← Tests of the exported functions and classes
+│   ├── expression-length.test.js  ← Long and deeply nested expressions at the wasm32
+│   │                                 512-byte expression cap
+│   ├── deep-shapes.js             ← Expression shapes shared by the two files below it
+│   ├── deep-shapes-child.js       ← Parses the shapes in a child `node --stack-size` process
+│   └── helpers.js                 ← Loads the wasm module in Node.js
 └── vitest.config.ts
 ```
+
+No JS test yet runs the conformance suite, or checks the WASM boundary or memory
+lifecycle on its own. The three sections below describe those planned tests (see
+[Development Methodology](#development-methodology)).
 
 ### Conformance Tests
 

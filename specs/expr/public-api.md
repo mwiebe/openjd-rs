@@ -851,10 +851,10 @@ impl ExprValue {
     pub fn to_json_transport(&self) -> serde_json::Value;
     pub fn transport_value(&self) -> serde_json::Value;
     pub fn from_json_transport(
-        raw: &serde_json::Value, binding_type: &ExprType, path_format: PathFormat,
+        json: &serde_json::Value, path_format: PathFormat,
     ) -> Result<Self, String>;
     pub fn from_transport_value(
-        raw: &serde_json::Value, binding_type: &ExprType, path_format: PathFormat,
+        value: &serde_json::Value, target: &ExprType, path_format: PathFormat,
     ) -> Result<Self, String>;
 
     /// Equality with spec-defined cross-type semantics.

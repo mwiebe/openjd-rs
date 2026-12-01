@@ -28,7 +28,7 @@ pub enum ModelError {
 | `ModelValidation` | Semantic validation failure: template parsed but violates spec rules. Contains structured `ValidationErrors` with per-field paths |
 | `FormatStringError` | Format string interpolation error, with optional source position for diagnostics. `source` holds the `ExpressionError` behind the failure, and `Error::source()` returns it, when `create_job` fails to resolve the job name, a host-requirement amount or attribute name, an amount bound, or an attribute value, and when the error converts from a `FormatStringValidationError` that carries one; otherwise it is `None`. `chunks` field resolution failures, and an amount bound whose multi-segment text is not a valid or finite number, are reported as `Expression` with a message-only error instead |
 | `Expression` | Expression evaluation error (from `openjd-expr`) |
-| `Compatibility` | Parameter merge conflicts between templates |
+| `Compatibility` | Parameter merge conflicts between templates (see [job-creation.md](job-creation.md#merge_job_parameter_definitions)), and a [`create_job`](job-creation.md#create_job) context whose specification revision differs from the template's or that does not enable every extension the template declares |
 | `UnsupportedSchema` | Unknown `specificationVersion` value |
 
 Marked `#[non_exhaustive]` to allow adding variants without breaking downstream code.

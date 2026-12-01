@@ -145,9 +145,25 @@ Total environments: 1
 ### JSON Format
 
 The JSON output includes a `status` and `message` field for consistency with the Python
-CLI's `OpenJDCliResult` pattern, plus structured data for all summary fields. Step
-parameter definitions are arrays of `{"name", "type"}` objects. Optional fields
-(`description`, `environments`, `dependencies`) are omitted when empty.
+CLI's `OpenJDCliResult` pattern, plus structured data for all summary fields.
+`print_cli_result` writes it with `serde_json::to_string_pretty`, which indents 2 spaces.
+The objects are `serde_json::Map`s, and without serde_json's `preserve_order` feature a
+`Map` keeps its keys in byte-wise order, so every object's keys are listed in that order.
+
+Besides `status`, `message` and `name`, the job summary object has `parameter_definitions`
+(each `{"name", "description", "type", "value"}`, `description` omitted when the template
+gives none), `total_steps`, `total_tasks`, `total_environments`, `root_environments` (each
+`{"name", "parent"}`) and `steps`. Each step has `name`, `description`, `total_tasks`,
+`parameter_definitions` (each `{"name", "type"}`), and `environments` and `dependencies`,
+which are the number of step environments and of dependencies. `parameter_definitions`,
+`total_environments`, `root_environments` and each step's `description`,
+`parameter_definitions`, `environments` and `dependencies` are omitted when empty or zero.
+
+Besides `status` and `message`, the step summary object (`--step`) has `job_name`,
+`step_name`, `total_tasks`, `total_parameters` and `total_environments`, which are always
+present, and `dependencies` (each `{"step_name"}`) and `parameter_definitions` (each
+`{"name", "type"}`), which are omitted when empty. It does not list the step's
+environments; only the human-readable output does.
 
 ### YAML Format
 
@@ -218,9 +234,17 @@ names:
 | Result type | `OpenJDJobSummaryResult` / `OpenJDStepSummaryResult` dataclasses | `JobSummaryResult` / `StepSummaryResult` structs implementing `CliResult` |
 | Output decorator | `@print_cli_result` handles format dispatch | The shared `print_cli_result` function in `src/common.rs` |
 | JSON/YAML parity | Identical structured output in both | Identical — same value, different serializer |
-| Parameter display | Shows `description` field | Shows `value` field |
+| JSON and YAML key order | Dataclass field order | Byte-wise order of the key names |
+| JSON indentation | 4 spaces (`json.dumps(..., indent=4)`) | 2 spaces (`serde_json::to_string_pretty`) |
+| YAML string quoting | Single quotes where a string needs them (`value: '3'`) | Double quotes (`value: "3"`) |
+| Job summary `steps[].environments` | A list of `{"name", "description", "parent"}` objects | The number of step environments |
+| Job summary `steps[].dependencies` | A list of `{"step_name"}` objects | The number of dependencies |
+| Job summary `root_environments[]` | `{"name", "description", "parent"}` | `{"name", "parent"}`: no `description` |
+| `--step` `total_parameters` and `total_environments` | Omitted when zero | Always present, `0` included |
+| `--step` `environments` | A list of `{"name", "description", "parent"}` objects | Not present |
 
-The Python CLI's summary shows parameter descriptions (from the template definition) while
-the Rust CLI shows resolved parameter values. Both are useful — the Python approach helps
-users understand what parameters mean, while the Rust approach shows what values will be
-used for job execution.
+Python builds the JSON and YAML from its result dataclasses with `_asdict_omit_null`, which
+drops every field whose value is empty or zero, and writes YAML with
+`yaml.safe_dump(..., sort_keys=False)`. It omits an environment's `description` when the
+environment has none. The human-readable output does not differ in these ways: it
+shows the same counts, and lists each environment with its parent and description.

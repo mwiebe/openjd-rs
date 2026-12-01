@@ -58,7 +58,7 @@ The crate follows a clean 3-layer architecture:
 - **`job/`** — Instantiation layer: validated templates → resolved `Job` structs
 - **`types/` + `error/` + `capabilities/`** — Shared infrastructure
 
-The `template` module is `pub(crate)` with selected types re-exported through `lib.rs`. This is good encapsulation.
+The `template` module is public (`pub mod template` in `lib.rs`), and `lib.rs` also re-exports the decode entry points and selected types at the crate root.
 
 ### Public API Surface
 

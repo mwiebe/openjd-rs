@@ -645,7 +645,7 @@ display string and scalar values are serialized as JSON strings:
 | `Bool(true)` | `{"type": "bool", "value": "true"}` |
 | `Path { value, .. }` | `{"type": "path", "value": "/tmp"}` |
 | `ListInt([1,2])` | `{"type": "list[int]", "value": ["1", "2"]}` |
-| `Null` | `{"type": "nulltype", "value": ""}` |
+| `Null` | `{"type": "nulltype", "value": "null"}` |
 
 `from_json_transport` takes a `PathFormat` parameter to construct path values with the
 correct format for the receiving process.

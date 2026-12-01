@@ -1411,8 +1411,8 @@ fn coerce_list_elements<T>(
     // The hint types an empty list only, so it must name the variant the elements
     // above produce. A PATH element coerces to an `ExprValue::String`, because a
     // job parameter stores a path as a string -- see `value_matches_type` -- so
-    // `STRING` is the hint for `LIST[PATH]`. `PATH` here gave the empty case a
-    // `ListPath`, a second representation. Issue #389.
+    // `STRING` is the hint for `LIST[PATH]`, and an empty `LIST[PATH]` value is the
+    // same `ListString` variant as a non-empty one.
     let hint = match element_type {
         JobParameterType::Path => openjd_expr::ExprType::STRING,
         other => other.expr_type(),
