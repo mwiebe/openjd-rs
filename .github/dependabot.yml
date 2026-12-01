@@ -6,11 +6,12 @@
 version: 2
 updates:
   # The workspace and the fuzz harness, which is its own workspace with its
-  # own Cargo.lock. Each group below opens one PR that updates both locks.
-  # If the two locks still resolve a package differently, the Linux fuzz
-  # replay check fails until the output of `scripts/fuzz.sh sync-lock` is
-  # pushed to the PR. The groups apply to version updates, except
-  # cargo-security, which applies to security updates.
+  # own Cargo.lock. Each group below puts an update in one PR across both
+  # directories, so the PR updates both locks. If the two locks still
+  # resolve a package differently, the Linux fuzz replay check fails until
+  # the output of `scripts/fuzz.sh sync-lock` is pushed to the PR. The
+  # groups apply to version updates, except cargo-security, which applies
+  # to security updates.
   - package-ecosystem: "cargo"
     directories:
       - "/"
@@ -30,11 +31,12 @@ updates:
     allow:
       - dependency-type: "all"
     # arbitrary, derive_arbitrary and libfuzzer-sys are used only by the
-    # fuzz harness and are updated by hand. The arbitrary crates decide how
-    # the committed corpus bytes decode, so a bump needs the corpus checked
-    # against it; libfuzzer-sys depends on arbitrary and builds the
-    # libFuzzer runtime the nightly fuzz job runs. `scripts/fuzz.sh
-    # sync-lock` keeps all three at their committed versions too.
+    # fuzz harness and are updated by hand, security fixes included. The
+    # arbitrary crates decide how the committed corpus bytes decode, so a
+    # bump needs the corpus checked against it; libfuzzer-sys depends on
+    # arbitrary and builds the libFuzzer runtime the nightly fuzz job runs.
+    # `scripts/fuzz.sh sync-lock` keeps all three at their committed
+    # versions too.
     ignore:
       - dependency-name: "arbitrary"
       - dependency-name: "derive_arbitrary"
