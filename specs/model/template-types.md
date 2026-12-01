@@ -160,9 +160,13 @@ pub struct Environment {
     pub name: String,
     pub description: Option<Description>,
     pub script: Option<EnvironmentScript>,
-    pub variables: Option<HashMap<String, FormatString>>,
+    pub variables: Option<IndexMap<String, FormatString>>,
 }
 ```
+
+`variables` keeps the order it was built in. Decoding builds it from a `serde_json::Value`,
+whose maps are key-sorted, so a decoded template's `variables` are in byte-wise name
+order. `convert_environment` and `create_job` copy this order into `job::Environment`.
 
 ### EnvironmentScript (§4.1)
 

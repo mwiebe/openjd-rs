@@ -63,7 +63,7 @@ fn env_with_vars(name: &str, vars: HashMap<String, FormatString>) -> Environment
         name: name.into(),
         description: None,
         script: None,
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     }
 }
@@ -622,7 +622,7 @@ async fn test_enter_environment_with_env_vars() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     let id = s.enter_environment(&env, None, None, None).await.unwrap();
@@ -752,7 +752,7 @@ async fn test_enter_environment_with_resolved_variables() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     let id = s.enter_environment(&env, None, None, None).await.unwrap();
@@ -841,7 +841,7 @@ async fn test_exit_environment_with_env_vars() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars.clone()),
+        variables: Some(vars.clone().into_iter().collect()),
         resolved_symtab: None,
     };
     // Enter first to set vars
@@ -1019,7 +1019,7 @@ async fn test_def_via_stdout_overrides_direct() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     s.enter_environment(&env, None, None, None).await.unwrap();
@@ -1267,7 +1267,7 @@ async fn test_def_via_redacted_env_with_variables() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     s.enter_environment(&env, None, None, None).await.unwrap();

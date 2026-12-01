@@ -583,8 +583,9 @@ with the invariant `a == b ⇒ hash(a) == hash(b)`. Equality is
 structural on the *created job*, not the source template: derived
 state such as `resolved_symtab` participates, and since its transport
 format preserves original float literals, jobs created from `1.0` vs
-`1.00` parameter values compare unequal. Map-typed fields (`IndexMap`,
-`HashMap`) compare order-insensitively and hash as key-sorted entries.
+`1.00` parameter values compare unequal. Map-typed fields (`IndexMap`)
+compare order-insensitively and hash as key-sorted entries, while
+iteration and serialization follow the map's order.
 `f64` fields hash via `to_bits()` after normalizing `-0.0` to `0.0`,
 consistent with `-0.0 == 0.0`. Types whose (transitive) fields include
 `f64` — `Job`, `Step`, `StepParameterSpace`, `TaskParameter`,
@@ -647,7 +648,8 @@ pub struct job::Environment {
     pub name: String,
     pub description: Option<String>,
     pub script: Option<EnvironmentScript>,
-    pub variables: Option<HashMap<String, FormatString>>,
+    /// In the order of the template's `variables`.
+    pub variables: Option<IndexMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references.
     pub resolved_symtab: Option<SerializedSymbolTable>,
 }

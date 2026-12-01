@@ -82,11 +82,7 @@ fn env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> Environ
 
 fn env_with_variables(name: &str, on_exit: Option<Action>, vars: &[(&str, &str)]) -> Environment {
     Environment {
-        variables: Some(
-            vars.iter()
-                .map(|(k, v)| (k.to_string(), fs(v)))
-                .collect::<HashMap<_, _>>(),
-        ),
+        variables: Some(vars.iter().map(|(k, v)| (k.to_string(), fs(v))).collect()),
         ..env(name, None, on_exit)
     }
 }

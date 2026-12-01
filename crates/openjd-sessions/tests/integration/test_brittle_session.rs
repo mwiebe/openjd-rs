@@ -581,7 +581,7 @@ fn env_with_var(name: &str, value: &str) -> Environment {
         name: name.into(),
         description: None,
         script: None,
-        variables: Some(HashMap::from([("CLEAR_TEST_VAR".into(), fs(value))])),
+        variables: Some([("CLEAR_TEST_VAR".into(), fs(value))].into_iter().collect()),
         resolved_symtab: None,
     }
 }

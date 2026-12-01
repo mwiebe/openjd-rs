@@ -209,7 +209,7 @@ async fn test_env_with_variables() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     let result = session.enter_environment(&env, None, None, None).await;
@@ -228,7 +228,7 @@ async fn test_env_exit_removes_variables() {
         name: "test_env".to_string(),
         description: None,
         script: None,
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     session
@@ -501,7 +501,7 @@ async fn test_env_with_resolved_variables() {
             },
             embedded_files: None,
         }),
-        variables: Some(vars),
+        variables: Some(vars.into_iter().collect()),
         resolved_symtab: None,
     };
     let result = session.enter_environment(&env, None, None, None).await;

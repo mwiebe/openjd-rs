@@ -1,0 +1,13 @@
+specificationVersion: jobtemplate-2023-09
+name: Vars
+jobEnvironments:
+- name: JobEnv
+  variables: {Q: q, D: d, Z: z, A: a, M: m, C: c, X: x, B: b}
+steps:
+- name: S
+  stepEnvironments:
+  - name: StepEnv
+    variables: {s7: '7', s2: '2', s9: '9', s1: '1', s5: '5', s3: '3', s8: '8', s4: '4'}
+  script:
+    actions:
+      onRun: {command: echo}

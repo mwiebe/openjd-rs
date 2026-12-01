@@ -389,7 +389,7 @@ pub openjd_model::job::Environment::description: core::option::Option<alloc::str
 pub openjd_model::job::Environment::name: alloc::string::String
 pub openjd_model::job::Environment::resolved_symtab: core::option::Option<openjd_expr::symbol_table::SerializedSymbolTable>
 pub openjd_model::job::Environment::script: core::option::Option<openjd_model::job::EnvironmentScript>
-pub openjd_model::job::Environment::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
+pub openjd_model::job::Environment::variables: core::option::Option<indexmap::map::IndexMap<alloc::string::String, openjd_expr::format_string::FormatString>>
 impl core::clone::Clone for openjd_model::job::Environment
 pub fn openjd_model::job::Environment::clone(&self) -> openjd_model::job::Environment
 impl core::cmp::Eq for openjd_model::job::Environment
@@ -946,7 +946,7 @@ pub struct openjd_model::template::Environment
 pub openjd_model::template::Environment::description: core::option::Option<openjd_model::template::Description>
 pub openjd_model::template::Environment::name: alloc::string::String
 pub openjd_model::template::Environment::script: core::option::Option<openjd_model::template::EnvironmentScript>
-pub openjd_model::template::Environment::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
+pub openjd_model::template::Environment::variables: core::option::Option<indexmap::map::IndexMap<alloc::string::String, openjd_expr::format_string::FormatString>>
 impl core::clone::Clone for openjd_model::template::Environment
 pub fn openjd_model::template::Environment::clone(&self) -> openjd_model::template::Environment
 impl core::fmt::Debug for openjd_model::template::Environment
