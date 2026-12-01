@@ -77,6 +77,12 @@ lists the job template's parameters in the same order, but after them it also ho
 byte-wise name order, the parameters that only an `--environment` template defines, which the
 summary does not show.
 
+Task parameters are listed in each step's `taskParameterDefinitions` order, as the Python CLI
+lists them, both in the job summary's per-step details and in the `--step` summary, and in every
+output format. `task_param_summaries()` builds the list for both from the step's
+`StepParameterSpace::task_parameter_definitions`, which keeps the template's order. The
+`combination` expression does not change it.
+
 ## Task Count Calculation
 
 `step_total_tasks()` computes the total number of tasks for a step by constructing a
@@ -197,8 +203,8 @@ struct EnvInfo {
 ```
 
 These are display-oriented — they hold string representations ready for output, not the
-original model types. Task parameters are sorted alphabetically by name for deterministic
-output.
+original model types. `task_params` is in the step's task parameter definition order (see
+[Parameter Definition Order](#parameter-definition-order)).
 
 ## Task Parameter Type Names
 

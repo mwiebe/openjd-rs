@@ -4032,6 +4032,102 @@ steps:
         assert!(stdout.contains("C (INT)"), "stdout: {stdout}");
     }
 
+    /// Task parameters whose definition order is neither name order nor the
+    /// combination expression's order.
+    const TASK_PARAM_ORDER_TEMPLATE: &str = r#"specificationVersion: jobtemplate-2023-09
+name: OrderJob
+steps:
+- name: S
+  parameterSpace:
+    taskParameterDefinitions:
+    - name: Zeta
+      type: INT
+      range: "1-2"
+    - name: Alpha
+      type: STRING
+      range: ["a", "b"]
+    - name: Mid
+      type: FLOAT
+      range: ["1.5"]
+    combination: "(Alpha, Zeta) * Mid"
+  script:
+    actions:
+      onRun:
+        command: echo
+"#;
+
+    fn task_param_order_template() -> NamedTempFile {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        f.write_all(TASK_PARAM_ORDER_TEMPLATE.as_bytes()).unwrap();
+        f
+    }
+
+    /// `--step` lists task parameters in definition order, as the Python
+    /// CLI does; this is its output for the same template.
+    #[test]
+    fn test_summary_step_lists_task_params_in_definition_order() {
+        let f = task_param_order_template();
+        let (code, stdout, stderr) =
+            run_cli(&["summary", f.path().to_str().unwrap(), "--step", "S"]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            stdout,
+            "\n--- Summary for Step 'S' in Job 'OrderJob' ---\n\
+             \n\
+             Total tasks: 2\n\
+             Total task parameters: 3\n\
+             Total environments: 0\n\
+             \n\
+             Parameters:\n\
+             - Zeta (INT)\n\
+             - Alpha (STRING)\n\
+             - Mid (FLOAT)\n\
+             \n"
+        );
+    }
+
+    /// The job summary's per-step task parameters use the same order.
+    #[test]
+    fn test_summary_job_lists_task_params_in_definition_order() {
+        let f = task_param_order_template();
+        let (code, stdout, stderr) = run_cli(&["summary", f.path().to_str().unwrap()]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let steps = stdout
+            .split_once("--- Steps in 'OrderJob' ---\n")
+            .map(|(_, rest)| rest)
+            .unwrap_or_else(|| panic!("no steps section. stdout: {stdout}"));
+        assert_eq!(
+            steps,
+            "\n1. 'S' (2 total Tasks)\n\
+             \x20 Task parameters:\n\
+             \x20   - Zeta (INT)\n\
+             \x20   - Alpha (STRING)\n\
+             \x20   - Mid (FLOAT)\n\
+             \n\n"
+        );
+    }
+
+    /// The JSON output's `parameter_definitions` arrays use the same order,
+    /// for the job summary's steps and for `--step`.
+    #[test]
+    fn test_summary_json_lists_task_params_in_definition_order() {
+        let f = task_param_order_template();
+        let path = f.path().to_str().unwrap();
+        let expected = serde_json::json!([
+            {"name": "Zeta", "type": "INT"},
+            {"name": "Alpha", "type": "STRING"},
+            {"name": "Mid", "type": "FLOAT"},
+        ]);
+        let (code, stdout, stderr) = run_cli(&["summary", path, "--output", "json"]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let job: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(job["steps"][0]["parameter_definitions"], expected);
+        let (code, stdout, stderr) = run_cli(&["summary", path, "--step", "S", "--output", "json"]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let step: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(step["parameter_definitions"], expected);
+    }
+
     #[test]
     fn test_summary_job_with_root_envs() {
         let mut f = NamedTempFile::with_suffix(".yaml").unwrap();

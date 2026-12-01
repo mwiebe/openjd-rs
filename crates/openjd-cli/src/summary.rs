@@ -145,6 +145,20 @@ fn step_total_tasks(step: &job::Step) -> Result<u64, String> {
     }
 }
 
+/// The step's task parameters as `(name, type name)` pairs, in the step's
+/// definition order, as the Python CLI lists them.
+fn task_param_summaries(step: &job::Step) -> Vec<(String, String)> {
+    step.parameter_space
+        .as_ref()
+        .map(|ps| {
+            ps.task_parameter_definitions
+                .iter()
+                .map(|(name, tp)| (name.clone(), task_param_type_name(tp).to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn output_job_summary(
     job: &job::Job,
     param_order: &[String],
@@ -158,19 +172,7 @@ fn output_job_summary(
         .iter()
         .map(|s| {
             let total_tasks = step_total_tasks(s)?;
-            let task_params: Vec<(String, String)> = s
-                .parameter_space
-                .as_ref()
-                .map(|ps| {
-                    let mut v: Vec<_> = ps
-                        .task_parameter_definitions
-                        .iter()
-                        .map(|(name, tp)| (name.clone(), task_param_type_name(tp).to_string()))
-                        .collect();
-                    v.sort_by(|a, b| a.0.cmp(&b.0));
-                    v
-                })
-                .unwrap_or_default();
+            let task_params = task_param_summaries(s);
             let envs: Vec<String> = s
                 .step_environments
                 .as_ref()
@@ -267,19 +269,7 @@ fn output_step_summary(
         .ok_or_else(|| format!("Step '{step_name}' does not exist in Job '{}'.", job.name))?;
 
     let total_tasks = step_total_tasks(step)?;
-    let task_params: Vec<(String, String)> = step
-        .parameter_space
-        .as_ref()
-        .map(|ps| {
-            let mut v: Vec<_> = ps
-                .task_parameter_definitions
-                .iter()
-                .map(|(name, tp)| (name.clone(), task_param_type_name(tp).to_string()))
-                .collect();
-            v.sort_by(|a, b| a.0.cmp(&b.0));
-            v
-        })
-        .unwrap_or_default();
+    let task_params = task_param_summaries(step);
     let envs: Vec<EnvInfo> = step
         .step_environments
         .as_ref()
