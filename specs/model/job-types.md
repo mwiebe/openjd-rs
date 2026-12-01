@@ -69,7 +69,7 @@ parameters are in the same order in both.
 
 `outputs` holds the template's `jobOutputDefinitions`, in order, or `None` when it has
 none. It has `#[serde(default)]` and is skipped when `None`, so a Job without job outputs
-serializes as before. See [JobOutput](#joboutput-control_flow) below and
+serializes without it. See [JobOutput](#joboutput-control_flow) below and
 [job-outputs.md](job-outputs.md).
 
 ### JobOutput (CONTROL_FLOW)

@@ -267,7 +267,7 @@ the simulator and is reported as an internal error.
    only at step input binding; a Job without `CONTROL_FLOW` prints nothing). When
    a Step's Environment selection is applied after Job creation (a Step whose `enableIf` is
    decided at step input binding, and every loop body Step instance), its entry warnings
-   (`EnvironmentSelection::warnings`) are printed then, as `WARNING: <path>: <message>`. Its Tasks run as before, and each
+   (`EnvironmentSelection::warnings`) are printed then, as `WARNING: <path>: <message>`. Its Tasks then run, and each
    successful Action's `ActionResult.outputs` is recorded per Task, in the Step's
    per-Task iteration order, through the model's `ChunkTaskIndex` (a chunk's outputs are
    keyed by `CHUNK[INT]` value). Each value is printed with its unit after its Action
@@ -330,7 +330,7 @@ run (item 4 of "Each Step" above). It is recorded `Succeeded` but its outputs ar
 to anything (RFC 0011 §Reductions item 3). A Step that reads them becomes `Blocked` with
 `inputs from Step 'P' are incomplete because not all of its Tasks ran`, and a job output
 that reads them is not evaluated. This does not fail the run. A dependent that reads none
-of them runs as before.
+of them runs.
 
 **A Step run alone.** `--step X` without `--run-dependencies` runs no other Step, so the
 `Steps.*` values X reads from its producers must come from `--step-inputs`

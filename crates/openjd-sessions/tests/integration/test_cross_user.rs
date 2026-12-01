@@ -2344,8 +2344,8 @@ async fn test_cross_user_output_var_at_line_after_an_invalid_directive() {
 }
 
 /// A cancel that lands as soon as the action is armed, usually before the
-/// helper has read the Run command (which the idle helper would drop), still
-/// cancels the run instead of letting it finish.
+/// Run command is written, is held until Run (`HelperRunGate`) and cancels
+/// the run instead of letting it finish.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn test_cross_user_early_cancel_cancels_the_run() {
@@ -2398,8 +2398,8 @@ async fn run_notify_step(
         .unwrap()
 }
 
-/// An early cancel with a zero time limit is resent as TERMINATE, so a
-/// notify action's trap does not run and the action ends at once.
+/// An early cancel with a zero time limit is written after Run as TERMINATE,
+/// so a notify action's trap does not run and the action ends at once.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn test_cross_user_early_urgent_cancel_terminates() {

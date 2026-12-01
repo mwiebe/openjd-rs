@@ -1083,15 +1083,16 @@ impl SerializedSymbolTable {
     pub fn from_symtab(st: &SymbolTable) -> Self;
 
     /// The `{name, type, value}` entries, each with its name and type read.
-    /// A refused symbol's `{name, refused}` entry is not listed.
-    /// Fails before reading any entry when the value is not an array or holds
+    /// A refused symbol's `{name, refused}` entry has no `type`, so it is a
+    /// `NoType` error here. Fails before reading any entry when the value is not an array or holds
     /// more than `MAX_SYMBOL_TABLE_ENTRIES` entries.
     pub fn entries(&self)
         -> Result<impl Iterator<Item = Result<SerializedSymbolTableEntry<'_>, SerializedSymbolTableError>>, SerializedSymbolTableError>;
 
     /// Deserialize with the given path format applied to PATH-typed entries,
-    /// and a refused symbol's entry as a refused symbol. Reads each entry as
-    /// `entries` does; its errors are reported as their `Display` text.
+    /// and a refused symbol's entry (one with a `refused` reason) as a
+    /// refused symbol. Reads every other entry as `entries` does; errors are
+    /// reported as their `Display` text.
     pub fn to_symtab(&self, path_format: PathFormat) -> Result<SymbolTable, String>;
 
     pub fn as_value(&self) -> &serde_json::Value;
@@ -1121,10 +1122,10 @@ pub enum SerializedSymbolTableError {
 ```
 
 Each item of `entries` is one entry read, or why it could not be: `NoName`
-carries the entry's index, and `NoType`, `BadType`, `NoValue` and
-`BadRefusal` (a `refused` reason that is not a string) its name.
-`SerializedSymbolTableError`'s `Display` is the message `to_symtab` reports
-(`SerializedSymbolTable: missing 'name' field`, ...).
+carries the entry's index, and `NoType`, `BadType` and `NoValue` its name.
+`to_symtab` reports these too, and `BadRefusal`, with the entry's name, for a
+`refused` reason that is not a string. `SerializedSymbolTableError`'s `Display` is the
+message `to_symtab` reports (`SerializedSymbolTable: missing 'name' field`, ...).
 
 ### `symtab!` Macro
 

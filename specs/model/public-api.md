@@ -1547,8 +1547,8 @@ pub enum job::CancelationMode {
 ### CONTROL_FLOW Job Types (RFC 0011, RFC 0012)
 
 Re-exported from `job`. Every new `job::Step` field has `#[serde(default)]` and is
-skipped when it holds its default, so a Step serialized before `CONTROL_FLOW` still
-deserializes and a Step without `CONTROL_FLOW` features serializes as before.
+skipped when it holds its default, so a Step serialized without these fields
+deserializes, and a Step without `CONTROL_FLOW` features serializes without them.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]

@@ -3731,6 +3731,41 @@ fn check_environment_templates_finds_the_grouped_environment_after_the_attachmen
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// `check_environment_templates` checks the single-wrap-layer rule only for
+/// a Step known to be enabled, and one that is not neither heads nor joins
+/// the error of the Steps with the same layers (RFC 0011 `<Environment>`
+/// item 3). Here `S0` is not known to be enabled and `S1` is, with the same
+/// two layers: the error names `S1` alone, whichever comes first.
+#[test]
+fn check_environment_templates_checks_wrap_layers_of_known_enabled_steps_only() {
+    let wrap = "  script:\n    actions:\n      onWrapEnvEnter: {command: echo, args: [x]}\n      onWrapTaskRun: {command: echo, args: [x]}\n      onWrapEnvExit: {command: echo, args: [x]}\n";
+    let attached = env_ok(&format!(
+        "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS, WRAP_ACTIONS]\nenvironment:\n  name: W\n{wrap}"
+    ));
+    let step = |name: &str, enable_if: &str| {
+        format!("- name: {name}\n{enable_if}  script: {{actions: {{onRun: {{command: x}}}}}}\n")
+    };
+    let s0 = step("S0", "  enableIf: \"Param.On\"\n");
+    let s1 = step("S1", "");
+    for (steps, at) in [(format!("{s0}{s1}"), 1), (format!("{s1}{s0}"), 0)] {
+        let jt = jt_ok(
+            &format!(
+                "parameterDefinitions:\n- {{name: On, type: BOOL, default: true}}\njobEnvironments:\n- name: J\n{wrap}steps:\n{steps}"
+            ),
+            WRAP_HEADER,
+        );
+        let attached = [AttachedEnvironmentTemplate::new(&attached)];
+        let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
+        assert_errors(
+            &err.to_string(),
+            "Submission",
+            &[&format!(
+                "JobTemplate -> steps[{at}]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W' (EnvironmentTemplate[0]), 'J'. A Session may have at most one Environment defining wrap hooks (RFC 0008)."
+            )],
+        );
+    }
+}
+
 fn fb1_like_check_err(hr: &str, expected: &str) {
     let src = format!(
         "{HR_HEADER}steps:\n- name: S\n  hostRequirements: {hr}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
