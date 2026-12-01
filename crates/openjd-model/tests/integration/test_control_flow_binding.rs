@@ -2070,8 +2070,8 @@ fn an_enable_if_comparing_a_string_parameter_is_decided() {
 
 #[test]
 fn a_cycle_through_a_repeated_step_name_is_still_reported() {
-    // The cycle check keys Steps by name, as before step_dependency_order
-    // existed, so a template with a repeated name keeps its errors.
+    // The cycle check keys Steps by name, separately from
+    // step_dependency_order, so a template with a repeated name gets them.
     let template = "specificationVersion: jobtemplate-2023-09
 name: J
 steps:

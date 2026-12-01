@@ -142,7 +142,7 @@ pub(crate) fn cap_float_spellings(value: ExprValue) -> ExprValue {
         ExprValue::ListFloat(items) => ExprValue::ListFloat(items.into_iter().map(cap).collect()),
         ExprValue::ListList(items, ty, _) => {
             let items: Vec<ExprValue> = items.into_iter().map(cap_float_spellings).collect();
-            // The elements keep their types, so the list is built as before.
+            // The elements keep their types, so the list keeps its type.
             match ExprValue::make_list(items.clone(), ty.clone()) {
                 Ok(list) => list,
                 Err(_) => ExprValue::ListList(items, ty, 0),
