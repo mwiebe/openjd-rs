@@ -14,7 +14,7 @@ use crate::error::ModelError;
 use crate::template::{EnvironmentTemplate, JobParameterDefinition, JobTemplate};
 use crate::types::{
     DataFlow, JobParameterInputValues, JobParameterType, JobParameterValue, JobParameterValues,
-    ObjectType,
+    ObjectType, TaskParameterSet,
 };
 
 /// Merge parameter definitions from environment templates and the job template.
@@ -916,7 +916,7 @@ pub fn preprocess_job_parameters(
         let param_type = param.param_type;
         if let Some(input_val) = input_values.get(&param.name) {
             // Before the PATH branch, which reads any value as its display text.
-            if let Err(e) = refuse_unresolved_value(input_val) {
+            if let Err(e) = refuse_unresolved_value(input_val, "job") {
                 errors.push(format!("Parameter '{}': {e}", param.name));
                 continue;
             }
@@ -1512,19 +1512,26 @@ pub(super) fn json_to_expr_value(
     }
 }
 
-/// Refuse a job parameter value that is, or holds at any depth, an unresolved
-/// value ([`openjd_expr::ExprValue::find_unresolved`]). An unresolved value has
-/// no concrete value to bind, and the transport format cannot carry one, so a
-/// step's `resolved_symtab` would leave the symbol out and the job would fail
-/// at run time instead. The one check for every stage: [`build_symbol_table`]
-/// (which `create_job` uses) and the session runtime, through
-/// [`check_job_parameters_resolved`], and [`preprocess_job_parameters`] for a
-/// submitted value. The caller prefixes `Parameter '<name>': `.
-fn refuse_unresolved_value(value: &openjd_expr::ExprValue) -> Result<(), String> {
+/// Refuse a job or task parameter value that is, or holds at any depth, an
+/// unresolved value ([`openjd_expr::ExprValue::find_unresolved`]). An
+/// unresolved value has no concrete value to bind. For a job parameter, the
+/// transport format cannot carry one either, so a step's `resolved_symtab`
+/// would leave the symbol out and the job would fail at run time instead.
+/// `kind` (`"job"` or `"task"`)
+/// names the parameter kind in the message; the caller prefixes
+/// `Parameter '<name>': ` or `Task parameter '<name>': `.
+///
+/// The one check for parameter values: [`preprocess_job_parameters`] runs it
+/// on a submitted value, [`check_job_parameters_resolved`] (which
+/// [`build_symbol_table`] and openjd-sessions' `Session::with_config` run)
+/// on job parameter values, and [`check_task_parameters_resolved`] (which
+/// openjd-sessions' `Session::build_symbol_table` runs) on task parameter
+/// values.
+fn refuse_unresolved_value(value: &openjd_expr::ExprValue, kind: &str) -> Result<(), String> {
     match value.find_unresolved() {
         Some(ty) => Err(format!(
             "the value is or holds an unresolved value (type '{ty}'), \
-             and a job parameter needs a concrete value"
+             and a {kind} parameter needs a concrete value"
         )),
         None => Ok(()),
     }
@@ -1533,15 +1540,37 @@ fn refuse_unresolved_value(value: &openjd_expr::ExprValue) -> Result<(), String>
 /// Check that no job parameter value is, or holds at any depth, an unresolved
 /// value ([`openjd_expr::ExprValue::find_unresolved`]).
 ///
-/// Fails with `ModelError::DecodeValidation` naming the parameter; with
+/// Fails with `ModelError::DecodeValidation` naming the parameter
+/// (`Parameter 'I': the value is or holds an unresolved value (type
+/// 'unresolved[int]'), and a job parameter needs a concrete value`); with
 /// several, it names the first by name. [`build_symbol_table`] runs this
-/// check, and the session runtime runs it on the values it is given.
+/// check, and so does openjd-sessions' `Session::with_config`.
 pub fn check_job_parameters_resolved(params: &JobParameterValues) -> Result<(), ModelError> {
     let mut names: Vec<&String> = params.keys().collect();
     names.sort_unstable();
     for name in names {
-        refuse_unresolved_value(&params[name].value)
+        refuse_unresolved_value(&params[name].value, "job")
             .map_err(|e| ModelError::DecodeValidation(format!("Parameter '{name}': {e}")))?;
+    }
+    Ok(())
+}
+
+/// Check that no task parameter value is, or holds at any depth, an
+/// unresolved value ([`openjd_expr::ExprValue::find_unresolved`]).
+///
+/// Fails with `ModelError::DecodeValidation` naming the parameter (`Task
+/// parameter 'Frame': the value is or holds an unresolved value (type
+/// 'unresolved[int]'), and a task parameter needs a concrete value`); with
+/// several, it names the first by name. openjd-sessions'
+/// `Session::build_symbol_table` runs this check on the task parameter
+/// values it is given. The values a step's parameter space produces are
+/// always concrete.
+pub fn check_task_parameters_resolved(params: &TaskParameterSet) -> Result<(), ModelError> {
+    let mut names: Vec<&String> = params.keys().collect();
+    names.sort_unstable();
+    for name in names {
+        refuse_unresolved_value(&params[name].value, "task")
+            .map_err(|e| ModelError::DecodeValidation(format!("Task parameter '{name}': {e}")))?;
     }
     Ok(())
 }

@@ -356,7 +356,10 @@ impl Session {
     /// Build the action-time symbol table: Param.*, RawParam.*,
     /// Task.Param.*, Task.RawParam.*, Session.WorkingDirectory, and
     /// (if base is provided) everything already in the resolved
-    /// step-scope symbol table.
+    /// step-scope symbol table. Fails with `SessionError::Runtime`
+    /// (openjd-model's `check_task_parameters_resolved` message, naming
+    /// the first parameter by name) when a task parameter value is or
+    /// holds an unresolved value.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&TaskParameterSet>,

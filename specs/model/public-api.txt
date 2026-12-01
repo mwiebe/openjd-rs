@@ -36,6 +36,7 @@ impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
 pub fn openjd_model::create_job::parameters::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::parameters::check_job_parameters_resolved(&openjd_model::types::JobParameterValues) -> core::result::Result<(), openjd_model::error::ModelError>
+pub fn openjd_model::create_job::parameters::check_task_parameters_resolved(&openjd_model::types::TaskParameterSet) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::create_job::parameters::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::template::EnvironmentTemplate]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::parameters::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::template::EnvironmentTemplate], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub struct openjd_model::create_job::MergedParameterDefinition
@@ -62,6 +63,7 @@ impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
 pub fn openjd_model::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::check_job_parameters_resolved(&openjd_model::types::JobParameterValues) -> core::result::Result<(), openjd_model::error::ModelError>
+pub fn openjd_model::create_job::check_task_parameters_resolved(&openjd_model::types::TaskParameterSet) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> core::result::Result<openjd_model::job::Environment, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::create_job(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
@@ -172,6 +174,7 @@ impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
 pub fn openjd_model::job::create_job::parameters::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::parameters::check_job_parameters_resolved(&openjd_model::types::JobParameterValues) -> core::result::Result<(), openjd_model::error::ModelError>
+pub fn openjd_model::job::create_job::parameters::check_task_parameters_resolved(&openjd_model::types::TaskParameterSet) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::parameters::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::template::EnvironmentTemplate]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::parameters::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::template::EnvironmentTemplate], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub struct openjd_model::job::create_job::MergedParameterDefinition
@@ -198,6 +201,7 @@ impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
 pub fn openjd_model::job::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::check_job_parameters_resolved(&openjd_model::types::JobParameterValues) -> core::result::Result<(), openjd_model::error::ModelError>
+pub fn openjd_model::job::create_job::check_task_parameters_resolved(&openjd_model::types::TaskParameterSet) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> core::result::Result<openjd_model::job::Environment, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::create_job(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
@@ -2170,6 +2174,7 @@ impl core::fmt::Display for openjd_model::error::ValidationErrors
 pub fn openjd_model::error::ValidationErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn openjd_model::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::check_job_parameters_resolved(&openjd_model::types::JobParameterValues) -> core::result::Result<(), openjd_model::error::ModelError>
+pub fn openjd_model::check_task_parameters_resolved(&openjd_model::types::TaskParameterSet) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> core::result::Result<openjd_model::job::Environment, openjd_model::error::ModelError>
 pub fn openjd_model::create_job(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>

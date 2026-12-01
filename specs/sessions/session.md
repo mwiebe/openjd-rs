@@ -562,6 +562,16 @@ expressions are not numeric values. A value that cannot be coerced to its declar
 (e.g. INT `"abc"`) fails symbol table construction with a `SessionError::Runtime` naming
 the parameter.
 
+A task parameter value that is, or holds at any depth, an unresolved value fails symbol
+table construction before anything is built, with `SessionError::Runtime` carrying
+openjd-model's `check_task_parameters_resolved` message, naming the first such parameter
+by name (`Validation error: Task parameter 'Frame': the value is or holds an unresolved
+value (type 'unresolved[int]'), and a task parameter needs a concrete value`). Such a
+value has no concrete value to bind. `run_task` reports it as a failed action, like any
+other symbol table failure. Job parameter values are checked the same way when the
+session is created (see [Session Construction](#session-construction)), so none reaches
+this point.
+
 ### Pre-resolved symbol table path
 
 When the `base` parameter is provided (a `SerializedSymbolTable` from `create_job`), the

@@ -866,6 +866,70 @@ async fn run_task_with_uncoercible_task_parameter_fails_the_action() {
     assert_refused_until_cleared(&mut s).await;
 }
 
+/// A task parameter value that is or holds an unresolved value fails the
+/// action, with openjd-model's message, rather than binding as
+/// `<unresolved[int]>` or the empty path. With several, the first by name
+/// is named, whatever order the set holds them in.
+#[tokio::test]
+async fn run_task_with_unresolved_task_parameter_fails_the_action() {
+    use openjd_expr::ExprType;
+    let nested = ExprValue::ListList(
+        vec![ExprValue::ListList(
+            vec![ExprValue::unresolved(ExprType::INT)],
+            ExprType::INT,
+            0,
+        )],
+        ExprType::list(ExprType::INT).unwrap(),
+        0,
+    );
+    type Entries = Vec<(&'static str, TaskParameterType, ExprValue)>;
+    let cases: Vec<(Entries, &str)> = vec![
+        (
+            vec![(
+                "Frame",
+                TaskParameterType::Int,
+                ExprValue::unresolved(ExprType::INT),
+            )],
+            "Validation error: Task parameter 'Frame': the value is or holds an unresolved \
+             value (type 'unresolved[int]'), and a task parameter needs a concrete value",
+        ),
+        (
+            vec![
+                (
+                    "Zed",
+                    TaskParameterType::Path,
+                    ExprValue::unresolved(ExprType::PATH),
+                ),
+                ("Ok", TaskParameterType::Int, ExprValue::Int(1)),
+                ("Mid", TaskParameterType::String, nested),
+            ],
+            "Validation error: Task parameter 'Mid': the value is or holds an unresolved \
+             value (type 'unresolved[int]'), and a task parameter needs a concrete value",
+        ),
+    ];
+    for (entries, expected) in cases {
+        let root = TempDir::new().unwrap();
+        let (mut s, seen) = session(&root, JobParameterValues::new());
+        let params: TaskParameterSet = entries
+            .into_iter()
+            .map(|(name, param_type, value)| {
+                (name.to_string(), TaskParameterValue { param_type, value })
+            })
+            .collect();
+        let result = s
+            .run_task("t", &step("echo ran"), Some(&params), None, None)
+            .await;
+        assert_failed_action_seq(
+            &s,
+            &seen,
+            result,
+            expected,
+            Some(&[ActionState::Running, ActionState::Failed]),
+        );
+        assert_refused_until_cleared(&mut s).await;
+    }
+}
+
 // ── Up-front checks stay plain errors ────────────────────────────────
 
 /// A rejected call changes nothing: the state, the entered environments and

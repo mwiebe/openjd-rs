@@ -2932,12 +2932,25 @@ impl Session {
     /// If `base` is provided, clones it as the starting point (it already contains Param.*, RawParam.*,
     /// Job.Name, Step.Name, and let bindings) and only layers Session.WorkingDirectory and Task.* on top.
     /// If `base` is None, builds from scratch using self.job_parameter_values.
+    ///
+    /// Fails with [`SessionError::Runtime`] before building anything when a
+    /// task parameter value is, or holds at any depth, an unresolved value,
+    /// naming the first such parameter by name
+    /// ([`openjd_model::check_task_parameters_resolved`]).
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&openjd_model::types::TaskParameterSet>,
         base: Option<&openjd_expr::SerializedSymbolTable>,
     ) -> Result<SymbolTable, SessionError> {
         use openjd_model::types::TaskParameterType;
+
+        // A task parameter value that is or holds an unresolved value has no
+        // concrete value to bind. Job parameter values were checked in
+        // `with_config`.
+        if let Some(task_params) = task_parameter_values {
+            openjd_model::check_task_parameters_resolved(task_params)
+                .map_err(|e| SessionError::Runtime(e.to_string()))?;
+        }
 
         let host_path_format = openjd_expr::path_mapping::PathFormat::host();
         let mut symtab = if let Some(base) = base {

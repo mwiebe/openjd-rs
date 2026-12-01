@@ -26,8 +26,9 @@ pub use instantiate::{
     convert_environment, convert_environment_with_symtab, evaluate_let_bindings,
 };
 pub use parameters::{
-    build_symbol_table, check_job_parameters_resolved, merge_job_parameter_definitions,
-    preprocess_job_parameters, MergedParameterDefinition, PathParameterOptions,
+    build_symbol_table, check_job_parameters_resolved, check_task_parameters_resolved,
+    merge_job_parameter_definitions, preprocess_job_parameters, MergedParameterDefinition,
+    PathParameterOptions,
 };
 
 /// Caller evaluation budgets applied to every expression evaluation job

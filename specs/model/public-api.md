@@ -206,6 +206,10 @@ pub fn check_job_parameters_resolved(
     params: &JobParameterValues,
 ) -> Result<(), ModelError>;
 
+pub fn check_task_parameters_resolved(
+    params: &TaskParameterSet,
+) -> Result<(), ModelError>;
+
 pub fn evaluate_let_bindings(
     bindings: &[String],
     base: &SymbolTable,
@@ -269,6 +273,11 @@ value (`ExprValue::find_unresolved`), naming the parameter, and so does
 with `ModelError::DecodeValidation` naming the first such parameter by
 name. `build_symbol_table` runs it, and openjd-sessions'
 `Session::with_config` runs it on the session's job parameter values.
+[`check_task_parameters_resolved`] is the same check on a
+`TaskParameterSet`, with `Task parameter '<name>': ` and "a task
+parameter needs a concrete value" in its message. openjd-sessions'
+`Session::build_symbol_table` runs it on the task parameter values it is
+given; a step's parameter space produces only concrete values.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the

@@ -29,8 +29,8 @@ pub use error::ModelError;
 pub use error::{DiagnosticSpan, ErrorDetail};
 pub use error::{PathElement, ValidationError, ValidationErrors};
 pub use job::create_job::{
-    build_symbol_table, check_job_parameters_resolved, convert_environment,
-    convert_environment_with_symtab, create_job, evaluate_let_bindings,
+    build_symbol_table, check_job_parameters_resolved, check_task_parameters_resolved,
+    convert_environment, convert_environment_with_symtab, create_job, evaluate_let_bindings,
     merge_job_parameter_definitions, preprocess_job_parameters, MergedParameterDefinition,
     PathParameterOptions,
 };

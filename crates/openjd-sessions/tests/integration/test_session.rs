@@ -4655,15 +4655,15 @@ async fn spinning_cancel_handle_stops_task_at_once() {
     }
 }
 
-// === Unresolved job parameter values ===
+// === Unresolved parameter values ===
 //
 // `Session::with_config` refuses a job parameter value that is or holds an
-// unresolved value, with openjd-model's message, before it creates any
-// directory. Without the check, an `Unresolved(INT)` would render as
+// unresolved value, and `Session::build_symbol_table` a task parameter
+// value, with openjd-model's message. Bound, an `Unresolved(INT)` renders as
 // `<unresolved[int]>` in a command and an `Unresolved(PATH)` as the empty
 // path.
 
-mod unresolved_job_parameters {
+mod unresolved_parameters {
     use super::*;
     use openjd_expr::{ExprType, ExprValue};
     use openjd_model::types::{JobParameterType, JobParameterValue, JobParameterValues};
@@ -4685,7 +4685,9 @@ mod unresolved_job_parameters {
     }
 
     /// `with_config` fails with `expected`, and the root holds nothing
-    /// afterwards: the check runs before the working directory is created.
+    /// afterwards. (The working directory removes itself when construction
+    /// fails, so this does not show where the check runs; see
+    /// `unresolved_value_is_refused_before_path_mapping_rules`.)
     fn assert_refused(params: JobParameterValues, expected: &str) {
         let tmp = TempDir::new().unwrap();
         let err = match Session::with_config(config_with_params(tmp.path(), params)) {
@@ -4763,6 +4765,75 @@ mod unresolved_job_parameters {
                 params(entries),
                 "Validation error: Parameter 'Ay2': the value is or holds an unresolved value \
                  (type 'unresolved[string]'), and a job parameter needs a concrete value",
+            );
+        }
+    }
+
+    /// The check runs before the path mapping rules are checked, which is
+    /// before any directory is created: with an invalid rule too, the
+    /// unresolved value is the error.
+    #[test]
+    fn unresolved_value_is_refused_before_path_mapping_rules() {
+        let tmp = TempDir::new().unwrap();
+        let config = SessionConfig {
+            path_mapping_rules: Some(vec![openjd_expr::PathMappingRule {
+                source_path_format: openjd_expr::path_mapping::PathFormat::Posix,
+                source_path: "relative".into(),
+                destination_path: "/dest".into(),
+            }]),
+            ..config_with_params(
+                tmp.path(),
+                params(vec![(
+                    "I",
+                    JobParameterType::Int,
+                    ExprValue::unresolved(ExprType::INT),
+                )]),
+            )
+        };
+        let err = match Session::with_config(config) {
+            Ok(_) => panic!("with_config accepted an unresolved job parameter value"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, openjd_sessions::SessionError::Runtime(_)),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Parameter 'I': the value is or holds an unresolved value \
+             (type 'unresolved[int]'), and a job parameter needs a concrete value"
+        );
+    }
+
+    /// `Session::build_symbol_table`, called directly, refuses an unresolved
+    /// task parameter value too.
+    #[test]
+    fn build_symbol_table_refuses_unresolved_task_parameter() {
+        use openjd_model::types::{TaskParameterSet, TaskParameterType, TaskParameterValue};
+        let tmp = TempDir::new().unwrap();
+        let s = Session::with_config(config_in_root(tmp.path(), "t")).unwrap();
+        let tp: TaskParameterSet = [(
+            "P".to_string(),
+            TaskParameterValue {
+                param_type: TaskParameterType::Path,
+                value: ExprValue::unresolved(ExprType::PATH),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let empty =
+            openjd_expr::SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new())
+                .unwrap();
+        for base in [None, Some(&empty)] {
+            let err = s.build_symbol_table(Some(&tp), base).unwrap_err();
+            assert!(
+                matches!(err, openjd_sessions::SessionError::Runtime(_)),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "Validation error: Task parameter 'P': the value is or holds an unresolved \
+                 value (type 'unresolved[path]'), and a task parameter needs a concrete value"
             );
         }
     }

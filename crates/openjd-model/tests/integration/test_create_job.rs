@@ -5936,6 +5936,79 @@ fn check_job_parameters_resolved_is_build_symbol_table_check() {
     ]);
     openjd_model::check_job_parameters_resolved(&concrete).unwrap();
     openjd_model::check_job_parameters_resolved(&Default::default()).unwrap();
+    // Each `HashMap` gets its own random order, so 32 fresh maps put `Z`
+    // first in at least one of them with probability 1 - 2^-32.
+    for _ in 0..32 {
+        let values = unresolved_param_values(&[
+            (
+                "Z",
+                JobParameterType::Int,
+                ExprValue::unresolved(ExprType::INT),
+            ),
+            (
+                "L",
+                JobParameterType::String,
+                ExprValue::unresolved(ExprType::STRING),
+            ),
+        ]);
+        assert_eq!(
+            openjd_model::check_job_parameters_resolved(&values)
+                .unwrap_err()
+                .to_string(),
+            "Validation error: Parameter 'L': the value is or holds an unresolved value \
+             (type 'unresolved[string]'), and a job parameter needs a concrete value"
+        );
+    }
+}
+
+/// `check_task_parameters_resolved` names the first unresolved task
+/// parameter by name, whatever order the set holds them in, and accepts
+/// concrete values.
+#[test]
+fn check_task_parameters_resolved_names_first_by_name() {
+    use openjd_expr::{ExprType, ExprValue};
+    use openjd_model::types::{TaskParameterSet, TaskParameterType, TaskParameterValue};
+    let set = |entries: Vec<(&str, TaskParameterType, ExprValue)>| -> TaskParameterSet {
+        entries
+            .into_iter()
+            .map(|(n, param_type, value)| (n.to_string(), TaskParameterValue { param_type, value }))
+            .collect()
+    };
+    let nested = ExprValue::ListList(
+        vec![ExprValue::ListList(
+            vec![ExprValue::unresolved(ExprType::INT)],
+            ExprType::INT,
+            0,
+        )],
+        ExprType::list(ExprType::INT).unwrap(),
+        0,
+    );
+    // Insertion order puts `Z` first; the error names `B`.
+    let params = set(vec![
+        (
+            "Z",
+            TaskParameterType::Path,
+            ExprValue::unresolved(ExprType::PATH),
+        ),
+        ("A", TaskParameterType::Int, ExprValue::Int(1)),
+        ("B", TaskParameterType::String, nested),
+    ]);
+    let err = openjd_model::check_task_parameters_resolved(&params).unwrap_err();
+    assert!(
+        matches!(err, openjd_model::ModelError::DecodeValidation(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Task parameter 'B': the value is or holds an unresolved value \
+         (type 'unresolved[int]'), and a task parameter needs a concrete value"
+    );
+    let concrete = set(vec![
+        ("Frame", TaskParameterType::Int, ExprValue::Int(1)),
+        ("P", TaskParameterType::Path, ExprValue::String("/p".into())),
+    ]);
+    openjd_model::check_task_parameters_resolved(&concrete).unwrap();
+    openjd_model::check_task_parameters_resolved(&TaskParameterSet::default()).unwrap();
 }
 
 fn preprocess_unresolved_err(
