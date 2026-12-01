@@ -710,7 +710,9 @@ Loop.*, or RawLoop.* (RFC 0011 <Environment> item 2): which Environments a Step'
 enter, and its Environment parameter values, depend only on values known when the Job is
 created.`, or, for a binding that reads one, `'B' is a let binding that reads Steps.*,
 Loop.*, or RawLoop.*, which an environment entry may not read, directly or through a let
-binding (RFC 0011 <Environment> item 2).`
+binding (RFC 0011 <Environment> item 2).` A binding read through a property (`B.name`)
+is read, and named, by its own name. Each symbol and each binding is reported once, the
+symbols first, each in sorted order.
 
 **Job output values.** Each `jobOutputDefinitions[k] -> value` is checked against a table
 of its own (`validate_job_output_values`): `Param.*` (minus `PATH` and `LIST[PATH]`
