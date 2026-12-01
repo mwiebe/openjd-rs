@@ -614,10 +614,13 @@ impl FormatString {
 /// Walk a dotted symbol name into `source`, find the deepest Value entry,
 /// and copy it into `dest` at the same path.
 ///
-/// A value `dest` already holds at that path is kept, not copied again:
-/// `dest` is meant to be filled from one `source`, so it is the same
-/// value, and a step whose arguments all reference one long list then
-/// copies the list once rather than once per argument.
+/// A value `dest` already holds at that path is kept, not copied again, so
+/// a step whose arguments all reference one long list copies the list once
+/// rather than once per argument. The kept value is the one a copy would
+/// give when `dest` is filled from `source` alone, as `openjd-model`'s
+/// `filter_symtab_for_step` and `filter_symtab_for_environment` fill it
+/// (each starts empty and copies from one table). A caller that fills
+/// `dest` from several sources keeps the first value copied at each path.
 ///
 /// E.g. for "Param.Name.upper", if source has Param.Name = "hello" (a Value),
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a
@@ -1552,6 +1555,24 @@ mod tests {
         assert_eq!(
             dest.get_value("Param.L"),
             Some(&ExprValue::ListInt(vec![1, 2, 3]))
+        );
+    }
+
+    #[test]
+    fn copy_used_symtab_values_keeps_a_value_behind_a_property() {
+        // The kept path is the value's, not the symbol's whole text.
+        let mut src = SymbolTable::new();
+        src.set("Param.Name", ExprValue::String("hello".into()))
+            .unwrap();
+        let mut dest = SymbolTable::new();
+        dest.set("Param.Name", ExprValue::String("kept".into()))
+            .unwrap();
+        FormatString::new("{{Param.Name.upper()}}")
+            .unwrap()
+            .copy_used_symtab_values(&src, &mut dest);
+        assert_eq!(
+            dest.get_value("Param.Name"),
+            Some(&ExprValue::String("kept".into()))
         );
     }
 

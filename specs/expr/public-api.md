@@ -1177,7 +1177,8 @@ impl<'de> serde::Deserialize<'de> for FormatString;  // accepts a string only
 ```
 
 `copy_used_symtab_values` keeps a value `dest` already holds at a path rather than
-copying it again, so a list that many format strings reference is copied once (see
+copying it again, so a list that many format strings reference is copied once. A caller
+that fills `dest` from several sources keeps the first value copied at each path (see
 [format-string.md](format-string.md#copy_used_symtab_values--build-minimal-symbol-tables)).
 
 `FormatString` deserializes from a string and parses it with `FormatString::new`.

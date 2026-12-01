@@ -299,6 +299,23 @@ pub struct Evaluator<'a> {
 static EMPTY_KEYWORD_RENAMES: std::sync::LazyLock<std::collections::HashMap<String, String>> =
     std::sync::LazyLock::new(std::collections::HashMap::new);
 
+/// A subscript's receiver: a list read in place from a symbol table
+/// (`Evaluator::symbol_in_place`), or an evaluated value, which is
+/// tracked. See `specs/expr/evaluator.md`, "Reading a symbol in place".
+enum Receiver<'v> {
+    InPlace(&'v ExprValue),
+    Owned(ExprValue),
+}
+
+impl Receiver<'_> {
+    fn get(&self) -> &ExprValue {
+        match self {
+            Receiver::InPlace(list) => list,
+            Receiver::Owned(value) => value,
+        }
+    }
+}
+
 /// Whether an index or slice bound of type `t` may be an `int` in a run: an
 /// `int`, a type a run's value may make one (`any`, a type variable), or a
 /// union with such a member.
@@ -1870,13 +1887,12 @@ impl<'a> Evaluator<'a> {
         // to coerce the `list[int]` receiver or the index to int).
         //
         // A list held in the symbol tables is read in place, and copied
-        // (and tracked) only if the index or bounds turn out to need the
-        // general path below. See `specs/expr/evaluator.md`, "Reading a
-        // symbol in place".
-        let in_place = self.symbol_in_place(&s.value, "__getitem__")?;
-        let value = match in_place {
-            Some(_) => None,
-            None => Some(self.eval_node(&s.value, None)?),
+        // (and tracked) only when the index or bounds are concrete values
+        // the in-place paths do not take (`receiver_for_dispatch`). See
+        // `specs/expr/evaluator.md`, "Reading a symbol in place".
+        let receiver = match self.symbol_in_place(&s.value, "__getitem__")? {
+            Some(list) => Receiver::InPlace(list),
+            None => Receiver::Owned(self.eval_node(&s.value, None)?),
         };
 
         // Handle slice syntax: value[start:stop:step]
@@ -1902,21 +1918,24 @@ impl<'a> Evaluator<'a> {
             if let ExprValue::Int(0) = &step {
                 return Err(ExpressionError::new("Slice step cannot be zero"));
             }
-            let value = match (in_place, value) {
-                (_, Some(value)) => value,
-                (Some(list), None) => {
+            let receiver = match receiver {
+                Receiver::InPlace(list) => {
                     let concrete = |b: &ExprValue| matches!(b, ExprValue::Int(_) | ExprValue::Null);
                     if concrete(&start) && concrete(&stop) && concrete(&step) {
                         return self.slice_in_place(s, list, [start, stop, step]);
                     }
-                    self.track(list.clone())?
+                    // A list takes a slice, so `check_subscript_receiver`
+                    // would pass it unchanged.
+                    Receiver::InPlace(list)
                 }
-                (None, None) => unreachable!("the receiver is read in place or evaluated"),
+                Receiver::Owned(value) => {
+                    match self.check_subscript_receiver(&[&value, &start, &stop, &step])? {
+                        Some(narrowed) => Receiver::Owned(narrowed),
+                        None => Receiver::Owned(value),
+                    }
+                }
             };
-            let value = match self.check_subscript_receiver(&[&value, &start, &stop, &step])? {
-                Some(narrowed) => narrowed,
-                None => value,
-            };
+            let value = receiver.get();
 
             // An unresolved bound with a concrete list or string receiver
             // gives the receiver's own type: a slice of a `list[T]` is a
@@ -1942,35 +1961,33 @@ impl<'a> Evaluator<'a> {
             } else if value.is_list() {
                 let elem_type = value.list_elem_type().unwrap();
                 Some(ExprValue::unresolved(ExprType::list(elem_type.clone())?))
-            } else if matches!(&value, ExprValue::String(_)) {
+            } else if matches!(value, ExprValue::String(_)) {
                 Some(ExprValue::unresolved(ExprType::STRING))
             } else {
                 None
             };
             if let Some(result) = unresolved_result {
-                for operand in [&value, &start, &stop, &step] {
+                if let Receiver::Owned(value) = &receiver {
+                    self.release(value);
+                }
+                for operand in [&start, &stop, &step] {
                     self.release(operand);
                 }
                 return self.track(result);
             }
 
             // Dispatch 4-arg __getitem__ through the library
+            let value = self.receiver_for_dispatch(&s.value, receiver, bound_unresolved)?;
             return self.dispatch_with_node("__getitem__", vec![value, start, stop, step], || {
                 ast::Expr::Subscript(s.clone())
             });
         }
 
         let slice = self.eval_node(&s.slice, None)?;
-        let value = match (in_place, value) {
-            (_, Some(value)) => value,
-            (Some(list), None) => {
-                if matches!(slice, ExprValue::Int(_)) {
-                    return self.index_in_place(s, list, slice);
-                }
-                self.track(list.clone())?
-            }
-            (None, None) => unreachable!("the receiver is read in place or evaluated"),
-        };
+        if let (Receiver::InPlace(list), ExprValue::Int(_)) = (&receiver, &slice) {
+            return self.index_in_place(s, list, slice);
+        }
+        let value = receiver.get();
 
         // Check index type for unresolved values
         if slice.is_unresolved() {
@@ -2015,12 +2032,18 @@ impl<'a> Evaluator<'a> {
             crate::types::list_forms(&unwrap_unresolved(&value.expr_type()))?
                 .iter()
                 .all(|f| *f == empty_list);
-        let value = match self.check_subscript_receiver(&[&value, &slice])? {
-            Some(narrowed) => narrowed,
-            None => value,
+        // A list read in place takes an index, so `check_subscript_receiver`
+        // would pass it unchanged.
+        let receiver = match receiver {
+            Receiver::Owned(value) => match self.check_subscript_receiver(&[&value, &slice])? {
+                Some(narrowed) => Receiver::Owned(narrowed),
+                None => Receiver::Owned(value),
+            },
+            in_place => in_place,
         };
 
         // Single-index access: dispatch through library
+        let value = self.receiver_for_dispatch(&s.value, receiver, slice.is_unresolved())?;
         let result = self.dispatch_with_node("__getitem__", vec![value, slice], || {
             ast::Expr::Subscript(s.clone())
         })?;
@@ -2051,6 +2074,31 @@ impl<'a> Evaluator<'a> {
             });
         }
         Ok(result)
+    }
+
+    /// The receiver a subscript dispatches `__getitem__` with. An evaluated
+    /// receiver is passed as it is. A list read in place
+    /// ([`Self::symbol_in_place`]) whose index or bounds the in-place
+    /// paths do not take is passed as one of two tracked stand-ins. When
+    /// an index or bound is unresolved (`operand_unresolved`), the call
+    /// is typed from its arguments' types alone, so an unresolved value
+    /// of the list's type takes its place and the list is not copied.
+    /// Otherwise the implementation reads the list, so it gets a copy,
+    /// tracked under `receiver_node`'s caret context as
+    /// [`Self::eval_node`] would have tracked it.
+    fn receiver_for_dispatch(
+        &mut self,
+        receiver_node: &ast::Expr,
+        receiver: Receiver<'a>,
+        operand_unresolved: bool,
+    ) -> Result<ExprValue, ExpressionError> {
+        match receiver {
+            Receiver::Owned(value) => Ok(value),
+            Receiver::InPlace(list) if operand_unresolved => {
+                self.track(ExprValue::unresolved(list.expr_type()))
+            }
+            Receiver::InPlace(list) => self.in_node(receiver_node, |ev| ev.track(list.clone())),
+        }
     }
 
     /// `list[index]` for a list read in place ([`Self::symbol_in_place`])

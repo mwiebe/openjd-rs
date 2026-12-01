@@ -269,6 +269,12 @@ fn list_ops() -> FunctionLibrary {
     .expect("bad builtin signature");
     lib.register_sig("__mul__", "(list[T1], int) -> list[T1]", mul_list)
         .expect("bad builtin signature");
+    // The evaluator runs `getitem_list` and `slice_list` itself, on a list
+    // read in place from a symbol table, while this library's `__getitem__`
+    // overloads are unchanged (`FunctionLibrary::has_default_overloads`):
+    // every list overload here must dispatch to those two. See
+    // `specs/expr/evaluator.md`, "Reading a symbol in place".
+    //
     // The empty list has no element to give: indexing it is always out
     // of bounds. Without this overload the generic one would type
     // `list[nulltype][i]` as `nulltype`, and indexing the empty form of a
@@ -357,7 +363,9 @@ fn comparison() -> FunctionLibrary {
         not_contains_string,
     )
     .expect("bad builtin signature");
-    // Slice — 4-arg __getitem__ overloads
+    // Slice — 4-arg __getitem__ overloads. The list overload must stay
+    // `slice_list`: the evaluator runs it on a list read in place (see the
+    // index overloads above).
     lib.register_sig(
         "__getitem__",
         "(list[T1], int | nulltype, int | nulltype, int | nulltype) -> list[T1]",
@@ -879,6 +887,10 @@ fn misc() -> FunctionLibrary {
         .expect("bad builtin signature");
     lib.register_sig("len", "(path) -> int", len_path)
         .expect("bad builtin signature");
+    // The evaluator runs `len_list` itself on a list read in place from a
+    // symbol table while these overloads are unchanged, so every list
+    // overload of `len` must be `len_list`. See `specs/expr/evaluator.md`,
+    // "Reading a symbol in place".
     lib.register_sig("len", "(list[T1]) -> int", len_list)
         .expect("bad builtin signature");
     lib.register_sig("len", "(range_expr) -> int", len_range)

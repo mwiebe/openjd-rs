@@ -115,8 +115,7 @@ decides it, and it applies only when all of these hold:
   (`FunctionLibrary::has_default_overloads`): the evaluator then runs that default
   implementation itself, on the borrowed list, so a library that adds or replaces an
   overload, or lacks the function, gets the ordinary dispatch;
-- for an index, the index evaluates to an `int`; for a slice, every bound evaluates to an
-  `int` or is omitted; for `len`, the call has one argument and no argument target.
+- for `len`, the call has one argument and no argument target.
 
 The read is otherwise the same as through dispatch: the receiver is looked up under the
 same depth bound and caret context, a dotted path counts its one operation and gets the
@@ -127,9 +126,24 @@ The default implementations are shared with the library's (`index_list`,
 materialized, so it is not charged. `peak_memory` for `Param.L[0]` is the element's
 size rather than the list's, and a list larger than the memory limit can be indexed,
 sliced and measured, while `Param.L` itself, or any other use of it, still copies and
-charges it. When the receiver qualifies but the index or a bound does not (an unresolved
-or non-`int` index, say), the list is copied and tracked after the index or bounds are
-evaluated, and the subscript continues as for any receiver.
+charges it.
+
+A subscript whose receiver qualifies takes one of three paths once its index or bounds
+are evaluated:
+
+- An `int` index, or bounds that are each an `int` or omitted: the default
+  implementation runs on the borrowed list (`Evaluator::index_in_place`,
+  `slice_in_place`).
+- An unresolved index or bound (`Param.L[Task.Param.I]` at template validation or job
+  creation): the result is typed from the list's type alone, so the list is not copied
+  either. A slice whose bounds may all be `int`s gets the list's own type, as for any
+  concrete list; otherwise the dispatch gets an unresolved value of the list's type in
+  its place (`Evaluator::receiver_for_dispatch`), which it types exactly as it types the
+  list.
+- Any other index or bound (a `bool`, a `float`, a `string`): the list is copied and
+  tracked, under the receiver's caret context as `eval_node` tracks it, and the
+  subscript continues as for any receiver. The copy is made after the index or bounds
+  are evaluated, so a memory-limit error names a figure that includes them.
 
 ### Operation Counting
 

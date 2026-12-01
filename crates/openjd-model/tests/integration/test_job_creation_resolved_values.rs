@@ -521,7 +521,8 @@ fn lowered_memory_budget_fails_carried_forward_expression_at_create_job() {
 }
 
 /// A template whose step indexes, slices and measures a 5,000-item
-/// `LIST[STRING]` parameter in its arguments, plus `extra_arg`.
+/// `LIST[STRING]` parameter in its arguments, by constants and by a task
+/// parameter, plus `extra_arg`.
 fn list_arg_template(extra_arg: &str) -> String {
     let items: Vec<String> = (0..5000).map(|i| format!("\"item{i:05}\"")).collect();
     format!(
@@ -530,9 +531,14 @@ fn list_arg_template(extra_arg: &str) -> String {
         "extensions": ["EXPR"],
         "name": "Test",
         "parameterDefinitions": [{{"name": "L", "type": "LIST[STRING]", "default": [{}]}}],
-        "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "echo", "args": [
+        "steps": [{{"name": "S",
+            "parameterSpace": {{"taskParameterDefinitions": [
+                {{"name": "I", "type": "INT", "range": "0-4999"}}
+            ]}},
+            "script": {{"actions": {{"onRun": {{"command": "echo", "args": [
             "{{{{Param.L[0]}}}}", "{{{{Param.L[-1]}}}}", "{{{{len(Param.L)}}}}",
-            "{{{{Param.L[1:3]}}}}"{extra_arg}
+            "{{{{Param.L[1:3]}}}}", "{{{{Param.L[Task.Param.I]}}}}",
+            "{{{{Param.L[Task.Param.I:Task.Param.I + 1]}}}}"{extra_arg}
         ]}}}}}}}}]
     }}"#,
         items.join(", ")
@@ -552,11 +558,11 @@ fn reading_part_of_a_list_parameter_larger_than_the_memory_budget() {
     let job = create_with_limits(&list_arg_template(""), &[], limits())
         .expect("reading part of the list must fit the budget");
     let args = job.steps[0].script.actions.on_run.args.as_ref().unwrap();
-    assert_eq!(args.len(), 4);
+    assert_eq!(args.len(), 6);
     assert_err_contains(
         create_with_limits(&list_arg_template(r#", "{{Param.L}}""#), &[], limits()),
         &[
-            "steps[0] -> script -> actions -> onRun -> args[4]:",
+            "steps[0] -> script -> actions -> onRun -> args[6]:",
             "exceeded limit (65536 bytes)",
         ],
     );

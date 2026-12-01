@@ -339,9 +339,11 @@ Used by the model layer to build minimal symbol tables for session handoff — o
 parameters actually referenced by a step's format strings are included.
 
 A value `dest` already holds at the path is kept rather than copied again
-(`copy_symbol_value`). `dest` is meant to be filled from one `source`, so the value is
-the same, and a step whose arguments all reference one long list copies the list once
-rather than once per argument.
+(`copy_symbol_value`), so a step whose arguments all reference one long list copies the
+list once rather than once per argument. The kept value is the one a copy would give
+when `dest` is filled from `source` alone, as the model layer's filtered tables are (each
+starts empty and copies from one table). A caller that fills `dest` from several sources
+keeps the first value copied at each path.
 
 ### accessed_symbols — collect referenced symbol names
 
