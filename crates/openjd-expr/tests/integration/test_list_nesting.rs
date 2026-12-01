@@ -53,12 +53,12 @@ fn make_list_rejects_listlist_element() {
 
 // === make_list rejects unresolved elements ===
 //
-// make_list constructs concrete lists: an Unresolved element is rejected
-// uniformly rather than silently nesting inside a ListList (which would
-// break the invariant that a top-level is_unresolved() check is a
-// complete concreteness test — validate_expressions relies on it for
-// `resolved_value` soundness). Validation-time list expressions with
-// unknown elements are the evaluator's job: list literals and
+// make_list constructs concrete lists: an element that is or holds an
+// Unresolved, at any depth, is rejected rather than nesting inside a
+// ListList, so a top-level is_unresolved() check is a complete
+// concreteness test for the lists it builds (validate_expressions relies
+// on it for `resolved_value` soundness). Validation-time list expressions
+// with unknown elements are the evaluator's job: list literals and
 // comprehensions hoist to a top-level unresolved(list[T]).
 
 #[test]
@@ -106,6 +106,120 @@ fn make_list_rejects_lone_unresolved_element() {
     assert!(
         err.contains("make_list expected concrete elements, got unresolved"),
         "got: {err}"
+    );
+}
+
+// A `ListList` written out as the variant can hold an `Unresolved` under a
+// hint that is not a list, which the nesting check lets through. make_list
+// walks each such element and refuses it.
+
+fn int_list_holding(elements: Vec<ExprValue>) -> ExprValue {
+    ExprValue::ListList(elements, ExprType::INT, 0)
+}
+
+fn make_list_err(elements: Vec<ExprValue>) -> String {
+    ExprValue::make_list(elements, ExprType::NULLTYPE)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn make_list_rejects_hand_written_list_element_holding_unresolved() {
+    let element = int_list_holding(vec![ExprValue::unresolved(ExprType::INT)]);
+    assert_eq!(
+        make_list_err(vec![ExprValue::ListInt(vec![1]), element]),
+        "make_list expected concrete elements, got unresolved"
+    );
+}
+
+#[test]
+fn make_list_rejects_unresolved_two_lists_down() {
+    let element = int_list_holding(vec![int_list_holding(vec![ExprValue::unresolved(
+        ExprType::INT,
+    )])]);
+    assert_eq!(
+        make_list_err(vec![element]),
+        "make_list expected concrete elements, got unresolved"
+    );
+}
+
+#[test]
+fn make_list_rejects_list_element_with_unresolved_hint() {
+    // `list[unresolved[int]]` is `unresolved[list[int]]`.
+    let element = ExprValue::ListList(Vec::new(), ExprType::unresolved(ExprType::INT).unwrap(), 0);
+    assert_eq!(
+        make_list_err(vec![element]),
+        "make_list expected concrete elements, got unresolved"
+    );
+}
+
+#[test]
+fn evaluator_list_of_symbol_holding_unresolved_is_refused() {
+    // The evaluator hoists only a top-level unresolved element, so a symbol
+    // holding one inside a hand-written ListList reaches make_list.
+    let mut st = SymbolTable::new();
+    st.set(
+        "X",
+        int_list_holding(vec![ExprValue::unresolved(ExprType::INT)]),
+    )
+    .unwrap();
+    let err = ParsedExpression::new("[X]")
+        .and_then(|p| p.evaluate(&st))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "make_list expected concrete elements, got unresolved\n  [X]\n  ^~~"
+    );
+}
+
+#[test]
+fn make_list_accepts_concrete_hand_written_list_element() {
+    // The walk refuses only an unresolved part: a concrete hand-written
+    // ListList element still builds, with its elements kept.
+    let element = int_list_holding(vec![ExprValue::Int(7)]);
+    let list = ExprValue::make_list(vec![element.clone()], ExprType::NULLTYPE).unwrap();
+    assert_eq!(list.list_elements().unwrap(), vec![element]);
+}
+
+// === find_unresolved ===
+
+#[test]
+fn find_unresolved_is_none_for_concrete_values() {
+    assert_eq!(ExprValue::Int(1).find_unresolved(), None);
+    assert_eq!(ExprValue::ListInt(vec![1, 2]).find_unresolved(), None);
+    assert_eq!(eval("[[1, 2], [3]]").find_unresolved(), None);
+    assert_eq!(
+        int_list_holding(vec![int_list_holding(vec![ExprValue::Int(1)])]).find_unresolved(),
+        None
+    );
+}
+
+#[test]
+fn find_unresolved_finds_every_depth() {
+    let int = ExprType::INT;
+    assert_eq!(
+        ExprValue::unresolved(int.clone()).find_unresolved(),
+        Some(ExprType::unresolved(int.clone()).unwrap())
+    );
+    let one_down = int_list_holding(vec![
+        ExprValue::Int(1),
+        ExprValue::unresolved(ExprType::STRING),
+    ]);
+    assert_eq!(
+        one_down.find_unresolved(),
+        Some(ExprType::unresolved(ExprType::STRING).unwrap())
+    );
+    let two_down = int_list_holding(vec![ExprValue::Int(1), one_down]);
+    assert_eq!(
+        two_down.find_unresolved(),
+        Some(ExprType::unresolved(ExprType::STRING).unwrap())
+    );
+    let unresolved_hint =
+        ExprValue::ListList(Vec::new(), ExprType::unresolved(int.clone()).unwrap(), 0);
+    assert_eq!(
+        unresolved_hint.find_unresolved(),
+        Some(ExprType::unresolved(ExprType::list(int).unwrap()).unwrap())
     );
 }
 

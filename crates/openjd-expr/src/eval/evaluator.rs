@@ -2407,7 +2407,8 @@ fn unwrap_unresolved(t: &ExprType) -> ExprType {
 /// The validation-time result for a list whose elements include an
 /// `Unresolved` value: a **top-level** `unresolved(list[T])`, never a list
 /// nesting an `Unresolved` — the invariant that makes
-/// [`ExprValue::is_unresolved`] a complete concreteness check.
+/// [`ExprValue::is_unresolved`] a complete concreteness check for the
+/// values the evaluator builds.
 ///
 /// The element type `T` is the fold of [`crate::types::join_list_element`]
 /// over the elements' types (an unresolved element contributes its

@@ -754,12 +754,19 @@ impl ExprValue {
 
     /// Construct an `Unresolved(constraint)` value.
     pub fn unresolved(constraint: ExprType) -> Self;
-    /// True if this is an `Unresolved` value. A complete concreteness
-    /// check: unresolved values never nest inside lists — the evaluator
-    /// hoists list literals and comprehensions with any unresolved
-    /// element to a top-level `unresolved(list[T])`, and `make_list`
-    /// rejects unresolved elements — so `false` means fully concrete.
+    /// True if this is an `Unresolved` value. Checks the top level only,
+    /// which is a complete concreteness check for a value the evaluator or
+    /// `make_list` builds: the evaluator hoists list literals and
+    /// comprehensions with any unresolved element to a top-level
+    /// `unresolved(list[T])`, and `make_list` refuses an element that is or
+    /// holds an unresolved value. A `ListList` written out as the variant
+    /// can hold one at any depth; `find_unresolved` checks every depth.
     pub fn is_unresolved(&self) -> bool;
+    /// The unresolved type of this value or of a list element in it at any
+    /// depth (one of them when several are), or `None`. The same walk over
+    /// the value's parts as `make_list`'s element check and the transport
+    /// format's refusal.
+    pub fn find_unresolved(&self) -> Option<ExprType>;
 
     // ── List construction ──
 
@@ -769,9 +776,9 @@ impl ExprValue {
     /// empty list. The element types must join under the list-literal
     /// join (`list[nulltype]` compatible with every list type; e.g.
     /// `list[int]` beside `list[string]` is an error); a list of lists
-    /// carries the joined element type. A `Null` or an `Unresolved`
-    /// element is rejected: a list cannot hold `null`, and `make_list`
-    /// constructs concrete lists (the
+    /// carries the joined element type. A `Null` element, and an element
+    /// that is or holds an unresolved value at any depth, are rejected: a
+    /// list cannot hold `null`, and `make_list` constructs concrete lists (the
     /// evaluator hoists unknown-element list expressions instead). A list
     /// of lists whose element type is already `MAX_TYPE_DEPTH` deep is
     /// `TypeTooDeep`.

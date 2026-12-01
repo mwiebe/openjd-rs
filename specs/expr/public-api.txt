@@ -819,6 +819,7 @@ pub fn openjd_expr::value::ExprValue::coerce(self, &openjd_expr::types::ExprType
 pub fn openjd_expr::value::ExprValue::compare(&self, &openjd_expr::value::ExprValue) -> core::result::Result<core::cmp::Ordering, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::value::ExprValue::equals(&self, &openjd_expr::value::ExprValue) -> bool
 pub fn openjd_expr::value::ExprValue::expr_type(&self) -> openjd_expr::types::ExprType
+pub fn openjd_expr::value::ExprValue::find_unresolved(&self) -> core::option::Option<openjd_expr::types::ExprType>
 pub fn openjd_expr::value::ExprValue::from_json_transport(&serde_json::value::Value, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_str_coerce(&str, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_transport_value(&serde_json::value::Value, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
@@ -965,6 +966,7 @@ pub fn openjd_expr::value::ExprValue::coerce(self, &openjd_expr::types::ExprType
 pub fn openjd_expr::value::ExprValue::compare(&self, &openjd_expr::value::ExprValue) -> core::result::Result<core::cmp::Ordering, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::value::ExprValue::equals(&self, &openjd_expr::value::ExprValue) -> bool
 pub fn openjd_expr::value::ExprValue::expr_type(&self) -> openjd_expr::types::ExprType
+pub fn openjd_expr::value::ExprValue::find_unresolved(&self) -> core::option::Option<openjd_expr::types::ExprType>
 pub fn openjd_expr::value::ExprValue::from_json_transport(&serde_json::value::Value, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_str_coerce(&str, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_transport_value(&serde_json::value::Value, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>

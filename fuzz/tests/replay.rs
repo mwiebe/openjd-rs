@@ -461,6 +461,33 @@ fn expression_oracles_fire() {
             .is_some_and(|m| m.contains("static type string")),
         "{v:?}"
     );
+    // A value holding an unresolved value below its top level, which no
+    // evaluation builds: here a symbol bound to a hand-written ListList.
+    let int_t = ExprType::INT;
+    let holds = ExprValue::ListList(vec![un(int_t.clone())], int_t.clone(), 0);
+    let list_t = ExprType::list(int_t.clone()).unwrap();
+    let v = simulated_violation(
+        "Param.L",
+        &[("Param.L", un(list_t.clone()))],
+        &[("Param.L", holds.clone())],
+        None,
+    );
+    assert!(
+        v.as_deref()
+            .is_some_and(|m| m.contains("holds an unresolved value")),
+        "{v:?}"
+    );
+    let v = simulated_violation(
+        "Param.L",
+        &[("Param.L", holds)],
+        &[("Param.L", ExprValue::ListInt(vec![1]))],
+        None,
+    );
+    assert!(
+        v.as_deref()
+            .is_some_and(|m| m.contains("holds an unresolved value below its top level")),
+        "{v:?}"
+    );
     // Rejected statically, but the (well-typed) expression runs.
     let v = simulated_violation(
         "Param.X + 1",

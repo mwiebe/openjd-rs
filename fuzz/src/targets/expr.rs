@@ -673,6 +673,17 @@ pub fn check_expression(
 
         match (&static_result, &result) {
             (Ok(sv), Ok(cv)) => {
+                // `is_unresolved` is a complete concreteness check for a
+                // value the evaluator builds: no part of one is unresolved
+                // below its top level (`ExprValue::find_unresolved`).
+                oracle!(
+                    cv.find_unresolved().is_none(),
+                    "{src:?}: run-time value {cv:?} holds an unresolved value"
+                );
+                oracle!(
+                    sv.is_unresolved() || sv.find_unresolved().is_none(),
+                    "{src:?}: static value {sv:?} holds an unresolved value below its top level"
+                );
                 let st = static_type(sv);
                 let ct = cv.expr_type();
                 let mismatch = !fits(cv, &st);

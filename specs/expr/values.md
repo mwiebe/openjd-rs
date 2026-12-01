@@ -102,11 +102,14 @@ ExprValue::make_list(vec![ExprValue::Path{..}, ExprValue::String(..)], ExprType:
 ExprValue::make_list(vec![], ExprType::INT)  // → ListInt (empty, hint selects variant)
 ExprValue::make_list(vec![ExprValue::Int(1), ExprValue::unresolved(ExprType::INT)], ExprType::NULLTYPE)
     // → Err("make_list expected concrete elements, got unresolved") —
-    //   make_list constructs concrete lists. Validation-time list
+    //   make_list constructs concrete lists, and refuses an element that
+    //   holds an unresolved value at any depth too. Validation-time list
     //   expressions with unknown elements are hoisted by the evaluator
     //   (list literals and comprehensions) to a top-level
-    //   unresolved(list[T]), so Unresolved never nests inside a list and
-    //   is_unresolved() is a complete concreteness check
+    //   unresolved(list[T]), so for a value the evaluator or make_list
+    //   builds, is_unresolved() is a complete concreteness check. A
+    //   ListList written out as the variant can hold an Unresolved;
+    //   find_unresolved() checks every depth
 
 // Memory-checked list construction — prefer this from evaluator/function contexts
 ExprValue::make_list_checked(ctx, elements, hint_type)  // pre-checks ctx.check_memory(...)
@@ -657,10 +660,11 @@ type is unresolved, which has no concrete value to carry and which `from_json_tr
 refuses (`the transport format cannot carry an unresolved value (type 'unresolved[int]')`), and
 for a `ListList` with no type (type-system.md § Depth limit), and when a list holds either as
 an element at any depth. Each of these, apart from an `Unresolved` value itself, needs a
-`ListList` written out as the enum variant somewhere in it: `make_list` refuses an `Unresolved`
-element and a hint too deep to list, and replaces an unresolved hint with `nulltype`, but it
-accepts a hand-written `ListList` element whose own hint is not a list, so the outer list can come
-from `make_list`.
+`ListList` written out as the enum variant somewhere in it: `make_list` refuses an element that
+is or holds an unresolved value and a hint too deep to list, and replaces an unresolved hint with
+`nulltype`, but it accepts a hand-written `ListList` element whose own hint is not a list and
+which holds a `ListList` with no type, so the outer list can come from `make_list`. The walk over
+a value's parts is the one `ExprValue::find_unresolved` and `make_list` use.
 
 Decoding parses a string value as [from_str_coerce](#from_str_coerce) does, except that an
 `int` or `float` value must be the number exactly: the white space a numeric string may

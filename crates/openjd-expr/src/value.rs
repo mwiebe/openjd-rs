@@ -547,13 +547,13 @@ impl ExprValue {
     /// A `Null` element is rejected (`Cannot create list from null
     /// elements`): a list cannot hold `null`.
     ///
-    /// An `Unresolved` element is rejected with an error: `make_list`
-    /// constructs concrete lists, so no constructed value nests an
-    /// `Unresolved` inside a list and
-    /// [`is_unresolved`](Self::is_unresolved) is a complete concreteness
-    /// check. Validation-time list expressions with unknown elements are
-    /// handled by the evaluator, which hoists them to a top-level
-    /// `ExprValue::unresolved(list[T])` before any list is built.
+    /// An element that is or holds an unresolved value, at any depth
+    /// ([`find_unresolved`](Self::find_unresolved)), is rejected with an
+    /// error: `make_list` constructs concrete lists, so no list it returns
+    /// holds an unresolved value at any depth. Validation-time list expressions
+    /// with unknown elements are handled by the evaluator, which hoists
+    /// them to a top-level `ExprValue::unresolved(list[T])` before any list
+    /// is built.
     ///
     /// A list of lists whose element type (the elements' join, or
     /// `hint_type` for an empty list) is already
@@ -583,14 +583,13 @@ impl ExprValue {
                 "Lists may be nested at most 2 levels deep",
             ));
         }
-        // make_list constructs concrete lists: an `Unresolved` element is
-        // rejected — uniformly, rather than silently nesting inside a
-        // `ListList` (which would break the invariant that a top-level
-        // `is_unresolved()` check is a complete concreteness test).
-        // Validation-time list expressions with unknown elements are the
-        // evaluator's job: `eval_list` and the comprehension evaluator hoist
-        // to a top-level `unresolved(list[T])` before any list is built.
-        if elements.iter().any(Self::is_unresolved) {
+        // make_list constructs concrete lists: an element that is or holds
+        // an unresolved value, at any depth, is rejected, rather than
+        // nesting inside the `ListList` this builds. Validation-time list
+        // expressions with unknown elements are the evaluator's job:
+        // `eval_list` and the comprehension evaluator hoist to a top-level
+        // `unresolved(list[T])` before any list is built.
+        if elements.iter().any(|e| e.find_unresolved().is_some()) {
             return Err(crate::error::ExpressionError::type_error(
                 "make_list expected concrete elements, got unresolved",
             ));
@@ -821,17 +820,61 @@ impl ExprValue {
     }
     /// Returns `true` if this is an `Unresolved` value.
     ///
-    /// This is a complete concreteness check: unresolved values never nest
-    /// inside lists. The evaluator hoists list expressions and
+    /// This checks the top level only. For a value the evaluator or
+    /// [`make_list`](Self::make_list) builds, that is a complete
+    /// concreteness check: the evaluator hoists list expressions and
     /// comprehensions with any unresolved element to a top-level
     /// `unresolved(list[T])` before a list is built, function calls return
     /// a top-level unresolved whenever any argument is unresolved, and
-    /// [`make_list`](Self::make_list) rejects unresolved elements outright.
-    /// A value for which this returns `false` is therefore fully concrete —
-    /// exactly the value run-time resolution would produce from the same
-    /// inputs.
+    /// `make_list` refuses an element that is or holds an unresolved value.
+    /// A `ListList` written out as the variant through the Rust API can
+    /// hold one, at any depth, and this returns `false` for it;
+    /// [`find_unresolved`](Self::find_unresolved) checks every depth.
     pub fn is_unresolved(&self) -> bool {
         matches!(self, Self::Unresolved(_))
+    }
+
+    /// The unresolved type of this value, or of a list element in it at any
+    /// depth, or `None` when no part of the value has an unresolved type.
+    ///
+    /// Where [`is_unresolved`](Self::is_unresolved) checks the top level,
+    /// this also finds an unresolved value, or a `ListList` whose element
+    /// type hint is unresolved, held by a `ListList` written out as the
+    /// variant. When several parts are unresolved it returns one of their
+    /// types. [`make_list`](Self::make_list) refuses an element for which
+    /// this is `Some`, and [`Self::to_json_transport`] refuses such a value,
+    /// both through the same walk over the value's parts.
+    pub fn find_unresolved(&self) -> Option<ExprType> {
+        self.find_in_parts(|ty| match ty {
+            Ok(ty) if ty.code() == TypeCode::Unresolved => Some(ty),
+            _ => None,
+        })
+    }
+
+    /// Calls `f` with the exact type ([`Self::exact_expr_type`]) of this
+    /// value and then of each element of each `ListList` in it, at any
+    /// depth, and returns the first `Some` it gives. The other list
+    /// variants hold scalars, so a `ListList` is the only part with parts
+    /// of its own. A work list, so the walk adds no recursion of its own
+    /// (`transport_value` and `Drop` still recurse over the value).
+    ///
+    /// The one walk over a value's parts: [`Self::transport_type`],
+    /// [`Self::find_unresolved`] and `make_list` (through
+    /// `find_unresolved`) use it.
+    fn find_in_parts<B>(
+        &self,
+        mut f: impl FnMut(Result<ExprType, crate::error::ExpressionError>) -> Option<B>,
+    ) -> Option<B> {
+        let mut pending = vec![self];
+        while let Some(v) = pending.pop() {
+            if let Some(found) = f(v.exact_expr_type()) {
+                return Some(found);
+            }
+            if let Self::ListList(elements, _, _) = v {
+                pending.extend(elements.iter());
+            }
+        }
+        None
     }
 
     /// Create a PATH value with separators normalized to the given format.
@@ -1529,27 +1572,23 @@ impl ExprValue {
     /// which [`Self::expr_type`] reads as `list[any]`. Apart from an
     /// `Unresolved` value itself, each of those needs a `ListList` written
     /// out as the variant somewhere in the value: `make_list` refuses an
-    /// `Unresolved` element and a hint that deep, and replaces an
-    /// unresolved hint with `nulltype`, but it accepts a hand-written
-    /// `ListList` element whose own hint is not a list. `SymbolTable`'s
-    /// `Serialize` impl skips an `Unresolved` entry before calling this.
-    /// Shared by [`Self::to_json_transport`] and that impl.
+    /// element that is or holds an unresolved value, and a hint that deep,
+    /// and replaces an unresolved hint with `nulltype`, but it accepts a
+    /// hand-written `ListList` element whose own hint is not a list and
+    /// which holds a `ListList` with no type. `SymbolTable`'s `Serialize`
+    /// impl skips an `Unresolved` entry before calling this. Shared by
+    /// [`Self::to_json_transport`] and that impl; the walk over the value's
+    /// parts is [`Self::find_in_parts`].
     pub(crate) fn transport_type(&self) -> Result<String, String> {
-        // A work list, so this check adds no recursion of its own
-        // (`transport_value` and `Drop` still recurse over the value).
-        let mut pending = vec![self];
-        while let Some(v) = pending.pop() {
-            let ty = v
-                .exact_expr_type()
-                .map_err(|e| format!("the value has no type: {e}"))?;
-            if ty.code() == TypeCode::Unresolved {
-                return Err(format!(
-                    "the transport format cannot carry an unresolved value (type '{ty}')"
-                ));
-            }
-            if let Self::ListList(elements, _, _) = v {
-                pending.extend(elements.iter());
-            }
+        let refusal = self.find_in_parts(|ty| match ty {
+            Err(e) => Some(format!("the value has no type: {e}")),
+            Ok(ty) if ty.code() == TypeCode::Unresolved => Some(format!(
+                "the transport format cannot carry an unresolved value (type '{ty}')"
+            )),
+            Ok(_) => None,
+        });
+        if let Some(message) = refusal {
+            return Err(message);
         }
         let ty = self.expr_type();
         let type_str = ty.to_string();
