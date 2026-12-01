@@ -997,14 +997,12 @@ impl EntryScope {
 
     /// The errors for the `symbols` an entry's field reads that it may not:
     /// a `Steps.*`, `Loop.*`, or `RawLoop.*` symbol, or a `let` binding that
-    /// reads one.
+    /// reads one. One per symbol, in symbol order, as
+    /// [`control_flow_ref_errors`] orders its own.
     fn run_time_references(&self, symbols: impl Iterator<Item = String>) -> Vec<String> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let symbols: std::collections::BTreeSet<String> = symbols.collect();
         for sym in symbols {
-            if !seen.insert(sym.clone()) {
-                continue;
-            }
             if is_run_time_symbol(&sym) {
                 out.push(format!(
                     "'{sym}': an environment entry may not read Steps.*, Loop.*, or RawLoop.* \
