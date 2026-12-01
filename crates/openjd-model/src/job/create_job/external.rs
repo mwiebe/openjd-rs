@@ -110,9 +110,9 @@ pub struct CreatedJob {
     /// Environment named like a Job Environment, which no entry of the Job
     /// Template can reach (§3.2.1 item 4), when the Job Template lists
     /// `ENV_PARAMS` (without it no entry exists, and the submission gets
-    /// no warning it did not get before the extension); an enabled `required: false`
-    /// entry that resolves to no Environment (RFC "External Environments
-    /// are named implicitly" item 3).
+    /// no warning it did not get before the extension); and an enabled
+    /// `required: false` entry that resolves to no Environment (§3.2.1
+    /// item 2).
     pub warnings: Vec<SubmissionWarning>,
     /// For each Step of `job`, index for index, every Environment the Step
     /// considered, in the Job's Environment order, with whether its
