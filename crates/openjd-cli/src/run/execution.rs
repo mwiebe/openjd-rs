@@ -434,7 +434,7 @@ async fn execute_explicit_tasks(
     ctx: &mut RunContext,
     step: &Step,
     parameter_space: &openjd_model::job::StepParameterSpace,
-    task_param_sets: &[HashMap<String, String>],
+    task_param_sets: &[super::params::TaskParamArgs],
     iter: &openjd_model::StepParameterSpaceIterator,
 ) -> Result<(), RunError> {
     let mut typed_sets = Vec::with_capacity(task_param_sets.len());
@@ -451,14 +451,35 @@ async fn execute_explicit_tasks(
         }
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        // In definition order. `coerce_task_params` has checked that `params` holds
-        // exactly the defined names.
-        for name in parameter_space.task_parameter_definitions.keys() {
-            println!("{}\t{name} = {}", ctx.timestamp(), params[name]);
+        // In the order given, each value as given, as openjd-cli (Python) prints them.
+        // `coerce_task_params` returns the values in `params`'s order.
+        for ((name, text), value) in params.iter().zip(values.values()) {
+            println!(
+                "{}\t{name}({}) = {text}",
+                ctx.timestamp(),
+                value.param_type.as_spec_str()
+            );
         }
         ctx.run_task(step, Some(values)).await?;
     }
     Ok(())
+}
+
+/// `task_params` in the order `step`'s parameter space defines the names. A name it
+/// does not define (which the iterator does not produce) is listed after them.
+fn in_definition_order<'a>(
+    step: &Step,
+    task_params: &'a TaskParameterSet,
+) -> Vec<(&'a String, &'a openjd_model::types::TaskParameterValue)> {
+    let position = |name: &str| {
+        step.parameter_space
+            .as_ref()
+            .and_then(|s| s.task_parameter_definitions.get_index_of(name))
+            .unwrap_or(usize::MAX)
+    };
+    let mut listed: Vec<_> = task_params.iter().collect();
+    listed.sort_by_key(|(name, _)| position(name));
+    listed
 }
 
 async fn execute_parameter_space_tasks(
@@ -484,7 +505,10 @@ async fn execute_parameter_space_tasks(
         };
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in &task_params {
+        // In the step's definition order, as openjd-cli (Python) prints them, rather
+        // than the order the iterator's combination tree gives (`Mid, Alpha, Zeta` for
+        // `(Alpha, Zeta) * Mid`).
+        for (name, value) in in_definition_order(step, &task_params) {
             println!(
                 "{}\t{}({}) = {}",
                 ctx.timestamp(),

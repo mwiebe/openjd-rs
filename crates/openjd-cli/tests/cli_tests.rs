@@ -2290,7 +2290,7 @@ steps:
                 "1-1000000000000:2",
                 "defaultTaskCount: 1, rangeConstraint: CONTIGUOUS",
                 vec!["-t", "Item=999999999999-999999999999"],
-                "Item = 999999999999-999999999999\n",
+                "Item(CHUNK[INT]) = 999999999999-999999999999\n",
             ),
         ] {
             let template = write_chunk_template(dir.path(), range, chunks);
@@ -3695,36 +3695,95 @@ steps:
         }
     }
 
+    /// The text of each `Parameter values:` banner line in `stdout` and the `n` lines
+    /// after it. Each line is `<timestamp>\t<text>`.
+    fn banners(stdout: &str, n: usize) -> Vec<Vec<&str>> {
+        let texts: Vec<&str> = stdout
+            .lines()
+            .map(|l| l.split_once('\t').map_or(l, |(_, text)| text))
+            .collect();
+        texts
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| **t == "Parameter values:")
+            .map(|(i, _)| texts[i + 1..=i + n].to_vec())
+            .collect()
+    }
+
     #[test]
-    fn test_tasks_print_parameter_values_in_definition_order() {
+    fn test_explicit_tasks_print_parameter_values_in_the_order_given() {
+        // As openjd-cli (Python) prints them: the order given (B, A, C here, which is
+        // neither definition order nor name order), the type, and the value as given.
         let f = three_task_param_template();
         let path = f.path().to_str().unwrap();
+        let mut yaml = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(yaml, "- B: \"3\"\n  A: 2\n  C: \" 1\"\n").unwrap();
+        let yaml_arg = format!("file://{}", yaml.path().display());
+        let mut json = NamedTempFile::with_suffix(".json").unwrap();
+        write!(json, r#"[{{"B": "3", "A": 2, "C": " 1"}}]"#).unwrap();
+        let json_arg = format!("file://{}", json.path().display());
+        let inline = r#"[{"B": "3", "A": "2", "C": " 1"}]"#;
         for run in 0..8 {
-            let (code, stdout, stderr) = run_cli(&[
-                "run",
-                path,
-                "--step",
-                "s1",
-                "--tasks",
-                r#"[{"A": "2", "B": "3", "C": "1"}]"#,
-            ]);
-            assert_eq!(code, 0, "run {run}, stderr: {stderr}");
-            // Each line is `<timestamp>\t<text>`; the banner is the text of the line
-            // `Parameter values:` and the three after it.
-            let texts: Vec<&str> = stdout
-                .lines()
-                .map(|l| l.split_once('\t').map_or(l, |(_, text)| text))
-                .collect();
-            let start = texts
-                .iter()
-                .position(|t| *t == "Parameter values:")
-                .unwrap_or_else(|| panic!("run {run}, no banner: {stdout}"));
-            assert_eq!(
-                texts[start..start + 4],
-                ["Parameter values:", "C = 1", "A = 2", "B = 3"],
-                "run {run}, stdout: {stdout}"
-            );
+            for args in [
+                vec!["-t", "B=3", "-t", "A=2", "-t", "C= 1"],
+                vec!["--tasks", inline],
+                vec!["--tasks", &json_arg],
+                vec!["--tasks", &yaml_arg],
+            ] {
+                let mut cmd = vec!["run", path, "--step", "s1"];
+                cmd.extend(&args);
+                let (code, stdout, stderr) = run_cli(&cmd);
+                assert_eq!(code, 0, "run {run}, {args:?}, stderr: {stderr}");
+                assert_eq!(
+                    banners(&stdout, 3),
+                    [["B(INT) = 3", "A(INT) = 2", "C(INT) =  1"]],
+                    "run {run}, {args:?}, stdout: {stdout}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn test_tasks_from_the_parameter_space_print_parameter_values_in_definition_order() {
+        // The iterator's combination tree for `(Alpha, Zeta) * Mid` gives Mid first; the
+        // banner lists the step's definition order, as openjd-cli (Python) does.
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: "jobtemplate-2023-09"
+name: order
+steps:
+  - name: s1
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: Alpha
+          type: INT
+          range: [1, 2]
+        - name: Zeta
+          type: INT
+          range: [3, 4]
+        - name: Mid
+          type: STRING
+          range: ["m"]
+      combination: "(Alpha, Zeta) * Mid"
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('ran')"]
+"#
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", f.path().to_str().unwrap()]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            banners(&stdout, 3),
+            [
+                ["Alpha(INT) = 1", "Zeta(INT) = 3", "Mid(STRING) = m"],
+                ["Alpha(INT) = 2", "Zeta(INT) = 4", "Mid(STRING) = m"],
+            ],
+            "stdout: {stdout}"
+        );
     }
 }
 

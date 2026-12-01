@@ -41,6 +41,7 @@ Each command module exports an `Args` struct (clap derive) and an `execute()` fu
 | `openjd-sessions` | `Session`, `SessionConfig`, `ActionState`, `PathMappingRule` |
 | `openjd-expr` | `ExprValue`, `SymbolTable`, serialized symbol tables, host path format |
 | `clap` | Argument parsing via derive macros (`Parser`, `Subcommand`, `Args`) |
+| `indexmap` | `TaskParamArgs`, a task's `--task-param` or `--tasks` values in the order given |
 | `serde_json` | JSON output formatting, inline JSON parameter parsing, path mapping rule loading |
 | `serde-saphyr` | YAML output formatting and YAML parameter/task file loading |
 | `tokio` | Async runtime (`rt-multi-thread`, `macros`) for session execution |

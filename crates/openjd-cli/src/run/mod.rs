@@ -42,7 +42,7 @@ struct PreparedRun {
 
 struct RunSelection {
     selected_step_idx: Option<usize>,
-    explicit_task_params: Option<Vec<HashMap<String, String>>>,
+    explicit_task_params: Option<Vec<params::TaskParamArgs>>,
     steps_to_run: Vec<usize>,
 }
 

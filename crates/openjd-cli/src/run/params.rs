@@ -5,9 +5,14 @@
 //! CLI argument parsing and parameter coercion for the run command.
 
 use crate::common::{read_input_file_with, MAX_FILE_INPUT_SIZE};
+use indexmap::IndexMap;
 use openjd_sessions::path_mapping::PathMappingRule;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+
+/// One task's parameter values as given on the command line (`--task-param` or
+/// `--tasks`): name to value text, in the order given.
+pub type TaskParamArgs = IndexMap<String, String>;
 
 /// Parse job parameters from CLI `--job-param` / `-p` arguments.
 ///
@@ -131,11 +136,9 @@ fn python_float_text(f: f64, n: &serde_json::Number) -> String {
     }
 }
 
-/// Parse `--task-param` arguments into a single task parameter set.
-pub fn parse_task_params(
-    args: &[String],
-) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
-    let mut params = HashMap::new();
+/// Parse `--task-param` arguments into a single task parameter set, in the order given.
+pub fn parse_task_params(args: &[String]) -> Result<TaskParamArgs, Box<dyn std::error::Error>> {
+    let mut params = TaskParamArgs::new();
     let mut errors = Vec::new();
     for arg in args {
         let arg = arg.trim();
@@ -169,12 +172,55 @@ pub fn parse_task_params(
     Ok(params)
 }
 
-/// Parse `--tasks` argument into a list of task parameter sets.
-pub fn parse_tasks_arg(
-    arg: &str,
-) -> Result<Vec<HashMap<String, String>>, Box<dyn std::error::Error>> {
+/// The keys of each map in a list of maps, in document order.
+///
+/// `serde_json::Value` keeps an object's keys in sorted order, so `parse_tasks_arg` reads
+/// the document a second time into this to recover the order given. A key given twice
+/// keeps its first position.
+struct TaskKeyOrder(Vec<Vec<String>>);
+
+impl<'de> serde::Deserialize<'de> for TaskKeyOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Keys(Vec<String>);
+        impl<'de> serde::Deserialize<'de> for Keys {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> serde::de::Visitor<'de> for V {
+                    type Value = Keys;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a map")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Keys, A::Error> {
+                        let mut keys: Vec<String> = Vec::new();
+                        while let Some(k) = map.next_key::<String>()? {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                            if !keys.contains(&k) {
+                                keys.push(k);
+                            }
+                        }
+                        Ok(Keys(keys))
+                    }
+                }
+                d.deserialize_map(V)
+            }
+        }
+        let lists = Vec::<Keys>::deserialize(deserializer)?;
+        Ok(TaskKeyOrder(lists.into_iter().map(|k| k.0).collect()))
+    }
+}
+
+/// Parse `--tasks` argument into a list of task parameter sets, each in the order its
+/// map gives the names.
+pub fn parse_tasks_arg(arg: &str) -> Result<Vec<TaskParamArgs>, Box<dyn std::error::Error>> {
+    const NOT_A_LIST_OF_MAPS: &str =
+        "--tasks argument must be a list of maps from string to string when decoded.";
     let arg = arg.trim();
-    let raw: serde_json::Value = if arg.starts_with("file://") {
+    let (raw, key_order): (serde_json::Value, Result<TaskKeyOrder, String>) = if arg
+        .starts_with("file://")
+    {
         let path = std::path::Path::new(arg.trim_start_matches("file://"));
         let content = read_input_file_with(
             path,
@@ -183,42 +229,65 @@ pub fn parse_tasks_arg(
             || format!("Cannot read tasks file '{}'", path.display()),
         )?;
         if crate::common::document_type(path) == openjd_model::template::parse::DocumentType::Json {
-            serde_json::from_str(&content)?
+            (
+                serde_json::from_str(&content)?,
+                serde_json::from_str(&content).map_err(|e| e.to_string()),
+            )
         } else {
             // Preserve non-finite scalars for downstream task-parameter validation.
             let options = serde_saphyr::options! {
                 strict_booleans: true,
                 non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
             };
-            let v: serde_json::Value = serde_saphyr::from_str_with_options(&content, options)?;
-            v
+            let v: serde_json::Value =
+                serde_saphyr::from_str_with_options(&content, options.clone())?;
+            (
+                v,
+                serde_saphyr::from_str_with_options(&content, options).map_err(|e| e.to_string()),
+            )
         }
     } else {
-        serde_json::from_str(arg)
-            .map_err(|_| "--tasks argument must be a JSON encoded list of maps or a string with the file:// prefix.")?
+        (
+                serde_json::from_str(arg)
+                    .map_err(|_| "--tasks argument must be a JSON encoded list of maps or a string with the file:// prefix.")?,
+                serde_json::from_str(arg).map_err(|e| e.to_string()),
+            )
     };
 
-    let arr = raw
-        .as_array()
-        .ok_or("--tasks argument must be a list of maps from string to string when decoded.")?;
-    let mut result = Vec::new();
+    let arr = raw.as_array().ok_or(NOT_A_LIST_OF_MAPS)?;
+    let mut sets = Vec::new();
     for item in arr {
-        let obj = item
-            .as_object()
-            .ok_or("--tasks argument must be a list of maps from string to string when decoded.")?;
-        let mut map = HashMap::new();
+        let obj = item.as_object().ok_or(NOT_A_LIST_OF_MAPS)?;
+        let mut map = std::collections::BTreeMap::new();
         for (k, v) in obj {
             let s = match v {
                 serde_json::Value::String(s) => s.clone(),
                 serde_json::Value::Number(n) => n.to_string(),
-                _ => return Err(
-                    "--tasks argument must be a list of maps from string to string when decoded."
-                        .into(),
-                ),
+                _ => return Err(NOT_A_LIST_OF_MAPS.into()),
             };
             map.insert(k.clone(), s);
         }
-        result.push(map);
+        sets.push(map);
+    }
+    // The document parsed as a list of maps above, so it parses as one here; a failure
+    // would be a parser defect, and is reported rather than ignored.
+    let key_order = key_order
+        .map_err(|e| format!("Cannot read the order of the --tasks parameter names: {e}"))?;
+    if key_order.0.len() != sets.len() {
+        return Err("Cannot read the order of the --tasks parameter names.".into());
+    }
+    let mut result = Vec::with_capacity(sets.len());
+    for (mut map, keys) in sets.into_iter().zip(key_order.0) {
+        let mut ordered = TaskParamArgs::with_capacity(map.len());
+        for k in keys {
+            if let Some(v) = map.remove(&k) {
+                ordered.insert(k, v);
+            }
+        }
+        if !map.is_empty() {
+            return Err("Cannot read the order of the --tasks parameter names.".into());
+        }
+        result.push(ordered);
     }
     Ok(result)
 }
@@ -228,10 +297,9 @@ pub fn parse_tasks_arg(
 /// Names that the space does not define are reported first, in byte-wise name order,
 /// then names it defines that `params` lacks, in definition order. When every name
 /// matches, the values are coerced in definition order and the first that fails is
-/// reported. `params` is a `HashMap`, whose iteration order is seeded per map, so
-/// neither walk follows it.
+/// reported. The returned set lists the values in `params`'s order, the order given.
 pub fn coerce_task_params(
-    params: &HashMap<String, String>,
+    params: &TaskParamArgs,
     space: &openjd_model::job::StepParameterSpace,
 ) -> Result<openjd_model::types::TaskParameterSet, Box<dyn std::error::Error>> {
     use openjd_model::job::TaskParameter;
@@ -258,6 +326,7 @@ pub fn coerce_task_params(
     }
 
     for (name, tp) in &space.task_parameter_definitions {
+        // Present: every defined name was checked to be in `params` above.
         let value = &params[name];
         let (param_type, expr_value) = match tp {
             // INT and FLOAT values are numeric strings: white space around
@@ -320,7 +389,11 @@ pub fn coerce_task_params(
             },
         );
     }
-    Ok(result)
+    // In the order given.
+    Ok(params
+        .keys()
+        .filter_map(|name| result.swap_remove_entry(name))
+        .collect())
 }
 
 /// Load path mapping rules from a file or inline JSON string.
@@ -391,6 +464,49 @@ pub fn load_path_mapping_rules(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn tasks_keep_each_map_in_the_order_given() {
+        // A key given twice keeps its first position and its last value, as a Python
+        // dict built from the same JSON does.
+        let names = |tasks: &[TaskParamArgs]| -> Vec<Vec<(String, String)>> {
+            tasks
+                .iter()
+                .map(|t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .collect()
+        };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let tasks =
+            parse_tasks_arg(r#"[{"Z": "1", "A": 2, "M": "3", "A": "4"}, {"B": "5", "A": "6"}]"#)
+                .unwrap();
+        assert_eq!(
+            names(&tasks),
+            [
+                vec![pair("Z", "1"), pair("A", "4"), pair("M", "3")],
+                vec![pair("B", "5"), pair("A", "6")],
+            ]
+        );
+        let mut file = tempfile::NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(file, "- Z: 1\n  A: a\n  M: m\n").unwrap();
+        let arg = format!("file://{}", file.path().display());
+        assert_eq!(
+            names(&parse_tasks_arg(&arg).unwrap()),
+            [vec![pair("Z", "1"), pair("A", "a"), pair("M", "m")]]
+        );
+        let mut file = tempfile::NamedTempFile::with_suffix(".json").unwrap();
+        write!(file, r#"[{{"Z": "1", "A": "a"}}]"#).unwrap();
+        let arg = format!("file://{}", file.path().display());
+        assert_eq!(
+            names(&parse_tasks_arg(&arg).unwrap()),
+            [vec![pair("Z", "1"), pair("A", "a")]]
+        );
+    }
+
+    #[test]
+    fn task_params_keep_the_order_given() {
+        let params = parse_task_params(&["Z=1".to_string(), "A=2".to_string()]).unwrap();
+        assert_eq!(params.keys().collect::<Vec<_>>(), ["Z", "A"]);
+    }
 
     #[test]
     fn yaml_tasks_preserve_boolean_shorthands_as_strings() {

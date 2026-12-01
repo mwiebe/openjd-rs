@@ -184,13 +184,21 @@ the value carries the contiguous display flag, so it is written `<N>-<M>` even w
 two values (`-t Frame=5-6` is written `5-6`, not `5,6`), as Template Schemas §3.4.1.5
 requires and as the chunks the CLI computes itself are.
 
-The values of a task are checked, coerced and printed in a fixed order, though `--tasks` and
-`--task-param` hold them in a `HashMap`. Names the step does not define are reported first, in
-byte-wise name order (`Unknown task parameter 'X'.`), then defined names with no value, in
-definition order (`Missing task parameter 'C'.`), all in one error. When the names match, the
-values are coerced in definition order and the first that fails is reported. The `Parameter
-values:` banner before each task lists `<name> = <value>` in definition order, with each value as
-given.
+The values of a task keep the order given: the order of the `--task-param` arguments, or of a
+`--tasks` map's keys in the JSON or YAML document (a key given twice keeps its first position
+and its last value, as a Python `dict` does). Errors come in a fixed order. Names the step does
+not define are reported first, in byte-wise name order (`Unknown task parameter 'X'.`), then
+defined names with no value, in definition order (`Missing task parameter 'C'.`), all in one
+error. When the names match, the values are coerced in definition order and the first that
+fails is reported. The task's parameter set, and the `Parameter values:` banner before each task,
+list the values in the order given, as `<name>(<TYPE>) = <value>` with each value as given
+(`Frame(INT) = 7`), as openjd-cli (Python) prints them.
+
+When tasks come from the parameter space instead, the banner lists `<name>(<TYPE>) = <value>`
+in the step's definition order (`in_definition_order` in `run/execution.rs`), with each value's
+display form. That is the order openjd-cli (Python) prints, not the order
+`StepParameterSpaceIterator` gives, which follows the combination tree: `Mid, Alpha, Zeta` for
+`(Alpha, Zeta) * Mid`.
 
 The value is accepted when it has the same values as one of the step's chunks
 (`RangeExpr` equality is by value), however it is spelled, and the parameter-space error
