@@ -13,8 +13,8 @@
 //! size, so a read that copies it has a peak that grows with the list.
 
 use openjd_expr::{
-    ExprProfile, ExprType, ExprValue, FunctionLibrary, ParsedExpression, PathFormat, SymbolTable,
-    DEFAULT_OPERATION_LIMIT,
+    value::Float64, ExprProfile, ExprType, ExprValue, FunctionLibrary, ParsedExpression,
+    PathFormat, SymbolTable, DEFAULT_OPERATION_LIMIT,
 };
 
 /// `n` strings of one length, so every element costs the same.
@@ -161,6 +161,39 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
     st.set("Param.S", ExprValue::String("hello".into()))
         .unwrap();
     st.set("Param.N", ExprValue::Int(2)).unwrap();
+    st.set("Param.B", ExprValue::ListBool(vec![false, true]))
+        .unwrap();
+    st.set(
+        "Param.F",
+        ExprValue::make_list(
+            vec![
+                ExprValue::Float(Float64::new(1.5).unwrap()),
+                ExprValue::Float(Float64::new(-2.25).unwrap()),
+            ],
+            ExprType::FLOAT,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // The empty list of `list[nulltype]`.
+    st.set(
+        "Param.Z",
+        ExprValue::make_list(Vec::new(), ExprType::NULLTYPE).unwrap(),
+    )
+    .unwrap();
+    // A Windows list read by a POSIX evaluation fails its path-format
+    // check, in place as when copied.
+    st.set(
+        "Param.W",
+        ExprValue::ListPath(vec!["C:\\a".into()], PathFormat::Windows, 0),
+    )
+    .unwrap();
+    // `true` and `null` parse as names, which a table can hold; they still
+    // read as the literals.
+    st.set("true", int_list(2)).unwrap();
+    st.set("null", int_list(2)).unwrap();
+    st.set("Task.S", ExprValue::Unresolved(ExprType::STRING))
+        .unwrap();
     st.set("Task.U", ExprValue::Unresolved(ExprType::INT))
         .unwrap();
     for expr in [
@@ -183,6 +216,20 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "Param.S[1]",
         "Param.I[-9223372036854775808]",
         "Param.I[9223372036854775807]",
+        "Param.B[1]",
+        "Param.F[-1]",
+        "Param.Z[0]",
+        "Param.W[0]",
+        "true[0]",
+        "null[1]",
+        // an unresolved index
+        "Param.L[Task.U]",
+        "Param.L[Task.S]",
+        "Param.LL[Task.U]",
+        "Param.P[Task.U]",
+        "Param.E[Task.U]",
+        "Param.Z[Task.U]",
+        "Param.B[Task.U]",
         // slice
         "Param.L[1:3]",
         "Param.L[::-1]",
@@ -198,6 +245,17 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "Param.P[1:]",
         "Param.LL[:1]",
         "Param.I[-9223372036854775808:9223372036854775807:9223372036854775807]",
+        "Param.B[1:]",
+        "Param.F[::-1]",
+        "Param.Z[:]",
+        "Param.W[0:]",
+        "null[0:1]",
+        // an unresolved bound
+        "Param.L[Task.U:Task.U]",
+        "Param.L[:Task.U:2]",
+        "Param.L[Task.S:]",
+        "Param.P[Task.U:]",
+        "Param.Z[Task.U:]",
         // len
         "len(Param.L)",
         "len(Param.E)",
@@ -205,6 +263,11 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "len(Param.LL)",
         "len(Param.S)",
         "len(Task.U)",
+        "len(Param.B)",
+        "len(Param.F)",
+        "len(Param.Z)",
+        "len(Param.W)",
+        "len(true)",
         "len(Param.N)",
         // a name that is not in the table
         "Param.Missing[0]",
@@ -212,6 +275,72 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         "Missing[0:1]",
     ] {
         assert_same_as_copying(expr, &st);
+    }
+    // Around the evaluation depth limit, where the receiver's own depth
+    // decides. Deeper nesting is refused at parse time.
+    let mut too_deep = 0;
+    for k in 55..70 {
+        for inner in ["len(L)", "len(L[0])", "len(L[0:1])"] {
+            let expr = format!("{}{inner}{}", "-(".repeat(k), ")".repeat(k));
+            let Ok(parsed) = ParsedExpression::new(&expr) else {
+                continue;
+            };
+            assert_same_as_copying(&expr, &st);
+            if let Err(e) = parsed.evaluate(&st) {
+                assert!(e.to_string().contains("nesting depth"), "{expr}: {e}");
+                too_deep += 1;
+            }
+        }
+    }
+    assert!(too_deep > 0, "no case reached the evaluation depth limit");
+}
+
+#[test]
+fn an_unresolved_index_or_bound_does_not_copy_the_list() {
+    // Template validation and job creation index a list parameter by a
+    // task parameter: the result is typed from the list's type alone.
+    let with_task = |list: ExprValue| {
+        let mut st = table_with(list);
+        st.set("Task.U", ExprValue::Unresolved(ExprType::INT))
+            .unwrap();
+        st
+    };
+    for expr in [
+        "Param.L[Task.U]",
+        "L[Task.U:]",
+        "Param.L[:Task.U]",
+        "Param.L[0:Task.U:2]",
+    ] {
+        let short = peak(expr, &with_task(string_list(4)));
+        let long = peak(expr, &with_task(string_list(20_000)));
+        assert_eq!(short, long, "{expr}: peak grew with the list's length");
+    }
+}
+
+#[test]
+fn reads_in_place_charge_everything_but_the_list() {
+    // In place, every operand is still tracked and released as the
+    // dispatch does it: the peak is the copying peak less the list, also
+    // when one expression reads the list several times.
+    let list = int_list(1000);
+    let st = table_with(list.clone());
+    let lib = copying_library();
+    for expr in [
+        "Param.L[0] + Param.L[1] + Param.L[2] + Param.L[3]",
+        "Param.L[0:1] + Param.L[1:2] + Param.L[2:3]",
+        "L[-1:] + L[:1] + L[::999]",
+    ] {
+        let parsed = ParsedExpression::new(expr).unwrap();
+        let in_place = parsed.evaluate_with_metrics(&[&st]).unwrap();
+        let copied = parsed
+            .with_library(&lib)
+            .evaluate_with_metrics(&[&st])
+            .unwrap();
+        assert_eq!(
+            copied.peak_memory - in_place.peak_memory,
+            list.memory_size(),
+            "{expr}"
+        );
     }
 }
 
