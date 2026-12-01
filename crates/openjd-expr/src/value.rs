@@ -1504,7 +1504,8 @@ impl ExprValue {
     ///
     /// Returns an error if [`Self::from_json_transport`] could not read the
     /// value's type back as the same type, such as a type nested deeper
-    /// than [`ExprType::parse`] reads.
+    /// than [`ExprType::parse`] reads. This checks the type only: an
+    /// `Unresolved` value encodes, but `from_json_transport` refuses it.
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String> {
         let type_str = self.transport_type()?;
         let value = self.transport_value();

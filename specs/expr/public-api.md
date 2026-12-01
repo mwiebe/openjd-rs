@@ -849,7 +849,9 @@ impl ExprValue {
     // ── JSON transport (template-scope → session-scope boundary) ──
 
     /// Errors if `from_json_transport` could not read the value's type
-    /// back as the same type (see symbol-table.md, Wire Format).
+    /// back as the same type (see symbol-table.md, Wire Format). Checks the
+    /// type only: an `Unresolved` value encodes, but `from_json_transport`
+    /// refuses it.
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String>;
     pub fn transport_value(&self) -> serde_json::Value;
     /// Reads a `{"type", "value"}` object that `to_json_transport` wrote.
@@ -995,6 +997,8 @@ impl SymbolTable {
 /// Panics on path conflict — use `from_pairs` for fallible construction.
 impl<'a> FromIterator<(&'a str, ExprValue)> for SymbolTable;
 
+/// Fails, naming the symbol, for a value whose type the transport format
+/// cannot read back as the same type (see symbol-table.md, Wire Format).
 impl serde::Serialize for SymbolTable { /* JSON transport array */ }
 impl<'de> serde::Deserialize<'de> for SymbolTable { /* ... */ }
 ```

@@ -162,10 +162,13 @@ Each entry has `name` (dotted path), `type` (`ExprType` display string), and `va
 
 Serialization refuses a value whose `type` string `ExprType::parse` cannot read back, or
 reads back as a different type. The first includes any type nested more than 10 levels as
-`parse` counts them (`list[...]`,
-`unresolved[...]`, `T?`, a union and a signature each add a level, so an empty list 11
-lists deep fails). The second only types built through the Rust API reach, such as a
-bare `unresolved` inside a list, or a union holding a signature. `from_symtab` returns
+`parse` counts them (`list[...]`, `unresolved[...]`, `T?`, a union and a signature each add
+a level, so an empty list 11 lists deep fails). The second includes a bare `unresolved`
+inside a list, and a union holding a signature, which `ExprType` displays in forms
+`parse` reads differently. Evaluation refuses a list nested more than two levels ("Lists
+may be nested at most 2 levels deep"), so a value a template or an expression builds has
+neither kind of type; one built through the Rust API (`ExprType::new`,
+`ExprValue::make_list`) can. `from_symtab` returns
 `SerializedSymbolTable: cannot serialize '<name>': the transport format cannot read back
 its type: <parse error>` (or `... reads its type '<type>' back as a different type`), the
 `Serialize` impl returns the same text without the prefix as a serializer error, and

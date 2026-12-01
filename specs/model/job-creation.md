@@ -119,9 +119,9 @@ For `PATH` this holds because both passes check constraints against the same res
 first pass joins a relative default to an absolute job template directory and checks the joined
 path, and the second pass receives that absolute path as a submitted value, leaves it as written,
 and checks it again. The exception is a relative job template directory, which only
-`allow_job_template_dir_walk_up` permits: the first pass leaves the default as written, and the
-second pass, seeing a relative submitted value, joins it to the current working directory, so a
-default under a `maxLength` in the first pass can exceed it in the second.
+`allow_template_dir_walk_up` permits: the first pass leaves the default as written, and the
+second pass, seeing a relative submitted value, joins it to the current working directory when
+one is given, so a default under a `maxLength` in the first pass can exceed it in the second.
 
 For lists it holds by construction, because **a job parameter stores a path as a string.** A path is
 context-sensitive: the same value does not denote the same file on a Windows submitter and a Linux
@@ -558,8 +558,8 @@ infallible. Environment variables and script fields remain as FormatString (sess
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
 to filter the symbol table to only symbols referenced by the environment's format strings.
 It returns a `Result`: freezing the filtered table into `resolved_symtab` fails with
-`ModelError::Expression` for a value whose type the transport format cannot read back
-(see `specs/expr/symbol-table.md`, Wire Format). `create_job` returns that error too,
+`ModelError::Expression` for a value whose type the transport format cannot read back as the
+same type (see `specs/expr/symbol-table.md`, Wire Format). `create_job` returns that error too,
 for a step's or a job environment's table. Only a caller's value reaches it, such as a
 `JobParameterValues` entry holding an empty list 11 lists deep: `preprocess_job_parameters`
 produces values at most two lists deep, and evaluation refuses a list nested more than two

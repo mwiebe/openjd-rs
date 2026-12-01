@@ -102,7 +102,8 @@ impl EvalBudgets {
 /// A step's or job environment's `resolved_symtab` that cannot be
 /// serialized fails with `ModelError::Expression`, naming the symbol: a
 /// value in `job_parameter_values` whose type the transport format cannot
-/// read back (see [`openjd_expr::SerializedSymbolTable::from_symtab`]),
+/// read back as the same type (see
+/// [`openjd_expr::SerializedSymbolTable::from_symtab`]),
 /// such as an empty list 11 lists deep. `preprocess_job_parameters` never
 /// produces one.
 pub fn create_job(

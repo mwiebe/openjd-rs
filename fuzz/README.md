@@ -73,7 +73,7 @@ Windows-specific steps; call `cargo fuzz` directly only with the same flag and
 | `expr_symbol_table` | `SymbolTable` ops, `SerializedSymbolTable`, serde of `SymbolTable`/`RangeExpr`/`FormatString` | Dotted-key ops against a map model; transport round trip; canonical encoding; `merge_from` |
 | `model_decode_text` | `document_string_to_object` (YAML, JSON) → `decode_template` → full pipeline | `pipeline` (below); `decode_template` agrees with `decode_job_template`/`decode_environment_template` |
 | `model_job_gen` | Generated job templates (+ env templates) → full pipeline | `pipeline`; the YAML rendering decodes like the JSON |
-| `model_env_gen` | Generated environment templates, `merge_job_parameter_definitions`, `convert_environment_with_symtab` | `resolved_symtab` decodes; `pipeline` with the env template |
+| `model_env_gen` | Generated environment templates, `merge_job_parameter_definitions`, `convert_environment_with_symtab` | the conversion succeeds and its `resolved_symtab` decodes; `pipeline` with the env template |
 | `model_misc` | capability validators, `JobParameterType`/`TaskParameterType`/`TemplateSpecificationVersion` parsing, `evaluate_let_bindings` | Spec-string round trips |
 | `sessions_directives` | `ActionFilter` / `process_line` on subprocess output (via the `fuzzing` feature) | Redacted secrets never appear in any later output (or their own directive line); env changes have valid names and no NUL; progress in range |
 | `sessions_framer` | Cross-user helper `LineFramer`, `fit_out_payload`, protocol `Command` parsing | Helper and session decoders agree byte for byte; framing independent of chunking; every response line under the cap |

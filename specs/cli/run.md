@@ -259,7 +259,9 @@ This freezes the environment template's own `Param.*`/`RawParam.*` values into i
 `resolved_symtab`. The session resolves the environment's own `variables` and actions
 against it, and its RFC 0008 wrap-hook dispatch merges it into hook scope — a wrap hook
 resolved against a step's symbol table could not otherwise see the environment
-template's own parameters.
+template's own parameters. If the conversion fails (a value whose type the symbol table
+transport cannot read back, which preprocessed values never have), `run` exits the
+environments it entered and reports the error.
 
 Step environments receive the step's symbol table (`step_symtab`) for format string
 resolution. Job and template environments receive `None` for the step symbol table, so

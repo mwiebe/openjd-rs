@@ -382,7 +382,7 @@ as for any such integer in the job.
 | Method | Returns |
 |---|---|
 | `toString()` | `string` |
-| `toJSON()` | `any` — Native JS value. Throws for a value whose type the transport format cannot read back (`ExprValue::to_json_transport`), which no value built from JS has |
+| `toJSON()` | `any` — Native JS value. Throws for a value whose type the transport format cannot read back as the same type (`ExprValue::to_json_transport`). No value built from JS has one: the constructors build scalars, and evaluation refuses a list nested more than two levels |
 | `type` (getter) | `ExprType` |
 
 #### `ExprType`
