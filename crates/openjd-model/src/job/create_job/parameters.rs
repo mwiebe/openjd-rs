@@ -1798,7 +1798,7 @@ pub(super) fn stored_job_parameter_values(
 /// A value already in that form is returned as it is: a string for STRING, an
 /// int for INT, a float for FLOAT, a bool for BOOL, a range for RANGE_EXPR, and
 /// the list variant of its element type for a list type other than
-/// `LIST[LIST[INT]]`. A `LIST[LIST[INT]]` value is a list of lists of ints, typed
+/// `LIST[LIST[INT]]` (a list of strings for `LIST[PATH]`). A `LIST[LIST[INT]]` value is a list of lists of ints, typed
 /// `list[list[int]]` when it is empty, and is rebuilt so that its element type
 /// is `list[int]`. Three other forms are taken and converted:
 ///

@@ -1599,7 +1599,8 @@ fn every_value_preprocess_gives_is_in_its_stored_form() {
         assert_eq!(kept.value, pv.value, "{name}");
         assert_eq!(kept.value.expr_type(), pv.value.expr_type(), "{name}");
         // `==` compares a float by value and a list by its elements; the text a
-        // value renders, and a list of strings' recorded heap size, are kept too.
+        // value renders is kept too, and for LIST[PATH] so is the list's recorded
+        // heap size.
         assert_eq!(
             kept.value.to_display_string(),
             pv.value.to_display_string(),

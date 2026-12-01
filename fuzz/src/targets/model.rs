@@ -244,7 +244,8 @@ pub fn pipeline(
         .default_validation_context()
         .with_caller_limits(limits());
     // preprocess gives every value in the stored form create_job checks
-    // (`stored_job_parameter_value` in openjd-model), whatever its message.
+    // (`stored_job_parameter_value` in openjd-model), so build_symbol_table
+    // refuses none of them, whatever the message.
     if let Err(e) = build_symbol_table(&values) {
         oracle!(false, "build_symbol_table refuses preprocess's values: {e}");
     }
@@ -257,7 +258,8 @@ pub fn pipeline(
                     "template validated but create_job fails with an error no value can cause: {x}"
                 );
             }
-            // ... and typed as its definition.
+            // preprocess also types every value as its definition, so create_job
+            // refuses none for its form or its type.
             if let ModelError::DecodeValidation(m) = &e {
                 oracle!(
                     !m.contains(": Cannot coerce ") && !m.contains(": the value is typed "),
@@ -267,7 +269,7 @@ pub fn pipeline(
             return;
         }
     };
-    // ... so it stores each value as preprocess gave it.
+    // Each value is in its stored form, so create_job keeps it as preprocess gave it.
     for (name, pv) in &values {
         let kept = job.parameters.get(name);
         oracle!(

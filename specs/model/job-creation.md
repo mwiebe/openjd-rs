@@ -252,8 +252,11 @@ against its constraints (`check_constraints`).
 0.14 runs `preprocess_job_parameters` again on the values it is given, so it coerces them (a value
 typed STRING for an INT parameter is checked and stored as INT), fills in defaults, and refuses a
 name no template defines (`Job parameter values provided for parameters that are not defined in
-the template: X`). openjd-rs's `create_job` takes processed values. It coerces nothing, and it does
-neither of the other two, because both depend on inputs it does not have: a `PATH` default is
+the template: X`). openjd-rs's `create_job` takes processed values and coerces nothing: a value
+typed STRING for an INT parameter is refused (`the value is typed STRING, but the job template
+defines it as INT`), where Python stores `"5"` as INT and refuses `"x"` with its own message
+(`Value (x) for parameter I must an integer or integer string.`). It does neither of the other
+two, because both depend on inputs it does not have: a `PATH` default is
 joined to the job template's directory, and a value for a parameter that only an environment
 template defines is a valid entry whose definition `create_job` does not see. For the same
 reason it does not refuse a missing value, which Python does even for a parameter no field
