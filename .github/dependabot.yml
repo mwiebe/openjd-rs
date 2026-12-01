@@ -9,7 +9,8 @@ updates:
   # own Cargo.lock. Each group below opens one PR that updates both locks.
   # If the two locks still resolve a package differently, the Linux fuzz
   # replay check fails until the output of `scripts/fuzz.sh sync-lock` is
-  # pushed to the PR.
+  # pushed to the PR. The groups apply to version updates, except
+  # cargo-security, which applies to security updates.
   - package-ecosystem: "cargo"
     directories:
       - "/"
@@ -22,17 +23,18 @@ updates:
     # Update indirect dependencies too. In /fuzz, Dependabot counts as direct
     # only the dependencies fuzz/Cargo.toml names itself, not those of the
     # crates it reaches by path, so without this a bump of, say, regex would
-    # update the workspace lock and leave the fuzz lock behind. It also means the weekly
-    # PRs refresh the workspace lock's transitive dependencies within their
-    # semver ranges. The MSRV job checks that they still build on the
-    # minimum supported Rust.
+    # update the workspace lock and leave the fuzz lock behind. It also means
+    # the weekly PRs refresh the workspace lock's transitive dependencies
+    # within their semver ranges. The MSRV job checks that they still build
+    # on the minimum supported Rust.
     allow:
       - dependency-type: "all"
     # arbitrary, derive_arbitrary and libfuzzer-sys are used only by the
-    # fuzz harness and are updated by hand: their versions decide how the
-    # committed corpus bytes decode, so a bump needs the corpus checked
-    # against it. `scripts/fuzz.sh sync-lock` keeps them at their committed
-    # versions too.
+    # fuzz harness and are updated by hand. The arbitrary crates decide how
+    # the committed corpus bytes decode, so a bump needs the corpus checked
+    # against it; libfuzzer-sys depends on arbitrary and builds the
+    # libFuzzer runtime the nightly fuzz job runs. `scripts/fuzz.sh
+    # sync-lock` keeps all three at their committed versions too.
     ignore:
       - dependency-name: "arbitrary"
       - dependency-name: "derive_arbitrary"
@@ -81,6 +83,13 @@ updates:
           - "*"
         update-types:
           - "major"
+      # Security updates don't use the groups above (they apply to version
+      # updates only), and an ungrouped security update gets a PR for each
+      # directory. This group combines them into one PR across both.
+      cargo-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
   - package-ecosystem: "github-actions"
     directory: "/" # Location of package manifests
     schedule:
