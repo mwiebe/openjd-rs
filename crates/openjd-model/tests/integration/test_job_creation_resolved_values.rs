@@ -559,12 +559,20 @@ fn reading_part_of_a_list_parameter_larger_than_the_memory_budget() {
         .expect("reading part of the list must fit the budget");
     let args = job.steps[0].script.actions.on_run.args.as_ref().unwrap();
     assert_eq!(args.len(), 6);
-    assert_err_contains(
-        create_with_limits(&list_arg_template(r#", "{{Param.L}}""#), &[], limits()),
-        &[
-            "steps[0] -> script -> actions -> onRun -> args[6]:",
-            "exceeded limit (65536 bytes)",
-        ],
+    let err = create_with_limits(&list_arg_template(r#", "{{Param.L}}""#), &[], limits())
+        .expect_err("the whole list is over the budget");
+    // 165064 = the list: 64 + 5,000 × (24-byte header + 9 bytes).
+    assert_eq!(
+        err,
+        [
+            "Model validation error: 1 validation error for JobTemplate\n",
+            "steps[0] -> script -> actions -> onRun -> args[6]:\n",
+            "\tFailed to parse interpolation expression at [0, 11]. ",
+            "Expression memory usage (165064 bytes) exceeded limit (65536 bytes)\n",
+            "  Param.L\n",
+            "  ~~~~~~^",
+        ]
+        .concat()
     );
 }
 
