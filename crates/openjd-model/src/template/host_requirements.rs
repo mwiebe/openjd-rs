@@ -129,28 +129,47 @@ impl AttributeValues {
 
 impl<'de> Deserialize<'de> for AttributeValues {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let val = serde_json::Value::deserialize(deserializer)?;
-        let kind = match &val {
-            serde_json::Value::Array(_) => {
-                return serde_json::from_value(val)
+        // A visitor rather than a buffered `serde_json::Value`, so a list
+        // item's error keeps its index in the decode error's location
+        // (`anyOf[0]: invalid type: ...`).
+        struct ValuesVisitor;
+
+        const EXPECTED: &str =
+            "a list of values, or (with ENV_PARAMS) a string holding one {{ }} expression";
+
+        impl<'de> serde::de::Visitor<'de> for ValuesVisitor {
+            type Value = AttributeValues;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(EXPECTED)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                Vec::<FormatString>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
                     .map(AttributeValues::List)
-                    .map_err(serde::de::Error::custom);
             }
-            serde_json::Value::String(s) => {
-                return FormatString::new(s)
+
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+                FormatString::new(s)
                     .map(AttributeValues::Expression)
-                    .map_err(serde::de::Error::custom);
+                    .map_err(E::custom)
             }
-            serde_json::Value::Null => "null".to_string(),
-            serde_json::Value::Bool(b) => format!("boolean `{b}`"),
-            serde_json::Value::Number(n) if n.is_f64() => format!("floating point `{n}`"),
-            serde_json::Value::Number(n) => format!("integer `{n}`"),
-            serde_json::Value::Object(_) => "map".to_string(),
-        };
-        Err(serde::de::Error::custom(format!(
-            "invalid type: {kind}, expected a list of values, or (with ENV_PARAMS) a string \
-             holding one {{{{ }}}} expression"
-        )))
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom(format!(
+                    "invalid type: null, expected {EXPECTED}"
+                )))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                self.visit_unit()
+            }
+        }
+
+        deserializer.deserialize_any(ValuesVisitor)
     }
 }
 
