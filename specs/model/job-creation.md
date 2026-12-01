@@ -166,11 +166,19 @@ name order, so the error names the same conflict every time.
 `PATH` and `LIST[PATH]` parameters get no `Param.*` entry, since the source path format
 may differ from the host path format: the value is kept as a string until path mapping
 is applied at session time. Their `RawParam.*` is the value's text: a path becomes a
-string, and a list of paths a list of strings. **Known gap:** any other value is copied as
-given, so `create_job` accepts a hand-built PATH value of another kind (a bool, a list) and
-only the session refuses it. The session takes an empty list of any element type for
-`LIST[PATH]`, so nothing refuses that one. `preprocess_job_parameters` never produces such a
-value.
+string, and a list of paths a list of strings. A `PATH` value must be a string or a path, by
+the rule `preprocess_job_parameters` applies to a submitted one (`path_input_text`). A
+`LIST[PATH]` value must be a list of strings or of paths, or an empty list of no element type
+(`list[nulltype]`, the Python bindings' `[]`), which binds an empty list of strings. Any other
+value fails with preprocess's message for the same native value, in a
+`ModelError::DecodeValidation`: `Parameter 'P': Cannot coerce bool to PATH`,
+`Parameter 'L': Cannot coerce list[int] to LIST[PATH]`. So `create_job`, which calls this, refuses
+a hand-built value that skipped preprocess rather than leaving it to the session. An empty list
+with an element type other than string or path (`list[int]`) is refused, as preprocess refuses it.
+Two values differ from preprocess: a list of paths, of any length, which preprocess refuses
+(`Cannot coerce list[path] to LIST[PATH]`), is taken here; and a string, number or bool for
+`LIST[PATH]`, which preprocess reads as JSON text, is refused here, since a processed value is
+never text.
 
 ### create_job
 

@@ -598,28 +598,266 @@ fn build_symbol_table_binds_a_path_parameter_as_raw_text_only() {
         format!("{raw_list:?}"),
         format!("{:?}", ExprValue::ListString(vec!["/a".into()], 0))
     );
+}
 
-    // A value of another kind is copied as given (the known gap in
-    // specs/model/job-creation.md); only the session refuses it.
-    let int = ExprValue::Int(5);
-    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
-    let params: openjd_model::JobParameterValues = [
-        (
-            "P",
-            value(openjd_model::JobParameterType::Path, int.clone()),
-        ),
-        (
-            "L",
-            value(openjd_model::JobParameterType::ListPath, ints.clone()),
-        ),
-    ]
+/// The `build_symbol_table` error for one hand-built value `value` of `param_type`,
+/// named `name`.
+fn build_symbol_table_error(
+    name: &str,
+    param_type: openjd_model::JobParameterType,
+    value: openjd_expr::ExprValue,
+) -> String {
+    let params: openjd_model::JobParameterValues = [(
+        name.to_string(),
+        openjd_model::JobParameterValue { param_type, value },
+    )]
     .into_iter()
-    .map(|(n, v)| (n.to_string(), v))
     .collect();
-    let symtab = build_symbol_table(&params).expect("the table builds");
-    for (key, expected) in [("RawParam.P", int), ("RawParam.L", ints)] {
-        let got = symtab.get_value(key).expect("the RawParam is set");
-        assert_eq!(format!("{got:?}"), format!("{expected:?}"), "{key}");
+    build_symbol_table(&params)
+        .expect_err("the value is refused")
+        .to_string()
+}
+
+/// `preprocess_job_parameters` on one native `value` submitted for `L`, a LIST[PATH].
+fn preprocess_native_list_path(
+    td: &TestDirs,
+    value: openjd_expr::ExprValue,
+) -> Result<openjd_model::JobParameterValues, String> {
+    let jt = decode_job_template(
+        minimal_expr_job_template(r#"{"name": "L", "type": "LIST[PATH]"}"#),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let mut input = JobParameterInputValues::new();
+    input.insert("L".into(), value);
+    preprocess_job_parameters(&jt, &input, &[], &round_trip_options(td)).map_err(|e| e.to_string())
+}
+
+#[test]
+fn build_symbol_table_refuses_a_path_value_that_is_not_a_string_or_path() {
+    // A hand-built PATH value of another kind is refused with the message preprocess
+    // gives for the same native value, rather than copied into RawParam.P for the
+    // session to refuse later.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let cases = [
+        (ExprValue::Bool(true), "bool"),
+        (ExprValue::Int(5), "int"),
+        (
+            ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            "float",
+        ),
+        (ExprValue::Null, "nulltype"),
+        (ExprValue::RangeExpr("1-3".parse().unwrap()), "range_expr"),
+        (ExprValue::Unresolved(ExprType::PATH), "unresolved[path]"),
+        (
+            ExprValue::make_list(vec![ExprValue::String("a".into())], ExprType::STRING).unwrap(),
+            "list[string]",
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
+            "list[nulltype]",
+        ),
+        (
+            ExprValue::make_list(
+                vec![ExprValue::new_path("/a", PathFormat::Posix)],
+                ExprType::PATH,
+            )
+            .unwrap(),
+            "list[path]",
+        ),
+    ];
+    for (value, kind) in cases {
+        let expected = format!("Validation error: Parameter 'P': Cannot coerce {kind} to PATH");
+        assert_eq!(
+            build_symbol_table_error("P", openjd_model::JobParameterType::Path, value.clone()),
+            expected,
+            "{value:?}"
+        );
+        assert_eq!(
+            preprocess_native_path(&td, value.clone()).expect_err("preprocess refuses it"),
+            expected,
+            "preprocess, {value:?}"
+        );
+    }
+}
+
+#[test]
+fn build_symbol_table_refuses_a_list_path_value_that_is_not_a_list_of_strings_or_paths() {
+    // A LIST[PATH] RawParam is a list of strings. A list of another element type is
+    // refused with the message preprocess gives for the same native value, an empty
+    // one included.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let int_list = |v: Vec<i64>| {
+        ExprValue::make_list(v.into_iter().map(ExprValue::Int).collect(), ExprType::INT).unwrap()
+    };
+    let same_as_preprocess = [
+        (int_list(vec![1]), "list[int]"),
+        (int_list(vec![]), "list[int]"),
+        (
+            ExprValue::make_list(vec![ExprValue::Bool(true)], ExprType::BOOL).unwrap(),
+            "list[bool]",
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::FLOAT).unwrap(),
+            "list[float]",
+        ),
+        (
+            ExprValue::make_list(
+                vec![int_list(vec![1])],
+                ExprType::list(ExprType::INT).unwrap(),
+            )
+            .unwrap(),
+            "list[list[int]]",
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::list(ExprType::INT).unwrap()).unwrap(),
+            "list[list[int]]",
+        ),
+        (ExprValue::new_path("/a", PathFormat::Posix), "path"),
+        (ExprValue::Null, "nulltype"),
+        (ExprValue::RangeExpr("1-3".parse().unwrap()), "range_expr"),
+        (
+            ExprValue::Unresolved(ExprType::list(ExprType::PATH).unwrap()),
+            "unresolved[list[path]]",
+        ),
+    ];
+    for (value, kind) in same_as_preprocess {
+        let expected =
+            format!("Validation error: Parameter 'L': Cannot coerce {kind} to LIST[PATH]");
+        assert_eq!(
+            build_symbol_table_error("L", openjd_model::JobParameterType::ListPath, value.clone()),
+            expected,
+            "{value:?}"
+        );
+        assert_eq!(
+            preprocess_native_list_path(&td, value.clone()).expect_err("preprocess refuses it"),
+            expected,
+            "preprocess, {value:?}"
+        );
+    }
+    // preprocess reads a scalar string, number or bool as JSON text for a list
+    // parameter. A processed value is never text, so build_symbol_table refuses it.
+    let scalars = [
+        (ExprValue::String(r#"["a"]"#.into()), "string"),
+        (ExprValue::Int(5), "int"),
+        (
+            ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            "float",
+        ),
+        (ExprValue::Bool(true), "bool"),
+    ];
+    for (value, kind) in scalars {
+        assert_eq!(
+            build_symbol_table_error("L", openjd_model::JobParameterType::ListPath, value.clone()),
+            format!("Validation error: Parameter 'L': Cannot coerce {kind} to LIST[PATH]"),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn build_symbol_table_binds_an_empty_list_path_value_as_an_empty_list_of_strings() {
+    // An empty list of strings, of paths, or of no element type (the Python bindings'
+    // `[]`) is an empty LIST[PATH]. preprocess takes the first and the last, and refuses
+    // a ListPath of any length (see `value_matches_type`).
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let cases = [
+        (
+            ExprValue::make_list(vec![], ExprType::STRING).unwrap(),
+            Ok(()),
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
+            Ok(()),
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::PATH).unwrap(),
+            Err("Validation error: Parameter 'L': Cannot coerce list[path] to LIST[PATH]"),
+        ),
+    ];
+    for (value, preprocessed) in cases {
+        let params: openjd_model::JobParameterValues = [(
+            "L".to_string(),
+            openjd_model::JobParameterValue {
+                param_type: openjd_model::JobParameterType::ListPath,
+                value: value.clone(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let symtab = build_symbol_table(&params).expect("the table builds");
+        let raw = symtab.get_value("RawParam.L").expect("RawParam.L is set");
+        assert_eq!(
+            format!("{raw:?}"),
+            format!("{:?}", ExprValue::ListString(vec![], 0)),
+            "{value:?}"
+        );
+        assert_eq!(
+            preprocess_native_list_path(&td, value.clone()).map(|_| ()),
+            preprocessed.map_err(String::from),
+            "preprocess, {value:?}"
+        );
+    }
+}
+
+#[test]
+fn create_job_refuses_a_hand_built_path_value_that_is_not_a_string_or_path() {
+    // create_job given values that skipped preprocess refuses a PATH or LIST[PATH]
+    // value of another kind itself, with preprocess's message.
+    use openjd_expr::{ExprType, ExprValue};
+    let jt = decode_job_template(
+        minimal_expr_job_template(
+            r#"{"name": "P", "type": "PATH"}, {"name": "L", "type": "LIST[PATH]"}"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let strings =
+        ExprValue::make_list(vec![ExprValue::String("a".into())], ExprType::STRING).unwrap();
+    let cases = [
+        (
+            ExprValue::Bool(true),
+            strings.clone(),
+            "Validation error: Parameter 'P': Cannot coerce bool to PATH",
+        ),
+        (
+            strings.clone(),
+            strings.clone(),
+            "Validation error: Parameter 'P': Cannot coerce list[string] to PATH",
+        ),
+        (
+            ExprValue::String("/a".into()),
+            ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap(),
+            "Validation error: Parameter 'L': Cannot coerce list[int] to LIST[PATH]",
+        ),
+    ];
+    for (p, l, expected) in cases {
+        let values: openjd_model::JobParameterValues = [
+            (
+                "P".to_string(),
+                openjd_model::JobParameterValue {
+                    param_type: openjd_model::JobParameterType::Path,
+                    value: p.clone(),
+                },
+            ),
+            (
+                "L".to_string(),
+                openjd_model::JobParameterValue {
+                    param_type: openjd_model::JobParameterType::ListPath,
+                    value: l.clone(),
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let err = create_job(&jt, &values, &jt.default_validation_context())
+            .expect_err("the value is refused");
+        assert_eq!(err.to_string(), expected, "{p:?}, {l:?}");
     }
 }
 

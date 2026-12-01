@@ -751,16 +751,10 @@ pub(super) fn coerce_to_job_parameter_type(
     // bindings pass for `[]`) is an empty list of any list type, as `[]` text is. An
     // empty list that has an element type keeps the rules below, so an empty
     // `ListPath` is refused for `LIST[STRING]` and `LIST[PATH]`.
-    if let (Some(element_type), ExprValue::ListList(elements, element_expr_type, _)) =
-        (list_element_type(param_type), value)
+    if let (Some(element_type), true) =
+        (list_element_type(param_type), is_untyped_empty_list(value))
     {
-        if elements.is_empty() && *element_expr_type == openjd_expr::ExprType::NULLTYPE {
-            return coerce_list_elements::<ExprValue>(
-                &[],
-                element_type,
-                coerce_native_list_element,
-            );
-        }
+        return coerce_list_elements::<ExprValue>(&[], element_type, coerce_native_list_element);
     }
 
     // A native list under a numeric list type: coerce element by element, through the
@@ -823,6 +817,17 @@ pub(super) fn coerce_to_job_parameter_type(
     coerce_from_str(s, param_type)
 }
 
+/// Whether `value` is a native empty list of no element type (`list[nulltype]`, which
+/// the Python bindings pass for `[]`). It is an empty list of any list type, as `[]`
+/// text is.
+fn is_untyped_empty_list(value: &openjd_expr::ExprValue) -> bool {
+    matches!(
+        value,
+        openjd_expr::ExprValue::ListList(elements, element_type, _)
+            if elements.is_empty() && *element_type == openjd_expr::ExprType::NULLTYPE
+    )
+}
+
 /// The message for a native `value` that no rule coerces to `param_type`. It names
 /// the value's expression type ([`openjd_expr::ExprValue::expr_type`]), so a list
 /// of lists of ints is `list[list[int]]`.
@@ -837,6 +842,9 @@ fn cannot_coerce(value: &openjd_expr::ExprValue, param_type: JobParameterType) -
 /// The text of a native value for a scalar PATH parameter: a string or a path.
 /// Any other value is refused with [`cannot_coerce`]'s message, so it is never
 /// rendered into path text.
+///
+/// [`preprocess_job_parameters`] applies it to a submitted value and
+/// [`build_symbol_table`] to a processed one.
 ///
 /// openjd-sessions applies the same rule when it maps a PATH value
 /// (`Session::path_param_text` in `crates/openjd-sessions/src/session.rs`), with
@@ -1707,28 +1715,46 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
             symtab.set(&format!("Param.{name}"), pv.value.clone())?;
         }
 
+        // A PATH or LIST[PATH] value is bound as its text. A value with no text is
+        // refused with the message preprocess gives for the same native value.
         let raw_value = match pv.param_type {
-            JobParameterType::Path => match &pv.value {
-                openjd_expr::ExprValue::String(s) => openjd_expr::ExprValue::String(s.clone()),
-                openjd_expr::ExprValue::Path { value, .. } => {
-                    openjd_expr::ExprValue::String(value.clone())
-                }
-                _ => pv.value.clone(),
-            },
-            JobParameterType::ListPath => {
-                if let openjd_expr::ExprValue::ListString(ref elements, _) = pv.value {
-                    openjd_expr::ExprValue::ListString(elements.clone(), 0)
-                } else if let openjd_expr::ExprValue::ListPath(ref elements, _, _) = pv.value {
-                    openjd_expr::ExprValue::ListString(elements.clone(), 0)
-                } else {
-                    pv.value.clone()
-                }
+            JobParameterType::Path => {
+                path_input_text(&pv.value).map(|s| openjd_expr::ExprValue::String(s.to_string()))
             }
-            _ => pv.value.clone(),
-        };
+            JobParameterType::ListPath => list_path_input_texts(&pv.value),
+            JobParameterType::String
+            | JobParameterType::Int
+            | JobParameterType::Float
+            | JobParameterType::Bool
+            | JobParameterType::RangeExpr
+            | JobParameterType::ListString
+            | JobParameterType::ListInt
+            | JobParameterType::ListFloat
+            | JobParameterType::ListBool
+            | JobParameterType::ListListInt => Ok(pv.value.clone()),
+        }
+        .map_err(|e| ModelError::DecodeValidation(format!("Parameter '{name}': {e}")))?;
         symtab.set(&format!("RawParam.{name}"), raw_value)?;
     }
     Ok(symtab)
+}
+
+/// The text of a processed LIST[PATH] value, as a list of strings.
+///
+/// The value is a list of strings or of paths, or an empty list of no element type
+/// ([`is_untyped_empty_list`]). Any other value is refused with [`cannot_coerce`]'s
+/// message, as [`preprocess_job_parameters`] refuses the same native list. Unlike
+/// preprocess, [`build_symbol_table`] reads no string as JSON text, since a processed
+/// value is never text, and takes a list of paths.
+fn list_path_input_texts(value: &openjd_expr::ExprValue) -> Result<openjd_expr::ExprValue, String> {
+    use openjd_expr::ExprValue;
+    match value {
+        ExprValue::ListString(elements, _) | ExprValue::ListPath(elements, _, _) => {
+            Ok(ExprValue::ListString(elements.clone(), 0))
+        }
+        _ if is_untyped_empty_list(value) => Ok(ExprValue::ListString(Vec::new(), 0)),
+        other => Err(cannot_coerce(other, JobParameterType::ListPath)),
+    }
 }
 
 #[cfg(test)]
