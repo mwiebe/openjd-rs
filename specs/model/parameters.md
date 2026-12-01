@@ -216,7 +216,11 @@ two input modes:
   scalar INT's message, rather than read as the `f64` serde_json holds for that number, which
   is `-2^63`. A number written with a fraction or an exponent (`'[1.0]'`, `'[1e3]'`) is not an
   integer and is refused, as the scalar INT refuses the text `1.0` (Template Schemas §2.13:
-  each item is an integer or an `<intstring>`). Every other element type reads a number item
+  each item is an integer or an `<intstring>`). A number too large for an `f64` (`'[1e400]'`, or
+  an integer of about 310 digits or more) is the exception: serde_json refuses it when it
+  parses the value, so the whole value is refused with
+  `Value '[1e400]' is not valid JSON for a list parameter.` and no item path, whatever the
+  element type. Every other element type reads a number item
   by its JSON value: a `LIST[FLOAT]` number item is the nearest `f64` and has no spelling
   (Expression Language §1.3.4), so `'[1.50, 2]'` is `[1.5, 2.0]`. **Divergence from
   openjd-model-for-python:** Python requires
@@ -269,7 +273,7 @@ two input modes:
   under an INT element type is read from its text, so the JSON `'[1.0]'` is refused while a
   native float `1.0` is the integer `1`, as it is for a scalar INT. Under any other element type
   a JSON number is read as an `f64`, so `'[1.50]'` is `[1.5]` while a native float keeps `1.50`;
-  the values are equal, but an error quotes each form's text (`'1.50'` against `'1.5'`). An
+  the values are equal. An
   element error names the element in either form
   (`item[1]: Value '1 000' is not a valid integer or integer string.`, or `item[1][0]: ...` in a
   `LIST[LIST[INT]]`).

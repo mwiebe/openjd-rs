@@ -790,9 +790,10 @@ pub(super) fn coerce_to_job_parameter_type(
     }
 
     // A native list under a numeric list type: coerce element by element, through the
-    // same rule as a list given as JSON text (`coerce_json_to_job_parameter_type`). The
-    // other list types keep their exact-type check: a `ListPath` value is refused for
-    // `LIST[STRING]` and `LIST[PATH]` by design (see `value_matches_type`).
+    // same rule as a list given as JSON text (`coerce_json_to_job_parameter_type`), with
+    // the differences `coerce_list_elements` lists. The other list types keep their
+    // exact-type check: a `ListPath` value is refused for `LIST[STRING]` and `LIST[PATH]`
+    // by design (see `value_matches_type`).
     let numeric_list = matches!(
         param_type,
         JobParameterType::ListInt | JobParameterType::ListFloat | JobParameterType::ListListInt
@@ -1580,6 +1581,9 @@ pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 /// the `f64` serde_json holds for it, which is `-2^63`. A number written with a fraction or
 /// an exponent (`1.0`, `1e3`) is not an integer and is refused, as the scalar INT refuses
 /// the text `1.0` (Template Schemas §2.13: each item is an integer or an `<intstring>`).
+/// A number too large for an `f64` (`1e400`, or an integer of about 310 digits or more)
+/// never reaches this function: [`coerce_from_str`]'s `serde_json::Value` parse refuses
+/// it, so the whole value is refused as not JSON.
 ///
 /// A value that is not a list where a list type is declared is an error: the declared type
 /// is the only thing that can say so, and no later stage checks it.
@@ -1595,6 +1599,8 @@ fn coerce_json_to_job_parameter_type(
     if let (Some(b'['), Some(element_type)) = (text.as_bytes().first(), element_type) {
         // A list parameter: recurse, carrying the element type down. LIST[LIST[INT]]
         // recurses twice and reaches the Int arm at the leaves.
+        // `text` parsed as part of a `serde_json::Value` in `coerce_from_str`, so this
+        // parse and the one below cannot fail; an error is still reported, not dropped.
         let items: Vec<&serde_json::value::RawValue> =
             serde_json::from_str(text).map_err(|e| format!("Invalid list value: {e}"))?;
         return coerce_list_elements(&items, element_type, |item, element_type| {
@@ -1639,8 +1645,8 @@ fn coerce_json_to_job_parameter_type(
 /// JSON `1.0` is refused under an INT element type, as the text `1.0` is for a scalar
 /// INT, while a native float `1.0` is the integer `1`, as it is for a scalar INT; and
 /// under any other element type a JSON number is read as an `f64`, so a native float
-/// keeps a spelling (`1.50`) that the JSON number `1.50` does not. The values compare
-/// equal, but an error quotes each form's text (`'1.50'` against `'1.5'`).
+/// keeps a spelling (`1.50`) that the JSON number `1.50` does not; the values compare
+/// equal.
 /// A numeric string element is a number with the white space around it ignored
 /// (Template Schemas §7.5), and a FLOAT string keeps its spelling.
 ///

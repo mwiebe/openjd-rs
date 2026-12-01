@@ -37,6 +37,8 @@ must contain a dictionary mapping parameter names to values. Each value is conve
 
 - JSON strings → `ExprValue::String`
 - JSON numbers → see [Value Coercion](#value-coercion)
+- JSON lists → `ExprValue::String` of the list's JSON text: as written in a JSON document, as
+  serde_json writes the parsed list in a YAML one (see [Value Coercion](#value-coercion))
 - All other JSON types → `ExprValue::String(value.to_string())` (stringified)
 
 ### Format 3: Inline JSON
@@ -112,12 +114,15 @@ value itself, so the differences include:
   `2.0`); a float is written as `str(float)`, which is `repr`.
 - A STRING given `true` is `True` in Python and `true` here. One given, in a YAML document, an
   integer below `i64::MIN` or above `u64::MAX` keeps its digits in Python and is float text here
-  (`S: 99999999999999999999` is `1e+20`); in a JSON document both keep the digits. An object is
-  `str(dict)` in Python (`{'a': 1}`) and its JSON text here.
+  (`S: 99999999999999999999` is `1e+20`); in a JSON document both keep the digits. An object or
+  a list is `str(dict)` or `str(list)` in Python (`{'a': 1}`, `[1.5, 'é']`) and its JSON text
+  here (`{"a":1}`, and for a list in a JSON document the text as written, escapes included:
+  `[1.50, "\u00e9"]`).
 - Python refuses a number given to a BOOL, RANGE_EXPR or PATH parameter, which this CLI reads
   as its text. It refuses a number item of a `LIST[STRING]` (`list items must be strings, got
-  int`); this CLI passes a list as its JSON text, and the model reads a number item of a
-  `LIST[STRING]` by its JSON value, so `[1.50, 99999999999999999999]` is `["1.5", "1e+20"]`.
+  int.` for `[1]`, `got float.` for `[1.5]`); this CLI passes a list as its JSON text, and the
+  model reads a number item of a `LIST[STRING]` by its JSON value, so
+  `[1.50, 99999999999999999999]` is `["1.5", "1e+20"]`.
   Both refuse a float item of a `LIST[INT]` (`[3.0]`), with different messages: Python's is
   `list items must be integers, got float.`, this one's
   `item[0]: Value '3.0' is not a valid integer or integer string.`

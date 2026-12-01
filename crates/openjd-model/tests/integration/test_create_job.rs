@@ -11151,7 +11151,8 @@ fn list_number_items_of_other_element_types_are_read_by_their_json_value() {
         "parameterDefinitions": [
             {"name": "LF", "type": "LIST[FLOAT]"},
             {"name": "LB", "type": "LIST[BOOL]"},
-            {"name": "LS", "type": "LIST[STRING]"}
+            {"name": "LS", "type": "LIST[STRING]"},
+            {"name": "LP", "type": "LIST[PATH]"}
         ],
         "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "echo"}}}}]
     }"#;
@@ -11164,6 +11165,7 @@ fn list_number_items_of_other_element_types_are_read_by_their_json_value() {
             ),
             ("LB", "[1.0, 0, 1]"),
             ("LS", "[1.50, 7, 99999999999999999999]"),
+            ("LP", "[1.50, 99999999999999999999]"),
         ],
     )
     .unwrap();
@@ -11179,6 +11181,64 @@ fn list_number_items_of_other_element_types_are_read_by_their_json_value() {
         values["LS"].value.to_display_string(),
         r#"["1.5", "7", "1e+20"]"#
     );
+    // A LIST[PATH] item is a relative path, joined to the working directory.
+    let paths: Vec<String> = values["LP"]
+        .value
+        .list_elements()
+        .unwrap()
+        .iter()
+        .map(|p| p.to_display_string())
+        .collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    for (path, name) in paths.iter().zip(["1.5", "1e+20"]) {
+        assert!(path.ends_with(&format!("/{name}")), "{paths:?}");
+    }
+}
+
+#[test]
+fn list_number_item_too_large_for_a_float_refuses_the_whole_value() {
+    // serde_json refuses a number too large for an f64 when it parses the
+    // value, before any item is read from its text, so the whole value is
+    // refused as not JSON, with no item path, for every element type.
+    let digits = format!("1{}", "0".repeat(400));
+    for (name, text) in [
+        ("LI", "[1e400]".to_string()),
+        ("LI", format!("[{digits}]")),
+        ("LL", format!("[[1, -{digits}]]")),
+        ("LF", "[1e400]".to_string()),
+    ] {
+        let err = preprocess_numeric(NUMERIC_LISTS_TEMPLATE, &[(name, &text)]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation error: Parameter '{name}': Value '{text}' is not valid JSON for a \
+                 list parameter."
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn list_int_float_item_error_quotes_the_same_text_native_or_json() {
+    // A native float item and the JSON number written the same way are both
+    // refused for a LIST[INT], with the same message: the native float keeps
+    // its spelling, and the JSON item is read from its text.
+    let native =
+        openjd_expr::ExprValue::make_list(vec![native_float("1.50")], openjd_expr::ExprType::FLOAT)
+            .unwrap();
+    let from_native = preprocess_values(NUMERIC_LISTS_TEMPLATE, &[("LI", native)])
+        .unwrap_err()
+        .to_string();
+    let from_json = preprocess_numeric(NUMERIC_LISTS_TEMPLATE, &[("LI", "[1.50]")])
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        from_json,
+        "Validation error: Parameter 'LI': item[0]: Value '1.50' is not a valid integer or \
+         integer string."
+    );
+    assert_eq!(from_native, from_json);
 }
 
 #[test]

@@ -114,7 +114,10 @@ pub struct PathParameterOptions<'a> {
   boolean aliases (`yes`/`no`/`on`/`off`/`1`/`0`), JSON list parsing for list types
 - `coerce_to_job_parameter_type` — Validates typed input (library): type compatibility, numeric
   widening (int → float), for `LIST[INT]`, `LIST[FLOAT]` and `LIST[LIST[INT]]` element-by-element
-  coercion through the same rule as JSON text, and a native empty `list[nulltype]` accepted for
+  coercion through the same rule as JSON text, apart from the differences
+  [parameters.md](parameters.md#value-coercion) lists (a native float `1.0` is the integer `1`
+  under an INT element type, where the JSON `1.0` is refused), and a native empty
+  `list[nulltype]` accepted for
   every list type (see [parameters.md](parameters.md#value-coercion)). `STRING` takes a string,
   or a native int, float or bool as its text, and refuses any other native value:
   `Parameter 'S': Cannot coerce path to STRING`, and likewise `list[string]` or `nulltype`.
