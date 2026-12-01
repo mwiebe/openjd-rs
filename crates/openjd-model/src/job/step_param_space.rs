@@ -520,6 +520,11 @@ fn check_noncontiguous_chunks_fit(
 /// Internal trait for lazy parameter space tree nodes.
 trait Node: Send + Sync {
     fn len(&self) -> u64;
+    /// Append the names of this node's parameters to `out`, in the order the
+    /// node's children appear: left to right in the combination expression,
+    /// after construction moved an adaptive `CHUNK[INT]` term last in its
+    /// product.
+    fn push_names(&self, out: &mut Vec<String>);
     fn get(&self, index: u64, result: &mut TaskParameterSet);
     /// Validate containment with a detailed error message on failure.
     fn validate_containment(&self, params: &TaskParameterSet) -> Result<(), String>;
@@ -727,6 +732,9 @@ impl ContiguousChunkNode {
 }
 
 impl Node for ContiguousChunkNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        out.push(self.name.clone());
+    }
     fn len(&self) -> u64 {
         self.cumulative_chunks.last().copied().unwrap_or(0)
     }
@@ -856,6 +864,7 @@ impl NodeIterator for ContiguousChunkNodeIterator {
 struct ZeroDimSpaceNode;
 
 impl Node for ZeroDimSpaceNode {
+    fn push_names(&self, _out: &mut Vec<String>) {}
     fn len(&self) -> u64 {
         1
     }
@@ -876,6 +885,9 @@ struct RangeListNode {
 }
 
 impl Node for RangeListNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        out.push(self.name.clone());
+    }
     fn len(&self) -> u64 {
         list_len(&self.values)
     }
@@ -946,6 +958,9 @@ struct RangeExprNode {
 }
 
 impl Node for RangeExprNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        out.push(self.name.clone());
+    }
     fn len(&self) -> u64 {
         self.range.len()
     }
@@ -1024,6 +1039,9 @@ impl StaticChunkNode {
 }
 
 impl Node for StaticChunkNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        out.push(self.name.clone());
+    }
     fn len(&self) -> u64 {
         self.layout.num_chunks
     }
@@ -1081,6 +1099,11 @@ struct ProductNode {
 }
 
 impl Node for ProductNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        for child in &self.children {
+            child.push_names(out);
+        }
+    }
     fn len(&self) -> u64 {
         self.length
     }
@@ -1191,6 +1214,11 @@ struct AssociationNode {
 }
 
 impl Node for AssociationNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        for child in &self.children {
+            child.push_names(out);
+        }
+    }
     fn len(&self) -> u64 {
         self.length
     }
@@ -1302,6 +1330,9 @@ struct AdaptiveChunkNode {
 }
 
 impl Node for AdaptiveChunkNode {
+    fn push_names(&self, out: &mut Vec<String>) {
+        out.push(self.name.clone());
+    }
     fn len(&self) -> u64 {
         // Upper bound: one chunk per value. Actual count depends on runtime chunk size.
         // Used only for association length validation during construction.
@@ -1466,6 +1497,8 @@ impl NodeIterator for AdaptiveChunkIterator {
 pub struct StepParameterSpaceIterator {
     root: Box<dyn Node>,
     names: HashSet<String>,
+    /// The names in combination order; see [`Self::names_in_combination_order`].
+    combination_order: Vec<String>,
     /// The number of items `Iterator::next` has returned since the last
     /// reset; for a random-access walk, also the index of the next one.
     current_index: u64,
@@ -1533,6 +1566,7 @@ impl StepParameterSpaceIterator {
             return Ok(Self {
                 root: Box::new(ZeroDimSpaceNode),
                 names,
+                combination_order: Vec::new(),
                 current_index: 0,
                 adaptive: false,
                 adaptive_chunk_size: None,
@@ -1610,9 +1644,13 @@ impl StepParameterSpaceIterator {
             None
         };
 
+        let mut combination_order = Vec::with_capacity(names.len());
+        root.push_names(&mut combination_order);
+
         Ok(Self {
             root,
             names,
+            combination_order,
             current_index: 0,
             adaptive,
             adaptive_chunk_size,
@@ -1629,6 +1667,24 @@ impl StepParameterSpaceIterator {
     )]
     pub fn names(&self) -> &HashSet<String> {
         &self.names
+    }
+
+    /// The task parameter names in combination order: as the step's
+    /// `combination` expression lists them, left to right, or in definition
+    /// order when it has none. An adaptive `CHUNK[INT]` parameter (one with a
+    /// `targetRuntimeSeconds` above 0 and no chunk override) that is a term of
+    /// a product comes last in that product, because iteration varies it
+    /// fastest. `Mid * Zeta * Alpha` gives `["Mid", "Zeta", "Alpha"]` and
+    /// `(Alpha, Zeta) * Mid` gives `["Alpha", "Zeta", "Mid"]`. Empty for a
+    /// space with no task parameters.
+    ///
+    /// Iterating openjd-model-for-python's `StepParameterSpaceIterator` gives
+    /// each task's parameters in this order. The [`TaskParameterSet`]s this
+    /// iterator returns can list them in another order (`Mid, Alpha, Zeta`
+    /// for `(Alpha, Zeta) * Mid`), so a caller that shows values in that
+    /// order uses this list.
+    pub fn names_in_combination_order(&self) -> &[String] {
+        &self.combination_order
     }
 
     /// The number of task parameter sets in the space: tasks, or chunks
@@ -2396,6 +2452,100 @@ mod tests {
                 range_constraint: RangeConstraint::Contiguous,
             },
         }
+    }
+
+    // ── names_in_combination_order ──
+
+    fn combination_order(
+        space: &job::StepParameterSpace,
+        chunk_override: Option<u64>,
+    ) -> Vec<String> {
+        StepParameterSpaceIterator::new_with_chunk_override(space, chunk_override)
+            .unwrap()
+            .names_in_combination_order()
+            .to_vec()
+    }
+
+    fn noncontiguous_chunk_param(expr: &str) -> job::TaskParameter {
+        job::TaskParameter::ChunkInt {
+            range: job::TaskParamRange::RangeExpr(expr.parse::<RangeExpr>().unwrap()),
+            chunks: job::ResolvedChunks {
+                default_task_count: 1,
+                target_runtime_seconds: None,
+                range_constraint: RangeConstraint::Noncontiguous,
+            },
+        }
+    }
+
+    /// Alpha, Zeta, Mid as a list, a range expression, and a STRING list.
+    fn alpha_zeta_mid(combination: Option<&str>) -> job::StepParameterSpace {
+        make_space(
+            vec![
+                ("Alpha", int_param(vec![1, 2])),
+                (
+                    "Zeta",
+                    job::TaskParameter::String {
+                        range: vec!["z".into(), "y".into()],
+                    },
+                ),
+                ("Mid", range_expr_param("5-6")),
+            ],
+            combination,
+        )
+    }
+
+    #[test]
+    fn names_in_combination_order_follows_the_expression() {
+        let order = |c| combination_order(&alpha_zeta_mid(c), None);
+        assert_eq!(order(None), ["Alpha", "Zeta", "Mid"]);
+        assert_eq!(order(Some("Mid * Zeta * Alpha")), ["Mid", "Zeta", "Alpha"]);
+        assert_eq!(order(Some("(Alpha, Zeta) * Mid")), ["Alpha", "Zeta", "Mid"]);
+        assert_eq!(order(Some("Mid * (Zeta, Alpha)")), ["Mid", "Zeta", "Alpha"]);
+        assert_eq!(order(Some("(Mid, Zeta) * Alpha")), ["Mid", "Zeta", "Alpha"]);
+    }
+
+    #[test]
+    fn names_in_combination_order_is_empty_without_parameters() {
+        assert!(combination_order(&make_space(vec![], None), None).is_empty());
+    }
+
+    /// Each kind of chunked parameter is listed where the expression puts it,
+    /// except an adaptive one, which comes last in its product.
+    #[test]
+    fn names_in_combination_order_moves_only_an_adaptive_chunk_last() {
+        let space = |frame| {
+            make_space(
+                vec![("Frame", frame), ("B", int_param(vec![1]))],
+                Some("Frame * B"),
+            )
+        };
+        assert_eq!(
+            combination_order(&space(static_chunk_param("1-4", 2)), None),
+            ["Frame", "B"]
+        );
+        assert_eq!(
+            combination_order(&space(noncontiguous_chunk_param("1-4")), None),
+            ["Frame", "B"]
+        );
+        assert_eq!(
+            combination_order(&space(adaptive_chunk_param(vec![1, 2], 1)), None),
+            ["B", "Frame"]
+        );
+        // A chunk override turns adaptive chunking off, so Frame keeps its place.
+        assert_eq!(
+            combination_order(&space(adaptive_chunk_param(vec![1, 2], 1)), Some(1)),
+            ["Frame", "B"]
+        );
+        // With no combination expression, the definitions' product moves it too.
+        let defs = make_space(
+            vec![
+                ("Frame", adaptive_chunk_param(vec![1, 2], 1)),
+                ("B", int_param(vec![1])),
+                ("A", int_param(vec![7])),
+            ],
+            None,
+        );
+        assert_eq!(combination_order(&defs, None), ["B", "A", "Frame"]);
     }
 
     // ── Laziness tests ──

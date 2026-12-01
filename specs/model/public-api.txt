@@ -245,6 +245,7 @@ pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::get(&sel
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::is_empty(&self) -> bool
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::len(&self) -> u64
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names(&self) -> &std::collections::hash::set::HashSet<alloc::string::String>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names_in_combination_order(&self) -> &[alloc::string::String]
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new(&openjd_model::job::StepParameterSpace) -> core::result::Result<Self, openjd_model::error::ModelError>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new_with_chunk_override(&openjd_model::job::StepParameterSpace, core::option::Option<u64>) -> core::result::Result<Self, openjd_model::error::ModelError>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::reset(&mut self)
@@ -650,6 +651,7 @@ pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::get(&sel
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::is_empty(&self) -> bool
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::len(&self) -> u64
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names(&self) -> &std::collections::hash::set::HashSet<alloc::string::String>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names_in_combination_order(&self) -> &[alloc::string::String]
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new(&openjd_model::job::StepParameterSpace) -> core::result::Result<Self, openjd_model::error::ModelError>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new_with_chunk_override(&openjd_model::job::StepParameterSpace, core::option::Option<u64>) -> core::result::Result<Self, openjd_model::error::ModelError>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::reset(&mut self)
@@ -2120,6 +2122,7 @@ pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::get(&sel
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::is_empty(&self) -> bool
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::len(&self) -> u64
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names(&self) -> &std::collections::hash::set::HashSet<alloc::string::String>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names_in_combination_order(&self) -> &[alloc::string::String]
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new(&openjd_model::job::StepParameterSpace) -> core::result::Result<Self, openjd_model::error::ModelError>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new_with_chunk_override(&openjd_model::job::StepParameterSpace, core::option::Option<u64>) -> core::result::Result<Self, openjd_model::error::ModelError>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::reset(&mut self)

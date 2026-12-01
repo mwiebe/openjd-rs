@@ -459,6 +459,25 @@ async fn execute_explicit_tasks(
     Ok(())
 }
 
+/// `task_params` in the order `combination_order` names them (from
+/// [`openjd_model::StepParameterSpaceIterator::names_in_combination_order`]). A
+/// name it does not list (which the iterator does not produce) is listed after
+/// them.
+fn in_combination_order<'a>(
+    combination_order: &[String],
+    task_params: &'a TaskParameterSet,
+) -> Vec<(&'a String, &'a openjd_model::types::TaskParameterValue)> {
+    let position = |name: &str| {
+        combination_order
+            .iter()
+            .position(|n| n == name)
+            .unwrap_or(usize::MAX)
+    };
+    let mut listed: Vec<_> = task_params.iter().collect();
+    listed.sort_by_key(|(name, _)| position(name));
+    listed
+}
+
 async fn execute_parameter_space_tasks(
     ctx: &mut RunContext,
     maximum_tasks: i64,
@@ -476,13 +495,16 @@ async fn execute_parameter_space_tasks(
         i64::MAX
     };
 
+    let combination_order = iter.names_in_combination_order().to_vec();
     while remaining_tasks > 0 && !ctx.is_stopping() {
         let Some(task_params) = iter.next() else {
             break;
         };
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in &task_params {
+        // In combination order, as openjd-cli (Python) prints them, rather than the
+        // order of `task_params` (`Mid, Alpha, Zeta` for `(Alpha, Zeta) * Mid`).
+        for (name, value) in in_combination_order(&combination_order, &task_params) {
             println!(
                 "{}\t{}({}) = {}",
                 ctx.timestamp(),
@@ -633,7 +655,26 @@ fn report_result(ctx: &mut RunContext, args: &RunArgs, job: &Job, working_dir: &
 
 #[cfg(test)]
 mod tests {
-    use super::calculate_adaptive_chunk_size;
+    use super::{calculate_adaptive_chunk_size, in_combination_order};
+    use openjd_model::types::{TaskParameterSet, TaskParameterType, TaskParameterValue};
+
+    #[test]
+    fn in_combination_order_lists_unlisted_names_last_in_their_order() {
+        let value = |i| TaskParameterValue {
+            param_type: TaskParameterType::Int,
+            value: openjd_expr::ExprValue::Int(i),
+        };
+        let set: TaskParameterSet = [("X", 1), ("B", 2), ("Y", 3), ("A", 4)]
+            .into_iter()
+            .map(|(n, i)| (n.to_string(), value(i)))
+            .collect();
+        let order = ["A".to_string(), "B".to_string()];
+        let names: Vec<&str> = in_combination_order(&order, &set)
+            .into_iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(names, ["A", "B", "X", "Y"]);
+    }
 
     #[test]
     fn zero_duration_defers_adaptive_chunk_adjustment() {

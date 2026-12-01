@@ -313,15 +313,33 @@ per action and does not have this effect.
 2. Builds the session's `PathMapper` from `config.path_mapping_rules`, failing with
    `SessionError::InvalidPathMappingRule` before any directory is created when
    a rule is invalid (a relative source path, or a path longer than 32 KiB) or the rules' trie would pass its size limit
-3. Creates the session root directory via `custom_gettempdir()` if not provided
-4. Creates the working directory via `TempDir::new_session_working_dir()` with the
+3. Resolves the session root: `config.session_root_directory` made absolute with
+   `std::path::absolute` (lexical; it doesn't touch the filesystem), or, when it is
+   `None`, `openjd_temp_dir(None)`, which creates the default OpenJD directory if it is
+   missing
+4. On POSIX, applies `config.sticky_bit_policy` to the root's parent directories
+   (`find_missing_sticky_bit`, see [tempdir.md](tempdir.md#sticky-bit-validation)).
+   `Strict` (the default) fails with `SessionError::PathPermissions` naming the first
+   world-writable parent without the sticky bit, before any session directory is
+   created; `Warn` logs a warning and continues; `Disabled` skips the check
+5. Creates the working directory via `TempDir::new_session_working_dir()` with the
    session user for cross-user permissions. Its name is 8 random characters from
    `[a-z0-9_]` and carries no part of the session ID (see
    [tempdir.md](tempdir.md#session-working-directory-name))
-5. Creates the files subdirectory within the working directory
-6. Validates sticky bit on parent directories (POSIX security check)
-7. Logs host info (version, platform, architecture)
-8. Stores job parameter values, the path mapper, and other config for later use
+6. Creates the files subdirectory within the working directory
+7. When `config.user` is a user other than the process user, creates the helpers
+   directory in the working directory and spawns the cross-user helper (see
+   [embedded-cross-user-helper.md](embedded-cross-user-helper.md#architecture))
+8. Logs host info (version, platform, architecture)
+9. Stores job parameter values, the path mapper, and other config for later use
+
+Each step runs only when the ones before it succeed, so a session that step 1, 2 or 4
+refuses creates no directory under the session root.
+
+The symbol table (`build_symbol_table`) and the path mapping rules file
+(`materialize_path_mapping`) are not built here. `enter_environment`,
+`exit_environment` and `run_task` build them for each call (see [Symbol Table Construction](#symbol-table-construction) and
+[Path Mapping Materialization](#path-mapping-materialization)).
 
 A `Session::new_for_test(working_directory)` constructor is available when the
 `test-utils` feature is enabled or in `#[cfg(test)]` builds. It creates a minimal

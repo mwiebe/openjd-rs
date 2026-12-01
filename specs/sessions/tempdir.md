@@ -94,21 +94,27 @@ debugging without silently leaking temp directories.
 ## Sticky Bit Validation
 
 ```rust
-pub fn validate_sticky_bit(root_dir: &Path)
+pub fn find_missing_sticky_bit(root_dir: &Path) -> Option<PathBuf>
+pub enum StickyBitPolicy { Strict, Warn, Disabled }  // Strict is the default
 ```
 
-On POSIX, checks parent directories for world-writable directories missing the sticky
-bit. A world-writable directory without the sticky bit allows any user to rename or
-delete files created by other users — a security risk for session working directories.
+On POSIX, `find_missing_sticky_bit` returns the first parent of `root_dir` (nearest
+first, `root_dir` itself excluded) that is world-writable without the sticky bit, or
+`None`. A world-writable directory without the sticky bit allows any user to rename or
+delete files created by other users, which is a security risk for session working
+directories. A parent it can't `stat` is skipped.
 
-If found, logs a warning via `log::warn!`. Does not fail — the session continues, but
-the operator is alerted to fix the directory permissions.
+`Session::with_config()` applies `SessionConfig::sticky_bit_policy` to the session
+root before it creates any session directory (see
+[session.md § Session Construction](session.md#session-construction)):
 
-### Why warn instead of fail
+- `Strict` fails with `SessionError::PathPermissions` naming that directory.
+- `Warn` logs `Sticky bit is not set on <dir>. ...` with `log::warn!` and continues.
+- `Disabled` skips the check.
 
-The sticky bit check is a defense-in-depth measure. `/tmp` on most Linux distributions
-has the sticky bit set, so this warning rarely fires. Failing would break sessions on
-misconfigured systems where the operator may not have control over `/tmp` permissions.
+The Python implementation always warns, once for each such parent, and never fails.
+`Strict` is the default here because failing closed is the secure choice; a host whose
+operator can't fix the directory's permissions can choose `Warn`.
 
 ## Session working directory name
 

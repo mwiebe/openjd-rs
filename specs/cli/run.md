@@ -200,10 +200,20 @@ consumed one at a time, which is critical for large parameter spaces (e.g., 100,
 that would exhaust memory if materialized.
 
 For each task:
-1. Get the next parameter set from the iterator
+1. Get the next parameter set from the iterator, and print the `Parameter values:` banner
+   with one `<name>(<TYPE>) = <value>` line per parameter, each value in its display form
 2. Copy it into a `TaskParameterSet`
 3. Call `Session::run_task()`; the sessions crate builds symbols and materializes the script
 4. Check the result and stop on failure
+
+The banner lists the parameters in combination order
+(`StepParameterSpaceIterator::names_in_combination_order`, through `in_combination_order` in
+`run/execution.rs`): as the step's `combination` expression names them, left to right, or in
+definition order when it has none, with an adaptive `CHUNK[INT]` parameter last in its
+product. For definitions Alpha, Zeta, Mid, `Mid * Zeta * Alpha` prints Mid, Zeta, Alpha and
+`(Alpha, Zeta) * Mid` prints Alpha, Zeta, Mid. This is the order openjd-cli (Python) prints.
+The parameter set the iterator returns can list them in another order (`Mid, Alpha, Zeta`
+for `(Alpha, Zeta) * Mid`), which the banner doesn't use.
 
 `--maximum-tasks` limits the iteration count. A value of -1 (default) means no limit.
 

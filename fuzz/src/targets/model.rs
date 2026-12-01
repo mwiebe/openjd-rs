@@ -514,6 +514,17 @@ fn check_param_space(step: &Step) -> Vec<TaskParameterSet> {
         it.chunks_parameter_name(),
         it.chunks_default_task_count(),
     );
+    // The combination order lists each parameter name once.
+    let ordered = it.names_in_combination_order();
+    let ordered_set: std::collections::HashSet<&String> = ordered.iter().collect();
+    oracle!(
+        ordered.len() == it.names().len()
+            && ordered_set.len() == ordered.len()
+            && ordered.iter().all(|n| it.names().contains(n)),
+        "step {:?}: names_in_combination_order {ordered:?} is not a permutation of names {:?}",
+        step.name,
+        it.names()
+    );
     let adaptive = it.chunks_adaptive();
     // Adaptive chunking reports len 0 (the count is not known up front).
     oracle!(

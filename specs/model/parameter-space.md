@@ -10,6 +10,7 @@ impl StepParameterSpaceIterator {
     pub fn new(space: &StepParameterSpace) -> Result<Self, ModelError>
     pub fn new_with_chunk_override(space: &StepParameterSpace, override_count: Option<u64>) -> Result<Self, ModelError>
     pub fn names(&self) -> &HashSet<String>
+    pub fn names_in_combination_order(&self) -> &[String]
     pub fn len(&self) -> u64
     pub fn is_empty(&self) -> bool
     pub fn get(&self, index: u64) -> Option<TaskParameterSet>
@@ -53,6 +54,17 @@ rejects a second `CHUNK[INT]` in both.
 adaptive or not: both values are in the template, and a chunk override replaces the size.
 Only `set_chunks_default_task_count` is adaptive-specific, because only an adaptive size
 is mutable mid-walk.
+
+`names_in_combination_order` lists the task parameter names in the order the
+`combination` expression names them, left to right, or in definition order when there is
+no expression. Construction moves an adaptive `CHUNK[INT]` term of a product to the end of
+that product (see "Adaptive Chunking"), and the list follows: for definitions Frame
+(adaptive), B, A, `Frame * B * A` gives `[B, A, Frame]`. A chunk override turns adaptive
+chunking off, so the parameter keeps its place. It is empty for a space with no task
+parameters. Iterating openjd-model-for-python's `StepParameterSpaceIterator` gives each
+`TaskParameterSet` its keys in this order. The sets this iterator returns can list them in
+another order (`Mid, Alpha, Zeta` for `(Alpha, Zeta) * Mid`), so `openjd run` uses this
+list to print its `Parameter values:` banner in Python's order.
 
 `new_with_chunk_override` accepts an optional chunk size that overrides the template's
 `defaultTaskCount` of the chunked parameter. When `Some(n)`, it also suppresses adaptive

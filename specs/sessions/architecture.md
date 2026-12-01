@@ -112,15 +112,19 @@ A typical session lifecycle flows through these modules:
 ```
 SessionConfig ──► Session::with_config()
                       │
+                      ├── check_job_parameters_resolved() ──► refuse unresolved values
+                      ├── PathMapper::with_max_trie_bytes() ──► validated path mapping rules
+                      ├── find_missing_sticky_bit() ──► StickyBitPolicy (POSIX)
                       ├── TempDir::new_session_working_dir() ──► working_directory
                       ├── TempDir::new() ──► files_directory
-                      ├── build_symbol_table() ──► SymbolTable with Param.*, Session.*
-                      └── materialize_path_mapping() ──► JSON file + Session.HasPathMappingRules
+                      └── create_helpers_dir() + helper spawn (cross-user only)
                       │
                       ▼
                  enter_environment()
                       │
+                      ├── build_symbol_table() ──► SymbolTable with Param.*, Session.*
                       ├── evaluate_env_vars() ──► cumulative env var map
+                      ├── materialize_path_mapping() ──► JSON file + Session.HasPathMappingRules
                       ├── EnvironmentScriptRunner::enter()
                       │       ├── EmbeddedFiles::allocate_file_paths()
                       │       ├── evaluate_let_bindings()

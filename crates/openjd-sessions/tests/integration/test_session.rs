@@ -344,6 +344,75 @@ async fn test_sticky_bit_policy_strict_rejects_unsafe_dir() {
     assert!(err.contains("world-writable"), "error was: {err}");
 }
 
+/// A world-writable directory without the sticky bit under `tmp`, and a
+/// session root inside it that is a regular file, so creating any directory
+/// under the root fails.
+#[cfg(unix)]
+fn file_root_under_unsticky_dir(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let unsafe_dir = tmp.join("world_writable");
+    std::fs::create_dir(&unsafe_dir).unwrap();
+    std::fs::set_permissions(&unsafe_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let root = unsafe_dir.join("not_a_dir");
+    std::fs::write(&root, "x").unwrap();
+    (unsafe_dir, root)
+}
+
+/// The sticky-bit check runs before the working directory is created. The
+/// root is a regular file, so creating the working directory would fail with
+/// a temp directory error; the error is the sticky bit's because it is
+/// checked first.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_with_config_checks_sticky_bit_before_creating_directories() {
+    let tmp = TempDir::new().unwrap();
+    let (unsafe_dir, root) = file_root_under_unsticky_dir(tmp.path());
+    let mut config = config_in_root(&root, "test-sticky-first");
+    config.sticky_bit_policy = openjd_sessions::StickyBitPolicy::Strict;
+    let err = Session::with_config(config)
+        .err()
+        .expect("the unsafe parent is refused");
+    assert!(
+        matches!(err, openjd_sessions::SessionError::PathPermissions { .. }),
+        "{err:?}"
+    );
+    let dir = unsafe_dir.display();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Failed to set permissions on '{dir}': Directory is world-writable without the \
+             sticky bit set. This allows other users to modify or delete session files. Set \
+             the sticky bit (chmod +t {dir}) or use StickyBitPolicy::Warn to override."
+        )
+    );
+}
+
+/// The path mapping rules are checked before the sticky bit: with both an
+/// invalid rule and an unsafe parent, the error is the rule's.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_with_config_checks_rules_before_sticky_bit() {
+    use openjd_expr::path_mapping::{PathFormat, PathMappingRule};
+
+    let tmp = TempDir::new().unwrap();
+    let (_unsafe_dir, root) = file_root_under_unsticky_dir(tmp.path());
+    let mut config = config_in_root(&root, "test-rule-before-sticky");
+    config.sticky_bit_policy = openjd_sessions::StickyBitPolicy::Strict;
+    config.path_mapping_rules = Some(vec![PathMappingRule {
+        source_path_format: PathFormat::Posix,
+        source_path: "relative".into(),
+        destination_path: "/p".into(),
+    }]);
+    let err = Session::with_config(config)
+        .err()
+        .expect("rule is rejected");
+    assert_eq!(
+        err.to_string(),
+        "Invalid path mapping rules: path mapping rule 0: source_path 'relative' must be an \
+         absolute POSIX path, starting with '/'"
+    );
+}
+
 /// Strict mode allows a session root when sticky bit is set.
 #[cfg(unix)]
 #[tokio::test]
@@ -2643,7 +2712,10 @@ async fn test_with_config_rejects_relative_path_mapping_source() {
     let err = Session::with_config(config)
         .err()
         .expect("rule is rejected");
-    // Nothing is left in the session root.
+    // Nothing is left in the session root. That holds in any check order,
+    // because a directory created before the error is removed when it drops;
+    // `test_with_config_checks_rules_before_creating_directories` pins the
+    // order.
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     assert!(
         matches!(

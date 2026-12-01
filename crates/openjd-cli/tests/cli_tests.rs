@@ -4123,6 +4123,57 @@ mod all_steps_topo_sort {
 
 mod python_compat {
     use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    /// The names in the first `Parameter values:` banner of `openjd run`'s output.
+    fn first_banner_names(stdout: &str) -> Vec<String> {
+        stdout
+            .lines()
+            .map(|line| line.split_once('\t').map_or(line, |(_, text)| text))
+            .skip_while(|text| *text != "Parameter values:")
+            .skip(1)
+            .map_while(|text| text.split_once('(').map(|(name, _)| name.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn test_parameter_values_banner_is_in_combination_order() {
+        // openjd-cli (Python) 0.8.0 prints, for these definitions, Mid, Zeta,
+        // Alpha for the first expression and Alpha, Zeta, Mid for the second.
+        for (combination, expected) in [
+            ("Mid * Zeta * Alpha", ["Mid", "Zeta", "Alpha"]),
+            ("(Alpha, Zeta) * Mid", ["Alpha", "Zeta", "Mid"]),
+        ] {
+            let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+            write!(
+                f,
+                r#"specificationVersion: "jobtemplate-2023-09"
+name: Order
+steps:
+  - name: S
+    parameterSpace:
+      taskParameterDefinitions:
+        - {{name: Alpha, type: INT, range: "1"}}
+        - {{name: Zeta, type: STRING, range: ["z"]}}
+        - {{name: Mid, type: INT, range: [5]}}
+      combination: "{combination}"
+    script:
+      actions:
+        onRun:
+          command: echo
+"#
+            )
+            .unwrap();
+            let (code, stdout, stderr) = run_cli(&["run", f.path().to_str().unwrap()]);
+            assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+            assert_eq!(
+                first_banner_names(&stdout),
+                expected,
+                "{combination}: {stdout}"
+            );
+        }
+    }
 
     #[test]
     fn test_job_param_long_flag_accepted() {
