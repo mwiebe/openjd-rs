@@ -15,8 +15,8 @@
 //! the *created job*, not the source template: derived state such as
 //! `resolved_symtab` participates, and since its transport format
 //! preserves original float literals, jobs created from `1.0` vs `1.00`
-//! parameter values compare unequal. Map-typed fields (`IndexMap`,
-//! `HashMap`) compare order-insensitively, so their `Hash` impls are
+//! parameter values compare unequal. Map-typed fields (`IndexMap`)
+//! compare order-insensitively, so their `Hash` impls are
 //! written by hand to hash entries sorted by key. `f64` fields hash via
 //! `to_bits()` after normalizing `-0.0` to `0.0`, consistent with
 //! `-0.0 == 0.0`. Types with `f64` fields implement `PartialEq` but not
@@ -26,7 +26,6 @@ pub mod create_job;
 pub mod step_dependency_graph;
 pub mod step_param_space;
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use indexmap::IndexMap;
@@ -184,15 +183,17 @@ pub struct Environment {
     pub name: String,
     pub description: Option<String>,
     pub script: Option<EnvironmentScript>,
-    pub variables: Option<HashMap<String, FormatString>>,
+    /// Environment variables to set, in the order of the template's
+    /// `variables`.
+    pub variables: Option<IndexMap<String, FormatString>>,
     /// Filtered symbol table containing only symbols referenced by this
     /// environment's format strings (variables, actions, embedded files, let bindings).
     #[serde(rename = "resolvedSymTab", skip_serializing_if = "Option::is_none")]
     pub resolved_symtab: Option<SerializedSymbolTable>,
 }
 
-/// Manual because `HashMap` has no `Hash`; `variables` hashes as
-/// key-sorted entries to match `HashMap`'s order-insensitive equality.
+/// Manual because `IndexMap` has no `Hash`; `variables` hashes as
+/// key-sorted entries to match `IndexMap`'s order-insensitive equality.
 impl Hash for Environment {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.name.hash(state);

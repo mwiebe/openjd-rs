@@ -1807,10 +1807,10 @@ impl Session {
         let Some(vars) = &env.variables else {
             return Ok(Vec::new());
         };
-        // Resolve in sorted key order so that, when more than one variable
-        // is invalid, the error reported is deterministic rather than
-        // dependent on `HashMap` iteration order. Nothing observable depends
-        // on the order the valid ones are returned in (they go into a map).
+        // Resolve in sorted key order, so that when more than one variable
+        // is invalid, the error reported is the first in name order. Nothing
+        // observable depends on the order the valid ones are returned in
+        // (they go into a map).
         let mut entries: Vec<(&String, &openjd_model::FormatString)> = vars.iter().collect();
         entries.sort_by(|a, b| a.0.cmp(b.0));
         let mut resolved = Vec::with_capacity(entries.len());

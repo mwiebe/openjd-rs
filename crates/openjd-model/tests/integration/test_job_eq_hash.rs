@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+use indexmap::IndexMap;
+
 use openjd_expr::value::Float64;
 use openjd_expr::{ExprValue, FormatString};
 use openjd_model::job::{
@@ -211,19 +213,19 @@ fn same_float_literal_equal() {
 
 #[test]
 fn environment_variables_order_insensitive_eq_and_hash() {
-    let vars_ab: HashMap<String, FormatString> = [
+    let vars_ab: IndexMap<String, FormatString> = [
         ("A".to_string(), FormatString::new("1").unwrap()),
         ("B".to_string(), FormatString::new("2").unwrap()),
     ]
     .into_iter()
     .collect();
-    let vars_ba: HashMap<String, FormatString> = [
+    let vars_ba: IndexMap<String, FormatString> = [
         ("B".to_string(), FormatString::new("2").unwrap()),
         ("A".to_string(), FormatString::new("1").unwrap()),
     ]
     .into_iter()
     .collect();
-    let env = |vars: HashMap<String, FormatString>| Environment {
+    let env = |vars: IndexMap<String, FormatString>| Environment {
         name: "E".into(),
         description: None,
         script: None,
@@ -236,9 +238,72 @@ fn environment_variables_order_insensitive_eq_and_hash() {
     assert_eq!(hash_of(&a), hash_of(&b));
 }
 
+/// A Job Environment and a Step Environment, each with eight `variables`
+/// written out of name order.
+fn job_with_unordered_variables() -> Job {
+    let template = yaml_val(
+        r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "name": "Vars",
+        "jobEnvironments": [{
+            "name": "JobEnv",
+            "variables": {"Q": "q", "D": "d", "Z": "z", "A": "a", "M": "m", "C": "c", "X": "x", "B": "b"}
+        }],
+        "steps": [{
+            "name": "S",
+            "stepEnvironments": [{
+                "name": "StepEnv",
+                "variables": {"s7": "7", "s2": "2", "s9": "9", "s1": "1", "s5": "5", "s3": "3", "s8": "8", "s4": "4"}
+            }],
+            "script": {"actions": {"onRun": {"command": "echo"}}}
+        }]
+    }"#,
+    );
+    let jt = decode_job_template(template, None, &CallerLimits::default()).unwrap();
+    let params = preprocess(&jt, &JobParameterInputValues::new());
+    create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+}
+
+#[test]
+fn serialized_job_is_byte_stable_with_variables_in_the_templates_order() {
+    // Each create_job builds its maps afresh, so a map whose order is
+    // seeded per instance gives a different serialization from run to run.
+    // A job's `variables` keep the template's order. A decoded template's
+    // order is name order: decoding goes through `serde_json::Value`, whose
+    // maps are key-sorted (serde_json's `preserve_order` is off).
+    let first = job_with_unordered_variables();
+    let job_vars: Vec<&str> = first.job_environments.as_ref().unwrap()[0]
+        .variables
+        .as_ref()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(job_vars, ["A", "B", "C", "D", "M", "Q", "X", "Z"]);
+    let step_vars: Vec<&str> = first.steps[0].step_environments.as_ref().unwrap()[0]
+        .variables
+        .as_ref()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(step_vars, ["s1", "s2", "s3", "s4", "s5", "s7", "s8", "s9"]);
+    let expected = serde_json::to_string(&first).unwrap();
+    assert!(
+        expected.contains(
+            r#""variables":{"A":"a","B":"b","C":"c","D":"d","M":"m","Q":"q","X":"x","Z":"z"}"#
+        ),
+        "{expected}"
+    );
+    for run in 0..32 {
+        let job = job_with_unordered_variables();
+        assert_eq!(serde_json::to_string(&job).unwrap(), expected, "run {run}");
+    }
+}
+
 #[test]
 fn environment_no_variables_distinct_from_empty() {
-    let env = |vars: Option<HashMap<String, FormatString>>| Environment {
+    let env = |vars: Option<IndexMap<String, FormatString>>| Environment {
         name: "E".into(),
         description: None,
         script: None,
@@ -246,7 +311,7 @@ fn environment_no_variables_distinct_from_empty() {
         resolved_symtab: None,
     };
     let none = env(None);
-    let empty = env(Some(HashMap::new()));
+    let empty = env(Some(IndexMap::new()));
     assert_ne!(none, empty);
 }
 

@@ -1184,7 +1184,7 @@ async fn wrapped_action_environment_includes_variables_map_and_openjd_env() {
         )),
         None,
     );
-    inner.variables = Some(fs_map(&[("STATIC_VAR", "hello")]));
+    inner.variables = Some(fs_map(&[("STATIC_VAR", "hello")]).into_iter().collect());
     session
         .enter_environment(&inner, None, None, None)
         .await
@@ -1258,7 +1258,11 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
         )),
         None,
     );
-    inner.variables = Some(fs_map(&[("STATIC_SECRET", "static_canary")]));
+    inner.variables = Some(
+        fs_map(&[("STATIC_SECRET", "static_canary")])
+            .into_iter()
+            .collect(),
+    );
     let inner_id = session
         .enter_environment(&inner, None, None, None)
         .await

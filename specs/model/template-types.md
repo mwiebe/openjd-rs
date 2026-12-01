@@ -260,7 +260,7 @@ pub struct Environment {
     pub enable_if: Option<ExprField>,                                           // ENV_PARAMS; @expr bool; absent = enabled
     pub exclusive_group: Option<String>,                                        // ENV_PARAMS; an <Identifier>
     pub script: Option<EnvironmentScript>,
-    pub variables: Option<HashMap<String, FormatString>>,
+    pub variables: Option<IndexMap<String, FormatString>>,
 }
 
 pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
@@ -283,6 +283,10 @@ case (`always`) included, is a decode error naming the three values.
 6's checks. `enable_if` is an [expression field](#expression-fields-76) of type `bool`.
 `exclusive_group` is a plain `String`, so pass 11 reports a value that is not an
 `<Identifier>` at its own path.
+
+`variables` keeps the order it was built in. Decoding builds it from a `serde_json::Value`,
+whose maps are key-sorted, so a decoded template's `variables` are in byte-wise name
+order. `convert_environment` and `create_job` copy this order into `job::Environment`.
 
 ### EnvironmentScript (§4.1)
 

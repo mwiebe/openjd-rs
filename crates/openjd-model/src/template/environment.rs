@@ -11,8 +11,8 @@ use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
 use crate::format_string::FormatString;
 use crate::types::{EndOfLine, FileType};
+use indexmap::IndexMap;
 use serde::Deserialize;
-use std::collections::HashMap;
 
 /// §4 Environment
 #[derive(Debug, Clone, Deserialize)]
@@ -67,7 +67,10 @@ pub struct Environment {
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
     pub script: Option<EnvironmentScript>,
-    pub variables: Option<HashMap<String, FormatString>>,
+    /// Environment variables to set. Decoding builds this from a
+    /// `serde_json::Value`, whose maps are key-sorted, so a decoded
+    /// template lists them in byte-wise name order.
+    pub variables: Option<IndexMap<String, FormatString>>,
 }
 
 /// §4.1 EnvironmentScript
