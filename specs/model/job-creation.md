@@ -76,7 +76,8 @@ pub struct PathParameterOptions<'a> {
   `..` applied, no symlink resolution). Absolute user-provided paths are kept as written, and a
   user-provided path may walk up out of `current_working_dir`.
 - Default relative paths joined to `job_template_dir` and lexically normalized. An absolute default is
-  an error.
+  an error. A relative `job_template_dir`, which only `allow_template_dir_walk_up` permits, leaves a
+  relative default as written, as the Python implementation does (see Round trip below).
 - URI paths (`s3://`, `https://`) preserved as-is when EXPR extension is enabled and
   `allow_uri_path_values` is set; rejected otherwise. URIs are never joined.
 - `allow_template_dir_walk_up` controls whether paths can traverse above `job_template_dir`. When `false`, a default is rejected unless its normalized form is `job_template_dir` itself or a descendant. Containment is checked per path component, not by raw string prefix. When `true`, absolute and escaping defaults are accepted.
@@ -121,7 +122,11 @@ path, and the second pass receives that absolute path as a submitted value, leav
 and checks it again. The exception is a relative job template directory, which only
 `allow_template_dir_walk_up` permits: the first pass leaves the default as written, and the
 second pass, seeing a relative submitted value, joins it to the current working directory when
-one is given, so a default under a `maxLength` in the first pass can exceed it in the second.
+one is given, so a default under a `maxLength` in the first pass can exceed it in the second
+(default `a`, `maxLength` 4, current working directory `/abcdefghij`: `Parameter 'P': value length
+13 exceeds maximum 4`). The Python implementation behaves the same way, and its own `create_job`
+runs the second pass with empty directories, which leaves the value as written. `create_job` here
+re-checks constraints without joining, so it accepts the first pass's value.
 
 For lists it holds by construction, because **a job parameter stores a path as a string.** A path is
 context-sensitive: the same value does not denote the same file on a Windows submitter and a Linux

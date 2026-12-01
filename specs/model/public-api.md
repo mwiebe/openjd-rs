@@ -1119,7 +1119,9 @@ are anchored and what sources are allowed.
 ```rust
 pub struct PathParameterOptions<'a> {
     /// Directory containing the job template. Relative PATH defaults
-    /// (and relative `LIST[PATH]` default elements) are joined to this.
+    /// (and relative `LIST[PATH]` default elements) are joined to this
+    /// when it is absolute; a relative one (only walk-up permits it)
+    /// leaves them as written (see job-creation.md, Round trip).
     pub job_template_dir: &'a str,
 
     /// Current working directory. Relative PATH user values (and

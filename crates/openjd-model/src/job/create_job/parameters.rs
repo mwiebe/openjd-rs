@@ -813,7 +813,12 @@ fn value_matches_type(value: &openjd_expr::ExprValue, param_type: JobParameterTy
 /// Options controlling how PATH parameters are resolved in [`preprocess_job_parameters`].
 pub struct PathParameterOptions<'a> {
     /// Directory containing the job template. Relative PATH defaults (and relative
-    /// `LIST[PATH]` default elements) are joined to this.
+    /// `LIST[PATH]` default elements) are joined to this when it is absolute. A relative
+    /// directory, which only `allow_template_dir_walk_up` permits, leaves them as written,
+    /// as the Python implementation does. A second [`preprocess_job_parameters`] pass over
+    /// the returned values treats such a default as a submitted value and joins it to
+    /// `current_working_dir`, so with a non-empty one it can fail a `maxLength` the first
+    /// pass met. [`create_job`](fn@crate::create_job) does not join, so it accepts the value.
     pub job_template_dir: &'a str,
     /// Current working directory. Relative PATH user values (and relative `LIST[PATH]`
     /// user value elements) are joined to this.

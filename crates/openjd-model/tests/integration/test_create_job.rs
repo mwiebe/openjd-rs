@@ -5665,6 +5665,65 @@ fn path_default_with_empty_template_dir_no_prefix() {
     );
 }
 
+/// With a relative job template directory, which only
+/// `allow_template_dir_walk_up` permits, a relative PATH default and each
+/// relative `LIST[PATH]` default element are left as written, as the Python
+/// implementation leaves them, and `create_job` accepts them (it re-checks
+/// constraints but does not join). A second `preprocess_job_parameters` pass
+/// treats the returned value as a submitted one: with an absolute current
+/// working directory it joins it there, so a default under `maxLength` in the
+/// first pass can exceed it in the second, and with an empty one it leaves it.
+#[test]
+fn path_default_with_relative_template_dir_is_left_as_written() {
+    let jt = decode_job_template(
+        yaml_val(
+            r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [
+            {"name": "P", "type": "PATH", "default": "a", "maxLength": 4},
+            {"name": "L", "type": "LIST[PATH]", "default": ["b", "c/../d"]}
+        ],
+        "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "x"}}}}]
+    }"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    for template_dir in ["templates", ""] {
+        let options = |cwd| openjd_model::PathParameterOptions {
+            job_template_dir: template_dir,
+            current_working_dir: cwd,
+            path_format: PathFormat::Posix,
+            allow_template_dir_walk_up: true,
+            allow_uri_path_values: false,
+        };
+        let first =
+            preprocess_job_parameters(&jt, &Default::default(), &[], &options("/abcdefghij"))
+                .unwrap();
+        assert_eq!(first["P"].value.to_display_string(), "a");
+        assert_eq!(first["L"].value.to_display_string(), r#"["b", "c/../d"]"#);
+        create_job(&jt, &first, &jt.default_validation_context()).unwrap();
+
+        let resubmitted: JobParameterInputValues = first
+            .iter()
+            .map(|(k, v)| (k.clone(), v.value.clone()))
+            .collect();
+        let err = preprocess_job_parameters(&jt, &resubmitted, &[], &options("/abcdefghij"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "Validation error: Parameter 'P': value length 13 exceeds maximum 4"
+        );
+        let again = preprocess_job_parameters(&jt, &resubmitted, &[], &options("")).unwrap();
+        assert_eq!(again["P"].value.to_display_string(), "a");
+        assert_eq!(again["L"].value.to_display_string(), r#"["b", "c/../d"]"#);
+    }
+}
+
 // ══════════════════════════════════════════════════════════════
 // create_job: parameter constraint validation
 // ══════════════════════════════════════════════════════════════
