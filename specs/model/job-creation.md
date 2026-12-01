@@ -101,6 +101,12 @@ pub struct PathParameterOptions<'a> {
   joined path. `preprocess_job_parameters` checks every merged parameter, including those contributed
   only by environment templates; `create_job` re-checks the job template's own parameters.
 
+**Unresolved values:** a submitted value that is, or holds at any depth, an unresolved value is
+refused before coercion and before the PATH handling above, which would otherwise read it as its
+display text (`<unresolved[path]>`), with the message [`build_symbol_table`](#build_symbol_table)
+gives: `Parameter 'P': the value is or holds an unresolved value (type 'unresolved[path]'), and a
+job parameter needs a concrete value`. Both use one check.
+
 **Value coercion:**
 - `coerce_from_str` — Parses string input (CLI): numeric parsing that ignores white space
   around the number (Template Schemas §7.5; see [parameters.md](parameters.md#value-coercion)),
@@ -159,7 +165,15 @@ pub fn build_symbol_table(
 Builds a `SymbolTable` with `Param.*` and `RawParam.*` entries from processed parameter
 values. Returns `Result` because symbol table insertion can fail.
 
-PATH types are stored as `Unresolved(PATH)` since the source path format may differ
+A value that is, or holds at any depth, an unresolved value (`ExprValue::find_unresolved`) is
+refused with `ModelError::DecodeValidation` naming the parameter: `Parameter 'I': the value is or
+holds an unresolved value (type 'unresolved[int]'), and a job parameter needs a concrete value`.
+With several, it names the first by name. An unresolved value has no concrete value to bind, and
+the transport format cannot carry one, so a step's `resolved_symtab` would leave the symbol out
+and the job would fail at run time instead. `create_job` reports it through this function, and
+`preprocess_job_parameters` refuses a submitted value with the same message, from the same check.
+
+PATH and LIST[PATH] values get no `Param.*` entry, since the source path format may differ
 from the host path format — the value must be preserved exactly as a string until path
 mapping is applied at session time. `RawParam.*` for PATH types is forced to STRING.
 
@@ -572,8 +586,10 @@ It returns a `Result`: freezing the filtered table into `resolved_symtab` fails 
 read back as the same type, or one `ExprValue::to_json_transport` refuses for what it holds (see
 `specs/expr/symbol-table.md`, Wire Format). An `Unresolved` value is skipped, not refused, so it is
 left out of `resolved_symtab`. `create_job` returns that error too, for a step's or a job
-environment's table. Only a caller's value reaches it, such as a `JobParameterValues` entry holding
-an empty list 11 lists deep or a `ListList` written out as the variant: `preprocess_job_parameters`
+environment's table, though no job parameter value it binds is unresolved:
+[`build_symbol_table`](#build_symbol_table) refuses one first. Only a caller's value reaches the
+error, such as a `JobParameterValues` entry holding an empty list 11 lists deep or a `ListList`
+written out as the variant with no type: `preprocess_job_parameters`
 produces values at most two lists deep, and evaluation refuses a list nested more than two
 levels ("Lists may be nested at most 2 levels deep").
 

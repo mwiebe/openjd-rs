@@ -5727,6 +5727,208 @@ fn path_default_with_relative_template_dir_is_left_as_written() {
 }
 
 // ══════════════════════════════════════════════════════════════
+// Unresolved job parameter values
+// ══════════════════════════════════════════════════════════════
+
+fn unresolved_param_values(
+    entries: &[(&str, openjd_model::JobParameterType, openjd_expr::ExprValue)],
+) -> openjd_model::JobParameterValues {
+    entries
+        .iter()
+        .map(|(name, param_type, value)| {
+            (
+                name.to_string(),
+                openjd_model::types::JobParameterValue {
+                    param_type: *param_type,
+                    value: value.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// An EXPR job template, which allows the list parameter types.
+fn unresolved_test_template(
+    params_json: &str,
+    command: &str,
+) -> openjd_model::template::JobTemplate {
+    decode_job_template(
+        yaml_val(&format!(
+            r#"{{
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["EXPR"],
+            "name": "test",
+            "parameterDefinitions": [{params_json}],
+            "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "{command}"}}}}}}}}]
+        }}"#
+        )),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .unwrap()
+}
+
+fn unresolved_create_job_err(
+    params_json: &str,
+    command: &str,
+    values: &openjd_model::JobParameterValues,
+) -> String {
+    let jt = unresolved_test_template(params_json, command);
+    openjd_model::create_job(&jt, values, &jt.default_validation_context())
+        .unwrap_err()
+        .to_string()
+}
+
+/// An INT parameter set to `Unresolved(INT)` and used in a command: the
+/// value has nothing to bind, so `create_job` refuses it rather than leave
+/// `Param.I` out of the step's `resolved_symtab`.
+#[test]
+fn create_job_refuses_unresolved_int_value() {
+    let values = unresolved_param_values(&[(
+        "I",
+        openjd_model::JobParameterType::Int,
+        openjd_expr::ExprValue::unresolved(openjd_expr::ExprType::INT),
+    )]);
+    assert_eq!(
+        unresolved_create_job_err(
+            r#"{"name": "I", "type": "INT"}"#,
+            "echo {{Param.I}}",
+            &values
+        ),
+        "Validation error: Parameter 'I': the value is or holds an unresolved value \
+         (type 'unresolved[int]'), and a job parameter needs a concrete value"
+    );
+}
+
+#[test]
+fn create_job_refuses_unresolved_path_value() {
+    let values = unresolved_param_values(&[(
+        "P",
+        openjd_model::JobParameterType::Path,
+        openjd_expr::ExprValue::unresolved(openjd_expr::ExprType::PATH),
+    )]);
+    assert_eq!(
+        unresolved_create_job_err(
+            r#"{"name": "P", "type": "PATH"}"#,
+            "echo {{Param.P}}",
+            &values
+        ),
+        "Validation error: Parameter 'P': the value is or holds an unresolved value \
+         (type 'unresolved[path]'), and a job parameter needs a concrete value"
+    );
+}
+
+/// A `ListList` written out as the variant holding an `Unresolved` element is
+/// refused too, even when no format string references it, so serialization
+/// of `resolved_symtab` would never see it.
+#[test]
+fn create_job_refuses_list_holding_unresolved_value() {
+    use openjd_expr::{ExprType, ExprValue};
+    let inner = ExprValue::ListList(vec![ExprValue::unresolved(ExprType::INT)], ExprType::INT, 0);
+    let value = ExprValue::ListList(vec![inner], ExprType::list(ExprType::INT).unwrap(), 0);
+    let values =
+        unresolved_param_values(&[("L", openjd_model::JobParameterType::ListListInt, value)]);
+    assert_eq!(
+        unresolved_create_job_err(
+            r#"{"name": "L", "type": "LIST[LIST[INT]]"}"#,
+            "echo",
+            &values
+        ),
+        "Validation error: Parameter 'L': the value is or holds an unresolved value \
+         (type 'unresolved[int]'), and a job parameter needs a concrete value"
+    );
+}
+
+/// With two unresolved values, the first by name is reported, whatever the
+/// map's order.
+#[test]
+fn build_symbol_table_refuses_unresolved_value_first_by_name() {
+    use openjd_expr::{ExprType, ExprValue};
+    use openjd_model::JobParameterType;
+    let values = unresolved_param_values(&[
+        (
+            "B",
+            JobParameterType::String,
+            ExprValue::unresolved(ExprType::STRING),
+        ),
+        (
+            "A",
+            JobParameterType::Int,
+            ExprValue::unresolved(ExprType::INT),
+        ),
+        ("C", JobParameterType::Int, ExprValue::Int(1)),
+    ]);
+    assert_eq!(
+        build_symbol_table(&values).unwrap_err().to_string(),
+        "Validation error: Parameter 'A': the value is or holds an unresolved value \
+         (type 'unresolved[int]'), and a job parameter needs a concrete value"
+    );
+}
+
+fn preprocess_unresolved_err(
+    params_json: &str,
+    name: &str,
+    value: openjd_expr::ExprValue,
+) -> String {
+    let td = TestDirs::new();
+    let jt = unresolved_test_template(params_json, "do thing");
+    let mut input = JobParameterInputValues::new();
+    input.insert(name.into(), value);
+    preprocess_job_parameters(
+        &jt,
+        &input,
+        &[],
+        &openjd_model::PathParameterOptions {
+            job_template_dir: td.template(),
+            current_working_dir: td.cwd(),
+            allow_template_dir_walk_up: false,
+            path_format: PathFormat::host(),
+            allow_uri_path_values: false,
+        },
+    )
+    .unwrap_err()
+    .to_string()
+}
+
+/// The PATH branch reads a submitted value as its display text, so without
+/// the check an unresolved PATH value becomes the path `<cwd>/<unresolved[path]>`.
+#[test]
+fn preprocess_refuses_unresolved_path_value() {
+    assert_eq!(
+        preprocess_unresolved_err(
+            r#"{"name": "P", "type": "PATH"}"#,
+            "P",
+            openjd_expr::ExprValue::unresolved(openjd_expr::ExprType::PATH)
+        ),
+        "Validation error: Parameter 'P': the value is or holds an unresolved value \
+         (type 'unresolved[path]'), and a job parameter needs a concrete value"
+    );
+}
+
+#[test]
+fn preprocess_refuses_unresolved_value_with_create_job_message() {
+    assert_eq!(
+        preprocess_unresolved_err(
+            r#"{"name": "I", "type": "INT"}"#,
+            "I",
+            openjd_expr::ExprValue::unresolved(openjd_expr::ExprType::INT)
+        ),
+        "Validation error: Parameter 'I': the value is or holds an unresolved value \
+         (type 'unresolved[int]'), and a job parameter needs a concrete value"
+    );
+    let list = openjd_expr::ExprType::list(openjd_expr::ExprType::PATH).unwrap();
+    assert_eq!(
+        preprocess_unresolved_err(
+            r#"{"name": "L", "type": "LIST[PATH]"}"#,
+            "L",
+            openjd_expr::ExprValue::unresolved(list)
+        ),
+        "Validation error: Parameter 'L': the value is or holds an unresolved value \
+         (type 'unresolved[list[path]]'), and a job parameter needs a concrete value"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
 // create_job: parameter constraint validation
 // ══════════════════════════════════════════════════════════════
 

@@ -229,11 +229,12 @@ checks on the carried-forward session/task-scope fields
 template is reported together in one `ModelError::ModelValidation`),
 runs the final task-count
 limit from [`CallerLimits`], and returns the complete [`job::Job`]. A
-step's or job environment's `resolved_symtab` that cannot be serialized
-(a `job_parameter_values` entry the transport format cannot carry, which
-`preprocess_job_parameters` never produces; an `Unresolved` entry is left
-out rather than refused) fails with `ModelError::Expression`, naming the
-symbol. The
+`job_parameter_values` entry that is or holds an unresolved value fails
+with `ModelError::DecodeValidation` naming the parameter, from
+[`build_symbol_table`]. A step's or job environment's `resolved_symtab`
+that cannot be serialized (a `job_parameter_values` entry the transport
+format cannot carry, which `preprocess_job_parameters` never produces)
+fails with `ModelError::Expression`, naming the symbol. The
 `ctx` it takes is a full [`ValidationContext`] — i.e. revision +
 extensions + caller limits — and callers commonly get one from
 [`JobTemplate::default_validation_context`]. The context's revision
@@ -257,6 +258,9 @@ collecting user input.
 [`build_symbol_table`] and [`evaluate_let_bindings`] let callers
 assemble symbol tables outside the `create_job` flow — for example,
 to resolve a single format string during template editing.
+`build_symbol_table` refuses a value that is or holds an unresolved
+value (`ExprValue::find_unresolved`), naming the parameter, and so does
+`preprocess_job_parameters` for a submitted value.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the

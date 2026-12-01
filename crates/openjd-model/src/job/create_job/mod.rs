@@ -99,15 +99,19 @@ impl EvalBudgets {
 /// requirements or parameter space) abort immediately and are reported
 /// alone.
 ///
+/// A value in `job_parameter_values` that is, or holds at any depth, an
+/// unresolved value fails with `ModelError::DecodeValidation` naming the
+/// parameter (`Parameter 'I': the value is or holds an unresolved value
+/// (type 'unresolved[int]'), and a job parameter needs a concrete value`),
+/// from [`build_symbol_table`], before any field is resolved.
+/// `preprocess_job_parameters` refuses one with the same message, so it
+/// never produces one.
+///
 /// A step's or job environment's `resolved_symtab` that cannot be
 /// serialized fails with `ModelError::Expression`, naming the symbol: a
 /// value in `job_parameter_values` that the transport format cannot carry,
-/// such as an empty list 11 lists deep, whose type it cannot read back, or
-/// a `ListList` written out as the variant that holds an unresolved value
-/// (see [`openjd_expr::SerializedSymbolTable::from_symtab`]). An
-/// `ExprValue::Unresolved` value is not refused: serialization skips it,
-/// so it is left out of `resolved_symtab`.
-/// `preprocess_job_parameters` never produces one.
+/// such as an empty list 11 lists deep, whose type it cannot read back
+/// (see [`openjd_expr::SerializedSymbolTable::from_symtab`]).
 pub fn create_job(
     job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,

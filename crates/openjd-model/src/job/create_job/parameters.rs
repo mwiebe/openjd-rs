@@ -915,6 +915,11 @@ pub fn preprocess_job_parameters(
     for param in &merged {
         let param_type = param.param_type;
         if let Some(input_val) = input_values.get(&param.name) {
+            // Before the PATH branch, which reads any value as its display text.
+            if let Err(e) = refuse_unresolved_value(input_val) {
+                errors.push(format!("Parameter '{}': {e}", param.name));
+                continue;
+            }
             let coerced_opt: Option<openjd_expr::ExprValue> =
                 if param.param_type == JobParameterType::Path {
                     let s = input_val.as_str_repr();
@@ -1507,8 +1512,35 @@ pub(super) fn json_to_expr_value(
     }
 }
 
+/// Refuse a job parameter value that is, or holds at any depth, an unresolved
+/// value ([`openjd_expr::ExprValue::find_unresolved`]). An unresolved value has
+/// no concrete value to bind, and the transport format cannot carry one, so a
+/// step's `resolved_symtab` would leave the symbol out and the job would fail
+/// at run time instead. The one check for both stages: [`build_symbol_table`],
+/// which `create_job` uses, and [`preprocess_job_parameters`] for a submitted
+/// value. The caller prefixes `Parameter '<name>': `.
+fn refuse_unresolved_value(value: &openjd_expr::ExprValue) -> Result<(), String> {
+    match value.find_unresolved() {
+        Some(ty) => Err(format!(
+            "the value is or holds an unresolved value (type '{ty}'), \
+             and a job parameter needs a concrete value"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Build a symbol table from processed job parameter values.
+///
+/// Refuses a value that is or holds an unresolved value with
+/// `ModelError::DecodeValidation` naming the parameter; with several, it names
+/// the first by name.
 pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
+    let mut names: Vec<&String> = params.keys().collect();
+    names.sort_unstable();
+    for name in names {
+        refuse_unresolved_value(&params[name].value)
+            .map_err(|e| ModelError::DecodeValidation(format!("Parameter '{name}': {e}")))?;
+    }
     let mut symtab = SymbolTable::new();
     for (name, pv) in params {
         // PATH and LIST[PATH] Param.* are excluded from the template-scope symtab.
