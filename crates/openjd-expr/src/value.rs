@@ -865,7 +865,14 @@ impl ExprValue {
         &self,
         mut f: impl FnMut(Result<ExprType, crate::error::ExpressionError>) -> Option<B>,
     ) -> Option<B> {
-        let mut pending = vec![self];
+        if let Some(found) = f(self.exact_expr_type()) {
+            return Some(found);
+        }
+        // Only a `ListList` has parts, so only it needs the work list.
+        let Self::ListList(elements, _, _) = self else {
+            return None;
+        };
+        let mut pending: Vec<&Self> = elements.iter().collect();
         while let Some(v) = pending.pop() {
             if let Some(found) = f(v.exact_expr_type()) {
                 return Some(found);

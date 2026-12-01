@@ -260,12 +260,9 @@ exceeds any real limit.
 
 **`resolved_value`** is the exact resolved value, present iff every
 expression segment evaluated to a concrete value (checked with
-`ExprValue::is_unresolved`, which checks the top level only. That is a
-complete check for the values evaluation builds: the evaluator hoists list
-literals and comprehensions with any unresolved element to a top-level
-`unresolved(list[T])`, and `ExprValue::make_list` refuses an element that is
-or holds an unresolved value. A symbol whose value is a `ListList` written out
-as the variant and holding an `Unresolved` passes the check) **and**, in the concatenated case,
+`ExprValue::find_unresolved`, which checks every depth, so a symbol bound to a
+`ListList` written out as the variant and holding an `Unresolved` counts as
+unresolved too) **and**, in the concatenated case,
 the resulting string is at most `MAX_STATIC_RESOLVED_VALUE_LEN` bytes (see
 Defensive Caps). It follows the
 [`resolve_with`](#resolve_with--preserves-typed-values-for-single-expression-strings)

@@ -357,8 +357,11 @@ Unresolved types are always the outermost constructor:
 - `list[unresolved[T]]` → `unresolved[list[T]]`
 - `unresolved[unresolved[T]]` → `unresolved[T]`
 
-This ensures that checking `is_unresolved()` on a value is sufficient to know whether
-it carries a concrete value, without needing to inspect nested types.
+This ensures that a type has an unresolved part exactly when its outermost code is
+`Unresolved`. For a value the evaluator or `make_list` builds, `is_unresolved()` is
+therefore enough to know whether it carries a concrete value. A `ListList` written out as
+the enum variant can hold an `Unresolved` element under a concrete element type hint;
+`find_unresolved()` checks every depth.
 
 ## Satisfaction
 

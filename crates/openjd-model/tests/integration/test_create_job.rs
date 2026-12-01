@@ -5840,29 +5840,32 @@ fn create_job_refuses_list_holding_unresolved_value() {
 }
 
 /// With two unresolved values, the first by name is reported, whatever the
-/// map's order.
+/// map's order. Each `HashMap` gets its own random order, so 32 fresh maps
+/// put `B` first in at least one of them with probability 1 - 2^-32.
 #[test]
 fn build_symbol_table_refuses_unresolved_value_first_by_name() {
     use openjd_expr::{ExprType, ExprValue};
     use openjd_model::JobParameterType;
-    let values = unresolved_param_values(&[
-        (
-            "B",
-            JobParameterType::String,
-            ExprValue::unresolved(ExprType::STRING),
-        ),
-        (
-            "A",
-            JobParameterType::Int,
-            ExprValue::unresolved(ExprType::INT),
-        ),
-        ("C", JobParameterType::Int, ExprValue::Int(1)),
-    ]);
-    assert_eq!(
-        build_symbol_table(&values).unwrap_err().to_string(),
-        "Validation error: Parameter 'A': the value is or holds an unresolved value \
-         (type 'unresolved[int]'), and a job parameter needs a concrete value"
-    );
+    for _ in 0..32 {
+        let values = unresolved_param_values(&[
+            (
+                "B",
+                JobParameterType::String,
+                ExprValue::unresolved(ExprType::STRING),
+            ),
+            (
+                "A",
+                JobParameterType::Int,
+                ExprValue::unresolved(ExprType::INT),
+            ),
+            ("C", JobParameterType::Int, ExprValue::Int(1)),
+        ]);
+        assert_eq!(
+            build_symbol_table(&values).unwrap_err().to_string(),
+            "Validation error: Parameter 'A': the value is or holds an unresolved value \
+             (type 'unresolved[int]'), and a job parameter needs a concrete value"
+        );
+    }
 }
 
 fn preprocess_unresolved_err(

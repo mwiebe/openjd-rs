@@ -382,11 +382,14 @@ impl FormatString {
                             t
                         };
                     }
-                    if val.is_unresolved() {
-                        // May resolve to anything, including the empty
-                        // string: contributes 0 to the lower bound, and no
-                        // resolved value is possible. Release the partial
-                        // concatenation rather than carrying it to the end.
+                    if val.find_unresolved().is_some() {
+                        // Is or holds an unresolved value (a symbol bound to
+                        // a `ListList` written out as the variant can hold
+                        // one below its top level). May resolve to anything,
+                        // including the empty string: contributes 0 to the
+                        // lower bound, and no resolved value is possible.
+                        // Release the partial concatenation rather than
+                        // carrying it to the end.
                         all_concrete = false;
                         stop_building(&mut building, &mut concat);
                     } else if matches!(val, ExprValue::Null) {

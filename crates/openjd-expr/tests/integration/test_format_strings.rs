@@ -195,6 +195,21 @@ fn static_resolution(input: &str, st: &SymbolTable) -> openjd_expr::StaticResolu
         .unwrap()
 }
 
+/// A symbol bound to a `ListList` written out as the variant can hold an
+/// `Unresolved` below its top level. It counts as unresolved: no resolved
+/// value, and it contributes 0 to the bound.
+#[test]
+fn static_resolution_symbol_holding_unresolved_is_unresolved() {
+    let held = ExprValue::ListList(vec![ExprValue::unresolved(ExprType::INT)], ExprType::INT, 0);
+    let st = symtab!("X" => held);
+    let sr = static_resolution("{{X}}", &st);
+    assert!(sr.resolved_value.is_none(), "{:?}", sr.resolved_value);
+    assert_eq!(sr.min_resolved_string_len, 0);
+    let sr = static_resolution("ab {{X}}", &st);
+    assert!(sr.resolved_value.is_none(), "{:?}", sr.resolved_value);
+    assert_eq!(sr.min_resolved_string_len, 3);
+}
+
 #[test]
 fn static_resolution_literal_only() {
     let sr = static_resolution("hello", &SymbolTable::new());
