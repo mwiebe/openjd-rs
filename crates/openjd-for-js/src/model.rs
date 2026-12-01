@@ -793,11 +793,13 @@ pub fn preprocess_job_parameters(
 ///
 /// Returns the `{name: {type, value}}` map directly so rlib-target
 /// tests can exercise the behavior without `JsValue` round-tripping.
+/// The entries are in the order `Job.parameters` uses
+/// ([`openjd_model::job_parameter_values_in_order`]).
 pub fn preprocess_job_parameters_with_map(
     template: &JsJobTemplate,
     raw_params: HashMap<String, String>,
     path_options: &JsPathParameterOptions,
-) -> Result<HashMap<String, serde_json::Value>, String> {
+) -> Result<indexmap::IndexMap<String, serde_json::Value>, String> {
     let input_values: openjd_model::JobParameterInputValues = raw_params
         .into_iter()
         .map(|(k, v)| (k, openjd_expr::ExprValue::String(v)))
@@ -808,18 +810,20 @@ pub fn preprocess_job_parameters_with_map(
         openjd_model::preprocess_job_parameters(&template.inner, &input_values, &[], &rust_opts)
             .map_err(|e| e.to_string())?;
 
-    Ok(param_values
-        .into_iter()
-        .map(|(k, v)| {
-            (
-                k,
-                serde_json::json!({
-                    "type": format!("{:?}", v.param_type),
-                    "value": v.value.to_display_string(),
-                }),
-            )
-        })
-        .collect())
+    Ok(
+        openjd_model::job_parameter_values_in_order(&template.inner, &param_values)
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    serde_json::json!({
+                        "type": format!("{:?}", v.param_type),
+                        "value": v.value.to_display_string(),
+                    }),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Merge parameter definitions from job and environment templates.

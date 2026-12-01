@@ -845,6 +845,32 @@ impl<'a> PathParameterOptions<'a> {
     }
 }
 
+/// List `values` in job parameter order: the entries for the job template's
+/// parameters in definition order, then every other entry (such as one only an
+/// environment template defines) in byte-wise name order.
+///
+/// `JobParameterValues` is a `HashMap`, whose iteration order is seeded per map.
+/// [`create_job`](crate::create_job()) builds `Job::parameters` in this order, and
+/// callers that hand parameter values on (such as the JavaScript bindings) use it so
+/// their order is the same on every run.
+pub fn job_parameter_values_in_order<'a>(
+    job_template: &JobTemplate,
+    values: &'a JobParameterValues,
+) -> Vec<(&'a String, &'a JobParameterValue)> {
+    let definitions = job_template.parameter_definitions_list();
+    let defined: std::collections::HashSet<&str> = definitions.iter().map(|d| d.name()).collect();
+    let mut others: Vec<_> = values
+        .iter()
+        .filter(|(name, _)| !defined.contains(name.as_str()))
+        .collect();
+    others.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    definitions
+        .iter()
+        .filter_map(|d| values.get_key_value(d.name()))
+        .chain(others)
+        .collect()
+}
+
 /// Preprocess job parameters: validate inputs, fill defaults, check constraints.
 ///
 /// Errors are accumulated rather than fail-fast: a single bad parameter

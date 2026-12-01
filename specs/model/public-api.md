@@ -198,6 +198,11 @@ pub fn merge_job_parameter_definitions(
     environment_templates: &[EnvironmentTemplate],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError>;
 
+pub fn job_parameter_values_in_order<'a>(
+    job_template: &JobTemplate,
+    values: &'a JobParameterValues,
+) -> Vec<(&'a String, &'a JobParameterValue)>;
+
 pub fn build_symbol_table(
     params: &JobParameterValues,
 ) -> Result<SymbolTable, ModelError>;
@@ -248,6 +253,13 @@ working directory, merging of env-template parameters per §1.2.1.
 [`merge_job_parameter_definitions`] exposes just the merge step —
 useful for UIs that need to display the merged constraints before
 collecting user input.
+
+[`job_parameter_values_in_order`] lists a `JobParameterValues` map in
+the order `Job::parameters` uses: the job template's parameters in
+definition order, then every other entry in byte-wise name order.
+`create_job` builds `Job::parameters` with it, and bindings that hand
+the values of [`preprocess_job_parameters`] on to callers use it so
+that the order is the same on every run.
 
 [`build_symbol_table`] and [`evaluate_let_bindings`] let callers
 assemble symbol tables outside the `create_job` flow — for example,
@@ -604,7 +616,8 @@ pub struct job::Job {
 
 // `parameters` order: the entries `create_job` was given for the job
 // template's parameters, in definition order, then any other entry (such
-// as one an environment template contributes) in byte-wise name order.
+// as one an environment template contributes) in byte-wise name order
+// (`job_parameter_values_in_order`).
 
 pub struct job::JobParameter {
     pub name: String,
