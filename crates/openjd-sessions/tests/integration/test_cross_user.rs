@@ -2432,8 +2432,8 @@ async fn test_cross_user_early_urgent_cancel_terminates() {
 }
 
 /// A timeout cancels a notify action with its notify signal, so its trap
-/// runs. (The direct path kills a timed-out action at once; that difference
-/// predates this test, which guards the helper-path cancel method.)
+/// runs. (The direct path kills a timed-out action at once; this test
+/// guards the helper-path cancel method only.)
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn test_cross_user_timeout_notifies_a_notify_action() {

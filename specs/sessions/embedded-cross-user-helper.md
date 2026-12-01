@@ -324,11 +324,9 @@ before any later line) falls out of the stream.
 ### Line ends
 
 The framer strips only the line terminator (`\n` and one `\r` before it), and both runners
-hand each framed line to `emit::emit_line` unchanged. The Unix runner used to send
-`line.trim_end()`, which strips all
-trailing Unicode whitespace, while the Windows runner and the direct path strip only the
-terminator; a directive followed by a form feed was then valid on one path and invalid on
-the others. The directive grammar decides what whitespace is allowed.
+hand each framed line to `emit::emit_line` unchanged, as the direct path does, so a line
+has the same trailing whitespace on every path. The directive grammar decides what
+whitespace is allowed.
 
 ## Helper Implementation
 

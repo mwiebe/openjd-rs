@@ -1385,9 +1385,9 @@ fn validate_dependency_form(
     }
 }
 
-// Kept as it was before `step_dependency_order` existed: its name-keyed
-// graph decides which errors a template with a repeated Step name gets, and
-// templates without CONTROL_FLOW must keep getting the same ones. Runs on
+// Separate from `step_dependency_order`: its name-keyed graph decides
+// which errors a template with a repeated Step name gets, with or without
+// CONTROL_FLOW. Runs on
 // the top-level graph (Steps and loops) and on each loop body's graph,
 // reporting `message` at `path`.
 fn detect_dependency_cycles<'a>(

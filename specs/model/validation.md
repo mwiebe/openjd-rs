@@ -650,8 +650,8 @@ target (the "task param INT/CHUNK[INT]/FLOAT range list elements" row of the tab
 and with the same `Steps.*` scope as the Step's other TEMPLATE-scope fields.
 
 Pass 8 does not evaluate a whole-field expression `range` of a `STRING`, `PATH`, or
-`FLOAT` Task parameter: it is checked only when job creation resolves it, a gap that
-predates `CONTROL_FLOW` (a `range: "{{Param.Nope}}"` passes `openjd check`). For those
+`FLOAT` Task parameter: it is checked only when job creation resolves it, with or
+without `CONTROL_FLOW` (a `range: "{{Param.Nope}}"` passes `openjd check`). For those
 fields pass 8 runs the reference scan alone, so the `Steps.*` scope rules hold there, but
 their expressions are not type-checked.
 
@@ -1240,11 +1240,14 @@ Consequences of the target types worth naming:
   (`ExpressionError::is_independent_of_values`: a name that resolves nowhere and an
   exceeded budget), and the parse errors decode reports, are reported, with the field's
   target type as at Job creation. The same check is made for an `environment:` entry's values
-  for a Step not known to be enabled (RFC 0011 `<Environment>` item 3, "every parse, type,
-  scope, and schema check"), whose resolution and conversion are part of its Environment
-  selection. Each Step that takes the field checks its value in its Environment selection.
-  Literal text is checked by structure whatever. Without `CONTROL_FLOW` the values are
-  checked as before.
+  for a Step not known to be enabled, whose resolution and conversion are part of its
+  Environment selection. Each Step that takes the field checks its value in its Environment
+  selection. Literal text is checked by structure whatever. A type error in such a value
+  (`min: '{{[1]}}'`) is therefore not reported before Job creation: this follows RFC 0010's
+  rule for a value job creation may not evaluate, where RFC 0011 `<Environment>` item 3
+  ("Before Job creation") asks for the value's type checks too. Without `CONTROL_FLOW` a Job
+  Environment's host requirement values are checked in full, and a `default` as the
+  `ENV_PARAMS` rule above says.
 
   An Environment with an `exclusiveGroup` is checked this way at template validation. A
   validator given the Environment Templates (`check_environment_templates`) knows when the

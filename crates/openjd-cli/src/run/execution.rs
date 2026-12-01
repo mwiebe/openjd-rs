@@ -818,8 +818,8 @@ async fn execute_explicit_tasks(
         }
     }
     // Only a CONTROL_FLOW run gives a Step's outputs to its consumers and
-    // job outputs, so without CONTROL_FLOW nothing is decided or printed,
-    // as before the extension. Only the Tasks that ran count: a run that
+    // job outputs, so without CONTROL_FLOW nothing is decided or printed.
+    // Only the Tasks that ran count: a run that
     // stops early has not run the rest. A failed run fails the Step, so
     // whether its Tasks are all of them is moot.
     if !sim.control_flow() || ctx.session_failed {

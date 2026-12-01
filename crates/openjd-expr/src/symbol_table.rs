@@ -504,17 +504,16 @@ impl SerializedSymbolTable {
     }
 
     /// The transport array's entries, each `{name, type, value}` with its
-    /// name and type read and its value not yet decoded. A refused symbol's
-    /// entry (`{name, refused}`, see [`SymbolTable::set_refused`]) has no
-    /// type or value and is not listed; [`to_symtab`](Self::to_symtab)
-    /// restores it.
+    /// name and type read and its value not yet decoded.
     ///
     /// Returns an error, before reading any entry, if the transport value
     /// is not an array or holds more than [`MAX_SYMBOL_TABLE_ENTRIES`]
-    /// entries. Each entry is then read in turn: its `name` must be a
-    /// string, a `refused` reason must be a string, and otherwise its `type`
-    /// must be a string that parses as an [`ExprType`], and `value` must be
-    /// present.
+    /// entries. Each entry is then read in turn: its `name` and `type` must
+    /// be strings, `type` must parse as an [`ExprType`], and `value` must be
+    /// present. A refused symbol's entry (`{name, refused}`, see
+    /// [`SymbolTable::set_refused`]) has no `type`, so it is an error here
+    /// ([`SerializedSymbolTableError::NoType`]); only [`to_symtab`](Self::to_symtab)
+    /// reads one.
     pub fn entries(
         &self,
     ) -> Result<
@@ -525,11 +524,7 @@ impl SerializedSymbolTable {
             .raw_entries()?
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| match read_entry(index, entry) {
-                Ok(RawEntry::Value(e)) => Some(Ok(e)),
-                Ok(RawEntry::Refused { .. }) => None,
-                Err(e) => Some(Err(e)),
-            }))
+            .map(|(index, entry)| read_value_entry(index, entry)))
     }
 
     /// The transport array, checked against [`MAX_SYMBOL_TABLE_ENTRIES`].
@@ -548,11 +543,12 @@ impl SerializedSymbolTable {
     ///
     /// Path values in the transport format are plain strings; this method
     /// reconstructs them as `ExprValue::Path` with separators normalized
-    /// to the specified format. A refused symbol's entry becomes a refused
-    /// symbol ([`SymbolTable::set_refused`]).
+    /// to the specified format. A refused symbol's entry, one with a
+    /// `refused` reason, becomes a refused symbol
+    /// ([`SymbolTable::set_refused`]); its reason must be a string.
     ///
-    /// Returns an error if [`entries`](Self::entries) does, or if a value
-    /// does not decode to its type.
+    /// Returns an error if [`entries`](Self::entries) does for any other
+    /// entry, or if a value does not decode to its type.
     pub fn to_symtab(
         &self,
         path_format: crate::path_mapping::PathFormat,
@@ -622,8 +618,9 @@ enum RawEntry<'a> {
     Refused { name: &'a str, reason: &'a str },
 }
 
-/// Read the transport entry at `index`: its name, then a `refused` reason
-/// if it has one, otherwise its type and value.
+/// Read the transport entry at `index` for [`SerializedSymbolTable::to_symtab`]:
+/// a refused symbol's entry when it has a `refused` reason, otherwise a
+/// value entry ([`read_value_entry`]).
 fn read_entry(
     index: usize,
     entry: &serde_json::Value,
@@ -632,11 +629,23 @@ fn read_entry(
         .get("name")
         .and_then(|n| n.as_str())
         .ok_or(SerializedSymbolTableError::NoName(index))?;
-    if let Some(reason) = refused_reason(entry)
+    match refused_reason(entry)
         .map_err(|_| SerializedSymbolTableError::BadRefusal(name.to_string()))?
     {
-        return Ok(RawEntry::Refused { name, reason });
+        Some(reason) => Ok(RawEntry::Refused { name, reason }),
+        None => read_value_entry(index, entry).map(RawEntry::Value),
     }
+}
+
+/// Read the `{name, type, value}` transport entry at `index`.
+fn read_value_entry(
+    index: usize,
+    entry: &serde_json::Value,
+) -> Result<SerializedSymbolTableEntry<'_>, SerializedSymbolTableError> {
+    let name = entry
+        .get("name")
+        .and_then(|n| n.as_str())
+        .ok_or(SerializedSymbolTableError::NoName(index))?;
     let type_str = entry
         .get("type")
         .and_then(|t| t.as_str())
@@ -649,11 +658,7 @@ fn read_entry(
     let value = entry
         .get("value")
         .ok_or_else(|| SerializedSymbolTableError::NoValue(name.to_string()))?;
-    Ok(RawEntry::Value(SerializedSymbolTableEntry {
-        name,
-        ty,
-        value,
-    }))
+    Ok(SerializedSymbolTableEntry { name, ty, value })
 }
 
 /// Why [`SerializedSymbolTable::entries`] rejected a transport value or one

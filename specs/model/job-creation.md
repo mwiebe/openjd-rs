@@ -450,7 +450,8 @@ finished, which drops its template scope before the next Step's is built.
    `enableIf`), and bind each Step as far as the values concrete at job creation
    allow, in dependency order. This replaces the per-Step parts of steps 2, 5, 8 and 9
    above (host requirements, ranges, step `let`, each Step's checks, and its symbol
-   table); the job name and the Job Environments are resolved and checked as before.
+   table); the job name and the Job Environments are resolved and checked as without
+   `CONTROL_FLOW`.
    See [Environment selection](#environment-selection-control_flow) and
    [Step input binding](#step-input-binding-control_flow) below.
 12. With `CONTROL_FLOW`, after the Steps: store each `jobOutputDefinitions` entry in

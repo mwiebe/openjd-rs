@@ -7475,7 +7475,7 @@ steps:
     }
 
     /// Without CONTROL_FLOW, Tasks given with --tasks are not judged and
-    /// nothing is printed for them, as before the extension.
+    /// nothing is printed for them.
     #[test]
     fn given_tasks_are_not_judged_without_control_flow() {
         for (extensions, range) in [("[EXPR]", "[1, 1, 2]"), ("[EXPR, TASK_CHUNKING]", "'1-3'")] {
@@ -10257,7 +10257,7 @@ steps:
         );
         assert!(!has(&stdout, "ENTER_BENV2"), "{stdout}");
         assert!(has(&stdout, "B_RAN"), "{stdout}");
-        // A Job without CONTROL_FLOW prints nothing for it, as before.
+        // A Job without CONTROL_FLOW prints nothing for it.
         let job = write(
             r#"specificationVersion: jobtemplate-2023-09
 extensions: [EXPR, ENV_PARAMS]
@@ -10389,7 +10389,7 @@ steps:
     }
 
     /// Without CONTROL_FLOW, a failed Step's dependents are recorded as
-    /// blocked but no line is printed for them, as before the extension.
+    /// blocked but no line is printed for them.
     #[test]
     fn a_job_without_control_flow_prints_no_blocked_lines() {
         let job = write(

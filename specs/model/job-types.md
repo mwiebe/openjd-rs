@@ -405,9 +405,8 @@ so it has no elements`, and so does `check_length` (a scalar's `minLength`/`maxL
 count characters, not elements).
 
 **Serde.** Every new field has `#[serde(default)]` and is skipped when it holds its
-default (`None`, `Bound`, or empty), so a Step serialized before this change still
-deserializes, and the serialized form of a Step without `CONTROL_FLOW` features is
-unchanged. `StepBinding` is internally tagged: `{"state": "BOUND"}`,
+default (`None`, `Bound`, or empty), so a Step serialized without these fields
+deserializes, and a Step without `CONTROL_FLOW` features serializes without them. `StepBinding` is internally tagged: `{"state": "BOUND"}`,
 `{"state": "PENDING_INPUTS", "enablement": ..., "tasks": ..., "hostRequirements": ...,
 "remaining": ...}`, `{"state": "SKIPPED"}`. A `GroupState` is externally tagged in
 camelCase: `{"waiting": {"on": [...]}}` or `{"known": <value>}`, with `null` for `()` and

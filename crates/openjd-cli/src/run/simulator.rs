@@ -1955,8 +1955,8 @@ impl Simulator {
             *state = SimStepState::Blocked;
         }
         *stored = Some(reason.clone());
-        // A Job without CONTROL_FLOW prints only what ran, as before the
-        // extension (RFC 0011 Technical Requirement 1).
+        // A Job without CONTROL_FLOW prints only what ran (RFC 0011
+        // Technical Requirement 1).
         if !self.control_flow() {
             return;
         }
