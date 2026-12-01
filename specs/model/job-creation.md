@@ -376,7 +376,7 @@ re-run on the result:
 | environment `variables` values | resolved-length bound vs 2048 (§4.4.2, spec-mandated, always on) |
 | action `command`, each `args[*]` entry | bound vs `CallerLimits::max_resolved_arg_len`, if set |
 | embedded file `data` | bound vs `CallerLimits::max_resolved_data_len`, if set |
-| action `timeout` (FB1) | coerced integer > 0; `null` = unset (spec-mandated) |
+| action `timeout` (FB1) | coerced integer > 0, ≤ `i64::MAX` (`timeout must not exceed 9223372036854775807.`); `null` = unset (spec-mandated) |
 | cancelation `notifyPeriodInSeconds` (FB1) | coerced integer > 0, ≤ 600; `null` = unset (spec-mandated) |
 | deferred cancelation `mode` (FB1) | `TERMINATE` / `NOTIFY_THEN_TERMINATE`; `null` = unset (spec-mandated) |
 

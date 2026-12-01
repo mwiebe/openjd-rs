@@ -347,8 +347,9 @@ steps:
 // An action's `timeout` and a cancelation's `notifyPeriodInSeconds` are
 // `<posinteger> | <posintstring>` (Template Schemas §5, §5.3.2), read as an
 // `i64` like every other template integer. A timeout above `i64::MAX` is
-// refused with a message that names the bound. `notifyPeriodInSeconds` has
-// a maximum of 600, which a number outside the range also exceeds.
+// refused with a message that names the bound, and one below `i64::MIN`
+// with the minimum's message. A `notifyPeriodInSeconds` above the range
+// gets its maximum's message (600), and one below it its minimum's.
 
 /// A template whose one action is `{command: foo, <fields>}`, with the
 /// `extensions` line `extensions` (empty for none).
@@ -465,9 +466,10 @@ fn an_action_timeout_at_the_range_end_is_accepted() {
 }
 
 /// The literal forms `timeout` and `notifyPeriodInSeconds` take, with or
-/// without FEATURE_BUNDLE_1, which are the forms openjd-model-for-python
-/// takes: a number with no fractional part, or a `<posintstring>` (§7.5).
-/// YAML `1e1` is the float 10.0 under YAML 1.2.
+/// without FEATURE_BUNDLE_1: a number with no fractional part, or a
+/// `<posintstring>` (§7.5). YAML `1e1` is the float 10.0 under YAML 1.2.
+/// openjd-model-for-python takes the same forms, and also a boolean and a
+/// string Python's `int()` reads, such as `'3_0'`.
 #[test]
 fn the_literal_forms_of_a_timeout_and_a_notify_period() {
     for ext in ACTION_EXTENSIONS {
@@ -557,6 +559,99 @@ fn a_static_format_string_chunk_count_outside_the_range() {
                  -> chunks -> defaultTaskCount:\n\t{message}"
             ),
             "{count}"
+        );
+    }
+}
+
+/// The bound holds in the action shapes that share the step action's check:
+/// an Environment action, a SimpleAction and an environment template's
+/// action. A static format string below the range gets the minimum message.
+#[test]
+fn the_bound_holds_in_every_action_shape() {
+    let env = "specificationVersion: jobtemplate-2023-09
+name: T
+jobEnvironments:
+- name: E
+  script:
+    actions:
+      onEnter: {command: foo, timeout: 9223372036854775808}
+steps:
+- name: S
+  script:
+    actions:
+      onRun: {command: foo}
+";
+    assert_eq!(
+        decode_action(env).unwrap_err(),
+        format!(
+            "{VALIDATION_PREFIX}jobEnvironments[0] -> script -> actions -> onEnter:\n\t\
+             {TIMEOUT_TOO_LARGE}"
+        )
+    );
+    let simple = |fields: &str| {
+        format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [FEATURE_BUNDLE_1]
+name: T
+steps:
+- name: S
+  bash:
+    script: echo
+    {fields}
+"
+        )
+    };
+    for (fields, message) in [
+        ("timeout: 9223372036854775808", TIMEOUT_TOO_LARGE),
+        ("timeout: '-9223372036854775809'", "timeout must be > 0."),
+        (
+            "cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: '9223372036854775808'}",
+            "notifyPeriodInSeconds must not exceed 600.",
+        ),
+    ] {
+        assert_eq!(
+            decode_action(&simple(fields)).unwrap_err(),
+            format!("{VALIDATION_PREFIX}steps[0] -> bash:\n\t{message}"),
+            "{fields}"
+        );
+    }
+    let env_template = "specificationVersion: environment-2023-09
+environment:
+  name: E
+  script:
+    actions:
+      onEnter: {command: foo, timeout: '9223372036854775808'}
+";
+    let err = openjd_model::decode_environment_template(
+        yaml_val(env_template),
+        Some(&["FEATURE_BUNDLE_1"]),
+        &CallerLimits::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.ends_with(&format!(
+            "environment -> script -> actions -> onEnter:\n\t{TIMEOUT_TOO_LARGE}"
+        )),
+        "{err}"
+    );
+    let ext = "extensions: [EXPR, FEATURE_BUNDLE_1]";
+    for (fields, path, message) in [
+        (
+            "timeout: '-922337203685477580{{ 9 }}'",
+            "onRun -> timeout",
+            "timeout must be > 0.",
+        ),
+        (
+            "cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: '-9999999999999999999{{ 9 }}'}",
+            "onRun -> cancelation",
+            "notifyPeriodInSeconds must be > 0.",
+        ),
+    ] {
+        assert_eq!(
+            decode_action(&action(ext, fields)).unwrap_err(),
+            format!("{VALIDATION_PREFIX}steps[0] -> script -> actions -> {path}:\n\t{message}"),
+            "{fields}"
         );
     }
 }
