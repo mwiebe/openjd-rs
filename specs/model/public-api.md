@@ -379,8 +379,8 @@ pub struct CreatedJob {
     pub environment_documents: Vec<job::Document>,
     /// In the order found: an attachment named like a Job Environment
     /// (§3.2.1 item 4, only when the Job Template lists ENV_PARAMS), and an
-    /// enabled `required: false` entry that names no Environment or whose
-    /// `parameters` an attachment that declares none ignores (§3.2.1).
+    /// enabled `required: false` entry that names no Environment (§3.2.1
+    /// item 2).
     pub warnings: Vec<SubmissionWarning>,
     /// Per Step of `job`, index for index.
     pub environment_statuses: Vec<StepEnvironmentStatuses>,

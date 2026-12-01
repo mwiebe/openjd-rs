@@ -438,6 +438,16 @@ pub fn undeclared(entry: &str, key: &str, label: &str, declared: &str) -> String
     )
 }
 
+/// The constraint 5 error at `entry` for its `keys` (a sorted, comma-separated list), which the
+/// Environment `label` takes none of, since it declares no parameters, whatever the entry's
+/// `required` says.
+pub fn none_declared(entry: &str, label: &str, keys: &str) -> String {
+    format!(
+        "{entry} -> parameters:\n\tEnvironment {label} declares no parameters, so this entry must \
+         not supply any; it supplies {keys}."
+    )
+}
+
 /// The error at `path` for the parameter `name`'s `value`, below `min`.
 pub fn below_minimum(path: &str, name: &str, value: i64, min: i64) -> String {
     format!("{path}:\n\tParameter '{name}': value {value} is less than minimum {min}")
