@@ -639,6 +639,28 @@ describe("createJob", () => {
     opts.free();
     template.free();
   });
+
+  it("job.toJSON() lists environment variables in name order", () => {
+    const template = mod.decodeJobTemplate(
+      JSON.stringify({
+        specificationVersion: "jobtemplate-2023-09",
+        name: "Vars",
+        jobEnvironments: [
+          { name: "E", variables: { Q: "q", D: "d", Z: "z", A: "a", M: "m" } },
+        ],
+        steps: [
+          { name: "S", script: { actions: { onRun: { command: "x" } } } },
+        ],
+      })
+    );
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    const job = mod.createJob(template, {}, opts);
+    const vars = job.toJSON().jobEnvironments[0].variables;
+    expect([...vars.keys()]).toEqual(["A", "D", "M", "Q", "Z"]);
+    job.free();
+    opts.free();
+    template.free();
+  });
 });
 
 // ── Step Dependency Graph ──────────────────────────────────────────
