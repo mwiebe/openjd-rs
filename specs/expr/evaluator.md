@@ -118,8 +118,8 @@ decides it, and it applies only when all of these hold:
 - for `len`, the call has one argument and no argument target.
 
 The read is otherwise the same as through dispatch: the receiver is looked up under the
-same depth bound and caret context, a dotted path counts its one operation and gets the
-path-format check, the subscript or call counts its operation, the index or bounds are
+same depth bound and caret context, a dotted path counts its one operation, a name or a
+dotted path gets the path-format check, the subscript or call counts its operation, the index or bounds are
 released, the result is tracked, and an error is placed on the subscript or call node.
 The default implementations are shared with the library's (`index_list`,
 `slice_list_of`, `list_length`). What differs is the memory account: the list is never
@@ -138,8 +138,9 @@ are evaluated:
   creation): the result is typed from the list's type alone, so the list is not copied
   either. A slice whose bounds may all be `int`s gets the list's own type, as for any
   concrete list; otherwise the dispatch gets an unresolved value of the list's type in
-  its place (`Evaluator::receiver_for_dispatch`), which it types exactly as it types the
-  list.
+  its place (`Evaluator::receiver_for_dispatch`). `FunctionLibrary::call` types a call
+  with an unresolved argument from the argument types alone and runs no implementation,
+  so the stand-in is typed exactly as the list would be.
 - Any other index or bound (a `bool`, a `float`, a `string`): the list is copied and
   tracked, under the receiver's caret context as `eval_node` tracks it, and the
   subscript continues as for any receiver. The copy is made after the index or bounds
