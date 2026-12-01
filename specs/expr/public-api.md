@@ -848,7 +848,9 @@ impl ExprValue {
 
     // ── JSON transport (template-scope → session-scope boundary) ──
 
-    pub fn to_json_transport(&self) -> serde_json::Value;
+    /// Errors if `from_json_transport` could not read the value's type
+    /// back (see symbol-table.md, Wire Format).
+    pub fn to_json_transport(&self) -> Result<serde_json::Value, String>;
     pub fn transport_value(&self) -> serde_json::Value;
     pub fn from_json_transport(
         raw: &serde_json::Value, binding_type: &ExprType, path_format: PathFormat,
@@ -1025,7 +1027,10 @@ pub struct SerializedSymbolTable(serde_json::Value);
 impl SerializedSymbolTable {
     pub fn from_value(v: serde_json::Value) -> Self;
     pub fn from_json_str(s: &str) -> Result<Self, serde_json::Error>;
-    pub fn from_symtab(st: &SymbolTable) -> Self;
+    /// Skips `Unresolved` entries. Errors, naming the symbol, if
+    /// `to_symtab` could not read a value's type back (see
+    /// symbol-table.md, Wire Format).
+    pub fn from_symtab(st: &SymbolTable) -> Result<Self, String>;
 
     /// Deserialize with the given path format applied to PATH-typed entries.
     pub fn to_symtab(&self, path_format: PathFormat) -> Result<SymbolTable, String>;

@@ -9405,3 +9405,58 @@ fn list_float_default_value_writes_a_string_item_as_a_json_string() {
     let merged = openjd_model::merge_job_parameter_definitions(&jt, &[]).unwrap();
     assert_eq!(merged[0].default, params[0].default_value());
 }
+
+/// `convert_environment_with_symtab` refuses a symbol table it cannot
+/// freeze into `resolved_symtab`: a value whose type the transport format
+/// cannot read back fails, naming the symbol, rather than producing a
+/// `resolved_symtab` the session cannot deserialize. A symbol the
+/// environment does not reference is filtered out first and doesn't fail.
+#[test]
+fn convert_environment_with_symtab_refuses_a_type_the_transport_cannot_read() {
+    let et = decode_environment_template(
+        yaml_val(
+            r#"
+specificationVersion: environment-2023-09
+parameterDefinitions:
+- name: Deep
+  type: STRING
+environment:
+  name: env
+  script:
+    actions:
+      onEnter:
+        command: echo
+        args: ["{{Param.Deep}}"]
+"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    // An empty list 11 lists deep, one more than ExprType::parse reads.
+    let mut elem = openjd_expr::ExprType::INT;
+    for _ in 0..10 {
+        elem = openjd_expr::ExprType::list(elem).unwrap();
+    }
+    let deep = openjd_expr::ExprValue::make_list(vec![], elem).unwrap();
+
+    let mut unreferenced = openjd_expr::SymbolTable::new();
+    unreferenced.set("Param.Other", deep.clone()).unwrap();
+    assert!(
+        openjd_model::convert_environment_with_symtab(&et.environment, Some(&unreferenced)).is_ok()
+    );
+
+    let mut st = openjd_expr::SymbolTable::new();
+    st.set("Param.Deep", deep).unwrap();
+    let err =
+        openjd_model::convert_environment_with_symtab(&et.environment, Some(&st)).unwrap_err();
+    assert!(
+        matches!(err, openjd_model::ModelError::Expression(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "Expression error: SerializedSymbolTable: cannot serialize 'Param.Deep': the \
+         transport format cannot read back its type: Type nesting depth exceeded"
+    );
+}

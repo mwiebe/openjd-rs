@@ -344,10 +344,13 @@ impl serde::Serialize for SymbolTable {
             .collect();
         let mut seq = s.serialize_seq(Some(entries.len()))?;
         for (path, value) in entries {
+            let type_str = value.transport_type().map_err(|e| {
+                serde::ser::Error::custom(format!("cannot serialize '{path}': {e}"))
+            })?;
             seq.serialize_element(&serde_json::json!({
                 "name": path,
                 "value": value.transport_value(),
-                "type": value.expr_type().to_string(),
+                "type": type_str,
             }))?;
         }
         seq.end()
@@ -443,8 +446,18 @@ impl SerializedSymbolTable {
     }
 
     /// Serialize a `SymbolTable` into transport format.
-    pub fn from_symtab(st: &SymbolTable) -> Self {
-        Self(serde_json::to_value(st).expect("SymbolTable serialization cannot fail"))
+    ///
+    /// Entries whose value is `Unresolved` are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the symbol if [`Self::to_symtab`] could not
+    /// read a value's type back, such as a type nested deeper than
+    /// [`ExprType::parse`] reads.
+    pub fn from_symtab(st: &SymbolTable) -> Result<Self, String> {
+        serde_json::to_value(st)
+            .map(Self)
+            .map_err(|e| format!("SerializedSymbolTable: {e}"))
     }
 
     /// Deserialize to a `SymbolTable` with the given path format.

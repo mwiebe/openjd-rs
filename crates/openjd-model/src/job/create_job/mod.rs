@@ -318,11 +318,15 @@ pub fn create_job(
         }
     }
 
-    let job_environments = job_template.job_environments.as_ref().map(|envs| {
-        envs.iter()
-            .map(|e| instantiate::convert_environment_with_symtab(e, Some(&symtab)))
-            .collect()
-    });
+    let job_environments = job_template
+        .job_environments
+        .as_ref()
+        .map(|envs| {
+            envs.iter()
+                .map(|e| instantiate::convert_environment_with_symtab(e, Some(&symtab)))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
 
     // job_template.extensions is `Option<Vec<ExtensionName>>` where every
     // entry has already passed decode-time recognition: any string that

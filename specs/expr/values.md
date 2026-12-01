@@ -630,7 +630,7 @@ implicitly becomes `null`.
 `ExprValue` supports JSON serialization for cross-process transport:
 
 ```rust
-let json = value.to_json_transport();   // ExprValue → serde_json::Value
+let json = value.to_json_transport()?;  // ExprValue → serde_json::Value
 let value = ExprValue::from_json_transport(&json, PathFormat::Posix)?;  // reverse
 ```
 

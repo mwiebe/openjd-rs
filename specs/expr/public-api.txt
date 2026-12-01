@@ -632,7 +632,7 @@ pub struct openjd_expr::symbol_table::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> core::result::Result<Self, serde_json::error::Error>
-pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::to_symtab(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, alloc::string::String>
 impl core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTable
@@ -836,7 +836,7 @@ pub fn openjd_expr::value::ExprValue::memory_size(&self) -> usize
 pub fn openjd_expr::value::ExprValue::new_path(impl core::convert::Into<alloc::string::String>, openjd_expr::path_mapping::PathFormat) -> Self
 pub fn openjd_expr::value::ExprValue::repr_python(&self) -> alloc::string::String
 pub fn openjd_expr::value::ExprValue::to_display_string(&self) -> alloc::string::String
-pub fn openjd_expr::value::ExprValue::to_json_transport(&self) -> serde_json::value::Value
+pub fn openjd_expr::value::ExprValue::to_json_transport(&self) -> core::result::Result<serde_json::value::Value, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::transport_value(&self) -> serde_json::value::Value
 pub fn openjd_expr::value::ExprValue::type_name(&self) -> &'static str
 pub fn openjd_expr::value::ExprValue::unresolved(openjd_expr::types::ExprType) -> Self
@@ -982,7 +982,7 @@ pub fn openjd_expr::value::ExprValue::memory_size(&self) -> usize
 pub fn openjd_expr::value::ExprValue::new_path(impl core::convert::Into<alloc::string::String>, openjd_expr::path_mapping::PathFormat) -> Self
 pub fn openjd_expr::value::ExprValue::repr_python(&self) -> alloc::string::String
 pub fn openjd_expr::value::ExprValue::to_display_string(&self) -> alloc::string::String
-pub fn openjd_expr::value::ExprValue::to_json_transport(&self) -> serde_json::value::Value
+pub fn openjd_expr::value::ExprValue::to_json_transport(&self) -> core::result::Result<serde_json::value::Value, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::transport_value(&self) -> serde_json::value::Value
 pub fn openjd_expr::value::ExprValue::type_name(&self) -> &'static str
 pub fn openjd_expr::value::ExprValue::unresolved(openjd_expr::types::ExprType) -> Self
@@ -1441,7 +1441,7 @@ pub struct openjd_expr::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> core::result::Result<Self, serde_json::error::Error>
-pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::to_symtab(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, alloc::string::String>
 impl core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTable

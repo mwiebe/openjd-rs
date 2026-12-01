@@ -645,7 +645,7 @@ fn repr_list_path_with_format() {
 #[test]
 fn transport_int_roundtrip() {
     let v = ExprValue::Int(42);
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "int");
     assert_eq!(json["value"], "42");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -655,7 +655,7 @@ fn transport_int_roundtrip() {
 #[test]
 fn transport_float_roundtrip() {
     let v = ExprValue::Float(Float64::with_str(1.2345, "3.140".to_string()).unwrap());
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "float");
     assert_eq!(json["value"], "3.140");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -708,7 +708,7 @@ fn transport_numbers_are_exact() {
 #[test]
 fn transport_string_roundtrip() {
     let v = ExprValue::String("hello world".to_string());
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "string");
     assert_eq!(json["value"], "hello world");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -718,7 +718,7 @@ fn transport_string_roundtrip() {
 #[test]
 fn transport_bool_roundtrip() {
     let v = ExprValue::Bool(true);
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "bool");
     assert_eq!(json["value"], "true");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -728,7 +728,7 @@ fn transport_bool_roundtrip() {
 #[test]
 fn transport_path_roundtrip() {
     let v = ExprValue::new_path("/tmp/file.txt".to_string(), PathFormat::Posix);
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "path");
     assert_eq!(json["value"], "/tmp/file.txt");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -739,7 +739,7 @@ fn transport_path_roundtrip() {
 #[test]
 fn transport_null_roundtrip() {
     let v = ExprValue::Null;
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "nulltype");
     assert_eq!(json["value"], "null");
 }
@@ -751,7 +751,7 @@ fn transport_list_int_roundtrip() {
         ExprType::INT,
     )
     .unwrap();
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "list[int]");
     assert!(json["value"].is_array());
     assert_eq!(json["value"][0], "1");
@@ -767,7 +767,7 @@ fn transport_list_string_roundtrip() {
         ExprType::STRING,
     )
     .unwrap();
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "list[string]");
     assert_eq!(json["value"][0], "a");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -781,7 +781,7 @@ fn transport_nested_list_roundtrip() {
     let inner2 = ExprValue::make_list(vec![ExprValue::Int(3)], ExprType::INT).unwrap();
     let v =
         ExprValue::make_list(vec![inner1, inner2], ExprType::list(ExprType::INT).unwrap()).unwrap();
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "list[list[int]]");
     assert!(json["value"][0].is_array());
     assert_eq!(json["value"][0][0], "1");
@@ -792,7 +792,7 @@ fn transport_nested_list_roundtrip() {
 #[test]
 fn transport_range_expr_roundtrip() {
     let v = ExprValue::RangeExpr("1-5".parse::<RangeExpr>().unwrap());
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "range_expr");
     assert_eq!(json["value"], "1-5");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -809,7 +809,7 @@ fn transport_list_path_roundtrip() {
         ExprType::PATH,
     )
     .unwrap();
-    let json = v.to_json_transport();
+    let json = v.to_json_transport().unwrap();
     assert_eq!(json["type"], "list[path]");
     assert_eq!(json["value"][0], "/a");
     let v2 = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
@@ -834,7 +834,7 @@ fn transport_missing_value_errors() {
 fn transport_with_name_field() {
     // Caller adds name — we just verify our output can be extended
     let v = ExprValue::Int(42);
-    let mut json = v.to_json_transport();
+    let mut json = v.to_json_transport().unwrap();
     json.as_object_mut()
         .unwrap()
         .insert("name".to_string(), serde_json::json!("MyVar"));
@@ -1887,5 +1887,25 @@ fn repr_python_escapes_inside_a_nested_list() {
     assert_eq!(
         v.repr_python(),
         r"ExprValue([['a\nb']], type='list[list[string]]')"
+    );
+}
+
+/// `to_json_transport` refuses a value whose type `from_json_transport`
+/// cannot read back: 10 lists around `int` round trip, 11 do not.
+#[test]
+fn transport_refuses_a_type_past_the_parse_limit() {
+    let mut elem = ExprType::INT;
+    for _ in 0..9 {
+        elem = ExprType::list(elem).unwrap();
+    }
+    let at_limit = ExprValue::make_list(vec![], elem.clone()).unwrap();
+    let json = at_limit.to_json_transport().unwrap();
+    let back = ExprValue::from_json_transport(&json, PathFormat::Posix).unwrap();
+    assert_eq!(back.expr_type(), at_limit.expr_type());
+
+    let past = ExprValue::make_list(vec![], ExprType::list(elem).unwrap()).unwrap();
+    assert_eq!(
+        past.to_json_transport().unwrap_err(),
+        "the transport format cannot read back its type: Type nesting depth exceeded"
     );
 }

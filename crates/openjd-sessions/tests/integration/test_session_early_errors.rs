@@ -106,7 +106,7 @@ fn bad_symtab() -> SerializedSymbolTable {
 
 /// A resolved symbol table that deserializes and binds nothing.
 fn empty_symtab() -> SerializedSymbolTable {
-    SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new())
+    SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new()).unwrap()
 }
 
 const BAD_SYMTAB_MESSAGE: &str =
@@ -509,7 +509,7 @@ fn greeting_symtab(value: &str) -> SerializedSymbolTable {
     let mut st = openjd_expr::SymbolTable::new();
     st.set("Param.Greeting", ExprValue::String(value.into()))
         .unwrap();
-    SerializedSymbolTable::from_symtab(&st)
+    SerializedSymbolTable::from_symtab(&st).unwrap()
 }
 
 /// An environment whose onExit prints `Param.Greeting`.

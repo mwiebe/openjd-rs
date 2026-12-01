@@ -555,6 +555,11 @@ infallible. Environment variables and script fields remain as FormatString (sess
 
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
 to filter the symbol table to only symbols referenced by the environment's format strings.
+It returns a `Result`: freezing the filtered table into `resolved_symtab` fails with
+`ModelError::Expression` for a value whose type the transport format cannot read back
+(see `specs/expr/symbol-table.md`, Wire Format). `create_job` returns that error too,
+for a step's or a job environment's table, though the values a template builds are never
+that deep.
 
 ### evaluate_let_bindings
 

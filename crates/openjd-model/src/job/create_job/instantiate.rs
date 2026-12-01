@@ -204,9 +204,7 @@ pub(super) fn instantiate_step(
         parameter_space,
         host_requirements,
         dependencies,
-        resolved_symtab: Some(openjd_expr::SerializedSymbolTable::from_symtab(
-            &filtered_symtab,
-        )),
+        resolved_symtab: Some(serialize_symtab(&filtered_symtab)?),
     }))
 }
 
@@ -445,20 +443,52 @@ fn convert_embedded_file(f: &template::EmbeddedFile) -> job::EmbeddedFile {
     }
 }
 
+/// Serialize a step's or environment's filtered symbol table into its
+/// `resolved_symtab`. A value whose type the transport format cannot read
+/// back fails as a [`ModelError::Expression`] naming the symbol.
+fn serialize_symtab(
+    symtab: &SymbolTable,
+) -> Result<openjd_expr::SerializedSymbolTable, ModelError> {
+    openjd_expr::SerializedSymbolTable::from_symtab(symtab)
+        .map_err(|e| ModelError::Expression(openjd_expr::ExpressionError::new(e)))
+}
+
 /// Convert a template Environment to a job Environment (SESSION scope — keep FormatString).
 #[must_use]
 pub fn convert_environment(env: &template::Environment) -> job::Environment {
-    convert_environment_with_symtab(env, None)
+    convert_environment_body(env)
 }
 
 /// Convert a template Environment to a job Environment, optionally filtering
 /// the symbol table to only symbols referenced by this environment's format strings.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`ModelError::Expression`], naming the symbol, if a value the
+/// filtered table keeps has a type the transport format cannot read back
+/// (see [`openjd_expr::SerializedSymbolTable::from_symtab`]). With `None`
+/// it never fails.
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,
-) -> job::Environment {
-    let converted = job::Environment {
+) -> Result<job::Environment, ModelError> {
+    let converted = convert_environment_body(env);
+    match symtab {
+        Some(st) => {
+            let filtered = filter_symtab_for_environment(&converted, st);
+            Ok(job::Environment {
+                resolved_symtab: Some(serialize_symtab(&filtered)?),
+                ..converted
+            })
+        }
+        None => Ok(converted),
+    }
+}
+
+/// The conversion both `convert_environment` functions share, with no
+/// `resolved_symtab`.
+fn convert_environment_body(env: &template::Environment) -> job::Environment {
+    job::Environment {
         name: env.name.clone(),
         description: env.description.as_ref().map(|d| d.0.clone()),
         script: env.script.as_ref().map(|s| job::EnvironmentScript {
@@ -477,16 +507,6 @@ pub fn convert_environment_with_symtab(
         }),
         variables: env.variables.clone(),
         resolved_symtab: None,
-    };
-    match symtab {
-        Some(st) => {
-            let filtered = filter_symtab_for_environment(&converted, st);
-            job::Environment {
-                resolved_symtab: Some(openjd_expr::SerializedSymbolTable::from_symtab(&filtered)),
-                ..converted
-            }
-        }
-        None => converted,
     }
 }
 

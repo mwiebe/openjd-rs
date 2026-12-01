@@ -903,8 +903,8 @@ fn serialized_symtab_eq_hash_insertion_order_independent() {
     b.set("Param.B", ExprValue::String("x".into())).unwrap();
     b.set("Param.A", ExprValue::Int(1)).unwrap();
 
-    let sa = SerializedSymbolTable::from_symtab(&a);
-    let sb = SerializedSymbolTable::from_symtab(&b);
+    let sa = SerializedSymbolTable::from_symtab(&a).unwrap();
+    let sb = SerializedSymbolTable::from_symtab(&b).unwrap();
     assert_eq!(sa, sb);
     assert_eq!(hash_of(&sa), hash_of(&sb));
 }
@@ -916,8 +916,8 @@ fn serialized_symtab_ne_different_values() {
     let mut b = SymbolTable::new();
     b.set("Param.A", ExprValue::Int(2)).unwrap();
     assert_ne!(
-        SerializedSymbolTable::from_symtab(&a),
-        SerializedSymbolTable::from_symtab(&b)
+        SerializedSymbolTable::from_symtab(&a).unwrap(),
+        SerializedSymbolTable::from_symtab(&b).unwrap()
     );
 }
 
@@ -944,8 +944,8 @@ fn serialized_symtab_eq_is_transport_level() {
         "ExprValue equality ignores the preserved literal"
     );
     assert_ne!(
-        SerializedSymbolTable::from_symtab(&a),
-        SerializedSymbolTable::from_symtab(&b),
+        SerializedSymbolTable::from_symtab(&a).unwrap(),
+        SerializedSymbolTable::from_symtab(&b).unwrap(),
         "transport equality preserves the original literal"
     );
 }
@@ -1020,4 +1020,87 @@ fn set_conflict_names_the_conflicting_segment() {
         ("N.M", "M")
     );
     assert_eq!(st.get_value("A.B"), Some(&ExprValue::Int(1)));
+}
+
+// ══════════════════════════════════════════════════════════════
+// Transport type depth: serialization refuses what to_symtab cannot read
+// ══════════════════════════════════════════════════════════════
+
+/// An empty list whose element type is `elem` wrapped in `lists - 1` lists,
+/// so its type is `elem` wrapped in `lists` lists. (`make_list` refuses a
+/// non-empty value nested more than two lists deep, so an empty list is how
+/// a value gets a deep type.)
+fn empty_list_of(lists: usize, mut elem: ExprType) -> ExprValue {
+    for _ in 1..lists {
+        elem = ExprType::list(elem).unwrap();
+    }
+    ExprValue::make_list(vec![], elem).unwrap()
+}
+
+/// The deepest type `ExprType::parse` reads, 10 lists around `int`, crosses
+/// the transport and comes back equal.
+#[test]
+fn serialized_symtab_round_trips_a_type_at_the_parse_limit() {
+    let mut st = SymbolTable::new();
+    st.set("Param.Deep", empty_list_of(10, ExprType::INT))
+        .unwrap();
+    let ser = openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap();
+    assert_eq!(
+        ser.as_value()[0]["type"],
+        "list[list[list[list[list[list[list[list[list[list[int]]]]]]]]]]"
+    );
+    let back = ser.to_symtab(PathFormat::Posix).unwrap();
+    let (a, b) = (
+        st.get_value("Param.Deep").unwrap(),
+        back.get_value("Param.Deep").unwrap(),
+    );
+    assert!(a.equals(b), "{a:?} -> {b:?}");
+    assert_eq!(a.expr_type(), b.expr_type());
+}
+
+/// One list more than `ExprType::parse` reads fails at serialization, naming
+/// the symbol, both through `from_symtab` and through serde.
+#[test]
+fn serialized_symtab_refuses_a_type_past_the_parse_limit() {
+    let mut st = SymbolTable::new();
+    st.set("Param.Ok", ExprValue::Int(1)).unwrap();
+    st.set("Param.Deep", empty_list_of(11, ExprType::INT))
+        .unwrap();
+    let err = openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap_err();
+    assert_eq!(
+        err,
+        "SerializedSymbolTable: cannot serialize 'Param.Deep': the transport format \
+         cannot read back its type: Type nesting depth exceeded"
+    );
+    let err = serde_json::to_value(&st).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "cannot serialize 'Param.Deep': the transport format cannot read back its \
+         type: Type nesting depth exceeded"
+    );
+}
+
+/// The check is `ExprType::parse`'s own limit, counted as parse counts it:
+/// `T?` is a level, so 9 lists around `int?` (a type 11 deep) round trip and
+/// 10 lists around it (12 deep) do not, although 10 lists around `int` (11
+/// deep) do.
+#[test]
+fn serialized_symtab_counts_depth_as_parse_does() {
+    let opt_int = ExprType::union(vec![ExprType::INT, ExprType::NULLTYPE]).unwrap();
+    let mut st = SymbolTable::new();
+    st.set("x", empty_list_of(9, opt_int.clone())).unwrap();
+    let ser = openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap();
+    let back = ser.to_symtab(PathFormat::Posix).unwrap();
+    assert_eq!(
+        back.get_value("x").unwrap().expr_type(),
+        st.get_value("x").unwrap().expr_type()
+    );
+
+    let mut st = SymbolTable::new();
+    st.set("x", empty_list_of(10, opt_int)).unwrap();
+    assert_eq!(
+        openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap_err(),
+        "SerializedSymbolTable: cannot serialize 'x': the transport format cannot read \
+         back its type: Type nesting depth exceeded"
+    );
 }

@@ -1038,7 +1038,8 @@ environment:
         .expect("set should succeed");
 
     let converted =
-        openjd_model::convert_environment_with_symtab(&env_template.environment, Some(&full));
+        openjd_model::convert_environment_with_symtab(&env_template.environment, Some(&full))
+            .unwrap();
     let frozen = converted
         .resolved_symtab
         .expect("conversion with a symtab must produce a frozen resolved_symtab");
@@ -1127,7 +1128,8 @@ environment:
     .expect("set should succeed");
 
     let converted =
-        openjd_model::convert_environment_with_symtab(&env_template.environment, Some(&full));
+        openjd_model::convert_environment_with_symtab(&env_template.environment, Some(&full))
+            .unwrap();
     let frozen = converted
         .resolved_symtab
         .expect("conversion with a symtab must produce a frozen resolved_symtab");

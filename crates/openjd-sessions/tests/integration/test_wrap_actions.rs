@@ -963,7 +963,7 @@ fn prefix_symtab(value: &str) -> openjd_expr::SerializedSymbolTable {
     let mut st = openjd_expr::SymbolTable::new();
     st.set("Param.Prefix", openjd_expr::ExprValue::String(value.into()))
         .unwrap();
-    openjd_expr::SerializedSymbolTable::from_symtab(&st)
+    openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap()
 }
 
 /// The twin of `wrap_env_resolved_symtab_params_available_in_wrap_hooks`, for

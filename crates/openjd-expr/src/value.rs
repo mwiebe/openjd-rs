@@ -1499,10 +1499,28 @@ impl ExprValue {
     /// Serialize to JSON transport format: `{"type": "int", "value": "42"}`.
     /// Lists serialize value as nested JSON arrays of strings.
     /// The caller adds the `"name"` field.
-    pub fn to_json_transport(&self) -> serde_json::Value {
-        let type_str = self.expr_type().to_string();
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`Self::from_json_transport`] could not read the
+    /// value's type back, such as a type nested deeper than
+    /// [`ExprType::parse`] reads.
+    pub fn to_json_transport(&self) -> Result<serde_json::Value, String> {
+        let type_str = self.transport_type()?;
         let value = self.transport_value();
-        serde_json::json!({"type": type_str, "value": value})
+        Ok(serde_json::json!({"type": type_str, "value": value}))
+    }
+
+    /// The `type` field of this value's transport form: its type as
+    /// [`ExprType`] displays it. Fails, with [`ExprType::parse`]'s error,
+    /// when `parse` cannot read that string back, so a value is never
+    /// written in a form the transport readers refuse. Shared by
+    /// [`Self::to_json_transport`] and `SymbolTable`'s `Serialize` impl.
+    pub(crate) fn transport_type(&self) -> Result<String, String> {
+        let type_str = self.expr_type().to_string();
+        ExprType::parse(&type_str)
+            .map_err(|e| format!("the transport format cannot read back its type: {e}"))?;
+        Ok(type_str)
     }
 
     #[allow(

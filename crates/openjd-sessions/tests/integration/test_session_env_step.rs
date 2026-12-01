@@ -717,7 +717,7 @@ fn job_name_symtab(job_name: &str, p: &str) -> openjd_expr::SerializedSymbolTabl
         .unwrap();
     st.set("Param.P", openjd_expr::ExprValue::String(p.into()))
         .unwrap();
-    openjd_expr::SerializedSymbolTable::from_symtab(&st)
+    openjd_expr::SerializedSymbolTable::from_symtab(&st).unwrap()
 }
 
 /// A Job Environment from `create_job` carries its own `resolved_symtab`.

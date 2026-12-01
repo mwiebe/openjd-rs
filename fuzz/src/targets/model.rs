@@ -886,12 +886,18 @@ pub fn env_gen(data: &[u8]) {
         let v = crate::gen::value::value_of(&mut u, &p.ty, PathFormat::Posix);
         let _ = st.set(&format!("Param.{}", p.name), v);
     }
-    let env = openjd_model::convert_environment_with_symtab(t.environment(), Some(&st));
-    if let Some(rs) = &env.resolved_symtab {
-        oracle!(
-            rs.to_symtab(PathFormat::Posix).is_ok(),
-            "convert_environment_with_symtab produced an undecodable resolved_symtab"
-        );
+    // Parameter values are at most two lists deep, a type the transport
+    // reads back, so the conversion succeeds.
+    match openjd_model::convert_environment_with_symtab(t.environment(), Some(&st)) {
+        Ok(env) => {
+            if let Some(rs) = &env.resolved_symtab {
+                oracle!(
+                    rs.to_symtab(PathFormat::Posix).is_ok(),
+                    "convert_environment_with_symtab produced an undecodable resolved_symtab"
+                );
+            }
+        }
+        Err(e) => oracle!(false, "convert_environment_with_symtab failed: {e}"),
     }
     let jg = job_template(&mut u);
     let jdoc = jg.doc.to_string();

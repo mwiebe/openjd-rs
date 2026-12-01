@@ -356,7 +356,7 @@ async fn run_workload(
         let env = openjd_model::convert_environment_with_symtab(
             &template.environment,
             Some(env_template_symtab),
-        );
+        )?;
         ctx.enter_environment(&env, &template.environment.name, None)
             .await;
     }

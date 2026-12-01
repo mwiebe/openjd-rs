@@ -131,8 +131,11 @@ impl JsExprValue {
     /// Convert to a native JS value via JSON.
     #[wasm_bindgen(js_name = "toJSON")]
     pub fn to_json(&self) -> Result<JsValue, JsError> {
-        serde_wasm_bindgen::to_value(&self.inner.to_json_transport())
-            .map_err(serde_wasm_to_js_error)
+        let wire = self
+            .inner
+            .to_json_transport()
+            .map_err(|e| JsError::new(&e))?;
+        serde_wasm_bindgen::to_value(&wire).map_err(serde_wasm_to_js_error)
     }
 }
 

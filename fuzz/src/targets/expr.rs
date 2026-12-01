@@ -882,7 +882,15 @@ pub fn check_value(v: &ExprValue, fmt: PathFormat) {
     }
 
     // Transport round trip — the template-scope → session-scope boundary.
-    let wire = v.to_json_transport();
+    // Encoding refuses only a type the decoder would refuse, which no value
+    // built here has.
+    let wire = match v.to_json_transport() {
+        Ok(wire) => wire,
+        Err(e) => {
+            oracle!(false, "transport cannot encode {v:?}: {e}");
+            return;
+        }
+    };
     // At any list depth: `list[list[range_expr]]` hits the same issue.
     let has_range = v.expr_type().to_string().contains("range_expr");
     match ExprValue::from_json_transport(&wire, fmt) {
@@ -1957,7 +1965,13 @@ pub fn symbol_table(data: &[u8]) {
     }
 
     // Serde round trip of the whole table.
-    let ser = SerializedSymbolTable::from_symtab(&st);
+    let ser = match SerializedSymbolTable::from_symtab(&st) {
+        Ok(ser) => ser,
+        Err(e) => {
+            oracle!(false, "SerializedSymbolTable cannot encode the table: {e}");
+            return;
+        }
+    };
     match serde_json::to_string(&ser).map(|j| serde_json::from_str::<SerializedSymbolTable>(&j)) {
         Ok(Ok(back)) => oracle!(
             back == ser,
@@ -1978,7 +1992,7 @@ pub fn symbol_table(data: &[u8]) {
                 oracle!(same, "transport changed {p:?}: {a:?} -> {b:?}");
             }
             oracle!(
-                SerializedSymbolTable::from_symtab(&back) == ser,
+                SerializedSymbolTable::from_symtab(&back).as_ref() == Ok(&ser),
                 "transport encoding not canonical"
             );
         }

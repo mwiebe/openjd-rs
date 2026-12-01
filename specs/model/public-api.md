@@ -216,7 +216,7 @@ pub fn convert_environment(env: &template::Environment) -> job::Environment;
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,
-) -> job::Environment;
+) -> Result<job::Environment, ModelError>;
 ```
 
 [`create_job`] is the high-level entry point: it resolves the job name
@@ -1195,10 +1195,15 @@ also available via the `create_job::` module path:
 /// `resolved_symtab` field carries the filtered table so that the
 /// session side can reconstruct this environment's context without
 /// the whole job's state.
+///
+/// Errors with `ModelError::Expression`, naming the symbol, when the
+/// filtered table holds a value whose type the transport format cannot
+/// read back (`SerializedSymbolTable::from_symtab`). Never errors with
+/// `None`.
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,
-) -> job::Environment;
+) -> Result<job::Environment, ModelError>;
 ```
 
 ## Parameter Space Iteration

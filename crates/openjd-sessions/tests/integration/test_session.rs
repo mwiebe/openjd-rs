@@ -2877,7 +2877,7 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
         destination_path: "/dst".into(),
     }]);
     let s = Session::with_config(config).unwrap();
-    let base = SerializedSymbolTable::from_symtab(&SymbolTable::new());
+    let base = SerializedSymbolTable::from_symtab(&SymbolTable::new()).unwrap();
     let values = |st: SymbolTable| {
         ["Param.Strings", "Param.Paths", "Param.One"].map(|k| {
             st.get_value(k)
@@ -2986,7 +2986,7 @@ async fn test_path_parameter_over_the_length_limit_is_an_error() {
         )
         .unwrap(),
     };
-    let base = SerializedSymbolTable::from_symtab(&SymbolTable::new());
+    let base = SerializedSymbolTable::from_symtab(&SymbolTable::new()).unwrap();
 
     // A path of exactly the limit is mapped (`/mnt/` -> `/local` plus the
     // host separator), as apply_path_mapping does.
