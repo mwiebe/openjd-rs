@@ -39,8 +39,8 @@ arbitrary = { version = "1", features = ["derive"] }
 indexmap = "2"
 serde = { version = "1", features = ["derive"] }
 # `float_roundtrip`, as the workspace sets it: the CLI sources compiled into
-# this crate read a FLOAT given as a JSON number exactly. `raw_value`, as
-# openjd-cli sets it: those sources keep the text a JSON value was written with.
+# this crate read a FLOAT given as a JSON number exactly. `raw_value`, as the
+# workspace sets it too: those sources keep the text a JSON value was written with.
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 serde-saphyr = "2"
 openjd-expr = { path = "../crates/openjd-expr" }

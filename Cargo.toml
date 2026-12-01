@@ -44,8 +44,10 @@ serde = { version = "1", features = ["derive"] }
 # `float_roundtrip`: read every JSON number as the nearest `f64`. Without it
 # serde_json's float parser can land one ULP off (1.4757395258967641e+20 reads
 # as 1.475739525896764e+20), and a FLOAT written as a number must keep its
-# exact value to be written as CPython's `repr` writes it.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+# exact value to be written as CPython's `repr` writes it. `raw_value`: keep
+# the text a JSON value was written with, which openjd-model reads a LIST[INT]
+# item from and openjd-cli passes a JSON parameter document's values as.
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 ryu = "1"
 serde-saphyr = "2"
 thiserror = "2"
