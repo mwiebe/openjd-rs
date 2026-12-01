@@ -216,14 +216,15 @@ two input modes:
 
 - **Library input** (typed ExprValue): Validated via `coerce_to_job_parameter_type` — checks type
   compatibility, performs numeric widening (int → float), validates list element types. A scalar
-  PATH value is a string or a path, and its text is resolved as a submitted string's is; the
-  value is stored as a string, so a path's `PathFormat` is not kept. (A `LIST[PATH]` value takes
-  the list of strings only, and refuses a `ListPath`; see below.) Any other
-  native value is refused before it is resolved, with the message STRING gives a list
-  (`Parameter 'P': Cannot coerce bool to PATH`), where STRING takes a native int, float or bool as
-  its text. openjd-model-for-python refuses these too: its `Path()` raises `TypeError`. A refused
-  value is named by its expression type, so a list says what it holds (`Cannot coerce
-  list[list[int]] to LIST[STRING]`, `Cannot coerce nulltype to PATH`). A native
+  PATH value is checked first (`path_input_text`): it must be a string or a path, and its text is
+  resolved as a submitted string's is. The value is stored as a string, so a path's `PathFormat`
+  is not kept. A `LIST[PATH]` value, by contrast, refuses a `ListPath` (see below). Any other
+  native value for PATH is refused before it is resolved, in the same form as STRING's refusal of
+  a list: `Parameter 'P': Cannot coerce bool to PATH`. STRING itself takes a native int, float or
+  bool as its text. openjd-model-for-python refuses these values for PATH too: its `Path()` raises
+  `TypeError`. A refused value is named by its expression type, so a list says what it holds
+  (`Cannot coerce list[list[int]] to LIST[STRING]`, `Cannot coerce nulltype to PATH`,
+  `Cannot coerce unresolved[int] to INT`). A native
   list under `LIST[INT]`, `LIST[FLOAT]` or `LIST[LIST[INT]]` is coerced element by element through
   the same rule as the JSON text form (`coerce_list_elements`), so `[" 1", "2 "]` as a list of
   strings is `[1, 2]`, exactly as the text `'[" 1", "2 "]'` is, and a FLOAT string keeps its

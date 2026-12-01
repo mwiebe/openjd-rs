@@ -168,7 +168,9 @@ may differ from the host path format: the value is kept as a string until path m
 is applied at session time. Their `RawParam.*` is the value's text: a path becomes a
 string, and a list of paths a list of strings. **Known gap:** any other value is copied as
 given, so `create_job` accepts a hand-built PATH value of another kind (a bool, a list) and
-only the session refuses it. `preprocess_job_parameters` never produces one.
+only the session refuses it. The session takes an empty list of any element type for
+`LIST[PATH]`, so nothing refuses that one. `preprocess_job_parameters` never produces such a
+value.
 
 ### create_job
 
