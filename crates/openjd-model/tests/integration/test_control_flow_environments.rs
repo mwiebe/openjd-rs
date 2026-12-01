@@ -276,6 +276,35 @@ fn per_step_results_stay_aligned_past_a_step_whose_selection_is_made_later() {
     assert_eq!(discarded, ["custom:attr.c"]);
 }
 
+/// A `let` binding read through a property (`p.name`) is read: an entry
+/// that reads it, or a binding that reads it, reads `Steps.*`. The error
+/// names the binding.
+#[test]
+fn a_let_binding_read_through_a_property_is_a_run_time_read() {
+    let src = |lets: &str, value: &str| {
+        format!(
+            "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  envParameterDefinitions: [{{name: V, type: STRING}}]\n  variables: {{W: w}}\nsteps:\n- name: A\n  outputVariables: [{{name: P, type: PATH}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n- name: B\n  let: {lets}\n  dependencies:\n  - {{dependsOn: A}}\n  - {{environment: E, parameters: {{V: \"{value}\"}}}}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let message = |binding: &str| {
+        format!(
+            "steps[1] -> dependencies[1] -> parameters -> V:\n\t'{binding}' is a let binding that \
+             reads Steps.*, Loop.*, or RawLoop.*, which an environment entry may not read, \
+             directly or through a let binding (RFC 0011 <Environment> item 2)."
+        )
+    };
+    // A binding that reads another through a property.
+    check_err(
+        &src("[\"p = Steps.A.RawOutput.P\", \"u = p.name\"]", "{{u}}"),
+        &[&message("u")],
+    );
+    // An entry that reads a binding through a property.
+    check_err(
+        &src("[\"p = Steps.A.RawOutput.P\"]", "{{p.name}}"),
+        &[&message("p")],
+    );
+}
+
 // ── Known to be enabled (§7.6 rule 5) ────────────────────────────
 
 /// A Step whose Environment checks hold only if it runs: a disabled entry
