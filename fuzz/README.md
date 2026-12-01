@@ -92,7 +92,8 @@ formats, and requires:
   folded equals the run-time value in either path format (type soundness);
 - no part of the run-time value is unresolved, and no part of the static value
   is unresolved below its top level (`ExprValue::find_unresolved`), so
-  `is_unresolved` is a complete concreteness check for both;
+  `is_unresolved` is a complete concreteness check for both, given symbols that
+  are concrete or top-level `Unresolved`, as the target binds them;
 - static typing may accept an expression that a run with particular values
   rejects, because the static pass can't see those values. So after static
   acceptance a run-time type error or dispatch miss is allowed. A run-time

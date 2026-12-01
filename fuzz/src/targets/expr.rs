@@ -674,8 +674,9 @@ pub fn check_expression(
         match (&static_result, &result) {
             (Ok(sv), Ok(cv)) => {
                 // `is_unresolved` is a complete concreteness check for a
-                // value the evaluator builds: no part of one is unresolved
-                // below its top level (`ExprValue::find_unresolved`).
+                // value the evaluator builds from these symbols, which are
+                // concrete or top-level `Unresolved`: no part of one is
+                // unresolved below its top level (`ExprValue::find_unresolved`).
                 oracle!(
                     cv.find_unresolved().is_none(),
                     "{src:?}: run-time value {cv:?} holds an unresolved value"

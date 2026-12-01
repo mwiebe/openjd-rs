@@ -106,8 +106,9 @@ ExprValue::make_list(vec![ExprValue::Int(1), ExprValue::unresolved(ExprType::INT
     //   holds an unresolved value at any depth too. Validation-time list
     //   expressions with unknown elements are hoisted by the evaluator
     //   (list literals and comprehensions) to a top-level
-    //   unresolved(list[T]), so for a value the evaluator or make_list
-    //   builds, is_unresolved() is a complete concreteness check. A
+    //   unresolved(list[T]), so for a value make_list builds, or the
+    //   evaluator builds from symbols that are concrete or top-level
+    //   unresolved, is_unresolved() is a complete concreteness check. A
     //   ListList written out as the variant can hold an Unresolved;
     //   find_unresolved() checks every depth
 

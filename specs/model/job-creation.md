@@ -119,7 +119,8 @@ job parameter needs a concrete value`. Both use one check.
 Both its input and output types are public, so a caller can hand its output straight back to it.
 `create_job` relies on something adjacent: it re-runs `check_constraints` over each value it is
 given for a parameter the job template defines, against that definition (`create_job/mod.rs`, the
-"Validate parameter values against template constraints" loop at the start of `create_job`). It
+"Validate parameter values against template constraints" loop near the start of `create_job`,
+after `build_symbol_table`). It
 doesn't check a value for any other name, such as a parameter only an environment template defines.
 
 For `PATH` and each `LIST[PATH]` element this holds because both passes check constraints against

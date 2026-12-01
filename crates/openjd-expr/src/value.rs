@@ -820,16 +820,19 @@ impl ExprValue {
     }
     /// Returns `true` if this is an `Unresolved` value.
     ///
-    /// This checks the top level only. For a value the evaluator or
-    /// [`make_list`](Self::make_list) builds, that is a complete
-    /// concreteness check: the evaluator hoists list expressions and
+    /// This checks the top level only. For a value
+    /// [`make_list`](Self::make_list) builds, or the evaluator builds from
+    /// symbols that are concrete or top-level `Unresolved`, that is a
+    /// complete concreteness check: the evaluator hoists list expressions and
     /// comprehensions with any unresolved element to a top-level
     /// `unresolved(list[T])` before a list is built, function calls return
     /// a top-level unresolved whenever any argument is unresolved, and
     /// `make_list` refuses an element that is or holds an unresolved value.
     /// A `ListList` written out as the variant through the Rust API can
-    /// hold one, at any depth, and this returns `false` for it;
-    /// [`find_unresolved`](Self::find_unresolved) checks every depth.
+    /// hold one, at any depth. This returns `false` for such a value, and
+    /// for an evaluation that passes a symbol bound to one through
+    /// (`X if c else []`); [`find_unresolved`](Self::find_unresolved)
+    /// checks every depth.
     pub fn is_unresolved(&self) -> bool {
         matches!(self, Self::Unresolved(_))
     }

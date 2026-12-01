@@ -755,8 +755,9 @@ impl ExprValue {
     /// Construct an `Unresolved(constraint)` value.
     pub fn unresolved(constraint: ExprType) -> Self;
     /// True if this is an `Unresolved` value. Checks the top level only,
-    /// which is a complete concreteness check for a value the evaluator or
-    /// `make_list` builds: the evaluator hoists list literals and
+    /// which is a complete concreteness check for a value `make_list`
+    /// builds, or the evaluator builds from symbols that are concrete or
+    /// top-level `Unresolved`: the evaluator hoists list literals and
     /// comprehensions with any unresolved element to a top-level
     /// `unresolved(list[T])`, and `make_list` refuses an element that is or
     /// holds an unresolved value. A `ListList` written out as the variant
@@ -1136,6 +1137,8 @@ impl FormatString {
     /// On success, returns a `StaticResolution` describing what
     /// evaluation determined statically (resolved-length lower bound;
     /// exact value when fully static); pass/fail-only callers ignore it.
+    /// Those are sound when every value in `symtab` is concrete or a
+    /// top-level `Unresolved` (see `StaticResolution`).
     pub fn validate_expressions(
         &self, symtab: &SymbolTable, opts: &FormatStringOptions<'_>,
     ) -> Result<StaticResolution, FormatStringValidationError>;
@@ -1239,6 +1242,13 @@ impl<'a> Default for FormatStringOptions<'a> { /* ... */ }
 /// Outcome of statically evaluating a format string against a symbol
 /// table that may contain unresolved placeholders. Returned by
 /// `FormatString::validate_expressions`.
+///
+/// Sound when every value in the symbol table is concrete or a top-level
+/// `Unresolved` (format-string.md, "The symbol table precondition"): a
+/// segment's value is then concrete exactly when `is_unresolved` is false.
+/// A symbol bound to a hand-written `ListList` holding an `Unresolved`
+/// breaks it, and its placeholder can appear in `resolved_value` and count
+/// toward the bound.
 #[derive(Debug, Clone)]
 pub struct StaticResolution {
     /// Lower bound, in characters, on the length of any string this

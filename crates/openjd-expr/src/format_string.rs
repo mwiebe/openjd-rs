@@ -874,9 +874,9 @@ pub struct StaticResolution {
     /// string can resolve to. Literal segments contribute their character
     /// count; expression segments that evaluated to a concrete value
     /// contribute their interpolated display length (`null` interpolates as
-    /// the empty string, contributing 0); segments whose value is (or
-    /// contains) an unresolved placeholder contribute 0, since they may
-    /// resolve to the empty string. Exact when
+    /// the empty string, contributing 0); segments whose value is an
+    /// unresolved placeholder contribute 0, since they may resolve to the
+    /// empty string. Exact when
     /// [`resolved_value`](Self::resolved_value) is `Some`.
     ///
     /// The bound describes resolution under the same `target_type` that was

@@ -231,7 +231,7 @@ any string the format string can resolve to — computed per segment:
 |---|---|
 | Literal text | its character count |
 | Expression → concrete value | interpolated display length (`to_display_string()`; `null` interpolates as the empty string → 0) |
-| Expression → value that is or contains `Unresolved` | 0 (may resolve to the empty string) |
+| Expression → `Unresolved` value | 0 (may resolve to the empty string) |
 
 Because unresolved segments contribute 0, the bound holds for **every**
 possible run-time resolution, given
