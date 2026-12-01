@@ -515,7 +515,11 @@ supply included) and the other attachment-level checks always. As at job creatio
 steps 2–4 is stopped, so its later errors are not reported. It returns
 the warnings. A submission it accepts can still be rejected at job
 creation. [`known_environment_statuses`] returns the same pass's
-[`StepEnvironmentStatuses`] and reports nothing.
+[`StepEnvironmentStatuses`] and reports nothing: one per Step template, in
+`JobTemplate::step_templates()` order, so with `CONTROL_FLOW` a loop's body
+Steps are included. `CreatedJob::environment_statuses` has one per Step of
+`Job::steps` (the top-level Steps), so the two are not index for index
+when the template has a loop.
 `openjd check` prints its `Disabled` and `Superseded` items. See
 [job-creation.md](job-creation.md#check_environment_templates).
 

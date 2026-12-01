@@ -1308,7 +1308,8 @@ Environment whose values fail is still combined at step 8, while job creation sk
 `check` can report one more conflict; and a conflict among the Job Template's own literal
 requirements is reported here,
 though template validation leaves it to job creation. `known_environment_statuses` returns the
-same pass's statuses, per Step, and reports nothing; an `ON_REQUEST` Environment is listed for a
+same pass's statuses, one per Step template in `step_templates()` order (a loop's body Steps
+included), and reports nothing; an `ON_REQUEST` Environment is listed for a
 Step that may request it. With no attachments it describes a Job with none. A submission that
 passes `check_environment_templates` can still be rejected at job creation, for a format-string
 value, a non-literal `default` or host requirement, or an `enableIf` that is not known before
