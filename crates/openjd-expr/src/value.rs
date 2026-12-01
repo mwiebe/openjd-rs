@@ -1527,11 +1527,11 @@ impl ExprValue {
     /// has an unresolved type, which the readers refuse, or is a `ListList`
     /// whose element type hint is too deep for the list to have a type,
     /// which [`Self::expr_type`] reads as `list[any]`. Apart from an
-    /// `Unresolved` value itself, only a `ListList` written out as the
-    /// variant is one of those (`make_list` refuses an unresolved element
-    /// and a hint that deep, and replaces an unresolved hint with
-    /// `nulltype`), though `make_list` accepts such a list as an element
-    /// when that list's hint is not itself a list. `SymbolTable`'s
+    /// `Unresolved` value itself, each of those needs a `ListList` written
+    /// out as the variant somewhere in the value: `make_list` refuses an
+    /// `Unresolved` element and a hint that deep, and replaces an
+    /// unresolved hint with `nulltype`, but it accepts a hand-written
+    /// `ListList` element whose own hint is not a list. `SymbolTable`'s
     /// `Serialize` impl skips an `Unresolved` entry before calling this.
     /// Shared by [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {

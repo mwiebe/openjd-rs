@@ -1939,8 +1939,8 @@ fn transport_refuses_an_unresolved_value() {
     );
 }
 
-/// A `ListList` written out as the variant can hold what `make_list`
-/// refuses: an unresolved element, an unresolved element type hint (which
+/// A `ListList` written out as the variant can hold what `make_list` never
+/// builds: an unresolved element, an unresolved element type hint (which
 /// makes the list's own type unresolved), or an element list with no type.
 /// `to_json_transport` refuses each, at any depth.
 #[test]
@@ -1990,8 +1990,7 @@ fn transport_refuses_what_a_hand_written_list_holds() {
 /// A `ListList` whose element type hint is already `MAX_TYPE_DEPTH` deep
 /// (only the variant written out by hand holds one) has no type.
 /// `expr_type` reads it as `list[any]`, and `to_json_transport` refuses it,
-/// since `list[any]` reads back as a different value: an empty one as
-/// `list[nulltype]`.
+/// since `list[any]` is not the value's own type.
 #[test]
 fn transport_refuses_a_list_with_no_type() {
     let mut hint = ExprType::INT;
