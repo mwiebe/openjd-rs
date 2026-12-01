@@ -381,6 +381,8 @@ impl Session {
     /// other state leaves it as it was, so `Ready` on an ending-only
     /// session reports `ReadyEnding`.
     pub fn set_state_for_test(&mut self, state: SessionState);
+    /// Skips the check `with_config` runs on job parameter values
+    /// (`openjd_model::check_job_parameters_resolved`).
     pub fn set_job_parameter_values_for_test(&mut self, values: JobParameterValues);
     pub fn set_cancel_writer_for_test(&mut self, writer: std::fs::File);
     pub fn set_helper_auth_token_for_test(&mut self, token: String);

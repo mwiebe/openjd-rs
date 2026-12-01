@@ -781,6 +781,9 @@ impl Session {
     }
 
     /// Test-only: inject job parameter values for unit-testing `build_symbol_table`.
+    /// It skips the check `with_config` runs
+    /// ([`openjd_model::check_job_parameters_resolved`]), so it can set a
+    /// value that is or holds an unresolved value.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_job_parameter_values_for_test(&mut self, values: JobParameterValues) {
         self.job_parameter_values = values;
