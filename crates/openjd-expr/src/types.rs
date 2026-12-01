@@ -292,8 +292,10 @@ impl ExprType {
 
     /// The list type `list[elem]`.
     ///
-    /// Normalizes `list[unresolved[T]]` to `unresolved[list[T]]`, since an
-    /// unresolved value never sits inside a list.
+    /// Normalizes `list[unresolved[T]]` to `unresolved[list[T]]`, since no
+    /// list the evaluator or `ExprValue::make_list` builds holds an
+    /// unresolved value: a list with an unresolved part is itself
+    /// unresolved.
     ///
     /// Returns [`ExpressionErrorKind::TypeTooDeep`] if the result would be
     /// deeper than [`MAX_TYPE_DEPTH`], that is, if `elem` is already at the

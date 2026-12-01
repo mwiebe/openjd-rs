@@ -382,14 +382,11 @@ impl FormatString {
                             t
                         };
                     }
-                    if val.find_unresolved().is_some() {
-                        // Is or holds an unresolved value (a symbol bound to
-                        // a `ListList` written out as the variant can hold
-                        // one below its top level). May resolve to anything,
-                        // including the empty string: contributes 0 to the
-                        // lower bound, and no resolved value is possible.
-                        // Release the partial concatenation rather than
-                        // carrying it to the end.
+                    if val.is_unresolved() {
+                        // May resolve to anything, including the empty
+                        // string: contributes 0 to the lower bound, and no
+                        // resolved value is possible. Release the partial
+                        // concatenation rather than carrying it to the end.
                         all_concrete = false;
                         stop_building(&mut building, &mut concat);
                     } else if matches!(val, ExprValue::Null) {
@@ -864,6 +861,13 @@ fn parse_segments(input: &str, profile: &ExprProfile) -> Result<Vec<Segment>, Ex
 /// that holds even when parts of the string are unknown — and
 /// [`resolved_value`](Self::resolved_value), the exact resolved value when
 /// nothing is unknown.
+///
+/// Both are sound when every value in the symbol table is concrete or a
+/// top-level `Unresolved`: a segment's value is then concrete exactly when
+/// [`ExprValue::is_unresolved`] is `false`. A symbol bound to a `ListList`
+/// written out as the variant and holding an `Unresolved` breaks that, and
+/// its placeholder can appear in `resolved_value` and count toward the
+/// bound; [`ExprValue::find_unresolved`] checks a value at every depth.
 #[derive(Debug, Clone)]
 pub struct StaticResolution {
     /// Lower bound, in characters, on the length of any string this format

@@ -5839,6 +5839,25 @@ fn create_job_refuses_list_holding_unresolved_value() {
     );
 }
 
+/// The refusal comes before the constraint checks, so a value that also
+/// breaks a constraint gets the message `preprocess_job_parameters` gives it.
+#[test]
+fn create_job_refuses_unresolved_value_before_constraints() {
+    use openjd_expr::{ExprType, ExprValue};
+    let inner = ExprValue::ListList(vec![ExprValue::unresolved(ExprType::INT)], ExprType::INT, 0);
+    let value = ExprValue::ListList(vec![inner], ExprType::list(ExprType::INT).unwrap(), 0);
+    let values = unresolved_param_values(&[(
+        "L",
+        openjd_model::JobParameterType::ListListInt,
+        value.clone(),
+    )]);
+    let params = r#"{"name": "L", "type": "LIST[LIST[INT]]", "minLength": 2}"#;
+    let expected = "Validation error: Parameter 'L': the value is or holds an unresolved value \
+         (type 'unresolved[int]'), and a job parameter needs a concrete value";
+    assert_eq!(unresolved_create_job_err(params, "echo", &values), expected);
+    assert_eq!(preprocess_unresolved_err(params, "L", value), expected);
+}
+
 /// With two unresolved values, the first by name is reported, whatever the
 /// map's order. Each `HashMap` gets its own random order, so 32 fresh maps
 /// put `B` first in at least one of them with probability 1 - 2^-32.

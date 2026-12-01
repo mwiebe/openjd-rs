@@ -234,7 +234,8 @@ any string the format string can resolve to — computed per segment:
 | Expression → value that is or contains `Unresolved` | 0 (may resolve to the empty string) |
 
 Because unresolved segments contribute 0, the bound holds for **every**
-possible run-time resolution: if `min_resolved_string_len` already exceeds some
+possible run-time resolution, given
+[the symbol table precondition](#the-symbol-table-precondition): if `min_resolved_string_len` already exceeds some
 limit on the resolved value, no binding of the unresolved symbols can
 produce a conforming string. This lets the model layer enforce
 resolved-value constraints (spec limits phrased "after the format string
@@ -260,9 +261,8 @@ exceeds any real limit.
 
 **`resolved_value`** is the exact resolved value, present iff every
 expression segment evaluated to a concrete value (checked with
-`ExprValue::find_unresolved`, which checks every depth, so a symbol bound to a
-`ListList` written out as the variant and holding an `Unresolved` counts as
-unresolved too) **and**, in the concatenated case,
+`ExprValue::is_unresolved`, which checks the top level only; see
+[the symbol table precondition](#the-symbol-table-precondition)) **and**, in the concatenated case,
 the resulting string is at most `MAX_STATIC_RESOLVED_VALUE_LEN` bytes (see
 Defensive Caps). It follows the
 [`resolve_with`](#resolve_with--preserves-typed-values-for-single-expression-strings)
@@ -310,6 +310,23 @@ The bound is per-segment, not per-subexpression: a single expression
 mixing static and unresolved parts (e.g.
 `{{ 'A' * 10000000 + Session.WorkingDirectory }}`) evaluates to
 `Unresolved` as a whole and contributes 0.
+
+#### The symbol table precondition
+
+`min_resolved_string_len` and `resolved_value` are sound when every value in
+the symbol table is concrete or a top-level `Unresolved`. openjd-model's
+template validation binds each symbol that way, and `create_job`'s job
+parameter values pass `build_symbol_table`, which refuses anything else. Under that
+precondition, `ExprValue::is_unresolved` on a segment's value is a complete
+concreteness check: the evaluator hoists list literals and comprehensions with
+any unresolved element to a top-level `unresolved(list[T])`, function calls
+return a top-level unresolved whenever an argument is unresolved, and
+`ExprValue::make_list` refuses an element that is or holds an unresolved value.
+A symbol bound to a `ListList` written out as the variant and holding an
+`Unresolved` breaks it: `{{X}}` or `{{string(X)}}` then yields a
+`resolved_value` that holds or renders the placeholder, and its display
+length counts toward the bound. `ExprValue::find_unresolved` checks a value at
+every depth, for a caller that needs to check its own table.
 
 ### validate_comprehension_vars — let binding shadowing check
 

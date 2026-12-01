@@ -103,7 +103,8 @@ impl EvalBudgets {
 /// unresolved value fails with `ModelError::DecodeValidation` naming the
 /// parameter (`Parameter 'I': the value is or holds an unresolved value
 /// (type 'unresolved[int]'), and a job parameter needs a concrete value`),
-/// from [`build_symbol_table`], before any field is resolved.
+/// from [`build_symbol_table`], before the constraint checks and before any
+/// field is resolved.
 /// `preprocess_job_parameters` refuses one with the same message, so it
 /// never produces one.
 ///
@@ -155,6 +156,10 @@ pub fn create_job(
         )));
     }
 
+    // First, so that an unresolved value gets the message
+    // `preprocess_job_parameters` gives it rather than a constraint error.
+    let mut symtab = build_symbol_table(job_parameter_values)?;
+
     // Validate parameter values against template constraints.
     let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
     for param in &merged {
@@ -162,8 +167,6 @@ pub fn create_job(
             param.check_constraints(&jpv.value)?;
         }
     }
-
-    let mut symtab = build_symbol_table(job_parameter_values)?;
 
     let has_expr = ctx
         .profile
