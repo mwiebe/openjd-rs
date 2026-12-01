@@ -444,9 +444,10 @@ fn convert_embedded_file(f: &template::EmbeddedFile) -> job::EmbeddedFile {
 }
 
 /// Serialize a step's or environment's filtered symbol table into its
-/// `resolved_symtab`. A value whose type the transport format cannot read
-/// back as the same type fails as a [`ModelError::Expression`] naming the
-/// symbol.
+/// `resolved_symtab`. A value the transport format cannot carry (see
+/// [`openjd_expr::SerializedSymbolTable::from_symtab`]) fails as a
+/// [`ModelError::Expression`] naming the symbol; an `Unresolved` value is
+/// skipped.
 fn serialize_symtab(
     symtab: &SymbolTable,
 ) -> Result<openjd_expr::SerializedSymbolTable, ModelError> {
@@ -465,9 +466,8 @@ pub fn convert_environment(env: &template::Environment) -> job::Environment {
 ///
 /// # Errors
 ///
-/// Returns [`ModelError::Expression`], naming the symbol, if a value the
-/// filtered table keeps has a type the transport format cannot read back
-/// as the same type (see
+/// Returns [`ModelError::Expression`], naming the symbol, if the filtered
+/// table keeps a value the transport format cannot carry (see
 /// [`openjd_expr::SerializedSymbolTable::from_symtab`]). With `None` it
 /// never fails.
 pub fn convert_environment_with_symtab(

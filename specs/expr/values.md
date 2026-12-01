@@ -656,8 +656,9 @@ symbol-table.md, [Wire Format](symbol-table.md#wire-format)). It also fails for 
 type is unresolved, which has no concrete value to carry and which `from_json_transport`
 refuses (`the transport format cannot carry an unresolved value (type 'unresolved[int]')`), and
 for a `ListList` with no type (type-system.md § Depth limit), and when a list holds either as
-an element at any depth. `make_list` refuses all of these, so only a `ListList` written out as
-the enum variant can hold one.
+an element at any depth. Only a `ListList` written out as the enum variant is one of the two
+list cases, or holds an unresolved element: `make_list` refuses an unresolved element and a hint
+too deep to list, and replaces an unresolved hint with `nulltype`.
 
 Decoding parses a string value as [from_str_coerce](#from_str_coerce) does, except that an
 `int` or `float` value must be the number exactly: the white space a numeric string may

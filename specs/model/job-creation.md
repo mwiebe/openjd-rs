@@ -116,23 +116,24 @@ given for a parameter the job template defines, against that definition (`create
 "Validate parameter values against template constraints" loop at the start of `create_job`). It
 doesn't check a value for any other name, such as a parameter only an environment template defines.
 
-For `PATH` this holds because both passes check constraints against the same resolved value: the
-first pass joins a relative default to an absolute job template directory and checks the joined
-path, and the second pass receives that absolute path as a submitted value, leaves it as written,
-and checks it again. The exception is a relative job template directory, which only
-`allow_template_dir_walk_up` permits: the first pass leaves the default as written, and the
-second pass, seeing a relative submitted value, joins it to the current working directory when
-one is given, so a default under a `maxLength` in the first pass can exceed it in the second
-(default `a`, `maxLength` 4, current working directory `/abcdefghij`: `Parameter 'P': value length
-13 exceeds maximum 4`). The Python implementation does the same for `PATH`: it joins a default
-only to an absolute template directory, and its second pass joins a relative submitted value to the
-current working directory. (It joins no `LIST[PATH]` element, default or submitted, which this
-implementation does by Template Schemas §2.12.) Python's own `create_job` runs that second pass with
+For `PATH` and each `LIST[PATH]` element this holds because both passes check constraints against
+the same resolved value: the first pass joins a relative default to an absolute job template
+directory and checks the joined path, and the second pass receives that absolute path as a
+submitted value, leaves it as written, and checks it again. The exception is a relative job
+template directory, which only `allow_template_dir_walk_up` permits: the first pass leaves the
+default (or default element) as written, and the second pass, seeing a relative submitted value,
+joins it to the current working directory when one is given, so a default under a `maxLength` (or
+`item.maxLength`) in the first pass can exceed it in the second (default `a`, `maxLength` 4,
+current working directory `/abcdefghij`: `Parameter 'P': value length 13 exceeds maximum 4`). The
+Python implementation does the same for `PATH`: it joins a default only to an absolute template
+directory, and its second pass joins a relative submitted value to the current working directory.
+It joins no `LIST[PATH]` element, default or submitted, which this implementation does by Template
+Schemas §2.12, so there the second pass fails only here. Python's own `create_job` runs that second pass with
 `Path()` for both directories, which doesn't join but does normalize through `pathlib` (`x/./y`
 becomes `x/y`). `create_job` here re-checks constraints on the value as given, without joining or
 normalizing, so it accepts the first pass's value.
 
-For lists it holds by construction, because **a job parameter stores a path as a string.** A path is
+For the other list types it holds by construction, because **a job parameter stores a path as a string.** A path is
 context-sensitive: the same value does not denote the same file on a Windows submitter and a Linux
 worker, and job parameters are settled before there is a host to ask. OpenJD keeps paths POSIX until
 template evaluation on the host -- every `with_path_format` call in this crate passes
@@ -567,10 +568,12 @@ infallible. Environment variables and script fields remain as FormatString (sess
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
 to filter the symbol table to only symbols referenced by the environment's format strings.
 It returns a `Result`: freezing the filtered table into `resolved_symtab` fails with
-`ModelError::Expression` for a value whose type the transport format cannot read back as the
-same type (see `specs/expr/symbol-table.md`, Wire Format). `create_job` returns that error too,
-for a step's or a job environment's table. Only a caller's value reaches it, such as a
-`JobParameterValues` entry holding an empty list 11 lists deep: `preprocess_job_parameters`
+`ModelError::Expression` for a value the transport format cannot carry: one whose type it cannot
+read back as the same type, or one `ExprValue::to_json_transport` refuses for what it holds (see
+`specs/expr/symbol-table.md`, Wire Format). An `Unresolved` value is skipped, not refused, so it is
+left out of `resolved_symtab`. `create_job` returns that error too, for a step's or a job
+environment's table. Only a caller's value reaches it, such as a `JobParameterValues` entry holding
+an empty list 11 lists deep or a `ListList` written out as the variant: `preprocess_job_parameters`
 produces values at most two lists deep, and evaluation refuses a list nested more than two
 levels ("Lists may be nested at most 2 levels deep").
 

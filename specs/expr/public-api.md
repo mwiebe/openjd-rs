@@ -997,8 +997,8 @@ impl SymbolTable {
 /// Panics on path conflict — use `from_pairs` for fallible construction.
 impl<'a> FromIterator<(&'a str, ExprValue)> for SymbolTable;
 
-/// Fails, naming the symbol, for a value whose type the transport format
-/// cannot read back as the same type (see symbol-table.md, Wire Format).
+/// Skips `Unresolved` entries. Fails, naming the symbol, for a value the
+/// transport format cannot carry (see symbol-table.md, Wire Format).
 impl serde::Serialize for SymbolTable { /* JSON transport array */ }
 impl<'de> serde::Deserialize<'de> for SymbolTable { /* ... */ }
 ```

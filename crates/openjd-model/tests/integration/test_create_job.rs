@@ -5671,8 +5671,9 @@ fn path_default_with_empty_template_dir_no_prefix() {
 /// implementation leaves them, and `create_job` accepts them (it re-checks
 /// constraints but does not join). A second `preprocess_job_parameters` pass
 /// treats the returned value as a submitted one: with an absolute current
-/// working directory it joins it there, so a default under `maxLength` in the
-/// first pass can exceed it in the second, and with an empty one it leaves it.
+/// working directory it joins it there, so a default under `maxLength` (or
+/// `item.maxLength`) in the first pass can exceed it in the second, and with an
+/// empty one it leaves it.
 #[test]
 fn path_default_with_relative_template_dir_is_left_as_written() {
     let jt = decode_job_template(
@@ -5683,7 +5684,7 @@ fn path_default_with_relative_template_dir_is_left_as_written() {
         "name": "Test",
         "parameterDefinitions": [
             {"name": "P", "type": "PATH", "default": "a", "maxLength": 4},
-            {"name": "L", "type": "LIST[PATH]", "default": ["b", "c/../d"]}
+            {"name": "L", "type": "LIST[PATH]", "default": ["b", "c/../d"], "item": {"maxLength": 6}}
         ],
         "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "x"}}}}]
     }"#,
@@ -5716,7 +5717,8 @@ fn path_default_with_relative_template_dir_is_left_as_written() {
             .to_string();
         assert_eq!(
             err,
-            "Validation error: Parameter 'P': value length 13 exceeds maximum 4"
+            "Validation error: Parameter 'P': value length 13 exceeds maximum 4\n\
+             Parameter 'L': item[0] length 13 exceeds maximum 6"
         );
         let again = preprocess_job_parameters(&jt, &resubmitted, &[], &options("")).unwrap();
         assert_eq!(again["P"].value.to_display_string(), "a");

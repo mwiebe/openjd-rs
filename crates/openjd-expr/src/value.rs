@@ -1502,12 +1502,15 @@ impl ExprValue {
     ///
     /// # Errors
     ///
-    /// Returns an error if [`Self::from_json_transport`] could not read the
-    /// value back: a value whose type is unresolved, which has no concrete
-    /// value to carry; a `ListList` with no type (see [`Self::expr_type`]);
-    /// a list holding either of those as an element; or a value whose type
-    /// it could not read back as the same type, such as a type nested deeper
-    /// than [`ExprType::parse`] reads.
+    /// Returns an error for a value whose type is unresolved, which has no
+    /// concrete value to carry; for a `ListList` with no type (see
+    /// [`Self::expr_type`]); for a list holding either of those as an
+    /// element; and for a value whose type [`Self::from_json_transport`]
+    /// could not read back as the same type, such as a type nested deeper
+    /// than [`ExprType::parse`] reads. It does not check a `ListList`
+    /// written out as the variant against its element type hint, so one
+    /// whose elements don't match it encodes and is then refused by the
+    /// reader.
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String> {
         let type_str = self.transport_type()?;
         let value = self.transport_value();
@@ -1523,14 +1526,17 @@ impl ExprValue {
     /// that, it fails if the value or any list element in it (at any depth)
     /// has an unresolved type, which the readers refuse, or is a `ListList`
     /// whose element type hint is too deep for the list to have a type,
-    /// which [`Self::expr_type`] reads as `list[any]`. A list the library
-    /// builds holds neither (`make_list` refuses both), but a `ListList`
-    /// written out as the variant can. `SymbolTable`'s `Serialize` impl
-    /// skips an `Unresolved` entry before calling this. Shared by
-    /// [`Self::to_json_transport`] and that impl.
+    /// which [`Self::expr_type`] reads as `list[any]`. Apart from an
+    /// `Unresolved` value itself, only a `ListList` written out as the
+    /// variant is one of those (`make_list` refuses an unresolved element
+    /// and a hint that deep, and replaces an unresolved hint with
+    /// `nulltype`), though `make_list` accepts such a list as an element
+    /// when that list's hint is not itself a list. `SymbolTable`'s
+    /// `Serialize` impl skips an `Unresolved` entry before calling this.
+    /// Shared by [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {
-        // A work list rather than recursion: a `ListList` written out as
-        // the variant can nest without limit.
+        // A work list, so this check adds no recursion of its own
+        // (`transport_value` and `Drop` still recurse over the value).
         let mut pending = vec![self];
         while let Some(v) = pending.pop() {
             let ty = v
@@ -1747,7 +1753,8 @@ impl ExprValue {
     /// through the Rust API gets the fallback. Static typing then reads
     /// such a value as `list[any]`, so it can accept an expression on it
     /// that a run rejects with `TypeTooDeep`. [`Self::to_json_transport`]
-    /// refuses it, since `list[any]` would read back as a different value.
+    /// refuses it, since it is the one value with no type, so the type it
+    /// would write is not the value's own.
     pub fn expr_type(&self) -> ExprType {
         self.exact_expr_type().unwrap_or_else(|_| match self {
             // `unresolved[T]` is as deep as `T`, so this cannot fail; the

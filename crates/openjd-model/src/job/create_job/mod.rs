@@ -104,7 +104,9 @@ impl EvalBudgets {
 /// value in `job_parameter_values` that the transport format cannot carry,
 /// such as an empty list 11 lists deep, whose type it cannot read back, or
 /// a `ListList` written out as the variant that holds an unresolved value
-/// (see [`openjd_expr::SerializedSymbolTable::from_symtab`]).
+/// (see [`openjd_expr::SerializedSymbolTable::from_symtab`]). An
+/// `ExprValue::Unresolved` value is not refused: serialization skips it,
+/// so it is left out of `resolved_symtab`.
 /// `preprocess_job_parameters` never produces one.
 pub fn create_job(
     job_template: &JobTemplate,
