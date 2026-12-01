@@ -131,8 +131,8 @@ fn let_names(bindings: Option<&[String]>) -> HashSet<String> {
 /// binding with an empty name or no expression, which pass 8 reports and
 /// does not evaluate, has no value and is not copied. `symtab` is a host
 /// scope, so a copied value whose type contains `path` is made unresolved
-/// ([`unresolve_template_path`]). The scope's other symbols are unresolved
-/// already.
+/// ([`unresolve_template_path`]). The scope's other symbols, which
+/// [`FsCtx::host_scope`] and its callers add, are unresolved already.
 fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &SymbolTable) {
     if step.let_bindings.is_none() {
         return;

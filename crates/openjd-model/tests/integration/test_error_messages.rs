@@ -1220,7 +1220,7 @@ steps:
 /// skips the binding too
 /// (`a_let_binding_with_no_expression_does_not_replace_a_task_scope_symbol`).
 #[test]
-fn a_step_environment_does_not_read_a_let_binding_with_no_expression_from_the_task_scope() {
+fn a_step_script_let_does_not_fill_a_step_let_with_no_expression_in_a_step_environment() {
     assert_message(
         &[],
         r#"
