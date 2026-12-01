@@ -220,7 +220,7 @@ directive kind takes effect with the text read before the stop, for example
 When the loop ends without EOF, at the drain deadline (a process outside the process
 group still holds the pipe) or on a read error, a line still being read is dropped.
 
-Truncation is no longer silent: the reader knows a line was cut (`truncate_line`
+Truncation is not silent: the reader knows a line was cut (`truncate_line`
 returned less than the decoded line), and passes that, with whether decoding was lossy
 (`decode_backslashreplace` returned an owned, escaped string), to the output-variable
 recognizer. A truncated or lossy line that starts with `openjd_output_var:` is an
@@ -391,7 +391,7 @@ to `ActionMessage` variants, and sends them through the mpsc channel. Returns th
 logging. Sets `saw_fail` when an `openjd_fail` directive is encountered.
 
 The returned `bool` is whether to log the line now, with the filter's current log level
-applied (callers no longer check `min_log_level` themselves).
+applied, so a caller does not check `min_log_level` itself.
 
 `output` is the outcome of an `openjd_output_var` line the action's `OutputVars` claimed
 (see [action-filter.md](action-filter.md#openjd_output_var)). Such a line bypasses
