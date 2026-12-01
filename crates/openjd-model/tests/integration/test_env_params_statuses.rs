@@ -435,8 +435,9 @@ fn job_and_step_environments_get_each_status() {
 fn an_optional_entry_for_an_environment_that_declares_none_still_requests_and_declines() {
     // An enabled `required: false` entry without parameters for an
     // attached Environment that declares none refers to it (§3.2.1 item 1).
-    // S requests the ON_REQUEST `Lic`, so it enters `Lic`. `Zero` lists ENV_PARAMS, declares no parameters and is
-    // BY_DEFAULT, so T's disabled entry for it declines it (§3.2 item 3.2).
+    // S requests the ON_REQUEST `Lic`, so it enters `Lic`. `Zero` lists
+    // ENV_PARAMS, declares no parameters and is BY_DEFAULT, so T's disabled
+    // entry for it declines it (§3.2 item 3.2).
     // `Plain`'s Environment Template does not list ENV_PARAMS, so it
     // behaves as ALWAYS and T's disabled entry for it has no effect (§4
     // item 4): every Step enters it. A disabled entry supplies nothing, so

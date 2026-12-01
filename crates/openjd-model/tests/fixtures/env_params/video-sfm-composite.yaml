@@ -22,11 +22,12 @@
 # for the Step, and the Job Template does not choose between them.
 #
 # `required: false` covers a Job with no Environment of that name attached.
-# An attached Conda Environment that declares no ENV_PARAMS parameters, such
-# as the Deadline Cloud console Conda queue environment, rejects these
-# entries' parameters, so the Job is not created until the queue's Conda
-# Environment declares Packages and Channels, with defaults that read
-# CondaPackages and CondaChannels, as
+# It does not cover an attached Conda Environment that declares no ENV_PARAMS
+# parameters, such as the Deadline Cloud console Conda queue environment: an
+# entry that supplies parameters to it is an error whatever `required` says,
+# so a queue with that Environment rejects this Job Template. The queue's
+# operator upgrades it to declare Packages and Channels, with defaults that
+# read CondaPackages and CondaChannels, as
 # environment_templates/conda-env-params.yaml does.
 #
 # The Step scripts receive Job Parameter values as argv rather than having
