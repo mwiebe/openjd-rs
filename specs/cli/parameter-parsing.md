@@ -101,22 +101,30 @@ the names of the FLOAT parameters the job and environment templates define
   refuses as it refuses `1.0`: `L: [-9223372036854775809]` fails with
   `item[0]: Value '-9.223372036854776e+18' is not a valid integer or integer string.` A
   number item of a `LIST[FLOAT]` is a float with no spelling either way.
-- Anything else (a boolean, `null`, an object) is a string of its JSON text.
+- Anything else (a boolean, `null`, an object) is a string of its JSON text as serde_json writes
+  it, from either document type, so an object's integer outside the `i64` and `u64` ranges is
+  float text there (`{"S": {"a": 99999999999999999999}}` gives the STRING `{"a":1e+20}`).
 
 **Divergence from openjd-cli / openjd-model-for-python.** The Python CLI passes the decoded
 value itself, so the differences include:
 
 - A FLOAT value given as a JSON integer is written as the integer (`{"F": 2}` is `2`, not
   `2.0`); a float is written as `str(float)`, which is `repr`.
-- A STRING given `true` is `True` in Python and `true` here, and one given an integer below
-  `i64::MIN` or above `u64::MAX` keeps its digits in Python.
+- A STRING given `true` is `True` in Python and `true` here. One given, in a YAML document, an
+  integer below `i64::MIN` or above `u64::MAX` keeps its digits in Python and is float text here
+  (`S: 99999999999999999999` is `1e+20`); in a JSON document both keep the digits. An object is
+  `str(dict)` in Python (`{'a': 1}`) and its JSON text here.
 - Python refuses a number given to a BOOL, RANGE_EXPR or PATH parameter, which this CLI reads
-  as its text. It refuses a number item of a `LIST[STRING]`; this CLI passes a list as its
-  JSON text, and the model reads a number item of a `LIST[STRING]` as its text. Both refuse a
-  float item of a `LIST[INT]` (`[3.0]`).
+  as its text. It refuses a number item of a `LIST[STRING]` (`list items must be strings, got
+  int`); this CLI passes a list as its JSON text, and the model reads a number item of a
+  `LIST[STRING]` by its JSON value, so `[1.50, 99999999999999999999]` is `["1.5", "1e+20"]`.
+  Both refuse a float item of a `LIST[INT]` (`[3.0]`), with different messages: Python's is
+  `list items must be integers, got float.`, this one's
+  `item[0]: Value '3.0' is not a valid integer or integer string.`
 - Python reads an integer of any size from a JSON or YAML document and does not check the
-  signed 64-bit range of a `LIST[INT]` item when it creates the job: `[-9223372036854775809]`
-  fails later, with `Integer overflow: result is outside the 64-bit signed range`.
+  signed 64-bit range of a `LIST[INT]` item when it preprocesses the value:
+  `[-9223372036854775809]` fails later, when the symbol table is built, with
+  `Integer overflow: result is outside the 64-bit signed range`.
 - Python reads a YAML parameter file as YAML 1.1, so `F: 1e20` is the string `1e20` there and
   the number `1e20` here.
 

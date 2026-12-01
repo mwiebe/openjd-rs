@@ -223,10 +223,12 @@ two input modes:
   the elements of a list value, the items of a list parameter's `default`, and the `item`
   constraints of a `LIST[INT]` or `LIST[LIST[INT]]`, to be numbers, and rejects a string
   (`list items must be integers, got str`). It accepts numeric strings in `LIST[FLOAT]` item
-  constraints, which it reads as `Decimal`. It reads an integer item of any size and does not
-  check the 64-bit range when it preprocesses a value, so `'[-9223372036854775809]'` passes
-  there and fails later, when the symbol table is built, with
-  `Integer overflow: result is outside the 64-bit signed range`.
+  constraints, which it reads as `Decimal`. It refuses a float item of a `LIST[INT]` too, with
+  `list items must be integers, got float.` rather than this crate's
+  `item[0]: Value '1.0' is not a valid integer or integer string.` It reads an integer item of
+  any size and does not check the 64-bit range when it preprocesses a value, so
+  `'[-9223372036854775809]'` passes there and fails later, when the symbol table is built,
+  with `Integer overflow: result is outside the 64-bit signed range`.
 
 - **Library input** (typed ExprValue): Validated via `coerce_to_job_parameter_type` — checks type
   compatibility, performs numeric widening (int → float), validates list element types. A scalar

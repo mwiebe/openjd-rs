@@ -1631,15 +1631,16 @@ fn coerce_json_to_job_parameter_type(
 /// The one place list elements are coerced: a list given as JSON text passes
 /// [`coerce_json_to_job_parameter_type`], and a native list under `LIST[INT]`,
 /// `LIST[FLOAT]` or `LIST[LIST[INT]]` passes [`coerce_native_list_element`]. Both end
-/// at [`coerce_to_job_parameter_type`] for each leaf, so for those types a native list
-/// and the same list as JSON text give the same value. Three differences remain: a native
-/// path element is refused under an INT or FLOAT element type (`Cannot coerce path to
-/// INT`), while the same text as a JSON string is a number; a JSON number under an INT
-/// element type is read from its text, as a scalar INT reads a string, so the JSON `1.0`
-/// is refused there while a native float `1.0` is the integer `1`, as it is for a scalar
-/// INT; and under any other element type a JSON number is read as an `f64`, so a native
-/// float keeps a spelling (`1.50`) that the JSON number `1.50` does not. The values
-/// compare equal, but an error quotes each form's text (`'1.50'` against `'1.5'`).
+/// at [`coerce_to_job_parameter_type`] for each leaf, except a JSON number under an INT
+/// element type, which [`coerce_from_str`] reads from its text. So for those types a
+/// native list and the same list as JSON text give the same value, with three
+/// differences: a native path element is refused under an INT or FLOAT element type
+/// (`Cannot coerce path to INT`), while the same text as a JSON string is a number; the
+/// JSON `1.0` is refused under an INT element type, as the text `1.0` is for a scalar
+/// INT, while a native float `1.0` is the integer `1`, as it is for a scalar INT; and
+/// under any other element type a JSON number is read as an `f64`, so a native float
+/// keeps a spelling (`1.50`) that the JSON number `1.50` does not. The values compare
+/// equal, but an error quotes each form's text (`'1.50'` against `'1.5'`).
 /// A numeric string element is a number with the white space around it ignored
 /// (Template Schemas §7.5), and a FLOAT string keeps its spelling.
 ///

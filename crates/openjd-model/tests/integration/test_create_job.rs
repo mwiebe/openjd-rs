@@ -11139,7 +11139,7 @@ fn list_int_number_item_with_a_fraction_or_exponent_is_refused() {
 }
 
 #[test]
-fn list_number_items_of_other_element_types_are_read_as_before() {
+fn list_number_items_of_other_element_types_are_read_by_their_json_value() {
     // Only an INT element type reads a number item from its text. A LIST[FLOAT]
     // number item has no spelling (Expression Language §1.3.4), so it is the
     // nearest f64 written as CPython's `repr`, whatever its size; a LIST[BOOL]
@@ -11163,7 +11163,7 @@ fn list_number_items_of_other_element_types_are_read_as_before() {
                 "[1.50, 2, -0.0, 9007199254740993, -9223372036854775809, 18446744073709551616, 1e20]",
             ),
             ("LB", "[1.0, 0, 1]"),
-            ("LS", "[1.50, 7]"),
+            ("LS", "[1.50, 7, 99999999999999999999]"),
         ],
     )
     .unwrap();
@@ -11175,7 +11175,41 @@ fn list_number_items_of_other_element_types_are_read_as_before() {
         values["LB"].value.to_display_string(),
         "[true, false, true]"
     );
-    assert_eq!(values["LS"].value.to_display_string(), r#"["1.5", "7"]"#);
+    assert_eq!(
+        values["LS"].value.to_display_string(),
+        r#"["1.5", "7", "1e+20"]"#
+    );
+}
+
+#[test]
+fn list_value_text_nested_past_the_json_depth_limit_is_not_json() {
+    // A list value given as text is parsed as a `serde_json::Value` before its
+    // items are read from their text, and that parse applies serde_json's
+    // nesting limit, which reading the item text does not. So a value nested
+    // to the limit or past it is refused as a whole, whatever its depth, rather
+    // than an item being refused deep inside it.
+    for depth in [128, 100_000] {
+        let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        for name in ["LI", "LL"] {
+            let err = preprocess_numeric(NUMERIC_LISTS_TEMPLATE, &[(name, &text)]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Validation error: Parameter '{name}': Value '{text}' is not valid JSON for \
+                     a list parameter."
+                ),
+                "{name} at depth {depth}"
+            );
+        }
+    }
+    // One level less parses, and is refused for its shape.
+    let text = format!("{}{}", "[".repeat(127), "]".repeat(127));
+    let err = preprocess_numeric(NUMERIC_LISTS_TEMPLATE, &[("LL", &text)]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'LL': item[0][0]: Invalid list value: Lists may be nested \
+         at most 2 levels deep"
+    );
 }
 
 /// The list parameters of [`list_parameter_string_elements_ignore_white_space`], with
