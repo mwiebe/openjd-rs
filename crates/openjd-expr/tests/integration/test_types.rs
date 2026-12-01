@@ -1264,6 +1264,48 @@ fn sig_display_contains() {
     assert_eq!(sig.to_string(), "(list[T1], T1) -> bool");
 }
 
+// -- Construction through `ExprType::new` --
+
+#[test]
+fn sig_new_without_params_is_refused() {
+    // A signature's parameters are its argument types followed by its
+    // return type, so one with no parameters has no return type and no
+    // text form.
+    let err = ExprType::new(TypeCode::Signature, vec![]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Signature requires at least one type parameter (its return type), got 0"
+    );
+}
+
+#[test]
+fn sig_new_with_only_a_return_type() {
+    let sig = ExprType::new(TypeCode::Signature, vec![ExprType::INT]).unwrap();
+    assert_eq!(sig, ExprType::signature(vec![], ExprType::INT).unwrap());
+    assert_eq!(sig.to_string(), "() -> int");
+    assert!(sig.sig_params().is_empty());
+    assert_eq!(sig.sig_return(), &ExprType::INT);
+}
+
+#[test]
+fn sig_new_with_params_and_a_return_type() {
+    let sig = ExprType::new(TypeCode::Signature, vec![ExprType::STRING, ExprType::INT]).unwrap();
+    assert_eq!(
+        sig,
+        ExprType::signature(vec![ExprType::STRING], ExprType::INT).unwrap()
+    );
+    assert_eq!(sig.to_string(), "(string) -> int");
+}
+
+#[test]
+fn sig_from_new_in_a_union() {
+    // A union sorts its members by their text, so every signature that
+    // `ExprType::new` builds must have one.
+    let sig = ExprType::new(TypeCode::Signature, vec![ExprType::INT]).unwrap();
+    let u = ExprType::union(vec![sig, ExprType::STRING]).unwrap();
+    assert_eq!(u.to_string(), "(() -> int) | string");
+}
+
 // -- Parsing --
 
 #[test]

@@ -571,7 +571,10 @@ impl ExprType {
     // bounded and cannot overflow the stack.
 
     /// Construct with normalization. Prefer the named constructors below
-    /// unless you're building a generic type dynamically.
+    /// unless you're building a generic type dynamically. A signature's
+    /// `params` are its argument types followed by its return type; with
+    /// no `params` it returns `ExpressionErrorKind::Other` ("Signature
+    /// requires at least one type parameter (its return type), got 0").
     pub fn new(code: TypeCode, params: Vec<ExprType>) -> Result<Self, ExpressionError>;
 
     pub fn list(elem: ExprType) -> Result<Self, ExpressionError>;

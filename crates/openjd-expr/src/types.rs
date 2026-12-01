@@ -254,9 +254,18 @@ impl ExprType {
     }
 
     /// The single point every `ExprType` with parameters is built through:
-    /// computes the depth and rejects a type deeper than [`MAX_TYPE_DEPTH`].
-    /// It does not normalize; the public constructors normalize first.
+    /// rejects a signature with no parameters, computes the depth and
+    /// rejects a type deeper than [`MAX_TYPE_DEPTH`]. It does not
+    /// normalize; the public constructors normalize first.
     fn build(code: TypeCode, params: Vec<ExprType>) -> Result<ExprType, ExpressionError> {
+        // A signature's parameters are its argument types followed by its
+        // return type, so it needs at least the return type. `Display`,
+        // `sig_params` and `sig_return` rely on it.
+        if code == TypeCode::Signature && params.is_empty() {
+            return Err(ExpressionError::new(
+                "Signature requires at least one type parameter (its return type), got 0",
+            ));
+        }
         let deepest = params.iter().map(ExprType::depth).max().unwrap_or(0);
         // `unresolved[T]` is as deep as `T` (see `MAX_TYPE_DEPTH`); every
         // other type is a level deeper than its deepest parameter.
@@ -1261,10 +1270,15 @@ impl ExprType {
     /// [`union`](Self::union) does, a one-parameter list as
     /// [`list`](Self::list) and a one-parameter `unresolved` as
     /// [`unresolved`](Self::unresolved). Any other code is built with the
-    /// parameters as given.
+    /// parameters as given; a signature's parameters are its argument types
+    /// followed by its return type, as [`signature`](Self::signature)
+    /// stores them.
     ///
-    /// Returns [`ExpressionErrorKind::TypeTooDeep`] if the result would be
-    /// deeper than [`MAX_TYPE_DEPTH`].
+    /// Returns [`ExpressionErrorKind::Other`] with the message "Signature
+    /// requires at least one type parameter (its return type), got 0" for
+    /// a signature with no parameters, and
+    /// [`ExpressionErrorKind::TypeTooDeep`] if the result would be deeper
+    /// than [`MAX_TYPE_DEPTH`].
     pub fn new(code: TypeCode, params: Vec<ExprType>) -> Result<Self, ExpressionError> {
         match code {
             TypeCode::Union => normalize_union(params),
@@ -1515,8 +1529,10 @@ impl fmt::Display for ExprType {
                 write!(f, "{}", parts.join(" | "))
             }
             TypeCode::Signature => {
-                let params = &self.params[..self.params.len() - 1];
-                let ret = self.params.last().unwrap();
+                let (ret, params) = self
+                    .params
+                    .split_last()
+                    .expect("ExprType::build refuses a signature with no parameters");
                 let param_strs: Vec<String> = params.iter().map(|p| p.to_string()).collect();
                 write!(f, "({}) -> {}", param_strs.join(", "), ret)
             }

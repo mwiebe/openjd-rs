@@ -1430,7 +1430,8 @@ pub fn int_range(data: &[u8]) {
 /// `ExprType::parse` on text, and display/parse of generated types.
 ///
 /// Oracles: display/parse round trip, normalization idempotence,
-/// reflexive satisfaction, union idempotence.
+/// reflexive satisfaction, union idempotence, and those of
+/// [`check_new_any_shape`].
 pub fn types(data: &[u8]) {
     let Some((text, ctl)) = text_and_control(data) else {
         return;
@@ -1442,6 +1443,7 @@ pub fn types(data: &[u8]) {
     }
     let mut u = Unstructured::new(ctl);
     candidates.push((any_type(&mut u, 3), false));
+    check_new_any_shape(&mut u);
     for (t, parsed) in candidates {
         let shown = t.to_string();
         match ExprType::parse(&shown) {
@@ -1505,6 +1507,70 @@ pub fn types(data: &[u8]) {
             hash_of(&t) == hash_of(&rebuilt),
             "equal types hash differently: {shown}"
         );
+    }
+}
+
+/// Every `TypeCode`, for building a type of any code.
+const TYPE_CODES: &[TypeCode] = &[
+    TypeCode::NullType,
+    TypeCode::Bool,
+    TypeCode::Int,
+    TypeCode::Float,
+    TypeCode::String,
+    TypeCode::Path,
+    TypeCode::List,
+    TypeCode::RangeExpr,
+    TypeCode::Any,
+    TypeCode::Union,
+    TypeCode::NoReturn,
+    TypeCode::Unresolved,
+    TypeCode::TypeVarT,
+    TypeCode::TypeVarT1,
+    TypeCode::TypeVarT2,
+    TypeCode::TypeVarT3,
+    TypeCode::Signature,
+];
+
+/// `ExprType::new` with any code and up to three parameters, including
+/// shapes no other constructor builds, such as a bare `list`.
+///
+/// Oracles: a signature with no parameters is refused with its message;
+/// any other shape builds (its parameters are far below the depth limit);
+/// every built type has a text form and can be a union member, and a
+/// built signature has a return type.
+fn check_new_any_shape(u: &mut Unstructured<'_>) {
+    let code = *pick(u, TYPE_CODES);
+    let n = upto(u, 3);
+    let params: Vec<ExprType> = (0..n).map(|_| any_type(u, 2)).collect();
+    let t = match ExprType::new(code, params.clone()) {
+        Ok(t) => t,
+        Err(e) => {
+            oracle!(
+                code == TypeCode::Signature
+                    && n == 0
+                    && e.to_string()
+                        == "Signature requires at least one type parameter (its return type), got 0",
+                "ExprType::new({code:?}, {params:?}) failed: {e}"
+            );
+            return;
+        }
+    };
+    oracle!(
+        !(code == TypeCode::Signature && n == 0),
+        "ExprType::new(Signature, []) built {t:?}"
+    );
+    let shown = t.to_string();
+    if let Err(e) = ExprType::union(vec![t.clone(), ExprType::INT]) {
+        oracle!(false, "union[{shown}, int] failed: {e}");
+    }
+    if t.code() == TypeCode::Signature {
+        oracle!(
+            t.sig_params().len() + 1 == t.params().len(),
+            "{shown}: sig_params {:?} of params {:?}",
+            t.sig_params(),
+            t.params()
+        );
+        let _ = t.sig_return();
     }
 }
 

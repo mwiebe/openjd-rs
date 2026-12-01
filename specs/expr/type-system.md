@@ -62,6 +62,14 @@ ExprType::new(code, params)?                     // any code, normalized
 ExprType::parse("(list[T1], int) -> T1")?        // From spec notation (Err is a String)
 ```
 
+A signature stores its argument types followed by its return type as its
+parameters, so it has at least one. `ExprType::new(TypeCode::Signature, params)`
+takes them in that order, and with no parameters it returns
+`ExpressionErrorKind::Other` ("Signature requires at least one type parameter
+(its return type), got 0"). The check is in `ExprType::build` (§ Depth
+limit), so no signature without a return type exists, and `Display`,
+`sig_params` and `sig_return` can rely on the return type being there.
+
 ### Text form
 
 `Display` writes the spec notation and `parse` reads it back: for a type
