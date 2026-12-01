@@ -59,24 +59,8 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
         // Embedded files
         if let Some(script) = &step.script {
             if let Some(files) = &script.embedded_files {
-                let files_path = path_field(&path_field(&step_path, "script"), "embeddedFiles");
-                for (j, f) in files.iter().enumerate() {
-                    let f_path = path_index(&files_path, j);
-                    if f.name.chars().count() > limits.max_identifier_len {
-                        errors.add(
-                            &path_field(&f_path, "name"),
-                            format!("exceeds {} characters.", limits.max_identifier_len),
-                        );
-                    }
-                    if let Some(filename) = &f.filename {
-                        if filename.chars().count() > limits.max_filename_len {
-                            errors.add(
-                                &path_field(&f_path, "filename"),
-                                format!("exceeds {} characters.", limits.max_filename_len),
-                            );
-                        }
-                    }
-                }
+                let script_path = path_field(&step_path, "script");
+                enforce_embedded_file_limits(files, &script_path, limits, errors);
             }
         }
 
@@ -158,23 +142,36 @@ fn enforce_environment_limits(
     }
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
-            let files_path = path_field(&path_field(path, "script"), "embeddedFiles");
-            for (j, f) in files.iter().enumerate() {
-                let f_path = path_index(&files_path, j);
-                if f.name.chars().count() > limits.max_identifier_len {
-                    errors.add(
-                        &path_field(&f_path, "name"),
-                        format!("exceeds {} characters.", limits.max_identifier_len),
-                    );
-                }
-                if let Some(filename) = &f.filename {
-                    if filename.chars().count() > limits.max_filename_len {
-                        errors.add(
-                            &path_field(&f_path, "filename"),
-                            format!("exceeds {} characters.", limits.max_filename_len),
-                        );
-                    }
-                }
+            let script_path = path_field(path, "script");
+            enforce_embedded_file_limits(files, &script_path, limits, errors);
+        }
+    }
+}
+
+/// The length limits on each embedded file of the script at `script_path`
+/// (a Step Script or an Environment Script): its `name`, an `<Identifier>`,
+/// then its `filename`, at `<script_path> -> embeddedFiles[j]`.
+fn enforce_embedded_file_limits(
+    files: &[EmbeddedFile],
+    script_path: &[PathElement],
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let files_path = path_field(script_path, "embeddedFiles");
+    for (j, f) in files.iter().enumerate() {
+        let f_path = path_index(&files_path, j);
+        if f.name.chars().count() > limits.max_identifier_len {
+            errors.add(
+                &path_field(&f_path, "name"),
+                format!("exceeds {} characters.", limits.max_identifier_len),
+            );
+        }
+        if let Some(filename) = &f.filename {
+            if filename.chars().count() > limits.max_filename_len {
+                errors.add(
+                    &path_field(&f_path, "filename"),
+                    format!("exceeds {} characters.", limits.max_filename_len),
+                );
             }
         }
     }

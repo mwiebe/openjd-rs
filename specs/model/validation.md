@@ -13,13 +13,14 @@ pub(crate) fn validate_job_template(
     ctx: &ValidationContext,
 ) -> Result<(), ModelError>
 
-pub(crate) fn validate_environment_template(
+pub fn validate_environment_template(
     et: &EnvironmentTemplate,
     ctx: &ValidationContext,
 ) -> Result<(), ModelError>
 ```
 
-Both functions are crate-private — external callers use `decode_job_template` and
+Neither function is reachable from outside the crate (`validate_environment_template` is
+`pub`, but its module is private). External callers use `decode_job_template` and
 `decode_environment_template`, which call these internally.
 
 Both functions compute `EffectiveLimits` and `EffectiveRules` from the context, run all
@@ -84,7 +85,8 @@ Checks include:
 - Parameter count vs `max_param_count`
 - Parameter name lengths vs `max_identifier_len`
 - Step name lengths vs `max_step_name_len`
-- Embedded file name/filename lengths
+- Embedded file name/filename lengths vs `max_identifier_len`/`max_filename_len`, for Step
+  and Environment Scripts alike (`enforce_embedded_file_limits`)
 - Task parameter name lengths
 - Environment name lengths vs `max_env_name_len`
 
