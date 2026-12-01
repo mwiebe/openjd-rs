@@ -165,10 +165,12 @@ reads back as a different type. The first includes any type nested more than 10 
 `parse` counts them (`list[...]`, `unresolved[...]`, `T?`, a union and a signature each add
 a level, so an empty list 11 lists deep fails). The second includes a bare `unresolved`
 inside a list, and a union holding a signature, which `ExprType` displays in forms
-`parse` reads differently. Evaluation refuses a list nested more than two levels ("Lists
-may be nested at most 2 levels deep"), so a value a template or an expression builds has
-neither kind of type; one built through the Rust API (`ExprType::new`,
-`ExprValue::make_list`) can. `from_symtab` returns
+`parse` reads differently. A template's values have neither kind of type: evaluation
+refuses a list nested more than two levels ("Lists may be nested at most 2 levels deep"),
+and a template's target types are parameter types. A value built through the Rust API
+can, with `ExprType::new`, `ExprValue::make_list`, or an empty list `[]` evaluated with a
+deep `EvalBuilder::with_target_type`. So can an `Unresolved` value that static evaluation
+types deeply, but serialization skips those (below). `from_symtab` returns
 `SerializedSymbolTable: cannot serialize '<name>': the transport format cannot read back
 its type: <parse error>` (or `... reads its type '<type>' back as a different type`), the
 `Serialize` impl returns the same text without the prefix as a serializer error, and

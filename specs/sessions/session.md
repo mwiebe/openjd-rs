@@ -135,8 +135,7 @@ so it is ending-only (`ReadyEnding`). Two of these run before the action is repo
 `Running`, so they occur even for an environment with no `onEnter`/`onExit`: building the
 symbol table (an undeserializable `resolved_symtab`, a job parameter value that can't be
 coerced to its declared type when there is no `resolved_symtab`, a `PATH` or `LIST[PATH]`
-value over the path mapping limit)
-and resolving an environment's `variables`. The rest run after `Running`: writing the path mapping rules file and resolving or
+value over the path mapping limit) and resolving an environment's `variables`. The rest run after `Running`: writing the path mapping rules file and resolving or
 writing an RFC 0008 wrap hook's symbols and embedded files (in the `onEnter`/`onExit`
 action branch), and, in `run_task` only, building the symbol table and coercing task
 parameter values (`run_task` reports `Running` before it builds the table). (The Python
@@ -549,8 +548,7 @@ expression evaluation requires typed symbols, so the value is converted via
 `ExprValue::coerce` (`"5"` → `Int(5)`, including element-wise coercion for list types).
 The string-to-`int` and string-to-`float` coercion ignores white space around the number
 (Expression Language §1.2.3, as for the numeric strings of Template Schemas §7.5): `" 5 "`
-→ `Int(5)`, and
-`" 2.50 "` → a float that renders `2.50`. **Divergence from openjd-sessions-for-python:**
+→ `Int(5)`, and `" 2.50 "` → a float that renders `2.50`. **Divergence from openjd-sessions-for-python:**
 Python does not parse parameter values, so it renders `" 5 "` as given.
 `CHUNK_INT` task parameters are exempt and remain strings — chunk range
 expressions are not numeric values. A value that cannot be coerced to its declared type

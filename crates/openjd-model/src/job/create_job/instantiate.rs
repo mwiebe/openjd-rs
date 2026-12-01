@@ -467,9 +467,9 @@ pub fn convert_environment(env: &template::Environment) -> job::Environment {
 ///
 /// Returns [`ModelError::Expression`], naming the symbol, if a value the
 /// filtered table keeps has a type the transport format cannot read back
-/// as the same type (see [`openjd_expr::SerializedSymbolTable::from_symtab`]).
-/// With `None`
-/// it never fails.
+/// as the same type (see
+/// [`openjd_expr::SerializedSymbolTable::from_symtab`]). With `None` it
+/// never fails.
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,

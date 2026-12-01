@@ -650,6 +650,10 @@ display string and scalar values are serialized as JSON strings:
 `from_json_transport` takes a `PathFormat` parameter to construct path values with the
 correct format for the receiving process.
 
+`to_json_transport` fails for a value whose type `from_json_transport` could not read
+back as the same type, such as a type nested more than 10 levels deep (see
+symbol-table.md, [Wire Format](symbol-table.md#wire-format)).
+
 Decoding parses a string value as [from_str_coerce](#from_str_coerce) does, except that an
 `int` or `float` value must be the number exactly: the white space a numeric string may
 have around it is not part of the transport format, since `to_json_transport` never writes

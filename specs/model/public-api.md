@@ -232,8 +232,7 @@ limit from [`CallerLimits`], and returns the complete [`job::Job`]. A
 step's or job environment's `resolved_symtab` that cannot be serialized
 (a `job_parameter_values` entry whose type the transport format cannot
 read back as the same type, which `preprocess_job_parameters` never
-produces) fails with
-`ModelError::Expression`, naming the symbol. The
+produces) fails with `ModelError::Expression`, naming the symbol. The
 `ctx` it takes is a full [`ValidationContext`] — i.e. revision +
 extensions + caller limits — and callers commonly get one from
 [`JobTemplate::default_validation_context`]. The context's revision
@@ -1204,8 +1203,7 @@ also available via the `create_job::` module path:
 /// Errors with `ModelError::Expression`, naming the symbol, when the
 /// filtered table holds a value whose type the transport format cannot
 /// read back as the same type (`SerializedSymbolTable::from_symtab`).
-/// Never errors with
-/// `None`.
+/// Never errors with `None`.
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,
