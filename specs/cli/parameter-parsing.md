@@ -79,18 +79,29 @@ the names of the FLOAT parameters the job and environment templates define
   written the way a computed float is, CPython's `repr` (Expression Language §1.3.4):
   `{"F": 2}` is `2.0`, `{"F": 1e20}` is `1e+20`, `{"F": 0.00001}` is `1e-05`, and
   `{"F": 18446744073709551615}` is `1.8446744073709552e+19`. Zero is `0.0`.
+- For any other parameter, an integer is an `ExprValue::String` of its digits as Python's
+  `str(int)` writes them, so a STRING keeps them and an INT reads them, or quotes them in an
+  error. In a JSON document (inline or `file://`) this is read from the text the integer was
+  written with (serde_json's `RawValue`), so it holds for an integer below `i64::MIN` or above
+  `u64::MAX` too, which serde_json reads as a float: `{"I": -9223372036854775809}` is refused
+  with an error quoting `-9223372036854775809`. `-0` is `0`, which an INT accepts, as Python
+  does.
 - For any other parameter, a number serde_json reads as a float is an `ExprValue::String`
   holding its text as Python writes it (`repr(float)`, which is also `str(float)`):
   `format_float`'s text, but `-0.0` for negative zero. A STRING gets that text, as Python's
   `str` gives it. An INT or BOOL reads the text, so `{"I": 3.0}` is refused, as `-p I=3.0`
-  is. serde_json reads `-0` (so an INT refuses it; Python accepts it as `0`), and an
-  integer below `i64::MIN` or above `u64::MAX` (written `-9.223372036854776e+18`, which an
-  INT error quotes), as a float.
-- For any other parameter, an integer is an `ExprValue::String` of its digits, so a STRING
-  keeps them and an INT reads them, or quotes them in an error.
-- Anything else (a boolean, `null`, a list, an object) is a string of its JSON text. A list
-  parameter reads that text as JSON, so a number item of a `LIST[FLOAT]` is a float with
-  no spelling too.
+  is. The YAML parser keeps no text, and reads an integer below `i64::MIN` or above
+  `u64::MAX` as a float, so in a YAML document such an integer is this float text
+  (`-9.223372036854776e+18`, which an INT error quotes).
+- A list is a string of its JSON text. In a JSON document it is the text as written, so the
+  model reads each number item from it: a `LIST[INT]` item outside the signed 64-bit range is
+  refused, and the error quotes it as written (see [parameters.md](../model/parameters.md),
+  "Value Coercion"). In a YAML document it is the parsed list as serde_json writes it, so an
+  integer item the YAML parser read as a float is that float's text, which a `LIST[INT]`
+  refuses as it refuses `1.0`: `L: [-9223372036854775809]` fails with
+  `item[0]: Value '-9.223372036854776e+18' is not a valid integer or integer string.` A
+  number item of a `LIST[FLOAT]` is a float with no spelling either way.
+- Anything else (a boolean, `null`, an object) is a string of its JSON text.
 
 **Divergence from openjd-cli / openjd-model-for-python.** The Python CLI passes the decoded
 value itself, so the differences include:
@@ -100,10 +111,12 @@ value itself, so the differences include:
 - A STRING given `true` is `True` in Python and `true` here, and one given an integer below
   `i64::MIN` or above `u64::MAX` keeps its digits in Python.
 - Python refuses a number given to a BOOL, RANGE_EXPR or PATH parameter, which this CLI reads
-  as its text. It refuses a number item of a `LIST[STRING]` and a float item of a
-  `LIST[INT]`; this CLI passes a list as its JSON text, and the model reads a number item of
-  a `LIST[STRING]` as its text and an integral float item of a `LIST[INT]` (`[3.0]`) as the
-  integer.
+  as its text. It refuses a number item of a `LIST[STRING]`; this CLI passes a list as its
+  JSON text, and the model reads a number item of a `LIST[STRING]` as its text. Both refuse a
+  float item of a `LIST[INT]` (`[3.0]`).
+- Python reads an integer of any size from a JSON or YAML document and does not check the
+  signed 64-bit range of a `LIST[INT]` item when it creates the job: `[-9223372036854775809]`
+  fails later, with `Integer overflow: result is outside the 64-bit signed range`.
 - Python reads a YAML parameter file as YAML 1.1, so `F: 1e20` is the string `1e20` there and
   the number `1e20` here.
 

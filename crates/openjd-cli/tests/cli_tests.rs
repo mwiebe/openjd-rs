@@ -660,12 +660,14 @@ environment:
             assert!(stdout.contains(expected), "{args}: stdout: {stdout}");
         }
         // An INT given a float, or an integer outside the signed 64-bit range,
-        // is refused, and the error quotes the number as written.
+        // is refused. The error quotes an integer as written, and a float as
+        // Python writes it.
         for (number, quoted) in [
             ("3.0", "3.0"),
             ("1e2", "100.0"),
             ("9223372036854775808", "9223372036854775808"),
-            ("-9223372036854775809", "-9.223372036854776e+18"),
+            ("-9223372036854775809", "-9223372036854775809"),
+            ("-99999999999999999999", "-99999999999999999999"),
         ] {
             let args = format!(r#"{{"F": 1, "S": "s", "I": {number}, "L": []}}"#);
             let (code, stdout, stderr) = run_cli(&["run", template, "-p", &args]);
@@ -675,6 +677,143 @@ environment:
                 stdout.contains(&want) || stderr.contains(&want),
                 "{args}: stdout: {stdout} stderr: {stderr}"
             );
+        }
+    }
+
+    /// A template that echoes INT, STRING, LIST[INT] and LIST[LIST[INT]] parameters.
+    fn int_params_template() -> NamedTempFile {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: "jobtemplate-2023-09"
+extensions: [EXPR]
+name: test
+parameterDefinitions:
+  - {{name: I, type: INT, default: 1}}
+  - {{name: S, type: STRING, default: s}}
+  - {{name: L, type: "LIST[INT]", default: [1]}}
+  - {{name: LL, type: "LIST[LIST[INT]]", default: [[1]]}}
+steps:
+  - name: s1
+    script:
+      actions:
+        onRun:
+          command: echo
+          args: ["I={{{{Param.I}}}} S={{{{Param.S}}}} L={{{{Param.L}}}} LL={{{{Param.LL}}}}"]
+"#
+        )
+        .unwrap();
+        f
+    }
+
+    /// The `-p` arguments that give `values`, a JSON object's members, by every
+    /// route: inline JSON, a `file://` JSON document, and a `file://` YAML
+    /// document holding the same text, which YAML reads as a flow mapping. The
+    /// files are returned with the arguments, so they live as long as the caller
+    /// keeps them.
+    fn json_param_args(values: &str) -> (Vec<String>, [NamedTempFile; 2]) {
+        let mut json = NamedTempFile::with_suffix(".json").unwrap();
+        write!(json, "{{{values}}}").unwrap();
+        let mut yaml = NamedTempFile::with_suffix(".yaml").unwrap();
+        writeln!(yaml, "{{{values}}}").unwrap();
+        let args = vec![
+            format!("{{{values}}}"),
+            format!("file://{}", json.path().display()),
+            format!("file://{}", yaml.path().display()),
+        ];
+        (args, [json, yaml])
+    }
+
+    #[test]
+    fn test_params_list_int_number_items_are_read_as_written() {
+        // A number item of a LIST[INT] or LIST[LIST[INT]] is read from the text
+        // it was written with, as a scalar INT is, so an integer outside the
+        // signed 64-bit range is refused and the error quotes it. serde_json
+        // reads -9223372036854775809 as the float -2^63, which must not be
+        // taken for i64::MIN. The YAML parser reads that integer as the same
+        // float and keeps no text, so a YAML document's error quotes the float
+        // as serde_json writes it; it is still refused, because a number with
+        // a fraction or an exponent is not an integer item.
+        let template = int_params_template();
+        let template = template.path().to_str().unwrap();
+        for (values, json_error, yaml_error) in [
+            (
+                r#""L": [-9223372036854775809]"#,
+                "Parameter 'L': item[0]: Value '-9223372036854775809'",
+                "Parameter 'L': item[0]: Value '-9.223372036854776e+18'",
+            ),
+            (
+                r#""L": [1, 9223372036854775808]"#,
+                "Parameter 'L': item[1]: Value '9223372036854775808'",
+                "Parameter 'L': item[1]: Value '9223372036854775808'",
+            ),
+            (
+                r#""LL": [[1], [-99999999999999999999]]"#,
+                "Parameter 'LL': item[1][0]: Value '-99999999999999999999'",
+                "Parameter 'LL': item[1][0]: Value '-1e+20'",
+            ),
+            (
+                r#""L": [1.0]"#,
+                "Parameter 'L': item[0]: Value '1.0'",
+                "Parameter 'L': item[0]: Value '1.0'",
+            ),
+        ] {
+            let (args, _files) = json_param_args(values);
+            for (arg, error) in args.iter().zip([json_error, json_error, yaml_error]) {
+                let (code, stdout, stderr) = run_cli(&["run", template, "-p", arg]);
+                assert_ne!(code, 0, "{arg}: stdout: {stdout}");
+                let want = format!(
+                    "ERROR: Validation error: {error} is not a valid integer or integer string."
+                );
+                assert!(
+                    stdout.contains(&want) || stderr.contains(&want),
+                    "{arg}: want {want}\nstdout: {stdout}\nstderr: {stderr}"
+                );
+            }
+        }
+        // `-p L=<text>` passes the text itself.
+        let (code, stdout, stderr) = run_cli(&["run", template, "-p", "L=[-9223372036854775809]"]);
+        assert_ne!(code, 0, "stdout: {stdout}");
+        let want = "ERROR: Validation error: Parameter 'L': item[0]: Value \
+                    '-9223372036854775809' is not a valid integer or integer string.";
+        assert!(
+            stdout.contains(want) || stderr.contains(want),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
+        // The ends of the range are accepted, by every route.
+        let (args, _files) = json_param_args(
+            r#""L": [-9223372036854775808, 9223372036854775807], "LL": [[-9223372036854775808]]"#,
+        );
+        for arg in &args {
+            let (code, stdout, stderr) = run_cli(&["run", template, "-p", arg]);
+            assert_eq!(code, 0, "{arg}: stderr: {stderr}");
+            assert!(
+                stdout.contains(
+                    "L=[-9223372036854775808, 9223372036854775807] LL=[[-9223372036854775808]]"
+                ),
+                "{arg}: stdout: {stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_params_json_integers_keep_their_digits() {
+        // An integer in a JSON document is its digits as Python's `str(int)`
+        // writes them, even one serde_json reads as a float: a STRING keeps
+        // them, and `-0` is `0`, which an INT accepts.
+        let template = int_params_template();
+        let template = template.path().to_str().unwrap();
+        for (values, expected) in [
+            (r#""S": -99999999999999999999"#, "S=-99999999999999999999 "),
+            (r#""S": 99999999999999999999"#, "S=99999999999999999999 "),
+            (r#""S": -0, "I": -0"#, "I=0 S=0 "),
+        ] {
+            let (args, _files) = json_param_args(values);
+            for arg in &args[..2] {
+                let (code, stdout, stderr) = run_cli(&["run", template, "-p", arg]);
+                assert_eq!(code, 0, "{arg}: stderr: {stderr}");
+                assert!(stdout.contains(expected), "{arg}: stdout: {stdout}");
+            }
         }
     }
 

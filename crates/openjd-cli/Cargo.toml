@@ -26,7 +26,7 @@ openjd-sessions = { path = "../openjd-sessions", version = "0.12.0" }
 clap = { workspace = true }
 indexmap = "2"
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 serde-saphyr = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 tokio-util = "0.7"

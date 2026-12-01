@@ -208,11 +208,25 @@ two input modes:
   `JobFloatParameterDefinition::check_constraints` parse is trimmed too (job creation itself
   checks the merged definition, which receives the coerced value). A string element of a `LIST[INT]`,
   `LIST[FLOAT]` or `LIST[LIST[INT]]` value goes through the same coercion, so
-  `["1", " 2 "]` is `[1, 2]`. **Divergence from openjd-model-for-python:** Python requires
+  `["1", " 2 "]` is `[1, 2]`. A number item under an INT element type (a `LIST[INT]` item, or
+  an item of an inner list of a `LIST[LIST[INT]]`) is read from the text it was written with
+  (serde_json's `RawValue` keeps it), through the same coercion as a scalar INT given that
+  text. So `'[-9223372036854775809]'` is refused with
+  `item[0]: Value '-9223372036854775809' is not a valid integer or integer string.`, the
+  scalar INT's message, rather than read as the `f64` serde_json holds for that number, which
+  is `-2^63`. A number written with a fraction or an exponent (`'[1.0]'`, `'[1e3]'`) is not an
+  integer and is refused, as the scalar INT refuses the text `1.0` (Template Schemas §2.13:
+  each item is an integer or an `<intstring>`). Every other element type reads a number item
+  by its JSON value: a `LIST[FLOAT]` number item is the nearest `f64` and has no spelling
+  (Expression Language §1.3.4), so `'[1.50, 2]'` is `[1.5, 2.0]`. **Divergence from
+  openjd-model-for-python:** Python requires
   the elements of a list value, the items of a list parameter's `default`, and the `item`
   constraints of a `LIST[INT]` or `LIST[LIST[INT]]`, to be numbers, and rejects a string
   (`list items must be integers, got str`). It accepts numeric strings in `LIST[FLOAT]` item
-  constraints, which it reads as `Decimal`.
+  constraints, which it reads as `Decimal`. It reads an integer item of any size and does not
+  check the 64-bit range when it preprocesses a value, so `'[-9223372036854775809]'` passes
+  there and fails later, when the symbol table is built, with
+  `Integer overflow: result is outside the 64-bit signed range`.
 
 - **Library input** (typed ExprValue): Validated via `coerce_to_job_parameter_type` — checks type
   compatibility, performs numeric widening (int → float), validates list element types. A scalar
@@ -250,8 +264,11 @@ two input modes:
   the text `'["true"]'` is accepted. A native path element under an INT or FLOAT element type
   (`LIST[INT]`, `LIST[FLOAT]`, or an inner list of `LIST[LIST[INT]]`) is refused
   (`item[0]: Cannot coerce path to INT`), while the same text in JSON is a number. A JSON number
-  is read as an `f64`, so `'[1.50]'` is `[1.5]` while a native float keeps `1.50`; the values are
-  equal, but an error quotes each form's text (`'1.50'` against `'1.5'`). An element error names the element in either form
+  under an INT element type is read from its text, so the JSON `'[1.0]'` is refused while a
+  native float `1.0` is the integer `1`, as it is for a scalar INT. Under any other element type
+  a JSON number is read as an `f64`, so `'[1.50]'` is `[1.5]` while a native float keeps `1.50`;
+  the values are equal, but an error quotes each form's text (`'1.50'` against `'1.5'`). An
+  element error names the element in either form
   (`item[1]: Value '1 000' is not a valid integer or integer string.`, or `item[1][0]: ...` in a
   `LIST[LIST[INT]]`).
 

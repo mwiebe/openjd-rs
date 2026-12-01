@@ -39,21 +39,38 @@ pub fn parse_cli_parameters(
                 },
                 || format!("Cannot read parameter file '{}'", path.display()),
             )?;
+            let doc_type = crate::common::document_type(&path);
             let value = openjd_model::template::parse::document_string_to_object(
                 &content,
-                crate::common::document_type(&path),
+                doc_type,
                 &crate::common::caller_limits(),
             )
             .map_err(|_| format!("Job parameter file '{}' should contain a dictionary.", arg))?;
+            // A YAML document's numbers are read by the YAML parser, which keeps no text.
+            let texts = match doc_type {
+                openjd_model::template::parse::DocumentType::Json => {
+                    Some(json_value_texts(&content)?)
+                }
+                openjd_model::template::parse::DocumentType::Yaml => None,
+            };
             for (k, v) in value.as_object().unwrap() {
-                params.insert(k.clone(), json_val_to_expr(v, float_params.contains(k)));
+                let text = texts.as_ref().and_then(|t| t.get(k)).map(|r| r.get());
+                params.insert(
+                    k.clone(),
+                    json_val_to_expr(v, text, float_params.contains(k)),
+                );
             }
         } else if arg.starts_with('{') && arg.ends_with('}') {
             let value: serde_json::Value = serde_json::from_str(arg)
                 .map_err(|_| format!("Job parameter string ('{arg}') not formatted correctly. It must be key=value pairs, inline JSON, or a path to a JSON or YAML document prefixed with 'file://'."))?;
             if let Some(obj) = value.as_object() {
+                let texts = json_value_texts(arg)?;
                 for (k, v) in obj {
-                    params.insert(k.clone(), json_val_to_expr(v, float_params.contains(k)));
+                    let text = texts.get(k).map(|r| r.get());
+                    params.insert(
+                        k.clone(),
+                        json_val_to_expr(v, text, float_params.contains(k)),
+                    );
                 }
             } else {
                 return Err(format!("Job parameter ('{arg}') must contain a dictionary mapping job parameters to their value.").into());
@@ -89,8 +106,20 @@ pub fn float_parameter_names(
         .collect()
 }
 
-/// A parameter value from a JSON or YAML document. `float_param` says the
-/// parameter is a FLOAT.
+/// The text each value of the JSON object `document` was written with, by key, for
+/// [`json_val_to_expr`]. A key given twice has its last value, as in the
+/// `serde_json::Value` the caller parsed `document` into; that parse succeeded, so this
+/// one fails only on a parser defect, which is reported rather than ignored.
+fn json_value_texts(
+    document: &str,
+) -> Result<HashMap<String, &serde_json::value::RawValue>, Box<dyn std::error::Error>> {
+    serde_json::from_str(document)
+        .map_err(|e| format!("Cannot read the text of the job parameter values: {e}").into())
+}
+
+/// A parameter value from a JSON or YAML document. `text` is the JSON text the
+/// value was written with, for a JSON document; a YAML document has none.
+/// `float_param` says the parameter is a FLOAT.
 ///
 /// A FLOAT given as a number has no spelling, so it is written the way a
 /// computed float is, as CPython's `repr` writes it (Expression Language
@@ -98,16 +127,27 @@ pub fn float_parameter_names(
 ///
 /// - Any number given to a FLOAT is a float value with no spelling, whatever
 ///   its size.
+/// - Otherwise, an integer written in a JSON document is its digits as Python's
+///   `str(int)` writes them, so a STRING keeps them and an INT reads them, or
+///   quotes them in an error: `-0` is `0`, and an integer below `i64::MIN` or
+///   above `u64::MAX` keeps its digits although serde_json reads it as a float.
 /// - Otherwise, a number serde_json reads as a float is its text as Python
 ///   writes it (`repr(float)`, which is also `str(float)`): `format_float`'s
 ///   text, but `-0.0` for negative zero. An INT or BOOL reads that text, so
-///   `3.0` is refused as it was when every number was text. serde_json reads
-///   `-0`, and an integer below `i64::MIN` or above `u64::MAX`, as a float.
-/// - Otherwise, an integer is its digits, so a STRING keeps them and an INT
-///   reads or quotes them.
+///   `3.0` is refused, as `-p I=3.0` is. In a YAML
+///   document that includes an integer below `i64::MIN` or above `u64::MAX`,
+///   which the YAML parser reads as a float and keeps no text for.
+/// - Otherwise, an integer is its digits.
 ///
-/// Anything else is passed as its JSON text.
-fn json_val_to_expr(v: &serde_json::Value, float_param: bool) -> openjd_expr::ExprValue {
+/// A list is its JSON text: as written, for a JSON document, so the model
+/// reads each number item from the text it was written with; as serde_json
+/// writes the parsed list, for a YAML document. Anything else is passed as its
+/// JSON text as serde_json writes it.
+fn json_val_to_expr(
+    v: &serde_json::Value,
+    text: Option<&str>,
+    float_param: bool,
+) -> openjd_expr::ExprValue {
     use openjd_expr::ExprValue;
     match v {
         serde_json::Value::String(s) => ExprValue::String(s.clone()),
@@ -115,14 +155,29 @@ fn json_val_to_expr(v: &serde_json::Value, float_param: bool) -> openjd_expr::Ex
             let float = n
                 .as_f64()
                 .and_then(|f| openjd_expr::value::Float64::new(f).ok());
-            match float {
-                Some(f) if float_param => ExprValue::Float(f),
-                Some(f) if n.is_f64() => ExprValue::String(python_float_text(f.value(), n)),
+            match (float, text.and_then(python_int_text)) {
+                (Some(f), _) if float_param => ExprValue::Float(f),
+                (_, Some(digits)) => ExprValue::String(digits),
+                (Some(f), None) if n.is_f64() => ExprValue::String(python_float_text(f.value(), n)),
                 _ => ExprValue::String(n.to_string()),
             }
         }
+        serde_json::Value::Array(_) => {
+            ExprValue::String(text.map_or_else(|| v.to_string(), str::to_string))
+        }
         other => ExprValue::String(other.to_string()),
     }
+}
+
+/// The JSON number `text` as Python's `str(int)` writes it, or `None` when `text`
+/// has a fraction or an exponent. JSON writes an integer with no leading zeros
+/// and no `+`, so its digits are Python's, except that `-0` is `0`.
+fn python_int_text(text: &str) -> Option<String> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(if digits == "0" { "0" } else { text }.to_string())
 }
 
 /// `f`, read from the JSON number `n`, as Python's `repr(float)` writes it.

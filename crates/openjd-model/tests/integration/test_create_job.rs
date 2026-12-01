@@ -10992,6 +10992,192 @@ fn list_parameter_string_elements_ignore_white_space() {
     );
 }
 
+#[test]
+fn list_int_number_items_are_read_from_their_text() {
+    // A number item of a LIST[INT] or LIST[LIST[INT]] value given as JSON text
+    // is read from the text it was written with, as a scalar INT value given
+    // as that text is: an integer outside the signed 64-bit range is refused
+    // and the error quotes it. serde_json holds -9223372036854775809 as the
+    // f64 -2^63, which must not be taken for i64::MIN.
+    for (name, json, quoted, at) in [
+        (
+            "LI",
+            "[-9223372036854775809]",
+            "-9223372036854775809",
+            "item[0]",
+        ),
+        (
+            "LI",
+            "[9223372036854775808]",
+            "9223372036854775808",
+            "item[0]",
+        ),
+        (
+            "LI",
+            "[18446744073709551616]",
+            "18446744073709551616",
+            "item[0]",
+        ),
+        (
+            "LI",
+            "[1, -99999999999999999999]",
+            "-99999999999999999999",
+            "item[1]",
+        ),
+        (
+            "LI",
+            "[ 1 ,\n -9223372036854775809 ]",
+            "-9223372036854775809",
+            "item[1]",
+        ),
+        (
+            "LL",
+            "[[1], [2, -9223372036854775809]]",
+            "-9223372036854775809",
+            "item[1][1]",
+        ),
+        (
+            "LL",
+            "[[9223372036854775808]]",
+            "9223372036854775808",
+            "item[0][0]",
+        ),
+    ] {
+        let err = preprocess_numeric(NUMERIC_LISTS_TEMPLATE, &[(name, json)]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation error: Parameter '{name}': {at}: Value '{quoted}' is not a valid \
+                 integer or integer string."
+            ),
+            "{json}"
+        );
+    }
+    // The ends of the range are accepted exactly.
+    let values = preprocess_numeric(
+        NUMERIC_LISTS_TEMPLATE,
+        &[
+            ("LI", "[-9223372036854775808, 9223372036854775807, -0]"),
+            ("LL", "[[-9223372036854775808], [9223372036854775807]]"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        values["LI"].value,
+        openjd_expr::ExprValue::ListInt(vec![i64::MIN, i64::MAX, 0])
+    );
+    assert_eq!(
+        values["LL"].value.to_display_string(),
+        "[[-9223372036854775808], [9223372036854775807]]"
+    );
+}
+
+#[test]
+fn list_int_number_item_error_is_the_scalar_int_error() {
+    // The item's message is the one a scalar INT value gives for the same text.
+    let template = r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [
+            {"name": "I", "type": "INT", "default": 0},
+            {"name": "LI", "type": "LIST[INT]", "default": [0]}
+        ],
+        "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "echo"}}}}]
+    }"#;
+    for number in ["-9223372036854775809", "9223372036854775808", "1.0"] {
+        let scalar = preprocess_numeric(template, &[("I", number)])
+            .unwrap_err()
+            .to_string();
+        let item = preprocess_numeric(template, &[("LI", &format!("[{number}]"))])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            scalar,
+            format!(
+                "Validation error: Parameter 'I': Value '{number}' is not a valid integer or \
+                 integer string."
+            )
+        );
+        assert_eq!(
+            item,
+            scalar.replace("Parameter 'I': ", "Parameter 'LI': item[0]: ")
+        );
+    }
+}
+
+#[test]
+fn list_int_number_item_with_a_fraction_or_exponent_is_refused() {
+    // Each item is an integer or an <intstring> (Template Schemas §2.13). A
+    // JSON number written with a fraction or an exponent is neither, so it is
+    // refused as the scalar INT refuses the text `1.0`, and the error quotes
+    // the number as written.
+    for (name, json, quoted, at) in [
+        ("LI", "[1.0]", "1.0", "item[0]"),
+        ("LI", "[2, 1e3]", "1e3", "item[1]"),
+        ("LI", "[1E2]", "1E2", "item[0]"),
+        ("LI", "[-0.0]", "-0.0", "item[0]"),
+        ("LI", "[1.50]", "1.50", "item[0]"),
+        (
+            "LI",
+            "[-9.223372036854776e18]",
+            "-9.223372036854776e18",
+            "item[0]",
+        ),
+        ("LL", "[[3.0]]", "3.0", "item[0][0]"),
+    ] {
+        let err = preprocess_numeric(NUMERIC_LISTS_TEMPLATE, &[(name, json)]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation error: Parameter '{name}': {at}: Value '{quoted}' is not a valid \
+                 integer or integer string."
+            ),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn list_number_items_of_other_element_types_are_read_as_before() {
+    // Only an INT element type reads a number item from its text. A LIST[FLOAT]
+    // number item has no spelling (Expression Language §1.3.4), so it is the
+    // nearest f64 written as CPython's `repr`, whatever its size; a LIST[BOOL]
+    // and a LIST[STRING] read a number by its value.
+    let template = r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [
+            {"name": "LF", "type": "LIST[FLOAT]"},
+            {"name": "LB", "type": "LIST[BOOL]"},
+            {"name": "LS", "type": "LIST[STRING]"}
+        ],
+        "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "echo"}}}}]
+    }"#;
+    let values = preprocess_numeric(
+        template,
+        &[
+            (
+                "LF",
+                "[1.50, 2, -0.0, 9007199254740993, -9223372036854775809, 18446744073709551616, 1e20]",
+            ),
+            ("LB", "[1.0, 0, 1]"),
+            ("LS", "[1.50, 7]"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        values["LF"].value.to_display_string(),
+        "[1.5, 2.0, 0.0, 9007199254740992.0, -9.223372036854776e+18, 1.8446744073709552e+19, 1e+20]"
+    );
+    assert_eq!(
+        values["LB"].value.to_display_string(),
+        "[true, false, true]"
+    );
+    assert_eq!(values["LS"].value.to_display_string(), r#"["1.5", "7"]"#);
+}
+
 /// The list parameters of [`list_parameter_string_elements_ignore_white_space`], with
 /// defaults so that a test can supply one of them.
 const NUMERIC_LISTS_TEMPLATE: &str = r#"{
