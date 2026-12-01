@@ -216,19 +216,18 @@ two input modes:
   scalar INT's message, rather than read as the `f64` serde_json holds for that number, which
   is `-2^63`. A number written with a fraction or an exponent (`'[1.0]'`, `'[1e3]'`) is not an
   integer and is refused, as the scalar INT refuses the text `1.0` (Template Schemas §2.13:
-  each item is an integer or an `<intstring>`). A number too large for an `f64` (`'[1e400]'`, or
-  an integer of about 310 digits or more) is the exception: serde_json refuses it when it
-  parses the value, so the whole value is refused with
+  each item is an integer or an `<intstring>`). A number too large for an `f64` (`'[1e400]'`,
+  or an integer above the largest `f64`, about 1.8e308) is the exception: serde_json refuses
+  it when it parses the value, so the whole value is refused with
   `Value '[1e400]' is not valid JSON for a list parameter.` and no item path, whatever the
-  element type. Every other element type reads a number item
-  by its JSON value: a `LIST[FLOAT]` number item is the nearest `f64` and has no spelling
-  (Expression Language §1.3.4), so `'[1.50, 2]'` is `[1.5, 2.0]`. **Divergence from
-  openjd-model-for-python:** Python requires
-  the elements of a list value, the items of a list parameter's `default`, and the `item`
-  constraints of a `LIST[INT]` or `LIST[LIST[INT]]`, to be numbers, and rejects a string
-  (`list items must be integers, got str`). It accepts numeric strings in `LIST[FLOAT]` item
-  constraints, which it reads as `Decimal`. It refuses a float item of a `LIST[INT]` too, with
-  `list items must be integers, got float.` rather than this crate's
+  element type. Every other element type reads a number item by its JSON value: a
+  `LIST[FLOAT]` number item is the nearest `f64` and has no spelling (Expression Language
+  §1.3.4), so `'[1.50, 2]'` is `[1.5, 2.0]`. **Divergence from openjd-model-for-python:**
+  Python requires the elements of a list value, the items of a list parameter's `default`,
+  and the `item` constraints of a `LIST[INT]` or `LIST[LIST[INT]]`, to be numbers, and rejects
+  a string (`list items must be integers, got str`). It accepts numeric strings in
+  `LIST[FLOAT]` item constraints, which it reads as `Decimal`. It refuses a float item of a
+  `LIST[INT]` too, with `list items must be integers, got float.` rather than this crate's
   `item[0]: Value '1.0' is not a valid integer or integer string.` It reads an integer item of
   any size and does not check the 64-bit range of an item, so `preprocess_job_parameters` and
   `create_job` accept `'[-9223372036854775809]'`, and `create_job_with_symbol_tables`, which a

@@ -132,11 +132,11 @@ value itself, so the differences include:
   fails when the run builds the job's symbol tables, with
   `Integer overflow: result is outside the 64-bit signed range`.
 - Python reads a JSON number of any size. serde_json refuses a number too large for an `f64`
-  (`1e400`, or an integer of about 310 digits or more), so a JSON document holding one is
-  refused whole here, with the document's message (`Job parameter string ('...') not
+  (`1e400`, or an integer above the largest `f64`, about 1.8e308), so a JSON document holding
+  one is refused whole here, with the document's message (`Job parameter string ('...') not
   formatted correctly. ...` inline, `Job parameter file '...' should contain a dictionary.`
-  for a file), while Python takes it: a STRING keeps the digits. `-p S=<digits>` keeps them
-  here too.
+  for a file), while Python takes it: a STRING keeps an integer's digits, and `1e400` is
+  `inf`. `-p S=<digits>` keeps the digits here too.
 - Python reads a YAML parameter file as YAML 1.1, so `F: 1e20` is the string `1e20` there and
   the number `1e20` here.
 

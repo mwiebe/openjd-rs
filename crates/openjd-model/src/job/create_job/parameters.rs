@@ -1581,9 +1581,9 @@ pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 /// the `f64` serde_json holds for it, which is `-2^63`. A number written with a fraction or
 /// an exponent (`1.0`, `1e3`) is not an integer and is refused, as the scalar INT refuses
 /// the text `1.0` (Template Schemas §2.13: each item is an integer or an `<intstring>`).
-/// A number too large for an `f64` (`1e400`, or an integer of about 310 digits or more)
-/// never reaches this function: [`coerce_from_str`]'s `serde_json::Value` parse refuses
-/// it, so the whole value is refused as not JSON.
+/// A number too large for an `f64` (`1e400`, or an integer above the largest `f64`,
+/// about 1.8e308) never reaches this function: [`coerce_from_str`]'s `serde_json::Value`
+/// parse refuses it, so the whole value is refused as not JSON.
 ///
 /// A value that is not a list where a list type is declared is an error: the declared type
 /// is the only thing that can say so, and no later stage checks it.
