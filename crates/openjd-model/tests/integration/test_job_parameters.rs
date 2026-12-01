@@ -1854,3 +1854,197 @@ fn preprocess_path_value_max_length_counts_chars() {
     )
     .expect("path within maxLength characters must pass");
 }
+
+// ══════════════════════════════════════════════════════════════
+// JobParameterDefinition::check_constraints on a value of the wrong type
+// ══════════════════════════════════════════════════════════════
+
+/// The parameter definition `param_json` of a template declaring EXPR.
+fn expr_param(param_json: &str) -> openjd_model::template::JobParameterDefinition {
+    let v = yaml_val(&format!(
+        r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [{param_json}],
+        "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "run"}}}}}}}}]
+    }}"#
+    ));
+    let jt = decode_job_template(v, Some(&["EXPR"]), &CallerLimits::default()).unwrap();
+    jt.parameter_definitions.unwrap().remove(0)
+}
+
+#[test]
+fn check_constraints_names_a_value_of_the_wrong_type_by_its_expression_type() {
+    use openjd_expr::{ExprType, ExprValue};
+    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
+    let list_of_ints =
+        ExprValue::make_list(vec![ints.clone()], ExprType::list(ExprType::INT).unwrap()).unwrap();
+    let strings =
+        ExprValue::make_list(vec![ExprValue::String("a".into())], ExprType::STRING).unwrap();
+    let cases = [
+        ("BOOL", ints.clone(), "expected bool, got list[int]"),
+        ("BOOL", ExprValue::Null, "expected bool, got nulltype"),
+        (
+            "RANGE_EXPR",
+            strings.clone(),
+            "expected range_expr, got list[string]",
+        ),
+        (
+            "RANGE_EXPR",
+            ExprValue::Null,
+            "expected range_expr, got nulltype",
+        ),
+        (
+            "LIST[STRING]",
+            ints.clone(),
+            "expected list[string], got list[int]",
+        ),
+        (
+            "LIST[STRING]",
+            ExprValue::Null,
+            "expected list[string], got nulltype",
+        ),
+        (
+            "LIST[PATH]",
+            list_of_ints.clone(),
+            "expected list[path], got list[list[int]]",
+        ),
+        (
+            "LIST[INT]",
+            strings.clone(),
+            "expected list[int], got list[string]",
+        ),
+        (
+            "LIST[INT]",
+            ExprValue::Null,
+            "expected list[int], got nulltype",
+        ),
+        (
+            "LIST[FLOAT]",
+            strings.clone(),
+            "expected list[float], got list[string]",
+        ),
+        (
+            "LIST[BOOL]",
+            ints.clone(),
+            "expected list[bool], got list[int]",
+        ),
+        (
+            "LIST[LIST[INT]]",
+            ints.clone(),
+            "expected list[list[int]], got list[int]",
+        ),
+        (
+            "LIST[LIST[INT]]",
+            ExprValue::Unresolved(ExprType::INT),
+            "expected list[list[int]], got unresolved[int]",
+        ),
+    ];
+    for (ty, value, expected) in cases {
+        let param = expr_param(&format!(r#"{{"name": "P", "type": "{ty}"}}"#));
+        assert_eq!(
+            param.check_constraints(&value),
+            Err(format!("Parameter 'P': {expected}")),
+            "{ty}, {value:?}"
+        );
+    }
+    // An element of a LIST[LIST[INT]] that is not a list of ints, checked when the
+    // definition has item constraints.
+    let param = expr_param(r#"{"name": "P", "type": "LIST[LIST[INT]]", "item": {"minLength": 1}}"#);
+    let value =
+        ExprValue::make_list(vec![strings], ExprType::list(ExprType::STRING).unwrap()).unwrap();
+    assert_eq!(
+        param.check_constraints(&value),
+        Err("Parameter 'P': item[0] expected list[int], got list[string]".to_string())
+    );
+}
+
+#[test]
+fn check_constraints_refuses_a_path_value_that_is_not_a_string_or_path() {
+    // A PATH value is path text. Any other value is refused with the message
+    // preprocess_job_parameters gives for the same native value, rather than read as
+    // text ("true" for a bool, "" for a list) and checked against the constraints.
+    use openjd_expr::{ExprType, ExprValue};
+    let param = expr_param(r#"{"name": "P", "type": "PATH", "allowedValues": ["true", ""]}"#);
+    let cases = [
+        (ExprValue::Bool(true), "bool"),
+        (ExprValue::Int(5), "int"),
+        (
+            ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            "float",
+        ),
+        (ExprValue::Null, "nulltype"),
+        (ExprValue::RangeExpr("1-3".parse().unwrap()), "range_expr"),
+        (ExprValue::Unresolved(ExprType::PATH), "unresolved[path]"),
+        (
+            ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
+            "list[nulltype]",
+        ),
+        (
+            ExprValue::make_list(vec![ExprValue::String("a".into())], ExprType::STRING).unwrap(),
+            "list[string]",
+        ),
+    ];
+    for (value, kind) in cases {
+        assert_eq!(
+            param.check_constraints(&value),
+            Err(format!("Parameter 'P': Cannot coerce {kind} to PATH")),
+            "{value:?}"
+        );
+    }
+    // A string or a path is checked against the constraints.
+    assert_eq!(
+        param.check_constraints(&ExprValue::String("true".into())),
+        Ok(())
+    );
+    assert_eq!(
+        param.check_constraints(&ExprValue::new_path("", PathFormat::Posix)),
+        Ok(())
+    );
+    assert_eq!(
+        param.check_constraints(&ExprValue::String("/a".into())),
+        Err("Parameter 'P': value '/a' is not in allowed values".to_string())
+    );
+}
+
+#[test]
+fn check_constraints_checks_a_scalar_value_as_its_text() {
+    // STRING, INT and FLOAT check a string, a number, a bool or a path as its text.
+    use openjd_expr::ExprValue;
+    let string = expr_param(
+        r#"{"name": "S", "type": "STRING", "allowedValues": ["x", "5", "1.5", "true", "/a"]}"#,
+    );
+    let float = |f| ExprValue::Float(openjd_expr::value::Float64::new(f).unwrap());
+    for value in [
+        ExprValue::String("x".into()),
+        ExprValue::Int(5),
+        float(1.5),
+        ExprValue::Bool(true),
+        ExprValue::new_path("/a", PathFormat::Posix),
+    ] {
+        assert_eq!(string.check_constraints(&value), Ok(()), "{value:?}");
+    }
+    assert_eq!(
+        string.check_constraints(&ExprValue::Bool(false)),
+        Err("Parameter 'S': value 'false' is not in allowed values".to_string())
+    );
+    let int = expr_param(r#"{"name": "I", "type": "INT", "maxValue": 5}"#);
+    for value in [
+        ExprValue::String("5".into()),
+        ExprValue::Int(5),
+        ExprValue::new_path("5", PathFormat::Posix),
+    ] {
+        assert_eq!(int.check_constraints(&value), Ok(()), "{value:?}");
+    }
+    assert_eq!(
+        int.check_constraints(&ExprValue::Int(6)),
+        Err("Parameter 'I': value 6 exceeds maximum 5".to_string())
+    );
+    let float_param = expr_param(r#"{"name": "F", "type": "FLOAT", "maxValue": 1.5}"#);
+    assert_eq!(float_param.check_constraints(&float(1.5)), Ok(()));
+    assert_eq!(
+        float_param.check_constraints(&float(2.5)),
+        Err("Parameter 'F': value 2.5 exceeds maximum 1.5".to_string())
+    );
+}

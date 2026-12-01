@@ -181,7 +181,7 @@ impl JobBoolParameterDefinition {
             _ => Err(format!(
                 "Parameter '{}': expected bool, got {}",
                 self.name,
-                value.type_name()
+                value.expr_type()
             )),
         }
     }
@@ -313,7 +313,7 @@ impl JobRangeExprParameterDefinition {
             _ => Err(format!(
                 "Parameter '{}': expected range_expr, got {}",
                 self.name,
-                value.type_name()
+                value.expr_type()
             )),
         }
     }
@@ -455,7 +455,7 @@ impl JobListStringParameterDefinition {
                 return Err(format!(
                     "Parameter '{}': expected list[string], got {}",
                     self.name,
-                    value.type_name()
+                    value.expr_type()
                 ))
             }
         };
@@ -531,7 +531,7 @@ impl JobListPathParameterDefinition {
                 return Err(format!(
                     "Parameter '{}': expected list[path], got {}",
                     self.name,
-                    value.type_name()
+                    value.expr_type()
                 ))
             }
         };
@@ -622,7 +622,7 @@ impl JobListIntParameterDefinition {
                 return Err(format!(
                     "Parameter '{}': expected list[int], got {}",
                     self.name,
-                    value.type_name()
+                    value.expr_type()
                 ))
             }
         };
@@ -708,7 +708,7 @@ impl JobListFloatParameterDefinition {
                 return Err(format!(
                     "Parameter '{}': expected list[float], got {}",
                     self.name,
-                    value.type_name()
+                    value.expr_type()
                 ))
             }
         };
@@ -823,7 +823,7 @@ impl JobListBoolParameterDefinition {
                 return Err(format!(
                     "Parameter '{}': expected list[bool], got {}",
                     self.name,
-                    value.type_name()
+                    value.expr_type()
                 ))
             }
         };
@@ -903,7 +903,7 @@ impl JobListListIntParameterDefinition {
                 return Err(format!(
                     "Parameter '{}': expected list[list[int]], got {}",
                     self.name,
-                    value.type_name()
+                    value.expr_type()
                 ))
             }
         };
@@ -916,7 +916,7 @@ impl JobListListIntParameterDefinition {
                         return Err(format!(
                             "Parameter '{}': item[{i}] expected list[int], got {}",
                             self.name,
-                            inner.type_name()
+                            inner.expr_type()
                         ))
                     }
                 };

@@ -618,30 +618,27 @@ impl JobParameterDefinition {
     /// Returns a message naming the parameter when the value breaks a
     /// constraint or is not of the definition's type.
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), String> {
-        // Extract string representation for base type constraint checking
-        let s;
-        let str_val = match value {
-            openjd_expr::ExprValue::String(v) => v.as_str(),
-            openjd_expr::ExprValue::Int(v) => {
-                s = v.to_string();
-                &s
+        // The text a STRING, INT or FLOAT value is checked as.
+        let scalar_text = || -> std::borrow::Cow<'_, str> {
+            match value {
+                openjd_expr::ExprValue::String(v) => v.as_str().into(),
+                openjd_expr::ExprValue::Int(v) => v.to_string().into(),
+                openjd_expr::ExprValue::Float(v) => v.to_string().into(),
+                openjd_expr::ExprValue::Bool(v) => v.to_string().into(),
+                openjd_expr::ExprValue::Path { value: v, .. } => v.as_str().into(),
+                _ => "".into(), // List types — base constraint checking doesn't apply
             }
-            openjd_expr::ExprValue::Float(v) => {
-                s = v.to_string();
-                &s
-            }
-            openjd_expr::ExprValue::Bool(v) => {
-                s = v.to_string();
-                &s
-            }
-            openjd_expr::ExprValue::Path { value: v, .. } => v.as_str(),
-            _ => "", // List types — base constraint checking doesn't apply
         };
         match self {
-            Self::STRING(p) => p.check_constraints(str_val),
-            Self::INT(p) => p.check_constraints(str_val),
-            Self::FLOAT(p) => p.check_constraints(str_val),
-            Self::PATH(p) => p.check_constraints(str_val),
+            Self::STRING(p) => p.check_constraints(&scalar_text()),
+            Self::INT(p) => p.check_constraints(&scalar_text()),
+            Self::FLOAT(p) => p.check_constraints(&scalar_text()),
+            // A PATH value is path text: a string or a path, by the rule preprocess
+            // applies to a submitted value, with its message.
+            Self::PATH(p) => p.check_constraints(
+                crate::job::create_job::parameters::path_input_text(value)
+                    .map_err(|e| format!("Parameter '{}': {e}", p.name))?,
+            ),
             Self::BOOL(p) => p.check_value_constraints(value),
             Self::RANGE_EXPR(p) => p.check_value_constraints(value),
             Self::LIST_STRING(p) => p.check_value_constraints(value),

@@ -843,14 +843,15 @@ fn cannot_coerce(value: &openjd_expr::ExprValue, param_type: JobParameterType) -
 /// Any other value is refused with [`cannot_coerce`]'s message, so it is never
 /// rendered into path text.
 ///
-/// [`preprocess_job_parameters`] applies it to a submitted value and
-/// [`build_symbol_table`] to a processed one.
+/// [`preprocess_job_parameters`] applies it to a submitted value,
+/// [`build_symbol_table`] to a processed one, and
+/// `JobParameterDefinition::check_constraints` to the value it checks.
 ///
 /// openjd-sessions applies the same rule when it maps a PATH value
 /// (`Session::path_param_text` in `crates/openjd-sessions/src/session.rs`), with
 /// its own message. `path_parameter_values_are_accepted_alike_by_preprocess_and_session`
 /// there pins the two to accept the same kinds.
-fn path_input_text(value: &openjd_expr::ExprValue) -> Result<&str, String> {
+pub(crate) fn path_input_text(value: &openjd_expr::ExprValue) -> Result<&str, String> {
     match value {
         openjd_expr::ExprValue::String(s) => Ok(s),
         openjd_expr::ExprValue::Path { value, .. } => Ok(value),

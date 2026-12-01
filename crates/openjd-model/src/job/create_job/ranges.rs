@@ -469,7 +469,7 @@ fn resolve_int_range(
                             .map(|e| match e {
                                 ExprValue::Int(i) => Ok(*i),
                                 other => Err(ModelError::Expression(ExpressionError::new(
-                                    format!("Expected int in range, got {}", other.type_name()),
+                                    format!("Expected int in range, got {}", other.expr_type()),
                                 ))),
                             })
                             .collect();
@@ -728,7 +728,7 @@ fn resolve_float_range(
                             ExprValue::Int(i) => float64(i as f64, param_name),
                             other => Err(ModelError::Expression(ExpressionError::new(format!(
                                 "Expected float in range, got {}",
-                                other.type_name()
+                                other.expr_type()
                             )))),
                         })
                         .collect::<Result<Vec<_>, _>>()?

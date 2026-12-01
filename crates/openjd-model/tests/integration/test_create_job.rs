@@ -805,6 +805,63 @@ fn build_symbol_table_binds_an_empty_list_path_value_as_an_empty_list_of_strings
 }
 
 #[test]
+fn a_range_element_of_the_wrong_type_is_named_by_its_expression_type() {
+    // A hand-built LIST[INT] or LIST[FLOAT] value holding lists, which skipped
+    // preprocess, reaches the task range evaluation of `range: "{{Param.L}}"`.
+    use openjd_expr::{ExprType, ExprValue};
+    let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
+    let lists = ExprValue::make_list(vec![ints], ExprType::list(ExprType::INT).unwrap()).unwrap();
+    for (list_type, param_type, task_type) in [
+        ("LIST[INT]", openjd_model::JobParameterType::ListInt, "INT"),
+        (
+            "LIST[FLOAT]",
+            openjd_model::JobParameterType::ListFloat,
+            "FLOAT",
+        ),
+    ] {
+        let jt = decode_job_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "jobtemplate-2023-09",
+                "extensions": ["EXPR"],
+                "name": "t",
+                "parameterDefinitions": [{{"name": "L", "type": "{list_type}"}}],
+                "steps": [{{
+                    "name": "s",
+                    "parameterSpace": {{"taskParameterDefinitions": [
+                        {{"name": "X", "type": "{task_type}", "range": "{{{{Param.L}}}}"}}
+                    ]}},
+                    "script": {{"actions": {{"onRun": {{"command": "x"}}}}}}
+                }}]
+            }}"#
+            )),
+            Some(&["EXPR"]),
+            &CallerLimits::default(),
+        )
+        .expect("template decodes");
+        let values: openjd_model::JobParameterValues = [(
+            "L".to_string(),
+            openjd_model::JobParameterValue {
+                param_type,
+                value: lists.clone(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let err = create_job(&jt, &values, &jt.default_validation_context())
+            .expect_err("the range element is not a number");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Expression error: Expected {} in range, got list[int]",
+                task_type.to_lowercase()
+            ),
+            "{list_type}"
+        );
+    }
+}
+
+#[test]
 fn create_job_refuses_a_hand_built_path_value_that_is_not_a_string_or_path() {
     // create_job given values that skipped preprocess refuses a PATH or LIST[PATH]
     // value of another kind itself, with preprocess's message.

@@ -546,7 +546,7 @@ fn test_bool_rejects_list() {
     let err = bool_param()
         .check_value_constraints(&ExprValue::ListBool(vec![true]))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Flag': expected bool, got list");
+    assert_eq!(err, "Parameter 'Flag': expected bool, got list[bool]");
 }
 
 #[test]
@@ -554,7 +554,7 @@ fn test_bool_rejects_null() {
     let err = bool_param()
         .check_value_constraints(&ExprValue::Null)
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Flag': expected bool, got null");
+    assert_eq!(err, "Parameter 'Flag': expected bool, got nulltype");
 }
 
 // ============================================================
@@ -991,7 +991,10 @@ fn test_list_string_rejects_wrong_type() {
     let err = p
         .check_value_constraints(&ExprValue::ListInt(vec![1]))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Tags': expected list[string], got list");
+    assert_eq!(
+        err,
+        "Parameter 'Tags': expected list[string], got list[int]"
+    );
 }
 
 #[test]
@@ -1131,7 +1134,7 @@ fn test_list_path_rejects_wrong_type_int() {
     let err = list_path_param()
         .check_value_constraints(&ExprValue::ListInt(vec![1]))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Paths': expected list[path], got list");
+    assert_eq!(err, "Parameter 'Paths': expected list[path], got list[int]");
 }
 
 #[test]
@@ -1311,7 +1314,10 @@ fn test_list_float_rejects_wrong_type_int() {
     let err = list_float_param()
         .check_value_constraints(&ExprValue::ListInt(vec![1]))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Weights': expected list[float], got list");
+    assert_eq!(
+        err,
+        "Parameter 'Weights': expected list[float], got list[int]"
+    );
 }
 
 #[test]
@@ -1477,7 +1483,7 @@ fn test_list_int_rejects_wrong_type() {
     let err = p
         .check_value_constraints(&ExprValue::ListFloat(vec![Float64::new(1.0).unwrap()]))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Nums': expected list[int], got list");
+    assert_eq!(err, "Parameter 'Nums': expected list[int], got list[float]");
 }
 
 // Item at boundary
@@ -1618,7 +1624,7 @@ fn test_list_bool_rejects_wrong_type_int() {
     let err = p
         .check_value_constraints(&ExprValue::ListInt(vec![1]))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Flags': expected list[bool], got list");
+    assert_eq!(err, "Parameter 'Flags': expected list[bool], got list[int]");
 }
 
 #[test]
@@ -1738,7 +1744,7 @@ fn test_list_list_int_rejects_wrong_type() {
         .unwrap_err();
     assert_eq!(
         err,
-        "Parameter 'Matrix': expected list[list[int]], got list"
+        "Parameter 'Matrix': expected list[list[int]], got list[int]"
     );
 }
 
@@ -1767,7 +1773,7 @@ fn test_list_list_int_rejects_wrong_inner_type() {
     let err = p.check_value_constraints(&v).unwrap_err();
     assert_eq!(
         err,
-        "Parameter 'Matrix': item[0] expected list[int], got list"
+        "Parameter 'Matrix': item[0] expected list[int], got list[string]"
     );
 }
 

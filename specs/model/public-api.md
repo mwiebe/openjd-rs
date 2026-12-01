@@ -452,7 +452,12 @@ impl JobParameterDefinition {
     /// the merged definition (`MergedParameterDefinition::check_constraints`).
     /// For INT and FLOAT a `String` value is parsed as an `<intstring>` or
     /// `<floatstring>`, ignoring white space around the number (Template
-    /// Schemas §7.5).
+    /// Schemas §7.5). A PATH value must be a string or a path; any other
+    /// value fails with `preprocess_job_parameters`'s message
+    /// (`Parameter 'P': Cannot coerce bool to PATH`). A value of the wrong
+    /// type for BOOL, RANGE_EXPR or a list type fails naming its expression
+    /// type (`Parameter 'P': expected list[int], got list[string]`,
+    /// `... got nulltype`).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), String>;
 }
 ```
