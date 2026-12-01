@@ -157,11 +157,14 @@ pub fn build_symbol_table(
 ```
 
 Builds a `SymbolTable` with `Param.*` and `RawParam.*` entries from processed parameter
-values. Returns `Result` because symbol table insertion can fail.
+values. Returns `Result` because symbol table insertion can fail: a hand-built name that
+conflicts with another (a value at `A` where `A.B` needs a table) fails with
+`Cannot set 'Param.A.B': 'A' is not a table`. Parameters are set in byte-wise name order,
+so the error names the same conflict every time.
 
-PATH types are stored as `Unresolved(PATH)` since the source path format may differ
-from the host path format — the value must be preserved exactly as a string until path
-mapping is applied at session time. `RawParam.*` for PATH types is forced to STRING.
+`PATH` and `LIST[PATH]` parameters get no `Param.*` entry, since the source path format
+may differ from the host path format: the value is kept as a string until path mapping
+is applied at session time. Their `RawParam.*` is a string, or a list of strings.
 
 ### create_job
 

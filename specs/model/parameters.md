@@ -219,7 +219,9 @@ two input modes:
   PATH value is a string or a path, and its text is resolved as a submitted string's is. Any other
   native value is refused before it is resolved, with the message STRING gives a list
   (`Parameter 'P': Cannot coerce bool to PATH`), where STRING takes a native int, float or bool as
-  its text. openjd-model-for-python refuses these too: its `Path()` raises `TypeError`. A native
+  its text. openjd-model-for-python refuses these too: its `Path()` raises `TypeError`. A refused
+  value is named by its expression type, so a list says what it holds (`Cannot coerce
+  list[list[int]] to LIST[STRING]`, `Cannot coerce nulltype to PATH`). A native
   list under `LIST[INT]`, `LIST[FLOAT]` or `LIST[LIST[INT]]` is coerced element by element through
   the same rule as the JSON text form (`coerce_list_elements`), so `[" 1", "2 "]` as a list of
   strings is `[1, 2]`, exactly as the text `'[" 1", "2 "]'` is, and a FLOAT string keeps its

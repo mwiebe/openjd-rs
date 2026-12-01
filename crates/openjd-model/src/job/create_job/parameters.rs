@@ -823,11 +823,12 @@ pub(super) fn coerce_to_job_parameter_type(
     coerce_from_str(s, param_type)
 }
 
-/// The message for a native `value` that no rule coerces to `param_type`.
+/// The message for a native `value` that no rule coerces to `param_type`. It names
+/// the value's expression type, so a list says what it holds (`list[list[int]]`).
 fn cannot_coerce(value: &openjd_expr::ExprValue, param_type: JobParameterType) -> String {
     format!(
         "Cannot coerce {} to {}",
-        value.type_name(),
+        value.expr_type(),
         param_type.as_spec_str()
     )
 }
@@ -1681,8 +1682,14 @@ pub(super) fn json_to_expr_value(
 }
 
 /// Build a symbol table from processed job parameter values.
+///
+/// Parameters are set in byte-wise name order, so that when hand-built names
+/// conflict (a value at `A` where `A.B` needs a table) the error names the same
+/// one every time.
 pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
     let mut symtab = SymbolTable::new();
+    let mut params: Vec<_> = params.iter().collect();
+    params.sort_unstable_by(|a, b| a.0.cmp(b.0));
     for (name, pv) in params {
         // PATH and LIST[PATH] Param.* are excluded from the template-scope symtab.
         // They are host-context only (concrete values depend on session-time path mapping).

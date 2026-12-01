@@ -526,6 +526,34 @@ fn test_build_symbol_table_string() {
     assert_eq!(val.to_display_string(), "hello");
 }
 
+#[test]
+fn build_symbol_table_reports_conflicting_names_in_name_order() {
+    // Hand-built values whose names conflict ("A" is a value where "A.B" needs a
+    // table). Each run builds a fresh HashMap, whose iteration order is seeded per map,
+    // so it can differ between runs. The error names the conflict met when the
+    // parameters are set in byte-wise name order: "A" first, then "A.B".
+    for run in 0..32 {
+        let params: openjd_model::JobParameterValues = ["A.B", "A", "Z", "A.C"]
+            .into_iter()
+            .map(|n| {
+                (
+                    n.to_string(),
+                    openjd_model::JobParameterValue {
+                        param_type: openjd_model::JobParameterType::String,
+                        value: openjd_expr::ExprValue::String("x".into()),
+                    },
+                )
+            })
+            .collect();
+        let err = build_symbol_table(&params).expect_err("the names conflict");
+        assert_eq!(
+            err.to_string(),
+            "Expression error: Cannot set 'Param.A.B': 'A' is not a table",
+            "run {run}"
+        );
+    }
+}
+
 // === merge_job_parameter_definitions ===
 
 #[test]
@@ -8100,7 +8128,7 @@ fn round_trip_options<'a>(td: &'a TestDirs) -> openjd_model::PathParameterOption
 #[test]
 fn preprocess_accepts_its_own_empty_list_path_output() {
     // A LIST[PATH] is a ListString at every length. An empty default must not come out a
-    // ListPath, which the second pass refuses with "Cannot coerce list to LIST[PATH]".
+    // ListPath, which the second pass refuses with "Cannot coerce list[path] to LIST[PATH]".
     let td = TestDirs::new();
     let (jt, filled) = preprocess_defaults(
         r#"{"name": "Empty", "type": "LIST[PATH]", "default": []}"#,
@@ -8236,12 +8264,11 @@ fn a_list_path_value_is_still_refused_for_a_list_string_parameter() {
     );
     let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
         .expect_err("a LIST[PATH] value must not satisfy a LIST[STRING] parameter");
-    let msg = err.to_string();
-    // The whole diagnostic, not two substrings: a degraded message naming both would
+    // The whole diagnostic, not substrings: a degraded message naming both would
     // satisfy a substring pair.
-    assert!(
-        msg.contains("Parameter 'Strings': Cannot coerce list to LIST[STRING]"),
-        "unexpected diagnostic: {msg}"
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'Strings': Cannot coerce list[path] to LIST[STRING]"
     );
 }
 
@@ -8280,10 +8307,10 @@ fn a_submitted_list_path_value_is_refused_at_any_length() {
         );
         let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
             .expect_err("a ListPath must not be accepted verbatim");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("Parameter 'Paths': Cannot coerce list to LIST[PATH]"),
-            "unexpected diagnostic for the {label} case: {msg}"
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Parameter 'Paths': Cannot coerce list[path] to LIST[PATH]",
+            "the {label} case"
         );
     }
 }
@@ -8392,7 +8419,7 @@ fn an_empty_list_of_lists_is_not_a_list_of_strings() {
         .expect_err("an empty list[list[int]] is not a LIST[STRING]");
     assert_eq!(
         err.to_string(),
-        "Validation error: Parameter 'L': Cannot coerce list to LIST[STRING]"
+        "Validation error: Parameter 'L': Cannot coerce list[list[int]] to LIST[STRING]"
     );
 }
 
@@ -10134,11 +10161,11 @@ fn a_scalar_path_parameter_refuses_a_native_value_that_is_not_a_string_or_path()
                 ExprType::STRING,
             )
             .unwrap(),
-            "list",
+            "list[string]",
         ),
         (
             ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
-            "list",
+            "list[nulltype]",
         ),
         (
             ExprValue::make_list(
@@ -10146,7 +10173,7 @@ fn a_scalar_path_parameter_refuses_a_native_value_that_is_not_a_string_or_path()
                 ExprType::PATH,
             )
             .unwrap(),
-            "list",
+            "list[path]",
         ),
         (ExprValue::Bool(true), "bool"),
         (ExprValue::Int(5), "int"),
@@ -10155,7 +10182,7 @@ fn a_scalar_path_parameter_refuses_a_native_value_that_is_not_a_string_or_path()
             "float",
         ),
         (ExprValue::RangeExpr("1-3".parse().unwrap()), "range_expr"),
-        (ExprValue::Null, "null"),
+        (ExprValue::Null, "nulltype"),
     ];
     for (value, kind) in cases {
         let err = preprocess_native_path(&td, value.clone())
