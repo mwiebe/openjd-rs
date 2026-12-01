@@ -197,11 +197,12 @@ reported. The session's own rule for `LIST[PATH]` is wider (see
 every value this one does.
 
 Nothing else is coerced, so some values preprocess accepts are refused here: a string for a
-number, bool or range (`"5"` for `INT`), an int for `FLOAT`, a string, number or bool for a list
-type, which preprocess reads as JSON text, and a list whose element type differs from the
-parameter's, such as a list of strings for `LIST[INT]` or a list of paths for `LIST[STRING]`.
-An empty list that has an element type must have the parameter's, so an empty `list[int]` is
-refused for `LIST[LIST[INT]]`. One value preprocess refuses is taken: a list of paths for `LIST[PATH]`
+number, bool or range (`"5"` for `INT`), an int for `FLOAT`, a string for a list type, which
+preprocess reads as JSON text, and a list whose element type differs from the parameter's, such as
+a list of strings or of floats for `LIST[INT]`. An empty list built with an element type must be
+the parameter's list variant: an empty `list[int]` is refused for `LIST[LIST[INT]]`, and so is a
+`ListList` with no elements and the hint `int` for `LIST[INT]` (`Cannot coerce list[int] to
+LIST[INT]`), which `make_list` never builds. One value preprocess refuses is taken: a list of paths for `LIST[PATH]`
 (`Cannot coerce list[path] to LIST[PATH]` from preprocess; see
 [parameters.md](parameters.md#value-coercion) for why preprocess refuses it).
 **Divergence from openjd-model (Python):** Python's `create_job` refuses a `PATH` or
@@ -254,9 +255,12 @@ name no template defines (`Job parameter values provided for parameters that are
 the template: X`). openjd-rs's `create_job` takes processed values. It coerces nothing, and it does
 neither of the other two, because both depend on inputs it does not have: a `PATH` default is
 joined to the job template's directory, and a value for a parameter that only an environment
-template defines is a valid entry whose definition `create_job` does not see. A parameter with no
-value is unbound, so a field that references it fails (`Undefined variable: 'Param.D'`), and a
-value under a name the job template does not define is kept in `Job.parameters`. Every caller in
+template defines is a valid entry whose definition `create_job` does not see. For the same
+reason it does not refuse a missing value, which Python does even for a parameter no field
+references (`Values missing for required job parameters: D`). A parameter with no value is
+unbound, so a field that references it fails (`Undefined variable: 'Param.D'`), and a job whose
+fields reference none is created without it. A value under a name the job template does not
+define is kept in `Job.parameters`. Every caller in
 this repository (`openjd run`, `openjd summary`, openjd-for-js) and the Python bindings'
 `create_job` call `preprocess_job_parameters` first.
 

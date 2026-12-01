@@ -38,12 +38,12 @@ use openjd_expr::{
 use openjd_model::job::{Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
-    evaluate_let_bindings, merge_job_parameter_definitions, preprocess_job_parameters,
-    template::parse::document_string_to_object, CallerLimits, DocumentType,
-    JobParameterInputValues, JobParameterType, JobParameterValues, ModelError, ModelExtension,
-    PathParameterOptions, StepDependencyGraph, StepParameterSpaceIterator, TaskParameterSet,
-    TemplateSpecificationVersion,
+    build_symbol_table, capabilities, create_job, decode_environment_template, decode_job_template,
+    decode_template, evaluate_let_bindings, merge_job_parameter_definitions,
+    preprocess_job_parameters, template::parse::document_string_to_object, CallerLimits,
+    DocumentType, JobParameterInputValues, JobParameterType, JobParameterValues, ModelError,
+    ModelExtension, PathParameterOptions, StepDependencyGraph, StepParameterSpaceIterator,
+    TaskParameterSet, TemplateSpecificationVersion,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -243,6 +243,11 @@ pub fn pipeline(
     let ctx = template
         .default_validation_context()
         .with_caller_limits(limits());
+    // preprocess gives every value in the stored form create_job checks
+    // (`stored_job_parameter_value` in openjd-model), whatever its message.
+    if let Err(e) = build_symbol_table(&values) {
+        oracle!(false, "build_symbol_table refuses preprocess's values: {e}");
+    }
     let job = match create_job(template, &values, &ctx) {
         Ok(j) => j,
         Err(e) => {
@@ -252,8 +257,7 @@ pub fn pipeline(
                     "template validated but create_job fails with an error no value can cause: {x}"
                 );
             }
-            // preprocess gives every value in the stored form create_job checks
-            // (`stored_job_parameter_value` in openjd-model), typed as its definition.
+            // ... and typed as its definition.
             if let ModelError::DecodeValidation(m) = &e {
                 oracle!(
                     !m.contains(": Cannot coerce ") && !m.contains(": the value is typed "),
@@ -269,7 +273,8 @@ pub fn pipeline(
         oracle!(
             kept.is_some_and(|k| k.param_type == pv.param_type
                 && k.value == pv.value
-                && k.value.expr_type() == pv.value.expr_type()),
+                && k.value.expr_type() == pv.value.expr_type()
+                && k.value.to_display_string() == pv.value.to_display_string()),
             "create_job changed preprocess's value for {name:?}: {:?} -> {:?}",
             pv.value,
             kept.map(|k| &k.value)

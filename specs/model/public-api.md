@@ -287,8 +287,8 @@ INT`), and binds a path, a list of paths or an untyped empty list in
 that form; see [job-creation.md](job-creation.md) ("build_symbol_table").
 `create_job` applies the same check, and also refuses a value whose
 `param_type` differs from the job template's definition; it fills in no
-defaults and keeps a name the job template does not define (see
-job-creation.md, "create_job").
+defaults, does not refuse a missing value, and keeps a name the job
+template does not define (see job-creation.md, "create_job").
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the

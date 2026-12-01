@@ -1199,19 +1199,27 @@ fn create_job_refuses_a_value_that_is_not_in_the_form_preprocess_gives_its_type(
 #[test]
 fn create_job_names_the_first_refused_value_in_name_order() {
     use openjd_expr::ExprValue;
-    use openjd_model::JobParameterType as T;
-    let (jt, mut values) = every_type_template_and_values();
-    for (name, param_type) in [("STRING", T::String), ("BOOL", T::Bool), ("INT", T::Int)] {
-        values.insert(
-            name.to_string(),
-            openjd_model::JobParameterValue {
-                param_type,
-                value: ExprValue::Null,
-            },
-        );
-    }
+    // Every value is refused, so a map order that reached BOOL first by chance is rare.
+    let (jt, good) = every_type_template_and_values();
+    let values: openjd_model::JobParameterValues = good
+        .iter()
+        .map(|(name, pv)| {
+            (
+                name.clone(),
+                openjd_model::JobParameterValue {
+                    param_type: pv.param_type,
+                    value: ExprValue::Null,
+                },
+            )
+        })
+        .collect();
     let err = create_job(&jt, &values, &jt.default_validation_context())
         .expect_err("the values are refused");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'BOOL': Cannot coerce nulltype to BOOL"
+    );
+    let err = build_symbol_table(&values).expect_err("the values are refused");
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'BOOL': Cannot coerce nulltype to BOOL"
@@ -1313,6 +1321,13 @@ fn create_job_stores_a_value_in_the_form_preprocess_gives_it() {
     let empty = || ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap();
     let ints = ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap();
     let cases = [
+        (
+            // A list of strings is kept as it is, with the heap size it records.
+            "LIST_PATH",
+            T::ListPath,
+            ExprValue::ListString(vec!["/a".into()], 0),
+            ExprValue::ListString(vec!["/a".into()], 0),
+        ),
         (
             "PATH",
             T::Path,
@@ -1448,53 +1463,93 @@ fn create_job_checks_constraints_on_the_stored_form() {
 #[test]
 fn every_value_preprocess_gives_is_in_its_stored_form() {
     // `stored_job_parameter_value` checks the form preprocess builds. For each type, a
-    // submitted value, a default, and a value only an environment template defines,
-    // create_job stores preprocess's value unchanged and build_symbol_table binds it.
+    // submitted text value, a submitted native value of another shape, a default, and
+    // a value only an environment template defines: create_job stores preprocess's
+    // value unchanged and build_symbol_table binds it.
     use openjd_expr::{ExprType, ExprValue};
     let td = TestDirs::new();
+    let list = |elements: Vec<ExprValue>, ty: ExprType| ExprValue::make_list(elements, ty).unwrap();
+    let float = |f: f64, text: &str| {
+        ExprValue::Float(openjd_expr::value::Float64::with_str(f, text.into()).unwrap())
+    };
+    // (type, default, text value, native value)
     let types = [
-        ("STRING", r#""s""#, ExprValue::String("t".into())),
-        ("PATH", r#""d""#, ExprValue::String("rel".into())),
-        ("INT", "3", ExprValue::String(" 4 ".into())),
-        ("FLOAT", r#""2.50""#, ExprValue::Int(2)),
-        ("BOOL", "true", ExprValue::String("off".into())),
-        ("RANGE_EXPR", r#""1-3""#, ExprValue::String("2,4".into())),
+        (
+            "STRING",
+            r#""s""#,
+            ExprValue::String("t".into()),
+            ExprValue::Bool(true),
+        ),
+        (
+            "PATH",
+            r#""d""#,
+            ExprValue::String("rel".into()),
+            ExprValue::new_path("/n", PathFormat::Posix),
+        ),
+        (
+            "INT",
+            "3",
+            ExprValue::String(" 4 ".into()),
+            float(5.0, "5.0"),
+        ),
+        ("FLOAT", r#""2.50""#, ExprValue::Int(2), float(2.5, "2.50")),
+        (
+            "BOOL",
+            "true",
+            ExprValue::String("off".into()),
+            ExprValue::Int(1),
+        ),
+        (
+            "RANGE_EXPR",
+            r#""1-3""#,
+            ExprValue::String("2,4".into()),
+            ExprValue::RangeExpr("1-2".parse().unwrap()),
+        ),
         (
             "LIST[STRING]",
             r#"["a"]"#,
             ExprValue::String(r#"["b", "c"]"#.into()),
+            list(vec![ExprValue::String("x".into())], ExprType::STRING),
         ),
         (
             "LIST[PATH]",
             r#"["d"]"#,
             ExprValue::String(r#"["e", "/f"]"#.into()),
+            list(vec![], ExprType::NULLTYPE),
         ),
         (
             "LIST[INT]",
             "[1]",
-            ExprValue::make_list(vec![ExprValue::String("2".into())], ExprType::STRING).unwrap(),
+            list(vec![ExprValue::String("2".into())], ExprType::STRING),
+            list(vec![float(1.0, "1.0")], ExprType::FLOAT),
         ),
         (
             "LIST[FLOAT]",
             "[1.5]",
             ExprValue::String("[2, 2.50]".into()),
+            list(vec![ExprValue::Int(1)], ExprType::INT),
         ),
         (
             "LIST[BOOL]",
             "[true]",
             ExprValue::String("[1, \"no\"]".into()),
+            list(vec![ExprValue::Bool(false)], ExprType::BOOL),
         ),
         (
             "LIST[LIST[INT]]",
             "[[1], []]",
             ExprValue::String("[[2, 3], []]".into()),
+            list(
+                vec![list(vec![ExprValue::String("1".into())], ExprType::STRING)],
+                ExprType::list(ExprType::STRING).unwrap(),
+            ),
         ),
     ];
     let name = |ty: &str| ty.replace(['[', ']'], "_");
     let definitions = |suffix: &str, with_default: bool| {
         types
             .iter()
-            .map(|(ty, default, _)| {
+            .map(|(ty, default, _, _)| {
                 let default = if with_default {
                     format!(r#", "default": {default}"#)
                 } else {
@@ -1510,8 +1565,9 @@ fn every_value_preprocess_gives_is_in_its_stored_form() {
     };
     let jt = decode_job_template(
         minimal_expr_job_template(&format!(
-            "{}, {}",
-            definitions("Given", false),
+            "{}, {}, {}",
+            definitions("Text", false),
+            definitions("Native", false),
             definitions("Default", true)
         )),
         Some(&["EXPR"]),
@@ -1524,11 +1580,16 @@ fn every_value_preprocess_gives_is_in_its_stored_form() {
         .expect("environment template decodes");
     let input: JobParameterInputValues = types
         .iter()
-        .map(|(ty, _, value)| (format!("{}Given", name(ty)), value.clone()))
+        .flat_map(|(ty, _, text, native)| {
+            [
+                (format!("{}Text", name(ty)), text.clone()),
+                (format!("{}Native", name(ty)), native.clone()),
+            ]
+        })
         .collect();
     let values = preprocess_job_parameters(&jt, &input, &[env], &round_trip_options(&td))
         .expect("preprocess accepts the values");
-    assert_eq!(values.len(), 3 * types.len());
+    assert_eq!(values.len(), 4 * types.len());
     let job = create_job(&jt, &values, &jt.default_validation_context())
         .expect("create_job accepts preprocess's values");
     let symtab = build_symbol_table(&values).expect("the table builds");
@@ -1537,8 +1598,14 @@ fn every_value_preprocess_gives_is_in_its_stored_form() {
         assert_eq!(kept.param_type, pv.param_type, "{name}");
         assert_eq!(kept.value, pv.value, "{name}");
         assert_eq!(kept.value.expr_type(), pv.value.expr_type(), "{name}");
+        // `==` compares a float by value and a list by its elements; the text a
+        // value renders, and a list of strings' recorded heap size, are kept too.
+        assert_eq!(
+            kept.value.to_display_string(),
+            pv.value.to_display_string(),
+            "{name}"
+        );
         if pv.param_type == openjd_model::JobParameterType::ListPath {
-            // A list of strings records its heap size, which the memory budget reads.
             assert_eq!(kept.value.memory_size(), pv.value.memory_size(), "{name}");
         }
         let raw = symtab
@@ -1546,6 +1613,11 @@ fn every_value_preprocess_gives_is_in_its_stored_form() {
             .expect("RawParam is set");
         assert_eq!(raw.expr_type(), pv.value.expr_type(), "RawParam.{name}");
         assert_eq!(raw, &pv.value, "RawParam.{name}");
+        assert_eq!(
+            raw.to_display_string(),
+            pv.value.to_display_string(),
+            "RawParam.{name}"
+        );
     }
 }
 

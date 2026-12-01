@@ -124,7 +124,10 @@ formats, and requires:
 
 **`pipeline`** (every model target) runs preprocess → `create_job` → parameter
 space iteration → dependency graph → run-time resolution, and requires:
-preprocessing is idempotent; `create_job` is deterministic and
+preprocessing is idempotent; `create_job` accepts every value preprocess gives (it
+refuses none as `Cannot coerce` or `the value is typed`, `build_symbol_table` binds them)
+and stores each one unchanged (type, value, expression type and display text); `create_job` is
+deterministic and
 Eq/Hash agree, and a job created from a fresh decode of the template's source and a
 fresh copy of the values serializes to the same bytes; `len()` matches iteration, `get(i)` equals the i-th iterated
 set, and every iterated set passes `contains`/`validate_containment`; topological order respects every dependency; every job task parameter and cancelation mode survives a serde round trip unchanged; and **a template that
