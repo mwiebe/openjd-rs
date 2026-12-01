@@ -428,8 +428,8 @@ impl FunctionLibrary {
     /// Panics, in release builds too, when `signature` is not a signature
     /// type (`code() != TypeCode::Signature`), with the message
     /// `Function '<name>' needs a signature type such as '(int) -> int',
-    /// got '<signature>'`, so no library holds an overload that no call can
-    /// match.
+    /// got '<signature>'` (the type's `Display`), so no library holds an
+    /// overload that no call can match.
     pub fn register<F>(&mut self, name: &str, signature: ExprType, implementation: F)
     where
         F: Fn(&mut dyn EvalContext, &[ExprValue]) -> Result<ExprValue, ExpressionError>
@@ -438,9 +438,9 @@ impl FunctionLibrary {
     /// Register from a signature string (as in the spec):
     /// `lib.register_sig("len", "(list[T1]) -> int", len_list)?`.
     /// `Err` with `ExprType::parse`'s message when the text does not parse,
-    /// and with `register`'s panic message when it parses as a type that is
-    /// not a signature (`"int"`, `"((int) -> int)?"`). Nothing is
-    /// registered on `Err`.
+    /// and with `register`'s panic message, quoting `sig_str` as given, when
+    /// it parses as a type that is not a signature (`"int"`,
+    /// `"((int) -> int)?"`). Nothing is registered on `Err`.
     pub fn register_sig<F>(
         &mut self, name: &str, sig_str: &str, implementation: F,
     ) -> Result<(), String>

@@ -879,15 +879,20 @@ fn register_sig_refuses_a_non_signature_and_the_call_stays_an_error() {
 }
 
 /// `register` panics, in release builds too, on a type that is not a
-/// signature.
+/// signature, and leaves the library without the overload.
 #[test]
-#[should_panic(
-    expected = "Function 'host_fn' needs a signature type such as '(int) -> int', got 'list[int]'"
-)]
 fn register_panics_on_a_non_signature() {
     fn one(_: &mut dyn EvalContext, _: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
         Ok(ExprValue::Int(1))
     }
     let mut lib = FunctionLibrary::new();
-    lib.register("host_fn", ExprType::list(ExprType::INT).unwrap(), one);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lib.register("host_fn", ExprType::list(ExprType::INT).unwrap(), one)
+    }))
+    .unwrap_err();
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("Function 'host_fn' needs a signature type such as '(int) -> int', got 'list[int]'")
+    );
+    assert!(lib.get_signatures("host_fn").is_empty());
 }

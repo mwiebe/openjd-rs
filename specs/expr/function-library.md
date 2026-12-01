@@ -236,9 +236,13 @@ panics with the same message, in release builds too:
 Function 'f' needs a signature type such as '(int) -> int', got 'int'
 ```
 
-`register` keeps its infallible signature, so a non-signature type there is
-a programming error in the host, like an out-of-range index. A type that
-contains a signature, such as `((int) -> int)?`, is not a signature.
+`register_sig` quotes the text it was given, and `register` the type's
+`Display`, which writes a union's members in normalized order
+(`string | int` is shown as `int | string`). `register` is infallible, so a
+non-signature type there is a programming error in the host, like an
+out-of-range index; a host that cannot rule it out checks
+`signature.code() == TypeCode::Signature` first. A type that contains a
+signature, such as `((int) -> int)?`, is not a signature.
 
 ## Three-Phase Dispatch
 

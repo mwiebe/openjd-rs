@@ -1484,7 +1484,7 @@ pub fn types(data: &[u8]) {
                 Ok(())
             } else {
                 Err(format!(
-                    "Function 'f' needs a signature type such as '(int) -> int', got '{shown}'"
+                    "Function 'f' needs a signature type such as '(int) -> int', got '{text}'"
                 ))
             };
             oracle!(

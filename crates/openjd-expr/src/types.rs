@@ -363,7 +363,8 @@ impl ExprType {
 
     /// The argument types of a signature: every parameter except the last.
     ///
-    /// Empty for a type that is not a signature, which takes no arguments.
+    /// Empty for a type that is not a signature, which has no argument
+    /// types. Such a type matches no call ([`Self::match_call`]).
     pub fn sig_params(&self) -> &[ExprType] {
         match (self.code, self.params.split_last()) {
             (TypeCode::Signature, Some((_, params))) => params,
