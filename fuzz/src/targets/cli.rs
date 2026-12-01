@@ -8,8 +8,9 @@
 //! never touches the filesystem.
 //!
 //! Oracles: `Name=Value` arguments parse to exactly that pair; a number in
-//! an inline JSON argument is a float for a FLOAT parameter and text that
-//! reads back as the same number otherwise; a parsed task-parameter set has
+//! an inline JSON argument is a float for a FLOAT parameter, and otherwise
+//! an integer's digits as written or a float's text that reads back as the
+//! same number; a parsed task-parameter set has
 //! one entry per argument; parsed extensions are all supported names.
 
 use crate::cli_params::{
@@ -122,8 +123,10 @@ pub fn args(data: &[u8]) {
 }
 
 /// A single inline JSON `--job-param` argument: a number given to a FLOAT
-/// parameter is that float; given to any other parameter it is text, an
-/// integer's JSON spelling or a float that reads back as the same `f64`.
+/// parameter is that float; given to any other parameter it is text: an
+/// integer's digits as written, as Python's `str(int)` writes them (`-0` is
+/// `0`; the CLI's rule is `python_int_text` in `params.rs`), or a float that
+/// reads back as the same `f64`.
 fn json_numbers(arg: &str, float_params: &HashSet<String>) {
     if !(arg.starts_with('{') && arg.ends_with('}')) {
         return;
@@ -131,6 +134,18 @@ fn json_numbers(arg: &str, float_params: &HashSet<String>) {
     let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(arg) else {
         return;
     };
+    // The text each member was written with; `arg` parsed as an object above.
+    let texts: std::collections::HashMap<String, &serde_json::value::RawValue> =
+        match serde_json::from_str(arg) {
+            Ok(texts) => texts,
+            Err(e) => {
+                oracle!(
+                    false,
+                    "--job-param {arg:?} parsed as a Value but not as text: {e}"
+                );
+                return;
+            }
+        };
     let Ok(params) = parse_cli_parameters(&[arg.to_string()], float_params) else {
         oracle!(
             false,
@@ -149,7 +164,11 @@ fn json_numbers(arg: &str, float_params: &HashSet<String>) {
         let ok = match got {
             Some(ExprValue::Float(x)) => float_params.contains(k) && x.value() == f,
             Some(ExprValue::String(s)) if !float_params.contains(k) => {
-                if n.is_f64() {
+                let text = texts.get(k).map(|t| t.get()).unwrap_or_default();
+                let digits = text.strip_prefix('-').unwrap_or(text);
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    *s == if digits == "0" { "0" } else { text }
+                } else if n.is_f64() {
                     s.parse::<f64>()
                         .is_ok_and(|r| r == f && r.is_sign_negative() == f.is_sign_negative())
                 } else {

@@ -797,6 +797,31 @@ steps:
     }
 
     #[test]
+    fn test_params_json_key_given_twice_is_read_from_its_last_text() {
+        // A JSON document's value and the text it is read from are paired by
+        // key, so a key given twice has its last value and that value's text.
+        let template = int_params_template();
+        let template = template.path().to_str().unwrap();
+        let (args, _files) = json_param_args(r#""L": [1.0], "L": [2]"#);
+        for arg in &args[..2] {
+            let (code, stdout, stderr) = run_cli(&["run", template, "-p", arg]);
+            assert_eq!(code, 0, "{arg}: stderr: {stderr}");
+            assert!(stdout.contains(" L=[2] "), "{arg}: stdout: {stdout}");
+        }
+        let (args, _files) = json_param_args(r#""L": [2], "L": [-9223372036854775809]"#);
+        for arg in &args[..2] {
+            let (code, stdout, stderr) = run_cli(&["run", template, "-p", arg]);
+            assert_ne!(code, 0, "{arg}: stdout: {stdout}");
+            let want = "ERROR: Validation error: Parameter 'L': item[0]: Value \
+                        '-9223372036854775809' is not a valid integer or integer string.";
+            assert!(
+                stdout.contains(want) || stderr.contains(want),
+                "{arg}: stdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+    }
+
+    #[test]
     fn test_params_json_integers_keep_their_digits() {
         // An integer in a JSON document is its digits as Python's `str(int)`
         // writes them, even one serde_json reads as a float: a STRING keeps

@@ -131,6 +131,8 @@ fn json_value_texts(
 ///   `str(int)` writes them, so a STRING keeps them and an INT reads them, or
 ///   quotes them in an error: `-0` is `0`, and an integer below `i64::MIN` or
 ///   above `u64::MAX` keeps its digits although serde_json reads it as a float.
+///   (A number too large for an `f64` never gets here: serde_json refuses the
+///   document that holds it.)
 /// - Otherwise, a number serde_json reads as a float is its text as Python
 ///   writes it (`repr(float)`, which is also `str(float)`): `format_float`'s
 ///   text, but `-0.0` for negative zero. An INT or BOOL reads that text, so
@@ -171,7 +173,9 @@ fn json_val_to_expr(
 
 /// The JSON number `text` as Python's `str(int)` writes it, or `None` when `text`
 /// has a fraction or an exponent. JSON writes an integer with no leading zeros
-/// and no `+`, so its digits are Python's, except that `-0` is `0`.
+/// and no `+`, so its digits are Python's, except that `-0` is `0`. The fuzz
+/// target `cli_args` (`json_numbers` in `fuzz/src/targets/cli.rs`) checks the
+/// same rule on what [`parse_cli_parameters`] returns.
 fn python_int_text(text: &str) -> Option<String> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {

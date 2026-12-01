@@ -11191,7 +11191,8 @@ fn list_number_items_of_other_element_types_are_read_by_their_json_value() {
         .collect();
     assert_eq!(paths.len(), 2, "{paths:?}");
     for (path, name) in paths.iter().zip(["1.5", "1e+20"]) {
-        assert!(path.ends_with(&format!("/{name}")), "{paths:?}");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert!(path.ends_with(&format!("{sep}{name}")), "{paths:?}");
     }
 }
 

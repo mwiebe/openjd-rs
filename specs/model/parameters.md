@@ -230,9 +230,10 @@ two input modes:
   constraints, which it reads as `Decimal`. It refuses a float item of a `LIST[INT]` too, with
   `list items must be integers, got float.` rather than this crate's
   `item[0]: Value '1.0' is not a valid integer or integer string.` It reads an integer item of
-  any size and does not check the 64-bit range when it preprocesses a value, so
-  `'[-9223372036854775809]'` passes there and fails later, when the symbol table is built,
-  with `Integer overflow: result is outside the 64-bit signed range`.
+  any size and does not check the 64-bit range of an item, so `preprocess_job_parameters` and
+  `create_job` accept `'[-9223372036854775809]'`, and `create_job_with_symbol_tables`, which a
+  run uses, fails when it builds the symbol table, with
+  `Integer overflow: result is outside the 64-bit signed range`.
 
 - **Library input** (typed ExprValue): Validated via `coerce_to_job_parameter_type` — checks type
   compatibility, performs numeric widening (int → float), validates list element types. A scalar

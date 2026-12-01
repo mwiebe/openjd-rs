@@ -86,8 +86,9 @@ the names of the FLOAT parameters the job and environment templates define
   error. In a JSON document (inline or `file://`) this is read from the text the integer was
   written with (serde_json's `RawValue`), so it holds for an integer below `i64::MIN` or above
   `u64::MAX` too, which serde_json reads as a float: `{"I": -9223372036854775809}` is refused
-  with an error quoting `-9223372036854775809`. `-0` is `0`, which an INT accepts, as Python
-  does.
+  with an error quoting `-9223372036854775809`. It does not hold for a number too large for an
+  `f64`, which serde_json refuses, so the whole document is refused (see the divergences
+  below). `-0` is `0`, which an INT accepts, as Python does.
 - For any other parameter, a number serde_json reads as a float is an `ExprValue::String`
   holding its text as Python writes it (`repr(float)`, which is also `str(float)`):
   `format_float`'s text, but `-0.0` for negative zero. A STRING gets that text, as Python's
@@ -127,9 +128,15 @@ value itself, so the differences include:
   `list items must be integers, got float.`, this one's
   `item[0]: Value '3.0' is not a valid integer or integer string.`
 - Python reads an integer of any size from a JSON or YAML document and does not check the
-  signed 64-bit range of a `LIST[INT]` item when it preprocesses the value:
-  `[-9223372036854775809]` fails later, when the symbol table is built, with
+  signed 64-bit range of a `LIST[INT]` item when it creates the job: `[-9223372036854775809]`
+  fails when the run builds the job's symbol tables, with
   `Integer overflow: result is outside the 64-bit signed range`.
+- Python reads a JSON number of any size. serde_json refuses a number too large for an `f64`
+  (`1e400`, or an integer of about 310 digits or more), so a JSON document holding one is
+  refused whole here, with the document's message (`Job parameter string ('...') not
+  formatted correctly. ...` inline, `Job parameter file '...' should contain a dictionary.`
+  for a file), while Python takes it: a STRING keeps the digits. `-p S=<digits>` keeps them
+  here too.
 - Python reads a YAML parameter file as YAML 1.1, so `F: 1e20` is the string `1e20` there and
   the number `1e20` here.
 
