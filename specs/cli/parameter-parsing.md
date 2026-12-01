@@ -113,7 +113,8 @@ keeps its spelling (Template Schemas §7.5) and is written `2`.
 ## Task Parameters (`-t` / `--task-param`)
 
 `parse_task_params()` handles the `-t`/`--task-param` argument for the `run` command. It
-accepts only `NAME=VALUE` format and returns a `HashMap<String, String>`.
+accepts only `NAME=VALUE` format and returns a `TaskParamArgs`, an `IndexMap<String, String>` in
+the order the arguments were given.
 
 ```
 openjd run template.yaml -t Frame=42 -t Quality=high
@@ -144,7 +145,8 @@ This matches the Python CLI's error accumulation pattern for task parameters.
 ## Task Sets (`--tasks`)
 
 `parse_tasks_arg()` handles the `--tasks` argument, which specifies multiple complete
-task parameter sets. It returns a `Vec<HashMap<String, String>>`.
+task parameter sets. It returns a `Vec<TaskParamArgs>`, each map in the order its keys appear in
+the document ([run.md](run.md#explicit-task-parameters)).
 
 ### Format: Inline JSON Array
 

@@ -194,14 +194,14 @@ impl<'de> serde::Deserialize<'de> for TaskKeyOrder {
                         self,
                         mut map: A,
                     ) -> Result<Keys, A::Error> {
-                        let mut keys: Vec<String> = Vec::new();
+                        // An IndexSet keeps the first position of a key given twice,
+                        // in O(1) per key.
+                        let mut keys = indexmap::IndexSet::new();
                         while let Some(k) = map.next_key::<String>()? {
                             map.next_value::<serde::de::IgnoredAny>()?;
-                            if !keys.contains(&k) {
-                                keys.push(k);
-                            }
+                            keys.insert(k);
                         }
-                        Ok(Keys(keys))
+                        Ok(Keys(keys.into_iter().collect()))
                     }
                 }
                 d.deserialize_map(V)

@@ -282,9 +282,12 @@ fails on the first name that conflicts with one set before it (a value
 at `A` where `A.B` needs a table), so the error is the same on every run.
 It refuses a `PATH` value that is not a string or a path, and a
 `LIST[PATH]` value that is not a list of strings or paths or an empty
-`list[nulltype]`, with the message `preprocess_job_parameters` gives
-(`Validation error: Parameter 'P': Cannot coerce bool to PATH`); see
-[job-creation.md](job-creation.md) ("build_symbol_table").
+`list[nulltype]`, with a `Cannot coerce` message
+(`Validation error: Parameter 'P': Cannot coerce bool to PATH`), the one
+`preprocess_job_parameters` gives for the same native value except where
+[job-creation.md](job-creation.md) ("build_symbol_table") says otherwise.
+`create_job` refuses such a value with the same message before it checks
+the parameter's constraints.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the
@@ -457,7 +460,8 @@ impl JobParameterDefinition {
     /// (`Parameter 'P': Cannot coerce bool to PATH`). A value of the wrong
     /// type for BOOL, RANGE_EXPR or a list type fails naming its expression
     /// type (`Parameter 'P': expected list[int], got list[string]`,
-    /// `... got nulltype`).
+    /// `... got nulltype`). openjd-model (Python) words these refusals
+    /// differently (`Value (True) for parameter P must be string type.`).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), String>;
 }
 ```

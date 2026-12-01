@@ -505,9 +505,9 @@ async fn execute_parameter_space_tasks(
         };
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        // In the step's definition order, as openjd-cli (Python) prints them, rather
-        // than the order the iterator's combination tree gives (`Mid, Alpha, Zeta` for
-        // `(Alpha, Zeta) * Mid`).
+        // In the step's definition order, rather than the order the iterator's
+        // combination tree gives (`Mid, Alpha, Zeta` for `(Alpha, Zeta) * Mid`). See
+        // specs/cli/run.md for how this differs from openjd-cli (Python).
         for (name, value) in in_definition_order(step, &task_params) {
             println!(
                 "{}\t{}({}) = {}",

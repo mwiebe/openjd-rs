@@ -387,7 +387,30 @@ impl MergedParameterDefinition {
     /// `range_expr` is checked in canonical form against the lengths of the
     /// definitions whose document lists `ENV_PARAMS`, and against no lengths
     /// when none does (§2.10).
+    ///
+    /// A `PATH` or `LIST[PATH]` value is checked as its text, so a value with none (a bool
+    /// for `PATH`, a list of ints for `LIST[PATH]`) fails first, with the message
+    /// [`build_symbol_table`] and [`preprocess_job_parameters`] give for it.
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
+        let text;
+        let value = match self.param_type {
+            JobParameterType::Path | JobParameterType::ListPath => {
+                text = path_parameter_text(value, self.param_type).map_err(|e| {
+                    ModelError::DecodeValidation(format!("Parameter '{}': {e}", self.name))
+                })?;
+                &text
+            }
+            JobParameterType::String
+            | JobParameterType::Int
+            | JobParameterType::Float
+            | JobParameterType::Bool
+            | JobParameterType::RangeExpr
+            | JobParameterType::ListString
+            | JobParameterType::ListInt
+            | JobParameterType::ListFloat
+            | JobParameterType::ListBool
+            | JobParameterType::ListListInt => value,
+        };
         match value {
             openjd_expr::ExprValue::Int(v) => {
                 if let Some(min) = self.min_value_i64 {
@@ -1701,6 +1724,11 @@ pub(super) fn json_to_expr_value(
 /// Parameters are set in byte-wise name order, so that when hand-built names
 /// conflict (a value at `A` where `A.B` needs a table) the error names the same
 /// one every time.
+///
+/// A `PATH` or `LIST[PATH]` parameter gets no `Param.*` entry, and its `RawParam.*` is
+/// the value's text. A value with no text, such as a bool for `PATH` or a list of
+/// ints for `LIST[PATH]`, fails with a [`ModelError::DecodeValidation`] naming the
+/// parameter (`Parameter 'P': Cannot coerce bool to PATH`).
 pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
     let mut symtab = SymbolTable::new();
     let mut params: Vec<_> = params.iter().collect();
@@ -1719,10 +1747,9 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
         // A PATH or LIST[PATH] value is bound as its text. A value with no text is
         // refused with the message preprocess gives for the same native value.
         let raw_value = match pv.param_type {
-            JobParameterType::Path => {
-                path_input_text(&pv.value).map(|s| openjd_expr::ExprValue::String(s.to_string()))
+            JobParameterType::Path | JobParameterType::ListPath => {
+                path_parameter_text(&pv.value, pv.param_type)
             }
-            JobParameterType::ListPath => list_path_input_texts(&pv.value),
             JobParameterType::String
             | JobParameterType::Int
             | JobParameterType::Float
@@ -1740,21 +1767,36 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
     Ok(symtab)
 }
 
-/// The text of a processed LIST[PATH] value, as a list of strings.
+/// The text of a processed PATH or LIST[PATH] value: a string, or a list of strings.
 ///
-/// The value is a list of strings or of paths, or an empty list of no element type
+/// A PATH value is a string or a path ([`path_input_text`]). A LIST[PATH] value is a
+/// list of strings or of paths, or an empty list of no element type
 /// ([`is_untyped_empty_list`]). Any other value is refused with [`cannot_coerce`]'s
-/// message, as [`preprocess_job_parameters`] refuses the same native list. Unlike
-/// preprocess, [`build_symbol_table`] reads no string as JSON text, since a processed
-/// value is never text, and takes a list of paths.
-fn list_path_input_texts(value: &openjd_expr::ExprValue) -> Result<openjd_expr::ExprValue, String> {
+/// message, as [`preprocess_job_parameters`] refuses the same native value. Unlike
+/// preprocess, this reads no string as JSON text for LIST[PATH], since a processed
+/// value is never text, and takes a list of paths. [`build_symbol_table`] and
+/// [`MergedParameterDefinition::check_constraints`] (so `create_job`) apply it.
+///
+/// openjd-sessions maps a LIST[PATH] value by a wider rule
+/// (`Session::map_list_path_param` in `crates/openjd-sessions/src/session.rs`): it also
+/// takes a path, an empty list of any element type, and a list of lists of paths or
+/// strings. `list_path_values_accepted_by_create_job_are_accepted_by_the_session` there
+/// pins every value this accepts to be accepted by the session too, and names the
+/// values only the session takes.
+fn path_parameter_text(
+    value: &openjd_expr::ExprValue,
+    param_type: JobParameterType,
+) -> Result<openjd_expr::ExprValue, String> {
     use openjd_expr::ExprValue;
+    if param_type == JobParameterType::Path {
+        return path_input_text(value).map(|s| ExprValue::String(s.to_string()));
+    }
     match value {
         ExprValue::ListString(elements, _) | ExprValue::ListPath(elements, _, _) => {
             Ok(ExprValue::ListString(elements.clone(), 0))
         }
         _ if is_untyped_empty_list(value) => Ok(ExprValue::ListString(Vec::new(), 0)),
-        other => Err(cannot_coerce(other, JobParameterType::ListPath)),
+        other => Err(cannot_coerce(other, param_type)),
     }
 }
 

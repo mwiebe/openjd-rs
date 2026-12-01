@@ -172,13 +172,19 @@ the rule `preprocess_job_parameters` applies to a submitted one (`path_input_tex
 (`list[nulltype]`, the Python bindings' `[]`), which binds an empty list of strings. Any other
 value fails with preprocess's message for the same native value, in a
 `ModelError::DecodeValidation`: `Parameter 'P': Cannot coerce bool to PATH`,
-`Parameter 'L': Cannot coerce list[int] to LIST[PATH]`. So `create_job`, which calls this, refuses
-a hand-built value that skipped preprocess rather than leaving it to the session. An empty list
+`Parameter 'L': Cannot coerce list[int] to LIST[PATH]`. `create_job` applies the same rule
+(`path_parameter_text`) when it checks the parameters' constraints, before it calls this, so it
+refuses a hand-built value that skipped preprocess, constrained or not, rather than leaving it to
+the session. The session's own rule for `LIST[PATH]` is wider (see
+[sessions session.md](../sessions/session.md)), and a test in openjd-sessions pins it to accept
+every value this one does. An empty list
 with an element type other than string or path (`list[int]`) is refused, as preprocess refuses it.
 Two values differ from preprocess: a list of paths, of any length, which preprocess refuses
 (`Cannot coerce list[path] to LIST[PATH]`), is taken here; and a string, number or bool for
 `LIST[PATH]`, which preprocess reads as JSON text, is refused here, since a processed value is
-never text.
+never text. **Divergence from openjd-model (Python):** Python's `create_job` refuses these values
+with its own messages (`Parameter L: list items must be strings, got int.`, or a `TypeError` for
+a PATH value that is not text), and refuses a list of paths for `LIST[PATH]`.
 
 ### create_job
 

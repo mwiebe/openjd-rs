@@ -3206,6 +3206,12 @@ impl Session {
     /// branches of [`build_symbol_table`](Session::build_symbol_table) use
     /// this, so a value maps the same way with or without a base symbol
     /// table.
+    ///
+    /// openjd-model refuses a LIST[PATH] value with no text in `create_job`
+    /// by a narrower rule (`path_parameter_text` in
+    /// `crates/openjd-model/src/job/create_job/parameters.rs`).
+    /// `list_path_values_accepted_by_create_job_are_accepted_by_the_session`
+    /// pins this to accept every value that rule accepts, with the same text.
     fn map_list_path_param(
         &self,
         key: &str,
@@ -4874,6 +4880,73 @@ mod typed_param_seeding_tests {
         }
         // Strings and paths are accepted; nothing else is.
         assert_eq!(accepted, 5);
+    }
+
+    #[test]
+    fn list_path_values_accepted_by_create_job_are_accepted_by_the_session() {
+        // openjd-model's `path_parameter_text` and `Session::map_list_path_param`
+        // decide which LIST[PATH] values have text. The session's rule is wider: every
+        // value the model takes, the session takes with the same text, and the session
+        // also takes exactly the values listed as `session_only` here.
+        use openjd_expr::path_mapping::PathFormat;
+        let list = |elements, t| ExprValue::make_list(elements, t).unwrap();
+        let path = |p: &str| ExprValue::new_path(p, PathFormat::Posix);
+        let both = vec![
+            list(vec![ExprValue::String("/a".into())], ExprType::STRING),
+            list(vec![], ExprType::STRING),
+            list(vec![path("/a"), path("/b")], ExprType::PATH),
+            list(vec![], ExprType::PATH),
+            list(vec![], ExprType::NULLTYPE),
+        ];
+        let session_only = vec![
+            path("/a"),
+            list(vec![], ExprType::INT),
+            list(vec![], ExprType::list(ExprType::INT).unwrap()),
+            ExprValue::ListList(vec![path("/a")], ExprType::PATH, 0),
+            ExprValue::ListList(vec![ExprValue::String("/a".into())], ExprType::STRING, 0),
+        ];
+        let neither = vec![
+            ExprValue::String("/a".into()),
+            ExprValue::Bool(true),
+            ExprValue::Null,
+            ExprValue::Unresolved(ExprType::list(ExprType::PATH).unwrap()),
+            list(vec![ExprValue::Int(1)], ExprType::INT),
+            list(
+                vec![list(vec![ExprValue::Int(1)], ExprType::INT)],
+                ExprType::list(ExprType::INT).unwrap(),
+            ),
+        ];
+        let model = |value: &ExprValue| {
+            let params: openjd_model::JobParameterValues = [(
+                "L".to_string(),
+                JobParameterValue {
+                    param_type: JobParameterType::ListPath,
+                    value: value.clone(),
+                },
+            )]
+            .into_iter()
+            .collect();
+            openjd_model::build_symbol_table(&params)
+                .ok()
+                .and_then(|t| t.get_value("RawParam.L").map(|v| v.to_display_string()))
+        };
+        let session = |value: &ExprValue| {
+            build_symtab_from_scratch(vec![("L", JobParameterType::ListPath, value.clone())])
+                .ok()
+                .and_then(|t| t.get_value("Param.L").map(|v| v.to_display_string()))
+        };
+        for value in &both {
+            let m = model(value).unwrap_or_else(|| panic!("model refuses {value:?}"));
+            assert_eq!(session(value), Some(m), "{value:?}");
+        }
+        for value in &session_only {
+            assert_eq!(model(value), None, "model, {value:?}");
+            assert!(session(value).is_some(), "session, {value:?}");
+        }
+        for value in &neither {
+            assert_eq!(model(value), None, "model, {value:?}");
+            assert_eq!(session(value), None, "session, {value:?}");
+        }
     }
 
     // ── A PATH parameter whose value is neither a string nor a path ──

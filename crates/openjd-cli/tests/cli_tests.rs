@@ -3569,9 +3569,9 @@ steps:
             "",
         ]);
         assert_ne!(code, 0, "non-list should fail");
-        assert!(
-            stderr.contains("list") || stderr.contains("must be"),
-            "stderr: {stderr}"
+        assert_eq!(
+            stderr,
+            "ERROR: --tasks argument must be a list of maps from string to string when decoded.\n"
         );
     }
 
@@ -3644,9 +3644,8 @@ steps:
         f
     }
 
-    // `--tasks` values are held in a HashMap, whose iteration order is seeded per map,
-    // so each of these tests runs the CLI several times: a walk in map order gives a
-    // different result on some runs.
+    // Each of these tests runs the CLI several times, so that an order taken from a
+    // HashMap, whose iteration order is seeded per map, would differ between runs.
 
     #[test]
     fn test_tasks_report_the_first_bad_value_in_definition_order() {
@@ -3741,6 +3740,60 @@ steps:
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_explicit_tasks_pair_each_value_with_its_own_type() {
+        // Parameters of three types, given in an order unlike the definitions', so a
+        // value printed or passed with another parameter's type would show.
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: "jobtemplate-2023-09"
+name: types
+steps:
+  - name: s1
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: C
+          type: STRING
+          range: ["c"]
+        - name: A
+          type: INT
+          range: [2]
+        - name: B
+          type: PATH
+          range: ["/b"]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('C={{{{Task.Param.C}}}} A={{{{Task.Param.A}}}} B={{{{Task.RawParam.B}}}}')"]
+"#
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            f.path().to_str().unwrap(),
+            "--step",
+            "s1",
+            "-t",
+            "B=/b",
+            "-t",
+            "A=2",
+            "-t",
+            "C=c",
+        ]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            banners(&stdout, 3),
+            [["B(PATH) = /b", "A(INT) = 2", "C(STRING) = c"]],
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.lines().any(|l| l.ends_with("\tC=c A=2 B=/b")),
+            "stdout: {stdout}"
+        );
     }
 
     #[test]

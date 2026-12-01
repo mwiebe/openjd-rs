@@ -862,6 +862,106 @@ fn a_range_element_of_the_wrong_type_is_named_by_its_expression_type() {
 }
 
 #[test]
+fn create_job_refuses_a_path_value_with_no_text_before_checking_its_constraints() {
+    // The constraint check runs before the symbol table is built. A PATH or LIST[PATH]
+    // value with no text is refused there with preprocess's message, rather than
+    // checked as a list or a string against minLength.
+    use openjd_expr::{ExprType, ExprValue};
+    let jt = decode_job_template(
+        minimal_expr_job_template(
+            r#"{"name": "P", "type": "PATH", "minLength": 3},
+               {"name": "L", "type": "LIST[PATH]", "minLength": 2}"#,
+        ),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let strings = |v: &[&str]| {
+        ExprValue::make_list(
+            v.iter().map(|s| ExprValue::String(s.to_string())).collect(),
+            ExprType::STRING,
+        )
+        .unwrap()
+    };
+    let paths = ExprValue::make_list(
+        vec![
+            ExprValue::new_path("/a", PathFormat::Posix),
+            ExprValue::new_path("/b", PathFormat::Posix),
+        ],
+        ExprType::PATH,
+    )
+    .unwrap();
+    let cases = [
+        (
+            strings(&["abcd"]),
+            strings(&["/a", "/b"]),
+            "Validation error: Parameter 'P': Cannot coerce list[string] to PATH",
+        ),
+        (
+            ExprValue::String("/abc".into()),
+            ExprValue::make_list(vec![], ExprType::INT).unwrap(),
+            "Validation error: Parameter 'L': Cannot coerce list[int] to LIST[PATH]",
+        ),
+        (
+            ExprValue::String("/abc".into()),
+            ExprValue::String("ab".into()),
+            "Validation error: Parameter 'L': Cannot coerce string to LIST[PATH]",
+        ),
+        // A value with text is checked against the constraints as that text: a path
+        // as its string, a list of paths as a list of strings.
+        (
+            ExprValue::new_path("/a", PathFormat::Posix),
+            paths.clone(),
+            "Validation error: Parameter 'P': value length 2 is less than minimum 3",
+        ),
+        (
+            ExprValue::String("/abc".into()),
+            ExprValue::make_list(
+                vec![ExprValue::new_path("/a", PathFormat::Posix)],
+                ExprType::PATH,
+            )
+            .unwrap(),
+            "Validation error: Parameter 'L': list length 1 is less than minimum 2",
+        ),
+    ];
+    for (p, l, expected) in cases {
+        let values: openjd_model::JobParameterValues = [
+            ("P", openjd_model::JobParameterType::Path, p.clone()),
+            ("L", openjd_model::JobParameterType::ListPath, l.clone()),
+        ]
+        .into_iter()
+        .map(|(n, param_type, value)| {
+            (
+                n.to_string(),
+                openjd_model::JobParameterValue { param_type, value },
+            )
+        })
+        .collect();
+        let err = create_job(&jt, &values, &jt.default_validation_context())
+            .expect_err("the value is refused");
+        assert_eq!(err.to_string(), expected, "{p:?}, {l:?}");
+    }
+    // Both valid: a path and a list of paths.
+    let values: openjd_model::JobParameterValues = [
+        (
+            "P",
+            openjd_model::JobParameterType::Path,
+            ExprValue::new_path("/abc", PathFormat::Posix),
+        ),
+        ("L", openjd_model::JobParameterType::ListPath, paths),
+    ]
+    .into_iter()
+    .map(|(n, param_type, value)| {
+        (
+            n.to_string(),
+            openjd_model::JobParameterValue { param_type, value },
+        )
+    })
+    .collect();
+    create_job(&jt, &values, &jt.default_validation_context()).expect("the values are valid");
+}
+
+#[test]
 fn create_job_refuses_a_hand_built_path_value_that_is_not_a_string_or_path() {
     // create_job given values that skipped preprocess refuses a PATH or LIST[PATH]
     // value of another kind itself, with preprocess's message.

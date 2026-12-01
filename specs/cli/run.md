@@ -185,20 +185,31 @@ two values (`-t Frame=5-6` is written `5-6`, not `5,6`), as Template Schemas §3
 requires and as the chunks the CLI computes itself are.
 
 The values of a task keep the order given: the order of the `--task-param` arguments, or of a
-`--tasks` map's keys in the JSON or YAML document (a key given twice keeps its first position
-and its last value, as a Python `dict` does). Errors come in a fixed order. Names the step does
-not define are reported first, in byte-wise name order (`Unknown task parameter 'X'.`), then
-defined names with no value, in definition order (`Missing task parameter 'C'.`), all in one
-error. When the names match, the values are coerced in definition order and the first that
-fails is reported. The task's parameter set, and the `Parameter values:` banner before each task,
-list the values in the order given, as `<name>(<TYPE>) = <value>` with each value as given
-(`Frame(INT) = 7`), as openjd-cli (Python) prints them.
+`--tasks` map's keys in the JSON or YAML document. A JSON key given twice keeps its first position
+and its last value, as a Python `dict` does; a YAML document with a key given twice is refused
+(`duplicate mapping key`), where Python takes the last value. A YAML merge key (`<<`) contributes
+its keys where the merge appears, where Python's YAML reader lists merged keys first. Errors come
+in a fixed order. Names the step does not define are reported first, in byte-wise name order
+(`Unknown task parameter 'X'.`), then defined names with no value, in definition order (`Missing
+task parameter 'C'.`), all in one error. When the names match, the values are coerced in
+definition order and the first that fails is reported. The task's parameter set, and the
+`Parameter values:` banner before each task, list the values in the order given, as
+`<name>(<TYPE>) = <value>` with each value's text as given (a JSON number as written by
+`serde_json`, `1.50` as `1.5`), as openjd-cli (Python) prints them.
+
+**Divergence from openjd-cli (Python):** Python checks every task set before the session
+starts and reports all of them in one message (`Errors defining task parameter values:` then
+` - Task 0 defines unknown parameters: X, Y, Z` and ` - Task 0 is missing values for parameters:
+B, C`, both lists sorted). openjd-rs reports the first task set that fails, after the session
+starts, with one line per name and missing names in definition order.
 
 When tasks come from the parameter space instead, the banner lists `<name>(<TYPE>) = <value>`
 in the step's definition order (`in_definition_order` in `run/execution.rs`), with each value's
-display form. That is the order openjd-cli (Python) prints, not the order
-`StepParameterSpaceIterator` gives, which follows the combination tree: `Mid, Alpha, Zeta` for
-`(Alpha, Zeta) * Mid`.
+display form, rather than the order `StepParameterSpaceIterator` gives, which follows the
+combination tree (`Mid, Alpha, Zeta` for `(Alpha, Zeta) * Mid`). **Divergence from openjd-cli
+(Python):** Python prints the names in the order the `combination` expression gives them, left to
+right, so the two agree when the expression names the parameters in definition order or there is
+no `combination`, and differ otherwise (`Mid * Zeta * Alpha` prints `Mid, Zeta, Alpha` in Python).
 
 The value is accepted when it has the same values as one of the step's chunks
 (`RangeExpr` equality is by value), however it is spelled, and the parameter-space error
