@@ -64,7 +64,8 @@ The process is:
    workspace. The PR shows the proposed version bumps and CHANGELOG entries.
 3. A maintainer reviews the Release PR, edits the CHANGELOG entries if
    desired, and merges it. Release-plz updates only the workspace
-   `Cargo.lock`, so a Release PR that bumps a library crate leaves
+   `Cargo.lock` (Dependabot's PRs update both locks, but release-plz's
+   don't), so a Release PR that bumps a library crate leaves
    `fuzz/Cargo.lock` behind. Just before merging, run `scripts/fuzz.sh
    sync-lock` on the Release PR's branch and push the result as a signed-off
    commit. Release-plz opens the PR with `GITHUB_TOKEN`, so the PR's checks

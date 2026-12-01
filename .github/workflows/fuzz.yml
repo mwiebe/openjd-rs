@@ -87,10 +87,11 @@ jobs:
           restore-keys: fuzz-replay-${{ runner.os }}-
       - name: Sync fuzz/Cargo.lock to the workspace lock
         id: sync-lock
-        # Dependabot and release-plz update only the workspace lock. Replay
-        # against the versions the crates ship with either way, and record
-        # whether the committed fuzz lock lags: the last step fails the job
-        # if it does.
+        # Release-plz and a hand-run `cargo update` update only the workspace
+        # lock, and a Dependabot PR's two locks can resolve a transitive
+        # dependency differently. Replay against the versions the crates ship
+        # with either way, and record whether the committed fuzz lock lags:
+        # the last step fails the job if it does.
         shell: bash
         run: |
           scripts/fuzz.sh sync-lock
@@ -215,8 +216,8 @@ jobs:
           key: fuzz-corpus-all-${{ github.run_id }}
           restore-keys: fuzz-corpus-all-
       - name: Sync fuzz/Cargo.lock to the workspace lock
-        # Dependabot and release-plz update only the workspace lock; build
-        # against the versions the crates ship with either way.
+        # The committed fuzz lock can lag the workspace lock (see the replay
+        # job); build against the versions the crates ship with either way.
         shell: bash
         run: scripts/fuzz.sh sync-lock
       - name: Fuzz
@@ -287,8 +288,8 @@ jobs:
         if: steps.llvm-cov-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-llvm-cov --locked --version 0.9.1
       - name: Sync fuzz/Cargo.lock to the workspace lock
-        # Dependabot and release-plz update only the workspace lock; build
-        # against the versions the crates ship with either way.
+        # The committed fuzz lock can lag the workspace lock (see the replay
+        # job); build against the versions the crates ship with either way.
         shell: bash
         run: scripts/fuzz.sh sync-lock
       - name: Check every public function is fuzzed

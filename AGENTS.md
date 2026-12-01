@@ -328,10 +328,13 @@ crate's behavior or public API:
   listed with a reason in `fuzz/api_coverage.toml`
   (`scripts/check_fuzz_api_coverage.py` enforces this in CI).
 
-`fuzz/Cargo.lock` is separate from the workspace lock. After a dependency
-update or a version bump, run `scripts/fuzz.sh sync-lock` and commit the
+`fuzz/Cargo.lock` is separate from the workspace lock. Dependabot's cargo PRs
+update both locks (`.github/dependabot.yml` lists `/` and `/fuzz`). After any
+other dependency update or version bump, such as a hand-run `cargo update` or
+a release-plz Release PR, run `scripts/fuzz.sh sync-lock` and commit the
 result. CI syncs it before building, and the Linux replay job fails while the
-committed lock lags, as do the replay tests locally.
+committed lock lags, as do the replay tests locally. That check also catches
+a Dependabot PR whose two locks resolved a transitive dependency differently.
 
 If a dependency update bumps `wasm-bindgen`, also bump `WASM_BINDGEN_VERSION`
 in the `openjd-for-js` job in `.github/workflows/ci.yml`, which pins

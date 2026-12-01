@@ -5,17 +5,38 @@
 
 version: 2
 updates:
+  # The workspace and the fuzz harness, which is its own workspace with its
+  # own Cargo.lock. Each group below opens one PR that updates both locks.
+  # If the two locks still resolve a package differently, the Linux fuzz
+  # replay check fails until the output of `scripts/fuzz.sh sync-lock` is
+  # pushed to the PR.
   - package-ecosystem: "cargo"
-    directory: "/" # Location of package manifests
+    directories:
+      - "/"
+      - "/fuzz"
     schedule:
       interval: "weekly"
       day: "monday"
     commit-message:
       prefix: "chore(deps):"
-    # These PRs update only the workspace Cargo.lock. The fuzz harness has its
-    # own lock: when a PR bumps a package the harness also uses, the Linux
-    # fuzz replay check fails until the output of `scripts/fuzz.sh sync-lock`
-    # is pushed to the PR.
+    # Update indirect dependencies too. In /fuzz, Dependabot counts as direct
+    # only the dependencies fuzz/Cargo.toml names itself, not those of the
+    # crates it reaches by path, so without this a bump of, say, regex would
+    # update the workspace lock and leave the fuzz lock behind. It also means the weekly
+    # PRs refresh the workspace lock's transitive dependencies within their
+    # semver ranges. The MSRV job checks that they still build on the
+    # minimum supported Rust.
+    allow:
+      - dependency-type: "all"
+    # arbitrary, derive_arbitrary and libfuzzer-sys are used only by the
+    # fuzz harness and are updated by hand: their versions decide how the
+    # committed corpus bytes decode, so a bump needs the corpus checked
+    # against it. `scripts/fuzz.sh sync-lock` keeps them at their committed
+    # versions too.
+    ignore:
+      - dependency-name: "arbitrary"
+      - dependency-name: "derive_arbitrary"
+      - dependency-name: "libfuzzer-sys"
     # Dependabot puts each update in the first group that matches it, so the
     # lock-step groups come first.
     groups:
@@ -42,14 +63,24 @@ updates:
           - "wasm-bindgen"
           - "js-sys"
           - "web-sys"
-      # Combine all other minor and patch bumps into a single PR. Major bumps
-      # do not match this group and so each get their own individual PR.
+      # Combine all other minor and patch bumps into a single PR.
       cargo-minor-patch:
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
+      # One PR for each major bump. An update that matches no group gets a
+      # PR for each directory, so without this group a major bump of a
+      # package both locks use would come as two PRs, each leaving the
+      # other lock behind. `group-by: dependency-name` gives one PR per
+      # dependency across both directories.
+      cargo-major:
+        group-by: dependency-name
+        patterns:
+          - "*"
+        update-types:
+          - "major"
   - package-ecosystem: "github-actions"
     directory: "/" # Location of package manifests
     schedule:
