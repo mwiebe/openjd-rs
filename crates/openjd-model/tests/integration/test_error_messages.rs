@@ -1183,6 +1183,36 @@ steps:
     );
 }
 
+/// A Step `let` value that holds a path is unresolved in a Step
+/// Environment's session scope, and it keeps its own type there: the error
+/// names `list[path]`, not an unresolved type wrapped twice. `c` is
+/// concrete in the Step template scope and `d`, from a Job Parameter, is
+/// unresolved there already.
+#[test]
+fn a_step_environment_reports_a_step_let_list_of_paths_by_its_own_type() {
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: T
+parameterDefinitions: [{name: P, type: STRING}]
+steps:
+- name: S
+  let: ["c = [path('C:\\a')]", "d = [path(Param.P)]"]
+  script: {actions: {onRun: {command: x}}}
+  stepEnvironments:
+  - {name: E, variables: {V: "{{ c }}"}}
+  - {name: F, variables: {V: "{{ d }}"}}
+"#,
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> variables -> V:\n\tFailed to parse interpolation \
+         expression at [0, 7]. Cannot coerce list[path] to string\n  c\n  ^\n\
+         steps[0] -> stepEnvironments[1] -> variables -> V:\n\tFailed to parse interpolation \
+         expression at [0, 7]. Cannot coerce list[path] to string\n  d\n  ^",
+    );
+}
+
 /// A Step Environment's session scope takes the Step's `let` values from
 /// the Step template scope, where a binding with no expression has no
 /// value, so the step script's `t = 1` does not reach it either: `t` is
