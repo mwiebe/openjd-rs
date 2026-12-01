@@ -1485,7 +1485,8 @@ pub fn values(data: &[u8]) {
     }
 
     // as_str_repr is a string's or a path's own text, and the display string of
-    // anything else. type_name is "list" exactly for a list.
+    // anything else. type_name is "list" exactly for a list, "null" for null, and
+    // otherwise the value's scalar expression type.
     let repr = a.as_str_repr();
     match &a {
         ExprValue::String(s) => oracle!(repr == s.as_str(), "as_str_repr({a:?}) = {repr:?}"),
@@ -1497,9 +1498,15 @@ pub fn values(data: &[u8]) {
             "as_str_repr({a:?}) = {repr:?}, not its display string"
         ),
     }
+    let expected_name = match &a {
+        _ if a.is_list() => "list".to_string(),
+        ExprValue::Null => "null".to_string(),
+        ExprValue::Unresolved(_) => "unresolved".to_string(),
+        _ => a.expr_type().to_string(),
+    };
     oracle!(
-        (a.type_name() == "list") == a.is_list(),
-        "type_name({a:?}) = {}",
+        a.type_name() == expected_name,
+        "type_name({a:?}) = {}, expected {expected_name}",
         a.type_name()
     );
 

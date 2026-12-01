@@ -3085,6 +3085,12 @@ impl Session {
     /// A PATH value arrives as a string or a path, and its text is mapped
     /// as given. Any other value fails, naming the parameter (see
     /// [`Session::non_path_value_error`]).
+    ///
+    /// openjd-model's `preprocess_job_parameters` applies the same rule to a
+    /// submitted PATH value (`path_input_text` in
+    /// `crates/openjd-model/src/job/create_job/parameters.rs`), with its own
+    /// message. `path_parameter_values_are_accepted_alike_by_preprocess_and_session`
+    /// pins the two to accept the same kinds.
     fn path_param_text<'v>(
         value: &'v openjd_expr::ExprValue,
         param_key: &str,
@@ -4789,6 +4795,77 @@ mod typed_param_seeding_tests {
     //
     // Each of `build_symbol_table`'s three PATH arms must fail and name the
     // parameter, rather than bind an empty path or keep an unmapped value.
+
+    /// One value of each kind, for the PATH value equivalence pin below.
+    fn path_rule_values() -> Vec<ExprValue> {
+        let list = |elements, t| ExprValue::make_list(elements, t).unwrap();
+        vec![
+            ExprValue::String("rel/a.txt".into()),
+            ExprValue::String("/abs/a.txt".into()),
+            ExprValue::String(String::new()),
+            ExprValue::new_path("rel/a.txt", openjd_expr::path_mapping::PathFormat::Posix),
+            ExprValue::new_path("/abs/a.txt", openjd_expr::path_mapping::PathFormat::Posix),
+            ExprValue::Null,
+            ExprValue::Bool(true),
+            ExprValue::Int(5),
+            ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            ExprValue::RangeExpr("1-3".parse().unwrap()),
+            ExprValue::Unresolved(ExprType::PATH),
+            list(vec![], ExprType::NULLTYPE),
+            list(vec![ExprValue::String("a".into())], ExprType::STRING),
+            list(
+                vec![ExprValue::new_path(
+                    "/a",
+                    openjd_expr::path_mapping::PathFormat::Posix,
+                )],
+                ExprType::PATH,
+            ),
+            list(vec![ExprValue::Int(1)], ExprType::INT),
+            list(vec![], ExprType::list(ExprType::INT).unwrap()),
+        ]
+    }
+
+    #[test]
+    fn path_parameter_values_are_accepted_alike_by_preprocess_and_session() {
+        // openjd-model's `path_input_text` and `Session::path_param_text` are two
+        // copies of one rule: a PATH value is a string or a path. Each kind must be
+        // accepted by both or refused by both.
+        let template = openjd_model::decode_job_template(
+            serde_json::json!({
+                "specificationVersion": "jobtemplate-2023-09",
+                "name": "j",
+                "parameterDefinitions": [{"name": "P", "type": "PATH"}],
+                "steps": [{"name": "s", "script": {"actions": {"onRun": {"command": "x"}}}}]
+            }),
+            None,
+            &openjd_model::CallerLimits::default(),
+        )
+        .expect("template decodes");
+        let options = openjd_model::PathParameterOptions {
+            job_template_dir: "/template",
+            current_working_dir: "/cwd",
+            allow_template_dir_walk_up: false,
+            path_format: openjd_expr::path_mapping::PathFormat::Posix,
+            allow_uri_path_values: false,
+        };
+        let mut accepted = 0;
+        for value in path_rule_values() {
+            let mut input = openjd_model::JobParameterInputValues::new();
+            input.insert("P".into(), value.clone());
+            let model =
+                openjd_model::preprocess_job_parameters(&template, &input, &[], &options).is_ok();
+            let session =
+                build_symtab_from_scratch(vec![("P", JobParameterType::Path, value.clone())])
+                    .is_ok();
+            assert_eq!(
+                model, session,
+                "{value:?}: model {model}, session {session}"
+            );
+            accepted += usize::from(model);
+        }
+        // Strings and paths are accepted; nothing else is.
+        assert_eq!(accepted, 5);
+    }
 
     #[test]
     fn path_job_param_with_a_non_path_value_errors() {

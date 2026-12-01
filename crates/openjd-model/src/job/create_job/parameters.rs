@@ -836,6 +836,11 @@ fn cannot_coerce(value: &openjd_expr::ExprValue, param_type: JobParameterType) -
 /// The text of a native value for a scalar PATH parameter: a string or a path.
 /// Any other value is refused with [`cannot_coerce`]'s message, so it is never
 /// rendered into path text.
+///
+/// openjd-sessions applies the same rule when it maps a PATH value
+/// (`Session::path_param_text` in `crates/openjd-sessions/src/session.rs`), with
+/// its own message. `path_parameter_values_are_accepted_alike_by_preprocess_and_session`
+/// there pins the two to accept the same kinds.
 fn path_input_text(value: &openjd_expr::ExprValue) -> Result<&str, String> {
     match value {
         openjd_expr::ExprValue::String(s) => Ok(s),

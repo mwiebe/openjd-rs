@@ -10175,6 +10175,31 @@ fn a_scalar_path_parameter_refuses_a_native_value_that_is_not_a_string_or_path()
             .unwrap(),
             "list[path]",
         ),
+        (
+            ExprValue::make_list(vec![], ExprType::INT).unwrap(),
+            "list[int]",
+        ),
+        (
+            ExprValue::make_list(vec![ExprValue::Bool(true)], ExprType::BOOL).unwrap(),
+            "list[bool]",
+        ),
+        (
+            ExprValue::make_list(vec![], ExprType::FLOAT).unwrap(),
+            "list[float]",
+        ),
+        (
+            ExprValue::make_list(
+                vec![ExprValue::make_list(vec![ExprValue::Int(1)], ExprType::INT).unwrap()],
+                ExprType::list(ExprType::INT).unwrap(),
+            )
+            .unwrap(),
+            "list[list[int]]",
+        ),
+        (ExprValue::Unresolved(ExprType::PATH), "unresolved[path]"),
+        (
+            ExprValue::Unresolved(ExprType::STRING),
+            "unresolved[string]",
+        ),
         (ExprValue::Bool(true), "bool"),
         (ExprValue::Int(5), "int"),
         (

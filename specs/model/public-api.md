@@ -274,6 +274,9 @@ that the order is the same on every run.
 [`build_symbol_table`] and [`evaluate_let_bindings`] let callers
 assemble symbol tables outside the `create_job` flow — for example,
 to resolve a single format string during template editing.
+`build_symbol_table` sets the parameters in byte-wise name order and
+fails on the first name that conflicts with one set before it (a value
+at `A` where `A.B` needs a table), so the error is the same on every run.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the
