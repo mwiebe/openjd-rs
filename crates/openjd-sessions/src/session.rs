@@ -4821,7 +4821,19 @@ mod typed_param_seeding_tests {
                 ExprType::PATH,
             ),
             list(vec![ExprValue::Int(1)], ExprType::INT),
+            list(vec![ExprValue::Bool(true)], ExprType::BOOL),
+            list(
+                vec![ExprValue::Float(
+                    openjd_expr::value::Float64::new(1.5).unwrap(),
+                )],
+                ExprType::FLOAT,
+            ),
             list(vec![], ExprType::list(ExprType::INT).unwrap()),
+            list(
+                vec![list(vec![ExprValue::Int(1)], ExprType::INT)],
+                ExprType::list(ExprType::INT).unwrap(),
+            ),
+            ExprValue::Unresolved(ExprType::STRING),
         ]
     }
 

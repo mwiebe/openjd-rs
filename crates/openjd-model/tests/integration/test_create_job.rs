@@ -554,6 +554,52 @@ fn build_symbol_table_reports_conflicting_names_in_name_order() {
     }
 }
 
+#[test]
+fn build_symbol_table_binds_a_path_parameter_as_raw_text_only() {
+    // PATH and LIST[PATH] get no Param.* entry. Their RawParam.* is the value's text:
+    // a path becomes a string, and a list of paths a list of strings.
+    use openjd_expr::{ExprType, ExprValue};
+    let value = |param_type, value| openjd_model::JobParameterValue { param_type, value };
+    let params: openjd_model::JobParameterValues = [
+        (
+            "P",
+            value(
+                openjd_model::JobParameterType::Path,
+                ExprValue::new_path(r"C:\a", PathFormat::Windows),
+            ),
+        ),
+        (
+            "L",
+            value(
+                openjd_model::JobParameterType::ListPath,
+                ExprValue::make_list(
+                    vec![ExprValue::new_path("/a", PathFormat::Posix)],
+                    ExprType::PATH,
+                )
+                .unwrap(),
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_string(), v))
+    .collect();
+    let symtab = build_symbol_table(&params).expect("the table builds");
+    assert!(symtab.get_value("Param.P").is_none());
+    assert!(symtab.get_value("Param.L").is_none());
+    // Compared by variant: `ExprValue`'s `==` holds between a path and a string with
+    // the same text.
+    let raw = symtab.get_value("RawParam.P").expect("RawParam.P is set");
+    assert_eq!(
+        format!("{raw:?}"),
+        format!("{:?}", ExprValue::String(r"C:\a".into()))
+    );
+    let raw_list = symtab.get_value("RawParam.L").expect("RawParam.L is set");
+    assert_eq!(
+        format!("{raw_list:?}"),
+        format!("{:?}", ExprValue::ListString(vec!["/a".into()], 0))
+    );
+}
+
 // === merge_job_parameter_definitions ===
 
 #[test]
@@ -10250,6 +10296,12 @@ fn a_scalar_path_parameter_accepts_a_native_string_or_path() {
     for (value, expected) in cases {
         let got = preprocess_native_path(&td, value.clone())
             .unwrap_or_else(|e| panic!("{value:?} is a PATH value: {e}"));
-        assert_eq!(got["P"].value, ExprValue::String(expected), "{value:?}");
+        // Compared by variant: the value is stored as a string, and `ExprValue`'s `==`
+        // holds between a path and a string with the same text.
+        assert_eq!(
+            format!("{:?}", got["P"].value),
+            format!("{:?}", ExprValue::String(expected)),
+            "{value:?}"
+        );
     }
 }

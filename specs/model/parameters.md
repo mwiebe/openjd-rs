@@ -216,7 +216,9 @@ two input modes:
 
 - **Library input** (typed ExprValue): Validated via `coerce_to_job_parameter_type` — checks type
   compatibility, performs numeric widening (int → float), validates list element types. A scalar
-  PATH value is a string or a path, and its text is resolved as a submitted string's is. Any other
+  PATH value is a string or a path, and its text is resolved as a submitted string's is; the
+  value is stored as a string, so a path's `PathFormat` is not kept. (A `LIST[PATH]` value takes
+  the list of strings only, and refuses a `ListPath`; see below.) Any other
   native value is refused before it is resolved, with the message STRING gives a list
   (`Parameter 'P': Cannot coerce bool to PATH`), where STRING takes a native int, float or bool as
   its text. openjd-model-for-python refuses these too: its `Path()` raises `TypeError`. A refused
