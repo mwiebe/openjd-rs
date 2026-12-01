@@ -33,6 +33,10 @@ multiple-versions = "allow"
 
 [advisories]
 version = 2
+# Report unmaintained advisories for every crate in the graph, transitive
+# dependencies included. cargo-deny's default since 0.22 is "workspace",
+# which reports only the direct dependencies of workspace crates.
+unmaintained = "all"
 ignore = [
     # chrono is unmaintained. The only remaining path to it is the s3s and
     # s3s-fs 0.17 dev-dependencies of openjd-snapshots (mock S3 server for
