@@ -124,11 +124,11 @@ a count.
 --- Summary for 'MyJob' ---
 
 Parameters:
-  - Frames (INT): 1-100
+  - Frames (STRING): 1-100
   - OutputDir (PATH): /output
 
 Total steps: 2
-Total tasks: 100
+Total tasks: 101
 Total environments: 1
 
 --- Steps in 'MyJob' ---
@@ -140,6 +140,10 @@ Total environments: 1
 
 2. 'Encode' (1 total Tasks)
   1 dependencies
+
+
+--- Environments in 'MyJob' ---
+  - RenderEnv (from 'Render')
 ```
 
 ### JSON Format
@@ -152,12 +156,13 @@ The objects are `serde_json::Map`s, and without serde_json's `preserve_order` fe
 
 Besides `status`, `message` and `name`, the job summary object has `parameter_definitions`
 (each `{"name", "description", "type", "value"}`, `description` omitted when the template
-gives none), `total_steps`, `total_tasks`, `total_environments`, `root_environments` (each
-`{"name", "parent"}`) and `steps`. Each step has `name`, `description`, `total_tasks`,
-`parameter_definitions` (each `{"name", "type"}`), and `environments` and `dependencies`,
-which are the number of step environments and of dependencies. `parameter_definitions`,
-`total_environments`, `root_environments` and each step's `description`,
-`parameter_definitions`, `environments` and `dependencies` are omitted when empty or zero.
+gives none, `value` present even when it is empty), `total_steps`, `total_tasks`,
+`total_environments`, `root_environments` (each `{"name", "parent"}`) and `steps`. Each
+step has `name`, `description`, `total_tasks`, `parameter_definitions` (each `{"name",
+"type"}`), and `environments` and `dependencies`, which are the number of step
+environments and of dependencies. `parameter_definitions`, `total_environments`,
+`root_environments` and each step's `description`, `parameter_definitions`, `environments`
+and `dependencies` are omitted when empty or zero.
 
 Besides `status` and `message`, the step summary object (`--step`) has `job_name`,
 `step_name`, `total_tasks`, `total_parameters` and `total_environments`, which are always
@@ -199,6 +204,7 @@ struct StepInfo {
 
 struct ParamInfo {
     name: String,
+    description: Option<String>,
     param_type: String,
     value: String,
 }
@@ -236,7 +242,8 @@ names:
 | JSON/YAML parity | Identical structured output in both | Identical — same value, different serializer |
 | JSON and YAML key order | Dataclass field order | Byte-wise order of the key names |
 | JSON indentation | 4 spaces (`json.dumps(..., indent=4)`) | 2 spaces (`serde_json::to_string_pretty`) |
-| YAML string quoting | Single quotes where a string needs them (`value: '3'`) | Double quotes (`value: "3"`) |
+| YAML string quoting | Single quotes around a string that would read as another type (`value: '3'`, `value: 'yes'`) | Double quotes, around the same strings and also around some that Python leaves plain, such as `N` (`name: "N"`) |
+| Job summary `parameter_definitions[].value` for an empty value | Omitted | `""` |
 | Job summary `steps[].environments` | A list of `{"name", "description", "parent"}` objects | The number of step environments |
 | Job summary `steps[].dependencies` | A list of `{"step_name"}` objects | The number of dependencies |
 | Job summary `root_environments[]` | `{"name", "description", "parent"}` | `{"name", "parent"}`: no `description` |

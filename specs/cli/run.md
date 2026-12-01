@@ -349,32 +349,36 @@ Working directory preserved at: /tmp/OpenJD/k3x9_q2m
 Job: MyJob
 Step: Render
 Duration: 42.123 seconds
-Tasks run: 100
+Chunks run: 100
 ```
 
 ### JSON
 
 ```json
 {
-  "status": "success",
-  "message": "Session ended successfully",
-  "job_name": "MyJob",
-  "step_name": "Render",
+  "chunks_run": 100,
   "duration": 42.123,
-  "tasks_run": 100
+  "job_name": "MyJob",
+  "message": "Session ended successfully",
+  "status": "success",
+  "step_name": "Render"
 }
 ```
 
 ### YAML
 
 ```yaml
-status: success
-message: Session ended successfully
-job_name: MyJob
-step_name: Render
+chunks_run: 100
 duration: 42.123
-tasks_run: 100
+job_name: MyJob
+message: Session ended successfully
+status: success
+step_name: Render
 ```
+
+The keys are in byte-wise order (see
+[output-formatting.md](output-formatting.md#key-order-and-indentation)). Without `--step`,
+`step_name` is `null` and the human-readable output has no `Step:` line.
 
 ## Error Handling and Exit Codes
 

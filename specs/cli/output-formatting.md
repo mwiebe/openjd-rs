@@ -37,11 +37,11 @@ full output.
 --- Summary for 'MyJob' ---
 
 Parameters:
-  - Frames (INT): 1-100
+  - Frames (STRING): 1-100
   - OutputDir (PATH): /output
 
 Total steps: 2
-Total tasks: 100
+Total tasks: 101
 Total environments: 1
 
 --- Steps in 'MyJob' ---
@@ -53,51 +53,82 @@ Total environments: 1
 
 2. 'Encode' (1 total Tasks)
   1 dependencies
+
+
+--- Environments in 'MyJob' ---
+  - RenderEnv (from 'Render')
 ```
 
 **JSON:**
 ```json
 {
-  "status": "success",
   "message": "Summary for 'MyJob'",
   "name": "MyJob",
   "parameter_definitions": [
-    {"name": "Frames", "type": "INT", "value": "1-100"}
+    {
+      "name": "Frames",
+      "type": "STRING",
+      "value": "1-100"
+    },
+    {
+      "name": "OutputDir",
+      "type": "PATH",
+      "value": "/output"
+    }
   ],
-  "total_steps": 2,
-  "total_tasks": 100,
-  "total_environments": 1,
+  "status": "success",
   "steps": [
     {
+      "environments": 1,
       "name": "Render",
-      "total_tasks": 100,
-      "parameter_definitions": [{"name": "Frame", "type": "INT"}],
-      "environments": 1
+      "parameter_definitions": [
+        {
+          "name": "Frame",
+          "type": "INT"
+        }
+      ],
+      "total_tasks": 100
+    },
+    {
+      "dependencies": 1,
+      "name": "Encode",
+      "total_tasks": 1
     }
-  ]
+  ],
+  "total_environments": 1,
+  "total_steps": 2,
+  "total_tasks": 101
 }
 ```
 
 **YAML:** Same structured data as JSON, serialized via `serde_saphyr::to_string()`:
 ```yaml
-status: success
 message: Summary for 'MyJob'
 name: MyJob
 parameter_definitions:
 - name: Frames
-  type: INT
+  type: STRING
   value: 1-100
-total_steps: 2
-total_tasks: 100
-total_environments: 1
+- name: OutputDir
+  type: PATH
+  value: /output
+status: success
 steps:
-- name: Render
-  total_tasks: 100
+- environments: 1
+  name: Render
   parameter_definitions:
   - name: Frame
     type: INT
-  environments: 1
+  total_tasks: 100
+- dependencies: 1
+  name: Encode
+  total_tasks: 1
+total_environments: 1
+total_steps: 2
+total_tasks: 101
 ```
+
+[summary.md](summary.md#json-format) describes every field of the summary output.
 
 ### Run Command Output
 
@@ -110,29 +141,29 @@ Session ended successfully
 Job: MyJob
 Step: Render
 Duration: 42.123 seconds
-Tasks run: 100
+Chunks run: 100
 ```
 
 **JSON:**
 ```json
 {
-  "status": "success",
-  "message": "Session ended successfully",
-  "job_name": "MyJob",
-  "step_name": "Render",
+  "chunks_run": 100,
   "duration": 42.123,
-  "tasks_run": 100
+  "job_name": "MyJob",
+  "message": "Session ended successfully",
+  "status": "success",
+  "step_name": "Render"
 }
 ```
 
 **YAML:**
 ```yaml
-status: success
-message: Session ended successfully
-job_name: MyJob
-step_name: Render
+chunks_run: 100
 duration: 42.123
-tasks_run: 100
+job_name: MyJob
+message: Session ended successfully
+status: success
+step_name: Render
 ```
 
 ## Implementation Pattern
@@ -178,8 +209,19 @@ Both JSON and human-readable formats omit empty optional fields:
 - `description` — omitted if the step/environment has no description
 - `environments` — omitted if the step has no environments
 - `dependencies` — omitted if the step has no dependencies
-- `total_environments` — omitted if zero (in JSON summary output)
-- `step_name` — omitted if no specific step was selected (in run output)
+- `total_environments` — omitted if zero in the job summary's JSON and YAML; the `--step`
+  summary's JSON and YAML, and the human-readable output, always show it
+- `step_name` — `null` in the run output's JSON and YAML, and the `Step:` line left out of
+  its human-readable output, if no specific step was selected
+
+[summary.md](summary.md#json-format) lists every field the summary output omits.
+
+## Key Order and Indentation
+
+`to_json_value` builds each object as a `serde_json::Map`. The workspace does not enable
+serde_json's `preserve_order` feature, so a `Map` keeps its keys in byte-wise order, and
+both the JSON and the YAML list every object's keys in that order. `to_string_pretty`
+indents JSON 2 spaces.
 
 ## Differences from Python CLI
 
@@ -188,8 +230,13 @@ Both JSON and human-readable formats omit empty optional fields:
 | Output dispatch | `@print_cli_result` decorator | `print_cli_result` function, called by each command |
 | Result types | Dedicated dataclasses per command | A struct per result implementing `CliResult`, with a hand-built JSON value |
 | JSON/YAML parity | Full structured output in both formats | Identical — same value, different serializer |
+| JSON and YAML key order | Dataclass field order | Byte-wise order of the key names |
+| JSON indentation | 4 spaces | 2 spaces |
 | Error output | Structured error in chosen format | Plain text to stderr |
 | Check command | Supports `--output` | No `--output` support |
+
+[summary.md](summary.md#differences-from-python-cli) lists the other ways the summary
+output differs.
 
 In both CLIs the output formatting is written once and shared by every command that takes
 `--output`. A new command gets JSON, YAML and human-readable output by returning a

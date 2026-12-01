@@ -1034,7 +1034,9 @@ pub enum ModelError {
     /// full `ExpressionError` with its kind and source context.
     Expression(openjd_expr::ExpressionError),
 
-    /// Incompatible env-template parameter merges (§1.2.1).
+    /// Incompatible parameter definitions when merging templates (§1.2.1), or
+    /// a `create_job` context whose revision differs from the template's or
+    /// that does not enable every extension the template declares.
     Compatibility(String),
 
     /// The `specificationVersion` field named a revision this library

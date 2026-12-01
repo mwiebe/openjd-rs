@@ -34,7 +34,7 @@ Code-side doc rot found during the spec review: `default_library.rs:7–10` modu
 
 **Accuracy errors:**
 
-- **PA1** — `ExprValue::from_json_transport` documented with 3 parameters; code has 2 (`value.rs:804`), with the type coming from the JSON's `"type"` field.
+- ~~**PA1** — `ExprValue::from_json_transport` documented with 3 parameters; code has 2 (`value.rs:804`), with the type coming from the JSON's `"type"` field.~~ **Resolved** — `public-api.md` gives the two parameters.
 - ~~**PA2** — `IntRange` fields documented as private; they are `pub` (`range_expr.rs:96–99`). This is also an API-hygiene risk: public fields let callers violate the `start <= end, step > 0` invariant that `len()` and `from_ranges` merging assume (and `len()` panics on overflow — see §7, X1).~~ **Resolved** — fields privatized (the spec's claim is now true); accessors added, deserialization re-validates.
 - **PA3** — `default_library` mislabeled a "deprecated module alias"; it is neither deprecated nor an alias.
 - **PA4** — the blanket claim that `functions::*` implementations "have the shape required by `FunctionImpl`" is false for `functions::path_parse`, whose 11 public functions are string-level utilities with unrelated signatures.

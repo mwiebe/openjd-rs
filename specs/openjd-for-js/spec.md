@@ -722,7 +722,8 @@ crates/openjd-for-js/
 │   ├── smoke.test.js              ← Tests of the exported functions and classes
 │   ├── expression-length.test.js  ← Long and deeply nested expressions at the wasm32
 │   │                                 512-byte expression cap
-│   ├── deep-shapes.js             ← Expression shapes shared by the two files below it
+│   ├── deep-shapes.js             ← Expression shapes that expression-length.test.js and
+│   │                                 deep-shapes-child.js share
 │   ├── deep-shapes-child.js       ← Parses the shapes in a child `node --stack-size` process
 │   └── helpers.js                 ← Loads the wasm module in Node.js
 └── vitest.config.ts
