@@ -37,7 +37,7 @@ referenced — no `Session.*`/`Task.*`/`Env.File.*`), yet they remain `FormatStr
 pub struct Job {
     pub name: String,                                    // Resolved from FormatString
     pub description: Option<String>,
-    pub extensions: Option<Vec<String>>,
+    pub extensions: Option<Vec<ModelExtension>>,
     pub parameters: IndexMap<String, JobParameter>,      // Insertion-ordered
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,

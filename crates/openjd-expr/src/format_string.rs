@@ -609,8 +609,8 @@ impl FormatString {
     }
 }
 
-/// Walk a dotted symbol name into `source`, find the deepest Value entry,
-/// and copy it into `dest` at the same path.
+/// Walk a dotted symbol name into `source`, find the first Value entry
+/// along it, and copy it into `dest` at the same path.
 ///
 /// E.g. for "Param.Name.upper", if source has Param.Name = "hello" (a Value),
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a

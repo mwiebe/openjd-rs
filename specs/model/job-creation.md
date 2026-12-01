@@ -110,15 +110,16 @@ pub struct PathParameterOptions<'a> {
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
-`create_job` relies on something adjacent for every caller: it re-runs `check_constraints` over each
-value it is given (`create_job/mod.rs`, the "Validate parameter values against template constraints"
-loop at the start of `create_job`).
+`create_job` relies on something adjacent: it re-runs `check_constraints` over each value it is
+given for a parameter the job template defines, against that definition (`create_job/mod.rs`, the
+"Validate parameter values against template constraints" loop at the start of `create_job`). It
+doesn't check a value for any other name, such as a parameter only an environment template defines.
 
 For `PATH` this holds because both passes check constraints against the same resolved value: the
 first pass joins a relative default and checks the joined path, and the second pass receives that
-absolute path as a submitted value, leaves it as written, and checks it again. Earlier, the first pass
-skipped the check for defaults, so a relative default under a `maxLength` passed the first pass and
-failed the second.
+absolute path as a submitted value, leaves it as written, and checks it again. So a relative default
+is checked as the joined path in both passes, and a default that passes the first pass under a
+`maxLength` passes the second.
 
 For lists it holds by construction, because **a job parameter stores a path as a string.** A path is
 context-sensitive: the same value does not denote the same file on a Windows submitter and a Linux
@@ -132,9 +133,9 @@ So a `LIST[PATH]` value is an `ExprValue::ListString` at every length, and `Expr
 carries a `PathFormat`, is not a shape a stored parameter value has. It is refused as input at any
 length. An empty list is where that could drift, having no elements to infer a variant from:
 `coerce_json_to_job_parameter_type` types it from a hint, and the hint must name `STRING`, the variant
-the coerced elements produce, rather than the declared `PATH`. Passing `PATH` gave the empty case a
-`ListPath` that `openjd-sessions::build_symbol_table` then dropped, leaving `Param.<name>` unbound at
-session scope (issue #387). That was issue #389.
+the coerced elements produce, rather than the declared `PATH`. A `PATH` hint would give the empty
+case a `ListPath`, which `openjd-sessions::build_symbol_table` drops, leaving `Param.<name>` unbound
+at session scope.
 
 ### build_symbol_table
 

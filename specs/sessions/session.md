@@ -134,7 +134,8 @@ the callback reports it; and the session settles through `settle_after_action(Fa
 so it is ending-only (`ReadyEnding`). Two of these run before the action is reported
 `Running`, so they occur even for an environment with no `onEnter`/`onExit`: building the
 symbol table (an undeserializable `resolved_symtab`, a job parameter value that can't be
-coerced to its declared type, a `PATH` or `LIST[PATH]` value over the path mapping limit)
+coerced to its declared type when there is no `resolved_symtab`, a `PATH` or `LIST[PATH]`
+value over the path mapping limit)
 and resolving an environment's `variables`. The rest run after `Running`: writing the path mapping rules file and resolving or
 writing an RFC 0008 wrap hook's symbols and embedded files (in the `onEnter`/`onExit`
 action branch), and, in `run_task` only, building the symbol table and coercing task
@@ -540,10 +541,11 @@ is given. A PATH or LIST_PATH value longer than 32 KiB
 bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The
 session's path mapping trie is limited by `SessionLimits::max_path_mapping_trie_bytes`
 (default 30 MiB). All other parameter values are coerced to their declared
-parameter type when seeded, for `Param.*`, `RawParam.*`, `Task.Param.*`, and
-`Task.RawParam.*` alike: values cross the language boundary as strings (an INT parameter
-arrives as `"5"`), and typed expression evaluation requires typed symbols, so the value
-is converted via `ExprValue::coerce` (`"5"` → `Int(5)`, including element-wise coercion
+parameter type when seeded, for `Task.Param.*` and `Task.RawParam.*`, and, when no base
+symbol table is given, for `Param.*` and `RawParam.*` (with a base, the job parameters
+other than PATH and LIST_PATH come from the base, unchanged; see below): values cross
+the language boundary as strings (an INT parameter arrives as `"5"`), and typed
+expression evaluation requires typed symbols, so the value is converted via `ExprValue::coerce` (`"5"` → `Int(5)`, including element-wise coercion
 for list types). The string-to-`int` and string-to-`float` coercion ignores white space
 around the number (Expression Language §1.2.3, as for the numeric strings of Template
 Schemas §7.5): `" 5 "` → `Int(5)`, and

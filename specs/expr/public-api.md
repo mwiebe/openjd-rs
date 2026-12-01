@@ -1297,6 +1297,21 @@ pub const format_string::MAX_STATIC_RESOLVED_VALUE_LEN: usize = 10 * 1024 * 1024
 /// user input that may contain double braces. A lone `{` directly before
 /// `}}` is escaped too.
 pub fn escape_format_string(value: &str) -> String;
+
+/// Copy the value `symbol` names from `source` into `dest` at the same
+/// path: walk the symbol's dot-separated segments into `source` and copy
+/// the first value entry found, so for `Param.Name.upper` with a value at
+/// `Param.Name` it copies `Param.Name` (`.upper` is a property access). A
+/// symbol not in `source` copies nothing. A symbol that names a table copies
+/// the whole table under the symbol's full text as one key, so a dotted
+/// symbol becomes a top-level entry whose name contains dots (item 18 of §3
+/// of `reports/expr-quality-evaluation-report.md`). A value whose path
+/// conflicts with an entry already in `dest` is not copied. Never errors.
+/// `copy_used_symtab_values` calls this for each symbol a format string
+/// uses.
+pub fn format_string::copy_symbol_value(
+    symbol: &str, source: &SymbolTable, dest: &mut SymbolTable,
+);
 ```
 
 ## Range Expressions (`range_expr::*`)
@@ -1795,6 +1810,8 @@ Types accessible only via their module paths:
 - `function_library::{FunctionEntry, FunctionImpl}` — the library
   registration types (`register` / `register_sig` / `merge` cover most
   use cases; these types appear only when inspecting internals).
+- `format_string::copy_symbol_value` — copies one symbol's value between
+  tables (see [Format String](#format-string-format_string)).
 - `symbol_table::SymbolTableEntry` — Table-vs-Value discriminant (use
   `get`/`get_value`/`get_table` for typed access).
 - `range_expr::IntRange` — component of `RangeExpr` (usually accessed
