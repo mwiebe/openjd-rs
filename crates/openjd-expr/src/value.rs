@@ -1513,9 +1513,12 @@ impl ExprValue {
 
     /// The `type` field of this value's transport form: its type as
     /// [`ExprType`] displays it. Fails, with [`ExprType::parse`]'s error,
-    /// when `parse` cannot read that string back, so a value is never
-    /// written in a form the transport readers refuse. Shared by
-    /// [`Self::to_json_transport`] and `SymbolTable`'s `Serialize` impl.
+    /// when `parse` cannot read that string back, so no type is written
+    /// that the transport readers refuse (`serialized_symtab_*` and
+    /// `transport_refuses_a_type_past_the_parse_limit` test it). This
+    /// checks the type only: the readers still refuse an `Unresolved`
+    /// value, which `SymbolTable`'s `Serialize` impl skips. Shared by
+    /// [`Self::to_json_transport`] and that impl.
     pub(crate) fn transport_type(&self) -> Result<String, String> {
         let type_str = self.expr_type().to_string();
         ExprType::parse(&type_str)

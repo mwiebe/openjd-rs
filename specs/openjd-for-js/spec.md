@@ -182,7 +182,7 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `getSupportedExtensions` | `() → string[]` | Return the full default extension allowlist, sourced from `openjd_model::KnownExtension::ALL`. The same set used when `supportedExtensions` is omitted. Useful for callers that want to start from the default and remove a specific extension. |
+| `getSupportedExtensions` | `() → string[]` | Return the full default extension allowlist, sourced from `openjd_model::ModelExtension::ALL`. The same set used when `supportedExtensions` is omitted. Useful for callers that want to start from the default and remove a specific extension. |
 
 #### Job Creation
 
@@ -382,7 +382,7 @@ as for any such integer in the job.
 | Method | Returns |
 |---|---|
 | `toString()` | `string` |
-| `toJSON()` | `any` — Native JS value |
+| `toJSON()` | `any` — Native JS value. Throws for a value whose type the transport format cannot read back (`ExprValue::to_json_transport`), which no value built from JS has |
 | `type` (getter) | `ExprType` |
 
 #### `ExprType`

@@ -4888,6 +4888,133 @@ fn test_evaluate_let_bindings_eval_error() {
     );
 }
 
+/// An empty list 11 lists deep: one list more than `ExprType::parse`, and so
+/// the symbol table transport, reads back.
+fn untransportable_list() -> openjd_expr::ExprValue {
+    let mut elem = openjd_expr::ExprType::INT;
+    for _ in 0..10 {
+        elem = openjd_expr::ExprType::list(elem).unwrap();
+    }
+    openjd_expr::ExprValue::make_list(vec![], elem).unwrap()
+}
+
+/// `create_job` fails, naming the symbol, when a step's or a job
+/// environment's `resolved_symtab` would hold a value the transport cannot
+/// read back. Only a caller's `JobParameterValues` reach this:
+/// `preprocess_job_parameters` produces values at most two lists deep.
+#[test]
+fn create_job_refuses_a_parameter_value_the_transport_cannot_read() {
+    let step_ref = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: J
+parameterDefinitions:
+- name: P
+  type: LIST[INT]
+steps:
+- name: S
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["{{Param.P}}"]
+"#;
+    let env_ref = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: J
+parameterDefinitions:
+- name: P
+  type: LIST[INT]
+jobEnvironments:
+- name: E
+  script:
+    actions:
+      onEnter:
+        command: echo
+        args: ["{{Param.P}}"]
+steps:
+- name: S
+  script:
+    actions:
+      onRun:
+        command: echo
+"#;
+    for yaml in [step_ref, env_ref] {
+        let jt =
+            decode_job_template(yaml_val(yaml), Some(&["EXPR"]), &CallerLimits::default()).unwrap();
+        let mut params: openjd_model::JobParameterValues = HashMap::new();
+        params.insert(
+            "P".into(),
+            JobParameterValue {
+                param_type: JobParameterType::ListInt,
+                value: untransportable_list(),
+            },
+        );
+        let err =
+            openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+        assert!(
+            matches!(err, openjd_model::ModelError::Expression(_)),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Expression error: SerializedSymbolTable: cannot serialize 'Param.P': the \
+             transport format cannot read back its type: Type nesting depth exceeded"
+        );
+    }
+}
+
+/// `convert_environment_with_symtab` refuses a symbol table it cannot
+/// freeze into `resolved_symtab`: a value whose type the transport format
+/// cannot read back fails, naming the symbol, rather than producing a
+/// `resolved_symtab` the session cannot deserialize. A symbol the
+/// environment does not reference is filtered out first and doesn't fail.
+#[test]
+fn convert_environment_with_symtab_refuses_a_type_the_transport_cannot_read() {
+    let et = decode_environment_template(
+        yaml_val(
+            r#"
+specificationVersion: environment-2023-09
+parameterDefinitions:
+- name: Deep
+  type: STRING
+environment:
+  name: env
+  script:
+    actions:
+      onEnter:
+        command: echo
+        args: ["{{Param.Deep}}"]
+"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let deep = untransportable_list();
+
+    let mut unreferenced = openjd_expr::SymbolTable::new();
+    unreferenced.set("Param.Other", deep.clone()).unwrap();
+    assert!(
+        openjd_model::convert_environment_with_symtab(&et.environment, Some(&unreferenced)).is_ok()
+    );
+
+    let mut st = openjd_expr::SymbolTable::new();
+    st.set("Param.Deep", deep).unwrap();
+    let err =
+        openjd_model::convert_environment_with_symtab(&et.environment, Some(&st)).unwrap_err();
+    assert!(
+        matches!(err, openjd_model::ModelError::Expression(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "Expression error: SerializedSymbolTable: cannot serialize 'Param.Deep': the \
+         transport format cannot read back its type: Type nesting depth exceeded"
+    );
+}
+
 // --- create_job: name resolution and attribute error paths ---
 // Note: Job/step name resolution errors (lines 602-607, 659-663) and
 // resolve_string_list errors (lines 837-841) are defensive code — template
@@ -9404,59 +9531,4 @@ fn list_float_default_value_writes_a_string_item_as_a_json_string() {
     assert_eq!(params[1].default_value().as_deref(), Some("[1,2]"));
     let merged = openjd_model::merge_job_parameter_definitions(&jt, &[]).unwrap();
     assert_eq!(merged[0].default, params[0].default_value());
-}
-
-/// `convert_environment_with_symtab` refuses a symbol table it cannot
-/// freeze into `resolved_symtab`: a value whose type the transport format
-/// cannot read back fails, naming the symbol, rather than producing a
-/// `resolved_symtab` the session cannot deserialize. A symbol the
-/// environment does not reference is filtered out first and doesn't fail.
-#[test]
-fn convert_environment_with_symtab_refuses_a_type_the_transport_cannot_read() {
-    let et = decode_environment_template(
-        yaml_val(
-            r#"
-specificationVersion: environment-2023-09
-parameterDefinitions:
-- name: Deep
-  type: STRING
-environment:
-  name: env
-  script:
-    actions:
-      onEnter:
-        command: echo
-        args: ["{{Param.Deep}}"]
-"#,
-        ),
-        None,
-        &CallerLimits::default(),
-    )
-    .unwrap();
-    // An empty list 11 lists deep, one more than ExprType::parse reads.
-    let mut elem = openjd_expr::ExprType::INT;
-    for _ in 0..10 {
-        elem = openjd_expr::ExprType::list(elem).unwrap();
-    }
-    let deep = openjd_expr::ExprValue::make_list(vec![], elem).unwrap();
-
-    let mut unreferenced = openjd_expr::SymbolTable::new();
-    unreferenced.set("Param.Other", deep.clone()).unwrap();
-    assert!(
-        openjd_model::convert_environment_with_symtab(&et.environment, Some(&unreferenced)).is_ok()
-    );
-
-    let mut st = openjd_expr::SymbolTable::new();
-    st.set("Param.Deep", deep).unwrap();
-    let err =
-        openjd_model::convert_environment_with_symtab(&et.environment, Some(&st)).unwrap_err();
-    assert!(
-        matches!(err, openjd_model::ModelError::Expression(_)),
-        "{err:?}"
-    );
-    assert_eq!(
-        err.to_string(),
-        "Expression error: SerializedSymbolTable: cannot serialize 'Param.Deep': the \
-         transport format cannot read back its type: Type nesting depth exceeded"
-    );
 }

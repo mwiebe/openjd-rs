@@ -882,8 +882,8 @@ pub fn check_value(v: &ExprValue, fmt: PathFormat) {
     }
 
     // Transport round trip — the template-scope → session-scope boundary.
-    // Encoding refuses only a type the decoder would refuse, which no value
-    // built here has.
+    // Encoding refuses a type the decoder cannot parse; the values built here
+    // are at most two lists deep, so none has one.
     let wire = match v.to_json_transport() {
         Ok(wire) => wire,
         Err(e) => {

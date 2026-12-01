@@ -134,8 +134,7 @@ carries a `PathFormat`, is not a shape a stored parameter value has. It is refus
 length. An empty list is where that could drift, having no elements to infer a variant from:
 `coerce_json_to_job_parameter_type` types it from a hint, and the hint must name `STRING`, the variant
 the coerced elements produce, rather than the declared `PATH`. A `PATH` hint would give the empty
-case a `ListPath`, which `openjd-sessions::build_symbol_table` drops, leaving `Param.<name>` unbound
-at session scope.
+case an `ExprValue::ListPath`, a second representation of the same value.
 
 ### build_symbol_table
 
@@ -559,8 +558,10 @@ to filter the symbol table to only symbols referenced by the environment's forma
 It returns a `Result`: freezing the filtered table into `resolved_symtab` fails with
 `ModelError::Expression` for a value whose type the transport format cannot read back
 (see `specs/expr/symbol-table.md`, Wire Format). `create_job` returns that error too,
-for a step's or a job environment's table, though the values a template builds are never
-that deep.
+for a step's or a job environment's table. Only a caller's value reaches it, such as a
+`JobParameterValues` entry holding an empty list 11 lists deep: `preprocess_job_parameters`
+produces values at most two lists deep, and evaluation refuses a list nested more than two
+levels ("Lists may be nested at most 2 levels deep").
 
 ### evaluate_let_bindings
 

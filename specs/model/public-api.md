@@ -228,7 +228,11 @@ checks on the carried-forward session/task-scope fields
 [job-creation.md](job-creation.md); every such failure across the
 template is reported together in one `ModelError::ModelValidation`),
 runs the final task-count
-limit from [`CallerLimits`], and returns the complete [`job::Job`]. The
+limit from [`CallerLimits`], and returns the complete [`job::Job`]. A
+step's or job environment's `resolved_symtab` that cannot be serialized
+(a `job_parameter_values` entry whose type the transport format cannot
+read back, which `preprocess_job_parameters` never produces) fails with
+`ModelError::Expression`, naming the symbol. The
 `ctx` it takes is a full [`ValidationContext`] — i.e. revision +
 extensions + caller limits — and callers commonly get one from
 [`JobTemplate::default_validation_context`]. The context's revision

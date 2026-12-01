@@ -852,8 +852,9 @@ impl ExprValue {
     /// back (see symbol-table.md, Wire Format).
     pub fn to_json_transport(&self) -> Result<serde_json::Value, String>;
     pub fn transport_value(&self) -> serde_json::Value;
+    /// Reads a `{"type", "value"}` object that `to_json_transport` wrote.
     pub fn from_json_transport(
-        raw: &serde_json::Value, binding_type: &ExprType, path_format: PathFormat,
+        json: &serde_json::Value, path_format: PathFormat,
     ) -> Result<Self, String>;
     pub fn from_transport_value(
         raw: &serde_json::Value, binding_type: &ExprType, path_format: PathFormat,
@@ -1301,11 +1302,12 @@ pub fn escape_format_string(value: &str) -> String;
 /// Copy the value `symbol` names from `source` into `dest` at the same
 /// path: walk the symbol's dot-separated segments into `source` and copy
 /// the first value entry found, so for `Param.Name.upper` with a value at
-/// `Param.Name` it copies `Param.Name` (`.upper` is a property access). A
+/// `Param.Name` it copies `Param.Name` (`.upper` is a method call). A
 /// symbol not in `source` copies nothing. A symbol that names a table copies
-/// the whole table under the symbol's full text as one key, so a dotted
-/// symbol becomes a top-level entry whose name contains dots (item 18 of §3
-/// of `reports/expr-quality-evaluation-report.md`). A value whose path
+/// the whole table under the symbol's full text as one key, replacing
+/// whatever `dest` holds at that key, so a dotted symbol becomes a top-level
+/// entry whose name contains dots (item 18 of §3 of
+/// `reports/expr-quality-evaluation-report.md`). A value whose path
 /// conflicts with an entry already in `dest` is not copied. Never errors.
 /// `copy_used_symtab_values` calls this for each symbol a format string
 /// uses.
