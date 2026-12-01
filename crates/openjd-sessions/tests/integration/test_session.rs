@@ -4654,3 +4654,133 @@ async fn spinning_cancel_handle_stops_task_at_once() {
         );
     }
 }
+
+// === Unresolved job parameter values ===
+//
+// `Session::with_config` refuses a job parameter value that is or holds an
+// unresolved value, with openjd-model's message, before it creates any
+// directory. Without the check, an `Unresolved(INT)` would render as
+// `<unresolved[int]>` in a command and an `Unresolved(PATH)` as the empty
+// path.
+
+mod unresolved_job_parameters {
+    use super::*;
+    use openjd_expr::{ExprType, ExprValue};
+    use openjd_model::types::{JobParameterType, JobParameterValue, JobParameterValues};
+
+    fn config_with_params(root: &std::path::Path, params: JobParameterValues) -> SessionConfig {
+        SessionConfig {
+            job_parameter_values: params,
+            ..config_in_root(root, "unresolved-params")
+        }
+    }
+
+    fn params(entries: Vec<(&str, JobParameterType, ExprValue)>) -> JobParameterValues {
+        entries
+            .into_iter()
+            .map(|(name, param_type, value)| {
+                (name.to_string(), JobParameterValue { param_type, value })
+            })
+            .collect()
+    }
+
+    /// `with_config` fails with `expected`, and the root holds nothing
+    /// afterwards: the check runs before the working directory is created.
+    fn assert_refused(params: JobParameterValues, expected: &str) {
+        let tmp = TempDir::new().unwrap();
+        let err = match Session::with_config(config_with_params(tmp.path(), params)) {
+            Ok(_) => panic!("with_config accepted an unresolved job parameter value"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, openjd_sessions::SessionError::Runtime(_)),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), expected);
+        let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+        assert!(left.is_empty(), "with_config created {left:?}");
+    }
+
+    #[test]
+    fn unresolved_int_is_refused() {
+        assert_refused(
+            params(vec![(
+                "I",
+                JobParameterType::Int,
+                ExprValue::unresolved(ExprType::INT),
+            )]),
+            "Validation error: Parameter 'I': the value is or holds an unresolved value \
+             (type 'unresolved[int]'), and a job parameter needs a concrete value",
+        );
+    }
+
+    #[test]
+    fn unresolved_path_is_refused() {
+        assert_refused(
+            params(vec![(
+                "P",
+                JobParameterType::Path,
+                ExprValue::unresolved(ExprType::PATH),
+            )]),
+            "Validation error: Parameter 'P': the value is or holds an unresolved value \
+             (type 'unresolved[path]'), and a job parameter needs a concrete value",
+        );
+    }
+
+    /// A `ListList` written out as the variant can hold an unresolved value
+    /// below its top level.
+    #[test]
+    fn list_holding_unresolved_is_refused() {
+        let inner = ExprValue::ListList(
+            vec![ExprValue::Int(1), ExprValue::unresolved(ExprType::INT)],
+            ExprType::INT,
+            0,
+        );
+        let outer = ExprValue::ListList(vec![inner], ExprType::list(ExprType::INT).unwrap(), 0);
+        assert_refused(
+            params(vec![("L", JobParameterType::ListListInt, outer)]),
+            "Validation error: Parameter 'L': the value is or holds an unresolved value \
+             (type 'unresolved[int]'), and a job parameter needs a concrete value",
+        );
+    }
+
+    /// With several unresolved values, the error names the first by name,
+    /// whatever order the map iterates in. Each `HashMap` gets its own random
+    /// order, so 32 fresh maps put another name first in at least one of
+    /// them with probability 1 - 4^-32.
+    #[test]
+    fn first_unresolved_by_name_is_named() {
+        for _ in 0..32 {
+            let mut entries = vec![("Ok", JobParameterType::Int, ExprValue::Int(1))];
+            for name in ["Zed", "Bee", "Ay2", "Mid"] {
+                entries.push((
+                    name,
+                    JobParameterType::String,
+                    ExprValue::unresolved(ExprType::STRING),
+                ));
+            }
+            assert_refused(
+                params(entries),
+                "Validation error: Parameter 'Ay2': the value is or holds an unresolved value \
+                 (type 'unresolved[string]'), and a job parameter needs a concrete value",
+            );
+        }
+    }
+
+    /// Concrete values of every shape are accepted.
+    #[test]
+    fn concrete_values_are_accepted() {
+        let tmp = TempDir::new().unwrap();
+        let values = params(vec![
+            ("I", JobParameterType::Int, ExprValue::Int(1)),
+            ("S", JobParameterType::String, ExprValue::String("s".into())),
+            ("P", JobParameterType::Path, ExprValue::String("/p".into())),
+            (
+                "L",
+                JobParameterType::ListInt,
+                ExprValue::ListInt(vec![1, 2]),
+            ),
+        ]);
+        Session::with_config(config_with_params(tmp.path(), values)).unwrap();
+    }
+}

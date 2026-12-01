@@ -130,6 +130,11 @@ pub type SessionCallbackType = Box<dyn Fn(&str, &ActionStatus) + Send + Sync>;
 )]
 pub struct SessionConfig {
     pub session_id: String,
+    /// The job's parameter values, bound as `Param.*` and `RawParam.*`.
+    /// [`Session::with_config`] fails with [`SessionError::Runtime`] when a
+    /// value is, or holds at any depth, an unresolved value, naming the
+    /// first such parameter by name
+    /// ([`openjd_model::check_job_parameters_resolved`]).
     pub job_parameter_values: JobParameterValues,
     /// Path mapping rules for the session, in the order given. Between
     /// rules for the same location, the one given last wins.
@@ -783,6 +788,12 @@ impl Session {
 
     /// Full constructor from SessionConfig.
     pub fn with_config(mut config: SessionConfig) -> Result<Self, SessionError> {
+        // A job parameter value that is or holds an unresolved value has no
+        // concrete value for `build_symbol_table` to bind. Refuse it here,
+        // with openjd-model's message: the caller learns at construction,
+        // before any directory exists, rather than when an action runs.
+        openjd_model::check_job_parameters_resolved(&config.job_parameter_values)
+            .map_err(|e| SessionError::Runtime(e.to_string()))?;
         // Validate the rules before creating any directory for a session
         // that would be rejected.
         let path_mapper = Arc::new(PathMapper::with_max_trie_bytes(

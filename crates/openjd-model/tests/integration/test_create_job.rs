@@ -5887,6 +5887,57 @@ fn build_symbol_table_refuses_unresolved_value_first_by_name() {
     }
 }
 
+/// `check_job_parameters_resolved` is the check `build_symbol_table` runs:
+/// the same error for the same values, and `Ok` for concrete ones.
+#[test]
+fn check_job_parameters_resolved_is_build_symbol_table_check() {
+    use openjd_expr::{ExprType, ExprValue};
+    use openjd_model::JobParameterType;
+    let inner = ExprValue::ListList(vec![ExprValue::unresolved(ExprType::INT)], ExprType::INT, 0);
+    let nested = ExprValue::ListList(vec![inner], ExprType::list(ExprType::INT).unwrap(), 0);
+    let cases = [
+        (
+            unresolved_param_values(&[(
+                "P",
+                JobParameterType::Path,
+                ExprValue::unresolved(ExprType::PATH),
+            )]),
+            "Validation error: Parameter 'P': the value is or holds an unresolved value \
+             (type 'unresolved[path]'), and a job parameter needs a concrete value",
+        ),
+        (
+            unresolved_param_values(&[
+                (
+                    "Z",
+                    JobParameterType::Int,
+                    ExprValue::unresolved(ExprType::INT),
+                ),
+                ("L", JobParameterType::ListListInt, nested),
+            ]),
+            "Validation error: Parameter 'L': the value is or holds an unresolved value \
+             (type 'unresolved[int]'), and a job parameter needs a concrete value",
+        ),
+    ];
+    for (values, expected) in cases {
+        let err = openjd_model::check_job_parameters_resolved(&values).unwrap_err();
+        assert!(
+            matches!(err, openjd_model::ModelError::DecodeValidation(_)),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), expected);
+        assert_eq!(
+            build_symbol_table(&values).unwrap_err().to_string(),
+            expected
+        );
+    }
+    let concrete = unresolved_param_values(&[
+        ("I", JobParameterType::Int, ExprValue::Int(1)),
+        ("S", JobParameterType::String, ExprValue::String("s".into())),
+    ]);
+    openjd_model::check_job_parameters_resolved(&concrete).unwrap();
+    openjd_model::check_job_parameters_resolved(&Default::default()).unwrap();
+}
+
 fn preprocess_unresolved_err(
     params_json: &str,
     name: &str,

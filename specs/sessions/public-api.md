@@ -119,8 +119,11 @@ files directory, a symbol table, the entered-environments stack, and
 pub struct Session { /* private fields */ }
 
 impl Session {
-    /// Primary constructor. Builds the session's `PathMapper` first,
-    /// failing with `SessionError::InvalidPathMappingRule` before any
+    /// Primary constructor. Checks the job parameter values first,
+    /// failing with `SessionError::Runtime` (openjd-model's
+    /// `check_job_parameters_resolved` message, naming the first parameter
+    /// by name) when a value is or holds an unresolved value. Then builds
+    /// the session's `PathMapper`, failing with `SessionError::InvalidPathMappingRule` before any
     /// directory is created when a rule is invalid (a relative source path, or a path longer than 32 KiB) or the rules' trie would pass its size limit.
     /// Then validates paths, creates a working directory (via a `TempDir`
     /// that gets cleaned up on drop), and, for cross-user sessions, spawns
@@ -403,7 +406,9 @@ pub struct SessionConfig {
 
     /// Resolved job parameter values. These become `Param.*` in the
     /// session's symbol table. Produce this via
-    /// `openjd_model::preprocess_job_parameters`.
+    /// `openjd_model::preprocess_job_parameters`. `with_config` fails with
+    /// `SessionError::Runtime` when a value is, or holds at any depth, an
+    /// unresolved value (`openjd_model::check_job_parameters_resolved`).
     pub job_parameter_values: JobParameterValues,
 
     /// Path-mapping rules from the spec's Path Mapping JSON object, in

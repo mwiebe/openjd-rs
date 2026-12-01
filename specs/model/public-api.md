@@ -202,6 +202,10 @@ pub fn build_symbol_table(
     params: &JobParameterValues,
 ) -> Result<SymbolTable, ModelError>;
 
+pub fn check_job_parameters_resolved(
+    params: &JobParameterValues,
+) -> Result<(), ModelError>;
+
 pub fn evaluate_let_bindings(
     bindings: &[String],
     base: &SymbolTable,
@@ -261,6 +265,10 @@ to resolve a single format string during template editing.
 `build_symbol_table` refuses a value that is or holds an unresolved
 value (`ExprValue::find_unresolved`), naming the parameter, and so does
 `preprocess_job_parameters` for a submitted value.
+[`check_job_parameters_resolved`] is that check on its own: it fails
+with `ModelError::DecodeValidation` naming the first such parameter by
+name. `build_symbol_table` runs it, and openjd-sessions'
+`Session::with_config` runs it on the session's job parameter values.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
 to its resolved [`job::Environment`] counterpart without running the

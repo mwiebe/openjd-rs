@@ -1516,9 +1516,10 @@ pub(super) fn json_to_expr_value(
 /// value ([`openjd_expr::ExprValue::find_unresolved`]). An unresolved value has
 /// no concrete value to bind, and the transport format cannot carry one, so a
 /// step's `resolved_symtab` would leave the symbol out and the job would fail
-/// at run time instead. The one check for both stages: [`build_symbol_table`],
-/// which `create_job` uses, and [`preprocess_job_parameters`] for a submitted
-/// value. The caller prefixes `Parameter '<name>': `.
+/// at run time instead. The one check for every stage: [`build_symbol_table`]
+/// (which `create_job` uses) and the session runtime, through
+/// [`check_job_parameters_resolved`], and [`preprocess_job_parameters`] for a
+/// submitted value. The caller prefixes `Parameter '<name>': `.
 fn refuse_unresolved_value(value: &openjd_expr::ExprValue) -> Result<(), String> {
     match value.find_unresolved() {
         Some(ty) => Err(format!(
@@ -1529,18 +1530,28 @@ fn refuse_unresolved_value(value: &openjd_expr::ExprValue) -> Result<(), String>
     }
 }
 
-/// Build a symbol table from processed job parameter values.
+/// Check that no job parameter value is, or holds at any depth, an unresolved
+/// value ([`openjd_expr::ExprValue::find_unresolved`]).
 ///
-/// Refuses a value that is or holds an unresolved value with
-/// `ModelError::DecodeValidation` naming the parameter; with several, it names
-/// the first by name.
-pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
+/// Fails with `ModelError::DecodeValidation` naming the parameter; with
+/// several, it names the first by name. [`build_symbol_table`] runs this
+/// check, and the session runtime runs it on the values it is given.
+pub fn check_job_parameters_resolved(params: &JobParameterValues) -> Result<(), ModelError> {
     let mut names: Vec<&String> = params.keys().collect();
     names.sort_unstable();
     for name in names {
         refuse_unresolved_value(&params[name].value)
             .map_err(|e| ModelError::DecodeValidation(format!("Parameter '{name}': {e}")))?;
     }
+    Ok(())
+}
+
+/// Build a symbol table from processed job parameter values.
+///
+/// Refuses a value that is or holds an unresolved value
+/// ([`check_job_parameters_resolved`]).
+pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, ModelError> {
+    check_job_parameters_resolved(params)?;
     let mut symtab = SymbolTable::new();
     for (name, pv) in params {
         // PATH and LIST[PATH] Param.* are excluded from the template-scope symtab.

@@ -303,18 +303,25 @@ per action and does not have this effect.
 
 `Session::with_config(config: SessionConfig) -> Result<Self, SessionError>`:
 
-1. Builds the session's `PathMapper` from `config.path_mapping_rules`, failing with
+1. Checks `config.job_parameter_values` with
+   `openjd_model::check_job_parameters_resolved`, failing with
+   `SessionError::Runtime` carrying openjd-model's message when a value is, or
+   holds at any depth, an unresolved value (the first such parameter by name:
+   `Validation error: Parameter 'I': the value is or holds an unresolved value
+   (type 'unresolved[int]'), and a job parameter needs a concrete value`). Such
+   a value has no concrete value to bind as `Param.*` or `RawParam.*`
+2. Builds the session's `PathMapper` from `config.path_mapping_rules`, failing with
    `SessionError::InvalidPathMappingRule` before any directory is created when
    a rule is invalid (a relative source path, or a path longer than 32 KiB) or the rules' trie would pass its size limit
-2. Creates the session root directory via `custom_gettempdir()` if not provided
-3. Creates the working directory via `TempDir::new_session_working_dir()` with the
+3. Creates the session root directory via `custom_gettempdir()` if not provided
+4. Creates the working directory via `TempDir::new_session_working_dir()` with the
    session user for cross-user permissions. Its name is 8 random characters from
    `[a-z0-9_]` and carries no part of the session ID (see
    [tempdir.md](tempdir.md#session-working-directory-name))
-4. Creates the files subdirectory within the working directory
-5. Validates sticky bit on parent directories (POSIX security check)
-6. Logs host info (version, platform, architecture)
-7. Stores job parameter values, the path mapper, and other config for later use
+5. Creates the files subdirectory within the working directory
+6. Validates sticky bit on parent directories (POSIX security check)
+7. Logs host info (version, platform, architecture)
+8. Stores job parameter values, the path mapper, and other config for later use
 
 A `Session::new_for_test(working_directory)` constructor is available when the
 `test-utils` feature is enabled or in `#[cfg(test)]` builds. It creates a minimal
