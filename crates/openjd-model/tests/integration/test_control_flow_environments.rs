@@ -2060,8 +2060,8 @@ steps:
   enableIf: {enable_if}
   dependencies:
   - {{dependsOn: P}}
-  - {{environment: X, required: false, parameters: {{K: 1}}}}
   - {{environment: Missing, required: false}}
+  - {{environment: Gone, required: false}}
   script: {{actions: {{onRun: {{command: echo, args: [a]}}}}}}
 "#
         )
@@ -2090,6 +2090,66 @@ steps:
     let jt = jt_ok(&src("\"true\""), HEADER);
     let warnings = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap();
     assert_eq!(warnings.len(), 2);
+}
+
+/// Template Schemas §4 `CONTROL_FLOW` rule 3 and §3.2 constraint 5: an
+/// enabled entry that supplies parameters to an attached Environment that
+/// declares none is an error of its Step's Environment selection, whatever
+/// `required` says. For a Step not known to be enabled it is checked when
+/// the selection is applied, so the Step fails then, and a skipped Step
+/// never reports it.
+#[test]
+fn parameters_for_an_attachment_that_declares_none_fail_the_selection_when_applied() {
+    let jt = jt_ok(
+        r#"
+steps:
+- name: P
+  outputVariables: [{name: Ok, type: BOOL}]
+  script: {actions: {onRun: {command: echo, args: [p]}}}
+- name: A
+  enableIf: "Steps.P.Output.Ok"
+  dependencies:
+  - {dependsOn: P}
+  - {environment: X, required: false, parameters: {K: 1}}
+  script: {actions: {onRun: {command: echo, args: [a]}}}
+"#,
+        HEADER,
+    );
+    let envs = [attached_x("ON_REQUEST", "")];
+    let attached = [AttachedEnvironmentTemplate::new(&envs[0])];
+    check_environment_templates(&jt, &attached, &template_ctx(&jt))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let job = create_with(&jt, &envs, &[])
+        .unwrap_or_else(|e| panic!("{e}"))
+        .job;
+    let err = advance(
+        &jt,
+        &envs,
+        &[],
+        &job,
+        "A",
+        "P",
+        &[("Ok", ExprValue::Bool(true))],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(
+            "steps[1] -> dependencies[1] -> parameters:\n\tEnvironment 'X' (EnvironmentTemplate[0]) declares no parameters, so this entry must not supply any; it supplies K."
+        ),
+        "{err}"
+    );
+    let skipped = advance(
+        &jt,
+        &envs,
+        &[],
+        &job,
+        "A",
+        "P",
+        &[("Ok", ExprValue::Bool(false))],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(skipped.binding, StepBinding::Skipped));
 }
 
 #[test]
