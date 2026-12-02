@@ -4429,15 +4429,15 @@ fn check_environment_templates_decides_a_grouped_job_environment_from_each_steps
     // T has a selection error and declines Other, and the earlier Job
     // Environment E0 of the group, known to be entered, supersedes E1 for
     // it; U declines E0, and Other supersedes E1 for it.
-    let jt_e0 = |steps: &str| {
+    let jt_e0_if = |e0_enable_if: &str, steps: &str| {
         jt_ok(
             &format!(
-                "parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\njobEnvironments:\n- name: E0\n  exclusiveGroup: G\n  variables: {{U: u}}\n- name: E1\n  exclusiveGroup: G\n  hostRequirements:\n    attributes: [{{name: custom:attr.a, anyOf: '{{{{[]}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{steps}"
+                "parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\njobEnvironments:\n- name: E0\n  exclusiveGroup: G\n{e0_enable_if}  variables: {{U: u}}\n- name: E1\n  exclusiveGroup: G\n  hostRequirements:\n    attributes: [{{name: custom:attr.a, anyOf: '{{{{[]}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{steps}"
             ),
             HEADER,
         )
     };
-    let jt = jt_e0(&format!(
+    let jt = jt_e0_if("", &format!(
         "{}{}",
         step(
             "T",
@@ -4454,6 +4454,63 @@ fn check_environment_templates_decides_a_grouped_job_environment_from_each_steps
         "Submission",
         &[&error.replace("jobEnvironments[0]", "jobEnvironments[1]")],
     );
+    // T's entry for E1 is not known to be enabled, and T is known to enter
+    // Other, which supersedes E1 whatever the entry decides; so with T
+    // stopped or not, no Step may enter E1.
+    for extra in ["", "  - {environment: Missing}\n"] {
+        let err = check(
+            &step(
+                "T",
+                pending,
+                &format!("  dependencies:\n  - {{environment: E1, enableIf: Param.Run}}\n{extra}"),
+            ),
+            &other(grouped, ""),
+        )
+        .unwrap_err();
+        assert_errors(&err.to_string(), "Submission", &[error]);
+    }
+    // T may enter E1, stopped or not: Other's `enableIf` reads a parameter
+    // T does not supply, so it is not known; Other is in another group, or
+    // has none; Other is ON_REQUEST and T does not request it.
+    let reads = env_ok(
+        "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nenvironment:\n  name: Other\n  exclusiveGroup: G\n  envParameterDefinitions: [{name: N, type: BOOL}]\n  enableIf: Env.Param.N\n  variables: {W: w}\n",
+    );
+    for extra in ["", missing] {
+        let t = step("T", pending, extra);
+        for attachment in [
+            &reads,
+            &other("  exclusiveGroup: H\n", ""),
+            &other("", ""),
+            &other("  activation: ON_REQUEST\n  exclusiveGroup: G\n", ""),
+        ] {
+            check(&t, attachment).unwrap_or_else(|e| panic!("{t}: {e}"));
+        }
+    }
+    // An earlier Job Environment of the group whose `enableIf` is not known
+    // does not supersede E1 for a stopped T either.
+    let jt = jt_e0_if(
+        "  enableIf: Param.Run\n",
+        &step(
+            "T",
+            pending,
+            "  dependencies:\n  - {environment: Missing}\n  - {environment: Other, enableIf: 'false'}\n",
+        ),
+    );
+    let attached = [AttachedEnvironmentTemplate::new(&other_grouped)];
+    check_environment_templates(&jt, &attached, &template_ctx(&jt))
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Nor does a later member of the group.
+    let later = jt_ok(
+        &format!(
+            "parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\njobEnvironments:\n- name: E1\n  exclusiveGroup: G\n  hostRequirements:\n    attributes: [{{name: custom:attr.a, anyOf: '{{{{[]}}}}'}}]\n  variables: {{V: v}}\n- name: E2\n  exclusiveGroup: G\n  variables: {{U: u}}\nsteps:\n{}",
+            step("T", pending, missing)
+        ),
+        HEADER,
+    );
+    let none = other("", "");
+    let attached = [AttachedEnvironmentTemplate::new(&none)];
+    check_environment_templates(&later, &attached, &template_ctx(&later))
+        .unwrap_or_else(|e| panic!("{e}"));
     // T, not known to be enabled, enters E1; S only may.
     check(
         &format!(
