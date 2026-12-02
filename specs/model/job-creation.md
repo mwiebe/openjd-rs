@@ -986,14 +986,15 @@ ones are handled alike.
   hostRequirements` path with the Environment's name. The §3.3 list-length and duplicate-name
   limits are not applied to the combined set, and the number of its capabilities is not
   limited.
-- **Superseded.** An Environment superseded for a Step whose `enableIf` is not `false` for it
-  (step 6) is resolved for that Step too, only so that an error is reported (§4 item 7): with
+- **Superseded.** An Environment superseded for a Step whose `enableIf` is not `false` for it,
+  and that has no missing value (step 6), is resolved for that Step too, only so that an error is reported (§4 item 7): with
   every value converting, in the same resolution as the entering Steps with equal values; with
   some value that fails to resolve or does not convert, that value is `unresolved[T]` and the
   requirements are checked as template validation checks them (pass 8,
   `check_partially_resolved_host_requirements`), so an error is reported only where it holds
   whatever that value is, with the same note, and an amount's `min` and `max` are compared where
-  both resolve. The result is not combined, and the requirements it discards are not recorded.
+  both resolve, that error after pass 8's (so more errors may be reported than a full resolution,
+  which stops at the first). The result is not combined, and the requirements it discards are not recorded.
 - **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
   none of whose entered Environments has requirements left keeps its own unchanged (`None` when
   it has none).
