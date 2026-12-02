@@ -1430,8 +1430,8 @@ impl<'a> StepState<'a> {
 
     /// Whether Environment `c` certainly applies to the Step, whatever its
     /// own `enableIf` or group ([`EnvState`]'s step 4 decision): by its
-    /// `activation` and the Step's entry for it. `false` for a Step stopped
-    /// before step 4.
+    /// `activation` and the Step's entry for it. Step 4 is taken for every
+    /// Step, so this holds for a Step with an error from steps 2 and 3 too.
     pub(crate) fn certainly_applies(&self, c: usize) -> bool {
         self.envs[c].applies
     }
@@ -1873,7 +1873,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
     let mut resolves_requirements = vec![false; envs.len()];
     let mut decided = vec![false; envs.len()];
     // With CONTROL_FLOW, template validation reads the same supersession for
-    // Job Environments (`format_strings::job_environment_may_be_taken`),
+    // Job Environments (`format_strings::step_may_enter_job_environment`),
     // pinned to this by
     // `template_validation_supersession_agrees_with_known_environment_statuses`.
     let decisions = template::decide_job_environments(

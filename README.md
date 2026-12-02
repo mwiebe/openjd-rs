@@ -54,7 +54,7 @@ cargo test --workspace
 cargo test -p openjd-sessions
 ```
 
-The workspace has 10,500+ unit and integration tests across all crates (10,524 passing and 67 ignored by
+The workspace has 10,500+ unit and integration tests across all crates (10,534 passing and 67 ignored by
 `cargo test --workspace` on Linux at the time of writing).
 
 ### Cross-user tests (Docker)
