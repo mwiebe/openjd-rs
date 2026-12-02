@@ -9353,19 +9353,19 @@ fn list_parameter_default_rejects_a_string_that_is_not_a_number() {
     for (param, expected) in [
         (
             r#"{"name": "LI", "type": "LIST[INT]", "default": ["1 000"]}"#,
-            "Validation error: 'jobtemplate-2023-09' failed checks: Cannot parse '1 000' as integer",
+            "Validation error: 'jobtemplate-2023-09' failed checks: parameterDefinitions[0]: Cannot parse '1 000' as integer",
         ),
         (
             r#"{"name": "LF", "type": "LIST[FLOAT]", "default": ["1.5x"]}"#,
-            "Validation error: 'jobtemplate-2023-09' failed checks: Cannot parse '1.5x' as float",
+            "Validation error: 'jobtemplate-2023-09' failed checks: parameterDefinitions[0]: Cannot parse '1.5x' as float",
         ),
         (
             r#"{"name": "LF", "type": "LIST[FLOAT]", "item": {"maxValue": "1 0"}}"#,
-            "Validation error: 'jobtemplate-2023-09' failed checks: Cannot parse '1 0' as float",
+            "Validation error: 'jobtemplate-2023-09' failed checks: parameterDefinitions[0]: Cannot parse '1 0' as float",
         ),
         (
             r#"{"name": "LL", "type": "LIST[LIST[INT]]", "default": [["\u200b1"]]}"#,
-            "Validation error: 'jobtemplate-2023-09' failed checks: Cannot parse '\u{200b}1' as integer",
+            "Validation error: 'jobtemplate-2023-09' failed checks: parameterDefinitions[0]: Cannot parse '\u{200b}1' as integer",
         ),
     ] {
         let v: serde_json::Value = serde_saphyr::from_str(&format!(
@@ -9404,4 +9404,62 @@ fn list_float_default_value_writes_a_string_item_as_a_json_string() {
     assert_eq!(params[1].default_value().as_deref(), Some("[1,2]"));
     let merged = openjd_model::merge_job_parameter_definitions(&jt, &[]).unwrap();
     assert_eq!(merged[0].default, params[0].default_value());
+}
+
+#[test]
+fn create_job_orders_parameters_by_template_definition_then_name() {
+    // `Job.parameters` lists the job template's parameters in definition
+    // order, then any other parameter in the values (here, those an
+    // environment template contributes) in byte-wise name order. Each run builds a
+    // fresh `JobParameterValues` HashMap, whose iteration order is seeded
+    // per map, so an order taken from the map can differ between runs.
+    let td = TestDirs::new();
+    let jt = decode_job_template(
+        minimal_job_template(
+            r#"{"name": "Zeta", "type": "STRING", "default": "z"},
+               {"name": "Alpha", "type": "INT", "default": 1},
+               {"name": "Mid", "type": "STRING", "default": "m"},
+               {"name": "Beta", "type": "FLOAT", "default": 2.5},
+               {"name": "Omega", "type": "STRING", "default": "o"},
+               {"name": "Gamma", "type": "STRING", "default": "g"}"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let env = decode_environment_template(
+        minimal_env_template(
+            r#"{"name": "EnvY", "type": "STRING", "default": "y"},
+               {"name": "EnvB", "type": "STRING", "default": "b"},
+               {"name": "envA", "type": "STRING", "default": "a"},
+               {"name": "Mid", "type": "STRING", "default": "e"}"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let expected = [
+        "Zeta", "Alpha", "Mid", "Beta", "Omega", "Gamma", "EnvB", "EnvY", "envA",
+    ];
+    for run in 0..32 {
+        let processed = preprocess_job_parameters(
+            &jt,
+            &JobParameterInputValues::new(),
+            std::slice::from_ref(&env),
+            &openjd_model::PathParameterOptions {
+                job_template_dir: td.template(),
+                current_working_dir: td.cwd(),
+                allow_template_dir_walk_up: false,
+                path_format: PathFormat::host(),
+                allow_uri_path_values: true,
+            },
+        )
+        .unwrap();
+        let job = create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+        let names: Vec<&str> = job.parameters.keys().map(String::as_str).collect();
+        assert_eq!(names, expected, "run {run}");
+        for (key, param) in &job.parameters {
+            assert_eq!(key, &param.name, "run {run}");
+        }
+    }
 }

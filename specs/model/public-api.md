@@ -165,10 +165,15 @@ loosen a spec limit.
 [`decode_template`] auto-detects the template kind from
 `specificationVersion` and dispatches to the matching decoder.
 
+A document that does not deserialize into the template types is a
+`ModelError::DecodeValidation` whose message names where the failure is, as
+model validation errors write paths (see
+[parsing.md](parsing.md#pass-3-serde-deserialization)).
+
 A format-string field takes only a string. A number or boolean in one, such
 as `name: 123` or `args: [5]`, fails with `ModelError::DecodeValidation`
-(``'jobtemplate-2023-09' failed checks: invalid type: integer `123`,
-expected a string``). The fields whose schema is a number or a numeric
+(``'jobtemplate-2023-09' failed checks: name: invalid type: integer
+`123`, expected a string``). The fields whose schema is a number or a numeric
 format string (action and SimpleAction `timeout`, `notifyPeriodInSeconds`,
 and amount `min` and `max`) take a number, a boolean or a string, a number
 or boolean as its text, which template validation then checks (a boolean
@@ -601,6 +606,10 @@ pub struct job::Job {
     pub job_environments: Option<Vec<Environment>>,
 }
 
+// `parameters` order: the entries `create_job` was given for the job
+// template's parameters, in definition order, then any other entry (such
+// as one an environment template contributes) in byte-wise name order.
+
 pub struct job::JobParameter {
     pub name: String,
     pub param_type: JobParameterType,
@@ -897,8 +906,16 @@ impl TaskParameterType {
     pub fn from_spec_str(s: &str) -> Option<Self>;
     pub fn as_spec_str(&self) -> &'static str;
     pub fn expr_type(&self) -> openjd_expr::ExprType;
+    pub fn raw_expr_type(&self) -> openjd_expr::ExprType;
 }
 ```
+
+`TaskParameterType::expr_type` is the type of `Task.Param.<name>` and
+`raw_expr_type` the type of `Task.RawParam.<name>`: the same, except `string`
+for PATH (Expression Language, "Task Parameter Types"). Template validation's
+task scope and job creation's check scope for a step script type a task
+parameter's symbols by these two methods, and the session binds values of the
+same types.
 
 ### Parameter Values
 
@@ -1431,8 +1448,8 @@ The crate targets the 2023-09 specification revision exclusively at
 present. Per the future-revision-readiness report, the plumbing for a
 second revision exists (`EffectiveLimits::from_context` dispatches on
 revision, `validation::validate_*` dispatches on revision,
-`decode_job_template` wraps its `from_value` call in a revision
-match), but no second revision has been defined.
+`decode_job_template` wraps its deserialization (`decode_as`) in a
+revision match), but no second revision has been defined.
 
 Enums that are marked `#[non_exhaustive]` today:
 

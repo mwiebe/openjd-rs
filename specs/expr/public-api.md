@@ -1163,7 +1163,15 @@ impl FormatString {
 
     /// Copy only the symbols this format string uses from `source` into
     /// `dest`. Used by the model crate to build the filtered
-    /// `resolved_symtab` on resolved environments.
+    /// `resolved_symtab` on resolved environments. Never errors. A symbol
+    /// that resolves to a value whose path conflicts with an entry already
+    /// in `dest` (a value at one of its prefixes, or a table at its path)
+    /// is skipped, leaving `dest` unchanged. A symbol that resolves to a
+    /// table is inserted into `dest` under the symbol's full text as one
+    /// key: for a one-segment symbol this replaces `dest`'s entry at that
+    /// name, and a dotted symbol becomes a top-level entry whose name
+    /// contains dots, which `get` does not find (item 18 of §3 of
+    /// `reports/expr-quality-evaluation-report.md`).
     pub fn copy_used_symtab_values(
         &self, source: &SymbolTable, dest: &mut SymbolTable,
     );
@@ -1816,7 +1824,8 @@ merely recommendations:
    `ceil(len / 256)` ops. `OperationLimitExceeded` surfaces at the
    first op that crosses the limit.
 4. **Deterministic evaluation** — no mutable globals in the dispatch
-   path; regex caches are local to each `Evaluator` instance.
+   path; regex caches are local to each `Evaluator` instance, bounded to
+   32 entries, and charged to the memory budget.
 5. **No user-defined functions** — `FunctionLibrary::register` exists
    but is a *host-side* API for building custom libraries; the language
    itself has no function-definition syntax. The OpenJD subset of
