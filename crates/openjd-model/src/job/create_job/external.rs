@@ -25,7 +25,8 @@ use crate::types::{ModelExtension, ValidationContext};
 
 use super::env_params::{DeclaringEnvironment, ResolvePolicy, StepState};
 use super::staged::{Stage, StagedErrors, ANY};
-use crate::template::validate_v2023_09::env_params::{capped_name_list, EntryNames, EntryTarget};
+use crate::template::validate_v2023_09::env_params::{EntryNames, EntryTarget};
+use crate::template::validate_v2023_09::helpers::capped_name_list;
 use crate::template::validate_v2023_09::wrap_actions::report_wrap_layers;
 use crate::template::{EnvironmentActivation, Known, KnownEntry};
 
