@@ -33,7 +33,7 @@ use constraints::ResolvedConstraint;
 use control_flow::{validate_condition, validate_job_output_values, validate_loop_expressions};
 pub(crate) use env_params::{
     check_job_environment_host_requirements, known_enable_ifs,
-    known_environment_template_enable_if, KnownEnableIfs,
+    known_environment_template_enable_if, step_may_enter_job_environment, KnownEnableIfs,
 };
 use env_params::{
     job_environment_value_deferred, validate_enable_if, validate_env_enable_if,
