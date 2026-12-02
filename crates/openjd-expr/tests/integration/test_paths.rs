@@ -1143,6 +1143,9 @@ fn guard_posix() {
         parts("'/allowed/.//sub'", PathFormat::Posix),
         r#"["/", "allowed", "sub"]"#
     );
+    // specs/expr/path-parse.md "Normalization".
+    assert_eq!(eval("string(path('/a/./b'))").to_display_string(), "/a/b");
+    assert_eq!(eval("string(path('/a//b'))").to_display_string(), "/a/b");
 }
 
 #[test]
@@ -1221,6 +1224,10 @@ fn is_relative_to_known_bugs() {
     );
     assert_eq!(
         eval_guard(r"'/allowed\\x'", "'/allowed'", PathFormat::Posix),
+        "true"
+    );
+    assert_eq!(
+        eval(r"path('/allowed\\x2').is_relative_to(path('/allowed\\'))").to_display_string(),
         "true"
     );
     assert_eq!(

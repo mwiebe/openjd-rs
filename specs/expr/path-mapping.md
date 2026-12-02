@@ -375,8 +375,8 @@ Path-related operations in the expression language:
 >   `path("/allowed/x").is_relative_to("/allowed/.")` and, on Windows,
 >   `path("C:\\allowed\\x").is_relative_to("C:/allowed")` return
 >   `false`. Make `base` a `path`.
-> - `\` counts as a separator after `base` in every path format and in
->   URIs, so on POSIX
+> - `\` counts as a separator at the end of `base` or right after it,
+>   in every path format and in URIs, so on POSIX
 >   `path("/allowed\\x").is_relative_to(path("/allowed"))` returns
 >   `true` and passes the guard, although `.parts` holds `"allowed\\x"`
 >   as one component beside `allowed`, not under it.

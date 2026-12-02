@@ -103,7 +103,9 @@ The expression-language dispatch checks for URI format first and routes to
 Trailing separators are stripped except when they form part of the anchor (`/`, `\`,
 `C:\`, UNC shares). This matches pathlib: `"/foo/"` has name `"foo"` and parent `"/"`.
 
-Redundant `.` and `..` segments are **not** collapsed — `path_parse` is a lexical
-tool, not a filesystem one. Collapsing would require canonicalizing against a real
-filesystem, which violates the expression language's "no filesystem access" design
-constraint.
+`pathlib_normalize`, which the `path()` constructor runs, drops `.` segments and
+the empty segments from repeated separators, as pathlib does: `/a/./b` and `/a//b`
+both become `/a/b`. `..` segments are **not** collapsed — `path_parse` is a lexical
+tool, not a filesystem one. Collapsing `..` would require canonicalizing against a
+real filesystem (symbolic links), which violates the expression language's "no
+filesystem access" design constraint.
