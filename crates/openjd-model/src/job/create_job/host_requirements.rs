@@ -829,9 +829,10 @@ fn check_partially_resolved(
     tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
     let mut found = ValidationErrors::default();
     tvfs::check_partially_resolved_host_requirements(&source.ctx, hr, &symtab, hr_path, &mut found);
-    // Pass 8 compares an amount's bounds only when both are literals; one
-    // job creation resolves compares them whenever both resolve, so do the
-    // same where both resolve here whatever the unresolved values are.
+    // Template validation compares an amount's bounds only when both are
+    // literals (pass 6), and pass 8 never does; a full resolution compares
+    // them whenever both resolve, so do the same where both resolve here
+    // whatever the unresolved values are. Its error follows pass 8's.
     for (i, a) in hr.amounts.iter().flatten().enumerate() {
         let bound = |fs: &Option<openjd_expr::FormatString>| {
             let fs = fs.as_ref()?;
