@@ -12,8 +12,8 @@ The prototype has since been ported onto the `ENV_PARAMS` prototype (branch `cf-
 at `9ce4c67`), as the spec branch at `1ec05b0` requires: `CONTROL_FLOW` requires `ENV_PARAMS` and `EXPR`, and an
 Environment's `enableIf` is RFC 0010's expression field. See [M7](#m7-on-env_params). Where the sections below
 describe an Environment's `enableIf` as a `BoolOrFormatString` or `job::Environment.enabled`, M7 replaces them.
-The ported prototype, on `env-params-full` `597e23b8` (the `ENV_PARAMS` branch on `main` `f691f677`), was
-last verified against commit `505edde7` of the spec branch, on openjd-specifications `mainline` `866974b9` (see the
+The ported prototype, on `env-params-full` `4e85f18f` (the `ENV_PARAMS` branch on `main` `99327147`), was
+last verified against commit `c3455ddb` of the spec branch, on openjd-specifications `mainline` `866974b9` (see the
 Conformance paragraph of [Test strategy](#test-strategy)).
 
 This plan maps the draft `CONTROL_FLOW` extension onto the openjd-rs crates. Its inputs are on branch
