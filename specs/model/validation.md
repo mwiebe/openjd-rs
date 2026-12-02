@@ -1237,7 +1237,7 @@ Consequences of the target types worth naming:
     literal, whatever it contains (Template Schemas §4.1). An Environment with an
     `exclusiveGroup` is never certainly entered, since an attached Environment, first in the
     Job's Environment order, may supersede it (Template Schemas §4 after item 10).
-  - A Step may enter it (`job_environment_may_be_taken`, `Environment::may_be_entered`)
+  - A Step may enter it (`step_may_enter_job_environment`, `Environment::may_be_entered`)
     unless its Sessions are known not to: the Environment's `enableIf` is known to be
     `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST` one is known to be disabled,
     an `ON_REQUEST` one has no entry, or the Step certainly enters an earlier Job
@@ -1280,7 +1280,9 @@ Consequences of the target types worth naming:
   (`StepState::certainly_applies`) with each attachment's `enableIf` as known. An attachment
   of the group that certainly applies to the Step with an `enableIf` known to be `true`
   supersedes it; a Step known to be enabled is known to enter it only when every earlier
-  member of its group, attached or not, is known not to be entered. Like
+  member of its group, attached or not, is known not to be entered: for an attachment, its
+  `enableIf` is known to be `false`, or step 4 leaves it out or declines it, or step 6
+  disables or supersedes it. Like
   `ENV_PARAMS`, which checks a grouped Job Environment's non-literal `default`s before the
   Job is created only as values that may not be evaluated, it does not check their
   `default`s.
