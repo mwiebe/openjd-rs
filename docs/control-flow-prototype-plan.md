@@ -643,6 +643,11 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   not evaluate only when a Step not known to be enabled may enter the Environment (or take the `default`) and no Step
   known to be enabled certainly does (`job_environment_value_deferred`); otherwise they are checked as `ENV_PARAMS`
   checks them, including when no Step may enter the Environment.
+* Restacked onto `env-params-full` at `4e85f18f` (on `main` `99327147`, with #634's validation message helpers and
+  `report_wrap_layers`' shared layers), for spec `c3455ddb`: a value that Job creation may not evaluate is checked for
+  the errors ENV_PARAMS's Template Schemas §7.4.2 lists. A Step known to be enabled is known to enter an `ALWAYS` Job
+  Environment, and to take its `default`s, whatever its `enableIf`, and a `default` that such a Step certainly uses for
+  the Environment's own `enableIf` (`defaults_read_for_enable_if`) is never deferred.
 
 ### Model specs to update
 
@@ -1595,7 +1600,11 @@ skipped; the one failure, `EXPR` `2.10--range-expr-max-length-as-written.invalid
 test outside `CONTROL_FLOW` has `b0e72a58`'s result. Restacked onto `597e23b8`, against the spec at `505edde7`
 (on `mainline` `866974b9`), whose set has 561 tests (4 `env_templates`, 286 `job_templates`, and 271 `jobs`), all 561
 pass on Linux, and the full 2023-09 suite passes all 2,387 tests that run there, with the 23 Windows-only tests
-skipped; every test outside `CONTROL_FLOW` has `597e23b8`'s result. Raise any
+skipped; every test outside `CONTROL_FLOW` has `597e23b8`'s result. Restacked onto `4e85f18f`, against the spec at
+`c3455ddb` (§7.4.2's `ENV_PARAMS` tests and the `CONTROL_FLOW` tests on `mainline` `866974b9`), whose `CONTROL_FLOW`
+set has 564 tests (4 `env_templates`, 289 `job_templates`, and 271 `jobs`), all 564 pass on Linux, and the full
+2023-09 suite passes all 2,402 tests that run there, with the 23 Windows-only tests skipped; every test outside
+`CONTROL_FLOW` has `4e85f18f`'s result. Raise any
 disagreement between a test and an RFC on the RFC rather than changing the prototype to match the test.
 
 **Python parity (Q7)**: not applicable until openjd-model-for-python implements the extension. The M3 parser and the
