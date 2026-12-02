@@ -1258,9 +1258,10 @@ entry. Each Step's states are computed once, and every later check reads them:
   a Job Environment with an `exclusiveGroup` whose `hostRequirements` template validation left
   to job creation, because a Step not known to be enabled may enter it, gets their full check
   once per Environment, after the Steps' value checks (see [validation.md](validation.md)),
-  with `check_job_environment_host_requirements`, when the attachments leave it first of its
-  group for a Step known to be enabled, or leave no Step that is not known to be enabled that
-  may enter it by the bullets after Template Schemas §4 item 10, such as when an attached
+  with `check_job_environment_host_requirements`, when, by the bullets after Template Schemas
+  §4 item 10 read for every Step with an error or not, a Step known to be enabled is known to
+  enter it (first of its group, with its `enableIf` absent or known to be `true`), or no Step
+  that is not known to be enabled may enter it, such as when an attached
   member of its group that certainly applies to the Step (step 4), with an `enableIf` known to
   be `true`, supersedes it for every Step. As without `CONTROL_FLOW`, a grouped Job
   Environment's non-literal `default`s are not checked here;

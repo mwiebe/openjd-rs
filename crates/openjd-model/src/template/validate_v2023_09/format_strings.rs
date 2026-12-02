@@ -3740,7 +3740,7 @@ fn validate_loop_value(
 /// with the Environment's own `enableIf` absent or known to be `true`, as the
 /// paragraph after the bullets asks of an `ALWAYS` one too. The Step's own
 /// `enableIf` does not count.
-fn known_to_enter_before_groups(
+pub(crate) fn known_to_enter_before_groups(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
     k: usize,

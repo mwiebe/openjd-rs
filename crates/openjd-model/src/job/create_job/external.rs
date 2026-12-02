@@ -880,11 +880,12 @@ pub fn check_environment_templates(
 /// `hostRequirements` of each Job Environment with an `exclusiveGroup` that
 /// template validation leaves to job creation, since a Step not known to be
 /// enabled may enter it ([`job_environment_value_deferred`]), when the
-/// attachments show that it is not such a value after all: a Step known to
-/// be enabled (`step_runs`) enters it, or no Step that is not known to be
-/// enabled may enter it by the bullets after Template Schemas §4 item 10,
-/// such as when an attached member of its group that the Step is known to
-/// enter supersedes it for every Step. It is then checked as `ENV_PARAMS`
+/// attachments show that it is not such a value after all: by the bullets
+/// after Template Schemas §4 item 10, read for every Step whether or not it
+/// has an error, a Step known to be enabled (`step_runs`) is known to enter
+/// it, or no Step that is not known to be enabled may enter it, such as
+/// when an attached member of its group that each such Step is known to
+/// enter supersedes it. It is then checked as `ENV_PARAMS`
 /// checks it, which is in full. `ENV_PARAMS` checks a grouped Job
 /// Environment's non-literal `default`s before the Job is created only as
 /// values Job creation may not evaluate, which template validation has
@@ -904,29 +905,63 @@ fn check_grouped_job_environments(
         return;
     };
     let attached = sub.attached.len();
-    // Whether the Step of `state` may enter Job Environment `k` (§4, after
-    // item 10): by what the Job Template tells, as template validation
-    // reads it, and unless an attachment of its group is one the Step is
-    // known to enter by the other bullets: it certainly applies to the Step
-    // (step 4) and its `enableIf` is known to be `true`. A Step stopped
-    // before step 4 has no attachment that certainly applies.
+    let attachment_enabled = |a: usize| known.attached.get(a).copied().flatten();
+    // The bullets after §4 item 10, for every Step, with an error or not:
+    // an attachment is known to be entered by the bullets other than the
+    // `exclusiveGroup` one when it certainly applies to the Step (step 4)
+    // and its `enableIf` is known to be `true`, and known not to be when
+    // step 4 leaves it out or declines it, or step 6 disables it, which it
+    // does for an `enableIf` known to be `false` unless an earlier member of
+    // its group may take the group (that member then already leaves `k` not
+    // known to be entered). A Job Environment is read as template
+    // validation reads it.
+    let attachment_entered = |state: &StepState<'_>, a: usize| {
+        state.certainly_applies(a) && attachment_enabled(a) == Some(true)
+    };
+    let attachment_not_entered = |state: &StepState<'_>, a: usize| {
+        !matches!(
+            state.envs[a].status,
+            Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+        )
+    };
+    // `k` has a group: the loop below takes only those.
+    let in_group = |a: usize, k: usize| {
+        envs.get(a).env.effective_exclusive_group() == envs.job[k].env.effective_exclusive_group()
+    };
+    // Whether the Step may enter Job Environment `k`: by the Job Template,
+    // and unless an attachment of its group is known to be entered.
     let may_enter = |state: &StepState<'_>, k: usize| {
-        let group = envs.job[k].env.effective_exclusive_group();
         tvfs::step_may_enter_job_environment(
             sub.job_template,
             &known.enable_ifs,
             k,
             state.index,
             state.template,
-        ) && !(0..attached).any(|a| {
-            envs.reached_environment(a) == a
-                && envs.get(a).env.effective_exclusive_group() == group
-                && state.certainly_applies(a)
-                && known.attached.get(a).copied().flatten() == Some(true)
-        })
+        ) && !(0..attached).any(|a| in_group(a, k) && attachment_entered(state, a))
+    };
+    // Whether the Step is known to enter Job Environment `k`: by the other
+    // bullets, and every earlier member of its group, attached or not, is
+    // known not to be entered by them. (One known not to be entered only by
+    // the `exclusiveGroup` bullet has an earlier member that is known to be
+    // entered, which already makes `k` not known to be entered.)
+    let known_to_enter = |state: &StepState<'_>, k: usize| {
+        let jt = sub.job_template;
+        let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
+        tvfs::known_to_enter_before_groups(jt, &known.enable_ifs, k, state.index, state.template)
+            && (0..attached).all(|a| !in_group(a, k) || attachment_not_entered(state, a))
+            && (0..k).all(|e| {
+                job_envs[e].effective_exclusive_group() != job_envs[k].effective_exclusive_group()
+                    || !job_envs[e].may_be_entered(
+                        known.enable_ifs.job_environment(e),
+                        known.enable_ifs.entry_in_step(
+                            state.index,
+                            state.template,
+                            &job_envs[e].name,
+                        ),
+                    )
+            })
     };
     for k in 0..envs.job.len() {
-        let c = attached + k;
         if envs.job[k].env.effective_exclusive_group().is_none()
             || !tvfs::job_environment_value_deferred(sub.job_template, &known.enable_ifs, k, None)
         {
@@ -935,7 +970,7 @@ fn check_grouped_job_environments(
         let known_enters = states
             .iter()
             .zip(step_runs)
-            .any(|(state, runs)| *runs && state.enters(c));
+            .any(|(state, runs)| *runs && known_to_enter(state, k));
         let may = states
             .iter()
             .zip(step_runs)

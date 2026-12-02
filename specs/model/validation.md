@@ -1273,11 +1273,14 @@ Consequences of the target types worth naming:
   and checks its `hostRequirements` in full (`check_job_environment_host_requirements`)
   when the attachments leave it first of its group for a Step known to be enabled, or leave
   no Step that is not known to be enabled that may enter it, such as when an attached member
-  of its group supersedes it for every Step. Whether a Step known to be enabled enters it is
-  its step 6 status. Whether another Step may enter it follows the bullets after Template
-  Schemas §4 item 10 for every Step, with an error or not: template validation's reading
-  (`step_may_enter_job_environment`), and an attachment of its group that certainly applies
-  to the Step (step 4) with an `enableIf` known to be `true` supersedes it. Like
+  of its group supersedes it for every Step. Both follow the bullets after Template Schemas §4
+  item 10 for every Step, with an error from §7.4.1 steps 2–4 or not: template validation's
+  reading of the Job Template (`step_may_enter_job_environment`,
+  `known_to_enter_before_groups`), and, for the attachments of its group, step 4's decision
+  (`StepState::certainly_applies`) with each attachment's `enableIf` as known. An attachment
+  of the group that certainly applies to the Step with an `enableIf` known to be `true`
+  supersedes it; a Step known to be enabled is known to enter it only when every earlier
+  member of its group, attached or not, is known not to be entered. Like
   `ENV_PARAMS`, which checks a grouped Job Environment's non-literal `default`s before the
   Job is created only as values that may not be evaluated, it does not check their
   `default`s.
