@@ -1255,16 +1255,16 @@ entry. Each Step's states are computed once, and every later check reads them:
   single-layer rule counts the Environments and Step Environments certainly entered, including
   one entered because its `enableIf` is not evaluated, as job creation counts it, although that
   error goes away once its values are fixed and the `enableIf` disables it. With `CONTROL_FLOW`,
-  a Job Environment with an `exclusiveGroup` that the attachments leave first of its group for
-  a Step known to be enabled also gets the checks of its own resolved values that template
-  validation left to job creation: its `hostRequirements`, and the non-literal `default` of
-  each parameter such a Step does not supply, once per Environment, after the Steps' value
-  checks (see [validation.md](validation.md)), with
-  `check_grouped_job_environment_values`. So does one that template validation left to job
-  creation when the attachments leave no Step that is not known to be enabled that may enter
-  it (`Entered` or `Undetermined`, or stopped), such as an attached member of its group that
-  supersedes it for every Step: then its `hostRequirements` are checked as without
-  `CONTROL_FLOW`;
+  a Job Environment with an `exclusiveGroup` whose `hostRequirements` template validation left
+  to job creation, because a Step not known to be enabled may enter it, gets their full check
+  once per Environment, after the Steps' value checks (see [validation.md](validation.md)),
+  with `check_job_environment_host_requirements`, when the attachments leave it first of its
+  group for a Step known to be enabled, or leave no Step that is not known to be enabled that
+  may enter it (`Entered` or `Undetermined`), such as when an attached member of its group
+  supersedes it for every Step. For a stopped Step, which has only its step 4 statuses, an
+  earlier member of the group that step 4 enters with an `enableIf` known to be `true`
+  supersedes it. As without `CONTROL_FLOW`, no non-literal `default` of a grouped Job
+  Environment is checked;
 - step 8: the literal requirements of the Step and of each Environment certainly entered are
   combined, leaving out those job creation skips: one whose `enableIf` is not evaluated, and one
   with parameters that gets no values (an attachment an entry not known to be disabled names

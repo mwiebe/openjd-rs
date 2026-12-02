@@ -14,7 +14,7 @@
 //! [`check_environment_templates`] runs the checks that need no Job
 //! Parameter values, before any are known.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use openjd_expr::ExprValue;
 
@@ -876,16 +876,19 @@ pub fn check_environment_templates(
 }
 
 /// With `CONTROL_FLOW` (RFC 0011 `<Environment>` item 3, "Before Job
-/// creation"; Template Schemas §4 `CONTROL_FLOW` rule 3): the resolved
-/// values of each Job Environment with an `exclusiveGroup` that template
-/// validation leaves to job creation, now that the attachments show either
-/// that a Step known to be enabled (`step_runs`) enters it, or that no Step
-/// that is not known to be enabled may enter it (an earlier attached member
-/// of its group supersedes it), so that it is checked as `ENV_PARAMS`
-/// checks it: its `hostRequirements`, and the `default`s that a Step known
-/// to be enabled that enters it takes, since its entry gives no value for
-/// them. A stopped Step has no fixed set, so it may enter any of them.
+/// creation"; Template Schemas §4 `CONTROL_FLOW` rule 3): the
+/// `hostRequirements` of each Job Environment with an `exclusiveGroup` that
+/// template validation leaves to job creation, since a Step not known to be
+/// enabled may enter it ([`job_environment_value_deferred`]), when the
+/// attachments show that it is not such a value after all: a Step known to
+/// be enabled (`step_runs`) enters it, or no Step that is not known to be
+/// enabled may enter it, such as when an attached member of its group
+/// supersedes it for every Step. It is then checked as `ENV_PARAMS` checks
+/// it, which is in full. `ENV_PARAMS` checks no non-literal `default` of a
+/// grouped Job Environment before the Job is created, so neither does this.
 /// Filed after the Steps' errors of §7.4.1 step 5.
+///
+/// [`job_environment_value_deferred`]: crate::template::validate_v2023_09::format_strings::job_environment_value_deferred
 fn check_grouped_job_environments(
     sub: &super::Submission<'_>,
     envs: &super::env_params::Environments<'_>,
@@ -893,68 +896,63 @@ fn check_grouped_job_environments(
     step_runs: &[bool],
     staged: &mut StagedErrors,
 ) {
+    use crate::template::validate_v2023_09::format_strings as tvfs;
+    let Some(known) = &sub.known else {
+        return;
+    };
     let attached = sub.attached.len();
-    let none = BTreeMap::new();
-    // Per grouped Job Environment that such a Step enters: the parameters
-    // whose `default` one of them takes.
-    let mut taken: BTreeMap<usize, HashSet<String>> = BTreeMap::new();
-    for (state, runs) in states.iter().zip(step_runs) {
-        if !runs || state.stopped {
+    // Whether Environment `e` of the Job's Environments has an `enableIf`
+    // absent or known to be `true` before the Job is created.
+    let enabled = |e: usize| {
+        if e < attached {
+            known.attached.get(e).copied().flatten() == Some(true)
+        } else {
+            known.enable_ifs.job_environment(e - attached) == Some(true)
+        }
+    };
+    // Whether the Step of `state` may enter Environment `c` (§4, after item
+    // 10). Step 6 decides it, and the group's supersession, for a Step that
+    // is not stopped; a stopped Step has its step 4 status only, so the
+    // `exclusiveGroup` bullet is applied here: an earlier member of the
+    // group that step 4 enters, with an `enableIf` known to be `true`.
+    let may_enter = |state: &StepState<'_>, c: usize| {
+        if !matches!(
+            state.envs[c].status,
+            Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+        ) {
+            return false;
+        }
+        let group = envs.get(c).env.effective_exclusive_group();
+        let superseded = state.stopped
+            && (0..c).any(|e| {
+                envs.reached_environment(e) == e
+                    && envs.get(e).env.effective_exclusive_group() == group
+                    && state.envs[e].status == Some(EnvironmentStatus::Entered)
+                    && enabled(e)
+            });
+        !superseded
+    };
+    for k in 0..envs.job.len() {
+        let c = attached + k;
+        if envs.job[k].env.effective_exclusive_group().is_none()
+            || !tvfs::job_environment_value_deferred(sub.job_template, &known.enable_ifs, k, None)
+        {
             continue;
         }
-        for k in 0..envs.job.len() {
-            let c = attached + k;
-            if envs.job[k].env.effective_exclusive_group().is_none() || !state.enters(c) {
-                continue;
-            }
-            let supplied = state.supplied(c, &none);
-            let entry = taken.entry(k).or_default();
-            for def in envs.job[k].env.env_parameter_definitions.iter().flatten() {
-                if supplied
-                    .as_ref()
-                    .is_none_or(|s| !s.params.contains_key(def.name()))
-                {
-                    entry.insert(def.name().to_string());
-                }
-            }
+        let known_enters = states
+            .iter()
+            .zip(step_runs)
+            .any(|(state, runs)| *runs && state.enters(c));
+        let may = states
+            .iter()
+            .zip(step_runs)
+            .any(|(state, runs)| !runs && may_enter(state, c));
+        if known_enters || !may {
+            let found = tvfs::check_job_environment_host_requirements(sub.job_template, sub.ctx, k);
+            staged
+                .at(Stage::Step5, NO_SINGLE_INDEX, 0)
+                .extend_remapped(found, |p| [sub.job_path.as_slice(), p].concat());
         }
-    }
-    if let Some(known) = &sub.known {
-        for k in 0..envs.job.len() {
-            let c = attached + k;
-            let may_enter = |state: &StepState<'_>| {
-                state.stopped
-                    || matches!(
-                        state.envs[c].status,
-                        Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
-                    )
-            };
-            if envs.job[k].env.effective_exclusive_group().is_some()
-                && crate::template::validate_v2023_09::format_strings::job_environment_value_deferred(
-                    sub.job_template,
-                    &known.enable_ifs,
-                    k,
-                    None,
-                )
-                && !states
-                    .iter()
-                    .zip(step_runs)
-                    .any(|(state, runs)| !runs && may_enter(state))
-            {
-                taken.entry(k).or_default();
-            }
-        }
-    }
-    for (k, names) in &taken {
-        let found = crate::template::validate_v2023_09::format_strings::check_grouped_job_environment_values(
-            sub.job_template,
-            sub.ctx,
-            *k,
-            |name| names.contains(name),
-        );
-        staged
-            .at(Stage::Step5, NO_SINGLE_INDEX, 0)
-            .extend_remapped(found, |p| [sub.job_path.as_slice(), p].concat());
     }
 }
 

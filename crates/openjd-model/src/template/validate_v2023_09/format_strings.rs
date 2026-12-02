@@ -3736,8 +3736,8 @@ fn validate_loop_value(
 
 /// Whether Step `i` of `jt` is known to enter `jobEnvironments[k]` by the
 /// bullets after Template Schemas §4 item 10 other than the
-/// `exclusiveGroup` one: by its `activation` and the Step's literal entry
-/// for it, with its own `enableIf` absent or known to be `true`, as the
+/// `exclusiveGroup` one: by its `activation` and the Step's entry for it,
+/// with the Environment's own `enableIf` absent or known to be `true`, as the
 /// paragraph after the bullets asks of an `ALWAYS` one too. The Step's own
 /// `enableIf` does not count.
 fn known_to_enter_before_groups(
@@ -3801,10 +3801,12 @@ fn job_environment_taken(
 /// the same supersession for the Step in ENV_PARAMS's step 6
 /// (`job::create_job::env_params`, the per-group decision that
 /// [`crate::known_environment_statuses`] reports), which also knows the
-/// attachments; a test pins the two together for Job Environments. The Step's own `enableIf`, and a body Step's loop's
-/// `enableIf` and `while`, do not count. This and [`job_environment_taken`]
-/// decide which values of a Job Environment are checked before Job creation
-/// only as values that Job creation may not evaluate.
+/// attachments; `template_validation_supersession_agrees_with_known_environment_statuses`
+/// pins the two together for Job Environments. The Step's own `enableIf`,
+/// and a body Step's loop's `enableIf` and `while`, do not count. This and
+/// [`job_environment_taken`] decide which values of a Job Environment are
+/// checked before Job creation only as values that Job creation may not
+/// evaluate.
 fn job_environment_may_be_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
@@ -3862,22 +3864,19 @@ pub(crate) fn job_environment_value_deferred(
         && !job_environment_taken(jt, known, k, parameter)
 }
 
-/// The checks of `jobEnvironments[k]`'s resolved values that pass 8 leaves
-/// to Job creation for a Job Environment with an `exclusiveGroup` that a
-/// Step not known to be enabled may enter, since it is never certainly
-/// entered there ([`job_environment_value_deferred`]): its
-/// `hostRequirements` in full, and the
-/// non-literal `default` of each parameter `takes_default` names. A
+/// The full check of `jobEnvironments[k]`'s `hostRequirements` values,
+/// which pass 8 leaves to Job creation for a Job Environment that a Step not
+/// known to be enabled may enter ([`job_environment_value_deferred`]). A
 /// validator given the Environment Templates (`check_environment_templates`)
-/// makes them, with `CONTROL_FLOW`, for an Environment it knows a Step known
-/// to be enabled enters, first of its group (RFC 0011 `<Environment>` item
-/// 3, "Before Job creation"). `jt` has passed template validation, so only
-/// errors in the values are new. Paths are relative to the Job Template.
-pub(crate) fn check_grouped_job_environment_values(
+/// makes it, with `CONTROL_FLOW`, for a grouped one that the attachments show
+/// a Step known to be enabled enters, or that no Step not known to be
+/// enabled may enter (RFC 0011 `<Environment>` item 3, "Before Job
+/// creation"). `jt` has passed template validation, so only errors in the
+/// values are new. Paths are relative to the Job Template.
+pub(crate) fn check_job_environment_host_requirements(
     jt: &JobTemplate,
     ctx: &ValidationContext,
     k: usize,
-    takes_default: impl Fn(&str) -> bool,
 ) -> ValidationErrors {
     let mut errors = ValidationErrors::default();
     let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
@@ -3901,14 +3900,6 @@ pub(crate) fn check_grouped_job_environment_values(
             &mut errors,
         );
     }
-    validate_env_param_defaults(
-        env,
-        &takes_default,
-        &f.env_default_scope(),
-        &f.template,
-        &env_path,
-        &mut errors,
-    );
     errors
 }
 
