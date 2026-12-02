@@ -28,7 +28,6 @@ use crate::template::validate_v2023_09::EffectiveLimits;
 use crate::template::{Environment, JobTemplate};
 use crate::types::{JobParameterValues, ModelExtension, ValidationContext};
 
-pub(crate) use host_requirements::{steps_phrase, ByValues};
 use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API
