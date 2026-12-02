@@ -351,13 +351,37 @@ Path-related operations in the expression language:
 | `relative_to(other)` | `(path, path) -> path` | Compute relative path |
 
 > **`is_relative_to` is a lexical prefix test, not a containment
-> check.** `..` segments are ordinary components (see
+> check.** It matches `base` up to a separator, so `/allowed2/f` is
+> not relative to `/allowed`, but it never resolves `..`. `..`
+> segments are ordinary components (see
 > [`path-parse.md`](path-parse.md#normalization)), so
 > `path("/allowed/../etc/passwd").is_relative_to(path("/allowed"))`
 > returns `true`. This matches `PurePosixPath.is_relative_to()`.
-> To reject traversal, combine with a `..` check:
-> `p.is_relative_to(base) and not ("..") in p.parts`
-> (note: `.parts` is a property, not a function).
+>
+> For a POSIX or Windows path, reject traversal by also checking for a
+> `..` component:
+> `p.is_relative_to(base) and ".." not in p.parts`
+> (`.parts` is a property, not a method). Parsing drops `.` and empty
+> components and keeps `..`, and on Windows `/` is a separator too, so
+> `path("C:/allowed\\..\\secret").parts` is
+> `["C:\\", "allowed", "..", "secret"]`. Windows compares the drive and
+> the components ignoring ASCII case. Make `base` a `path`: a string
+> `base` is compared as written, without that parsing, so
+> `path("/allowed/x").is_relative_to("/allowed/.")` and, on Windows,
+> `path("C:\\allowed\\x").is_relative_to("C:/allowed")` return `false`
+> (a known bug). The check stays lexical: a symbolic link under `base`
+> can still point outside it.
+>
+> The check does not hold for a URI. A URI path keeps every byte as
+> given (see [Why URI paths are opaque](#why-uri-paths-are-opaque)), so
+> `path("s3://bucket/allowed/%2e%2e/secret").parts` is
+> `["s3://bucket", "allowed", "%2e%2e", "secret"]`, with no `..`
+> component, and a consumer that decodes percent-encoding before it
+> resolves dot segments still leaves `allowed/`. A URI base matches up
+> to a `/`, with the scheme and authority compared byte for byte. The
+> URI comparison also accepts `\` as a separator, although `.parts`
+> splits a URI on `/` only, and under the Windows path format it ignores
+> ASCII case; both are known bugs.
 
 `with_number(n)` rewrites the stem (the extension is kept) by the first
 rule that matches:

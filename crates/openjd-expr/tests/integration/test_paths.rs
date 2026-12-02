@@ -1074,6 +1074,166 @@ fn uri_vs_filesystem() {
     );
 }
 
+// === is_relative_to traversal guard ===
+// These pin the examples in the `is_relative_to` note in
+// specs/expr/path-mapping.md.
+
+fn eval_guard(p: &str, base: &str, fmt: PathFormat) -> String {
+    let expr = format!("path({p}).is_relative_to(path({base})) and '..' not in path({p}).parts");
+    eval_with_fmt(&expr, &SymbolTable::new(), fmt).to_display_string()
+}
+
+fn parts(p: &str, fmt: PathFormat) -> String {
+    eval_with_fmt(&format!("path({p}).parts"), &SymbolTable::new(), fmt).to_display_string()
+}
+
+#[test]
+fn is_relative_to_does_not_resolve_dot_dot() {
+    assert_eq!(
+        eval("path('/allowed/../etc/passwd').is_relative_to(path('/allowed'))").to_display_string(),
+        "true"
+    );
+}
+
+#[test]
+fn is_relative_to_matches_whole_components() {
+    assert_eq!(
+        eval("path('/allowed2/f').is_relative_to(path('/allowed'))").to_display_string(),
+        "false"
+    );
+    assert_eq!(
+        eval("path('s3://bucket/allowed2/f').is_relative_to(path('s3://bucket/allowed'))")
+            .to_display_string(),
+        "false"
+    );
+}
+
+#[test]
+fn not_in_and_parenthesized_not_agree() {
+    // `not ('..') in xs` parses as `not ('..' in xs)`, the same as `'..' not in xs`.
+    for p in ["'/allowed/../x'", "'/allowed/x'"] {
+        assert_eq!(
+            eval(&format!("not ('..') in path({p}).parts")).to_display_string(),
+            eval(&format!("'..' not in path({p}).parts")).to_display_string(),
+            "{p}"
+        );
+    }
+    assert_eq!(
+        eval("'..' not in path('/allowed/../x').parts").to_display_string(),
+        "false"
+    );
+}
+
+#[test]
+fn guard_posix() {
+    assert_eq!(
+        parts("'/allowed/../etc/passwd'", PathFormat::Posix),
+        r#"["/", "allowed", "..", "etc", "passwd"]"#
+    );
+    assert_eq!(
+        eval_guard("'/allowed/../etc/passwd'", "'/allowed'", PathFormat::Posix),
+        "false"
+    );
+    assert_eq!(
+        eval_guard("'/allowed/sub/f'", "'/allowed'", PathFormat::Posix),
+        "true"
+    );
+    // Parsing drops `.` and empty components, so they never reach `.parts`.
+    assert_eq!(
+        parts("'/allowed/.//sub'", PathFormat::Posix),
+        r#"["/", "allowed", "sub"]"#
+    );
+}
+
+#[test]
+fn guard_windows() {
+    // `/` is a separator too, and `..` stays a component.
+    assert_eq!(
+        parts(r"'C:/allowed\\..\\secret'", PathFormat::Windows),
+        r#"["C:\\", "allowed", "..", "secret"]"#
+    );
+    assert_eq!(
+        eval_guard(
+            r"'C:/allowed\\..\\secret'",
+            r"'C:\\allowed'",
+            PathFormat::Windows
+        ),
+        "false"
+    );
+    // The drive and the components compare ignoring ASCII case.
+    assert_eq!(
+        eval_guard(r"'c:\\ALLOWED\\sub'", r"'C:\\allowed'", PathFormat::Windows),
+        "true"
+    );
+}
+
+#[test]
+fn guard_uri_keeps_percent_encoded_dot_dot() {
+    assert_eq!(
+        parts("'s3://bucket/allowed/%2e%2e/secret'", PathFormat::Posix),
+        r#"["s3://bucket", "allowed", "%2e%2e", "secret"]"#
+    );
+    assert_eq!(
+        eval_guard(
+            "'s3://bucket/allowed/%2e%2e/secret'",
+            "'s3://bucket/allowed'",
+            PathFormat::Posix
+        ),
+        "true"
+    );
+    assert_eq!(
+        parts("'s3://bucket/allowed/../secret'", PathFormat::Posix),
+        r#"["s3://bucket", "allowed", "..", "secret"]"#
+    );
+    assert_eq!(
+        eval_guard(
+            "'s3://bucket/allowed/../secret'",
+            "'s3://bucket/allowed'",
+            PathFormat::Posix
+        ),
+        "false"
+    );
+}
+
+// The note in specs/expr/path-mapping.md lists these as known bugs: a
+// string base is compared unparsed, and the URI comparison accepts `\` as a
+// separator and, under the Windows path format, ignores ASCII case.
+#[test]
+fn is_relative_to_known_bugs() {
+    assert_eq!(
+        eval("path('/allowed/x').is_relative_to('/allowed/.')").to_display_string(),
+        "false"
+    );
+    let empty = SymbolTable::new();
+    assert_eq!(
+        eval_with_fmt(
+            r"path('C:\\allowed\\x').is_relative_to('C:/allowed')",
+            &empty,
+            PathFormat::Windows
+        )
+        .to_display_string(),
+        "false"
+    );
+    assert_eq!(
+        eval(r"path('s3://bucket/allowed\\x').is_relative_to(path('s3://bucket/allowed'))")
+            .to_display_string(),
+        "true"
+    );
+    assert_eq!(
+        parts(r"'s3://bucket/allowed\\x'", PathFormat::Posix),
+        r#"["s3://bucket", "allowed\\x"]"#
+    );
+    assert_eq!(
+        eval_with_fmt(
+            "path('s3://bucket/Allowed/x').is_relative_to(path('s3://bucket/allowed'))",
+            &empty,
+            PathFormat::Windows
+        )
+        .to_display_string(),
+        "true"
+    );
+}
+
 // === relative_to with exact Python names ===
 #[test]
 fn posix_basic() {
