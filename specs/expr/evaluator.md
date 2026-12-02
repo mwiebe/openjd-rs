@@ -106,9 +106,10 @@ the list's length. Without this, a template whose many arguments each index one 
 list parameter would cost the list's length per argument. `Evaluator::symbol_in_place`
 decides it, and it applies only when all of these hold:
 
-- the receiver (the argument, for `len`) is written as a name (other than `True`,
-  `None` and the other literals) or a dotted path, and a symbol table holds it as a
-  value (a comprehension's variable included);
+- the receiver (the argument, for `len`) is written as a name (other than `true`,
+  `false` and `null`, which read as the literals) or a dotted path, keyword renames
+  resolved, and a symbol table holds it as a value (a comprehension's variable
+  included);
 - the value is a concrete list (not unresolved, a string, a path or a range);
 - the library's overloads of the function that would run (`__getitem__`, or `len`) are
   the default library's own, unchanged
@@ -128,6 +129,15 @@ materialized, so it is not charged. `peak_memory` for `Param.L[0]` is the elemen
 size rather than the list's, and a list larger than the memory limit can be indexed,
 sliced and measured, while `Param.L` itself, or any other use of it, still copies and
 charges it.
+
+The smaller footprint also reaches the [regex cache](#regex-cache), which admits a
+pattern only when its charge fits the budget at the moment it is compiled. A regex
+compiled while a subscript's index is evaluated (`Param.L[len(re_findall(p, s))]`) can
+therefore be cached where a copying read would have compiled it uncached. Later in the
+evaluation, the cache's charge stays live and later uses of the pattern hit the cache,
+skipping the compile's operations, so a later memory figure, a memory-limit outcome or
+the operation count can differ from a copying read's. This needs a memory limit within
+about one cache entry (1 MiB) of the footprint.
 
 A subscript whose receiver qualifies takes one of three paths once its index or bounds
 are evaluated:
@@ -1006,7 +1016,10 @@ two ways:
    `memory_limit`), the regex is not cached and not charged: it is compiled, used for
    the current call, and dropped, exactly as past the entry cap. The charge is only
    projected (`check_memory`), so neither `current_memory` nor `peak_memory` includes
-   it. A regex that is not retained adds no persistent memory, so the footprint stays
+   it. Admission depends on the footprint at the compile, so a smaller footprint (a
+   list read in place, see [Reading a symbol in place](#reading-a-symbol-in-place))
+   can admit a pattern a larger one would not. A regex that is not retained adds no
+   persistent memory, so the footprint stays
    bounded, and evaluations with a `memory_limit` below one entry (about 1 MiB) run
    regex functions as before, paying the compile on every call.
 

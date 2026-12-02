@@ -142,6 +142,17 @@ fn the_result_of_a_read_in_place_is_charged() {
         err.starts_with("Expression memory usage (2000128 bytes) exceeded limit (1500000 bytes)"),
         "{err}"
     );
+    // So is the result of `len()` read in place: three held at once
+    // exceed a 100-byte limit.
+    let st3 = table_with(int_list(1000));
+    let err = ParsedExpression::new("len(Param.L) < len(Param.L) < len(Param.L)")
+        .and_then(|p| p.with_memory_limit(100).evaluate(&[&st3]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with("Expression memory usage (128 bytes) exceeded limit (100 bytes)"),
+        "{err}"
+    );
     // The stand-in an unresolved index dispatches with is charged too, as
     // its result is (64 bytes each, like the unresolved index): the peak
     // of one read is the stand-in and the index; of three, two held
@@ -246,8 +257,6 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         ExprValue::ListPath(vec!["C:\\a".into()], PathFormat::Windows, 0),
     )
     .unwrap();
-    // `true`, `false` and `null` parse as names, which a table can hold; they still
-    // read as the literals.
     // The same, as a bare name (a comprehension variable reaches the
     // in-place read this way).
     st.set(
@@ -255,6 +264,8 @@ fn reads_in_place_give_what_the_copying_dispatch_gives() {
         ExprValue::ListPath(vec!["C:\\a".into()], PathFormat::Windows, 0),
     )
     .unwrap();
+    // `true`, `false` and `null` parse as names, which a table can hold;
+    // they still read as the literals.
     st.set("true", int_list(2)).unwrap();
     st.set("false", int_list(2)).unwrap();
     st.set("null", int_list(2)).unwrap();
@@ -446,6 +457,54 @@ fn the_last_symbol_table_wins() {
 }
 
 #[test]
+fn an_unresolved_bound_that_cannot_be_an_int_does_not_copy_the_list() {
+    // The dispatch refuses the slice on its types, with the stand-in in
+    // the list's place: the list is not copied, so a list over the memory
+    // limit gets the type error.
+    let mut st = table_with(int_list(5000));
+    st.set("Task.S", ExprValue::Unresolved(ExprType::STRING))
+        .unwrap();
+    let err = ParsedExpression::new("Param.L[Task.S:]")
+        .and_then(|p| p.with_memory_limit(10_000).evaluate(&[&st]))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "Cannot subscript type list[int] with slice bounds of type string, nulltype, nulltype\n  Param.L[Task.S:]\n  ~~~~~~~^~~~~~~~~"
+    );
+}
+
+#[test]
+fn a_regex_compiled_in_an_index_sees_the_smaller_footprint() {
+    // A regex is cached only when its charge fits the memory budget at the
+    // time it is compiled. A list read in place is not charged, so a regex
+    // compiled while a subscript's index is evaluated can be cached where
+    // a copying read would have compiled it uncached; later steps then see
+    // the cache's charge and its hits (specs/expr/evaluator.md, "Reading a
+    // symbol in place").
+    let items = (0..10_000)
+        .map(|i| ExprValue::String(format!("{i:020}")))
+        .collect();
+    let st = table_with(ExprValue::make_list(items, ExprType::STRING).unwrap());
+    let lib = copying_library();
+    let expr = "len(Param.L[len(re_findall('a', 'a'))]) + len(re_findall('a', 'a'))";
+    let parsed = ParsedExpression::new(expr).unwrap();
+    let in_place = parsed
+        .with_memory_limit(1_300_000)
+        .evaluate_with_metrics(&[&st])
+        .unwrap();
+    let copied = parsed
+        .with_library(&lib)
+        .with_memory_limit(1_300_000)
+        .evaluate_with_metrics(&[&st])
+        .unwrap();
+    assert_eq!(in_place.value, copied.value);
+    // The second `re_findall` hits the cache in place, so it skips its
+    // compile's one operation.
+    assert_eq!(in_place.operation_count + 1, copied.operation_count);
+}
+
+#[test]
 fn a_concrete_index_of_another_type_copies_the_list() {
     // An index or bound that is neither an int nor omitted (nor
     // unresolved) goes to the dispatch with a copy of the list, tracked on
@@ -531,17 +590,49 @@ fn a_library_overriding_getitem_is_called() {
 }
 
 #[test]
+fn a_library_overriding_only_len_is_called() {
+    // Each function is checked on its own: a library that replaces `len`
+    // and keeps the default `__getitem__` still gets its `len`, while
+    // indexing reads in place.
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("len", "(list[int]) -> int", |_, _| Ok(ExprValue::Int(-1)))
+        .unwrap();
+    let st = table_with(int_list(1000));
+    let eval = |expr: &str| {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
+            .unwrap()
+    };
+    assert_eq!(eval("len(Param.L)"), ExprValue::Int(-1));
+    assert_eq!(eval("Param.L[999]"), ExprValue::Int(999));
+}
+
+#[test]
+fn a_keyword_named_list_is_read_in_place() {
+    // `Param.if` parses through a keyword rename; the renamed path is the
+    // one looked up, in place as when copied.
+    let reads = ["Param.if[0]", "len(Param.if)", "Param.if[1:2]"];
+    let peaks_for = |n: usize| {
+        let mut st = SymbolTable::new();
+        st.set("Param.if", string_list(n)).unwrap();
+        reads.map(|expr| peak(expr, &st))
+    };
+    assert_eq!(peaks_for(4), peaks_for(20_000));
+}
+
+#[test]
 fn a_library_without_getitem_refuses_the_subscript() {
     let lib = FunctionLibrary::new();
     let st = table_with(int_list(3));
-    for expr in ["Param.L[0]", "L[0:1]"] {
+    for (expr, caret) in [("Param.L[0]", "~~~~~~~^~~"), ("L[0:1]", "~^~~~~")] {
         let err = ParsedExpression::new(expr)
             .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("Cannot subscript type list[int]"),
-            "{expr}: {err}"
+        assert_eq!(
+            err,
+            format!("Cannot subscript type list[int]\n  {expr}\n  {caret}"),
+            "{expr}"
         );
     }
 }
