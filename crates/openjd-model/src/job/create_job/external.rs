@@ -875,12 +875,16 @@ pub fn check_environment_templates(
 }
 
 /// With `CONTROL_FLOW` (RFC 0011 `<Environment>` item 3, "Before Job
-/// creation"): the resolved values of each Job Environment with an
-/// `exclusiveGroup` that template validation leaves to job creation, now
-/// that the attachments show that a Step known to be enabled (`step_runs`)
-/// enters it: its `hostRequirements`, and the `default`s such a Step takes,
-/// since its entry gives no value for them. Filed after the Steps' errors of
-/// §7.4.1 step 5.
+/// creation"; Template Schemas §4 `CONTROL_FLOW` rule 3): the resolved
+/// values of each Job Environment with an `exclusiveGroup` that template
+/// validation leaves to job creation, now that the attachments show either
+/// that a Step known to be enabled (`step_runs`) enters it, or that no Step
+/// that is not known to be enabled may enter it (an earlier attached member
+/// of its group supersedes it), so that it is checked as `ENV_PARAMS`
+/// checks it: its `hostRequirements`, and the `default`s that a Step known
+/// to be enabled that enters it takes, since its entry gives no value for
+/// them. A stopped Step has no fixed set, so it may enter any of them.
+/// Filed after the Steps' errors of §7.4.1 step 5.
 fn check_grouped_job_environments(
     sub: &super::Submission<'_>,
     envs: &super::env_params::Environments<'_>,
@@ -911,6 +915,32 @@ fn check_grouped_job_environments(
                 {
                     entry.insert(def.name().to_string());
                 }
+            }
+        }
+    }
+    if let Some(known) = &sub.known {
+        for k in 0..envs.job.len() {
+            let c = attached + k;
+            let may_enter = |state: &StepState<'_>| {
+                state.stopped
+                    || matches!(
+                        state.envs[c].status,
+                        Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+                    )
+            };
+            if envs.job[k].env.effective_exclusive_group().is_some()
+                && crate::template::validate_v2023_09::format_strings::job_environment_value_deferred(
+                    sub.job_template,
+                    &known.enable_ifs,
+                    k,
+                    None,
+                )
+                && !states
+                    .iter()
+                    .zip(step_runs)
+                    .any(|(state, runs)| !runs && may_enter(state))
+            {
+                taken.entry(k).or_default();
             }
         }
     }
