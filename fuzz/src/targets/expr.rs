@@ -1485,9 +1485,9 @@ pub fn values(data: &[u8]) {
     }
 
     // as_str_repr is a string's or a path's own text, and the display string of
-    // anything else. type_name is "list" exactly for a list, "null" for null,
-    // "unresolved" for an unresolved value, and otherwise the value's scalar
-    // expression type.
+    // anything else. type_name is "list" exactly for a list, "null" for null, and
+    // otherwise the value's scalar expression type. The generator never makes an
+    // unresolved value (`gen::value::value_of`), whose type_name is "unresolved".
     let repr = a.as_str_repr();
     match &a {
         ExprValue::String(s) => oracle!(repr == s.as_str(), "as_str_repr({a:?}) = {repr:?}"),
@@ -1502,7 +1502,6 @@ pub fn values(data: &[u8]) {
     let expected_name = match &a {
         _ if a.is_list() => "list".to_string(),
         ExprValue::Null => "null".to_string(),
-        ExprValue::Unresolved(_) => "unresolved".to_string(),
         _ => a.expr_type().to_string(),
     };
     oracle!(

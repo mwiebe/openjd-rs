@@ -10328,3 +10328,39 @@ fn a_scalar_path_parameter_accepts_a_native_string_or_path() {
         );
     }
 }
+
+#[test]
+fn a_scalar_parameter_names_a_refused_native_value_by_its_expression_type() {
+    // A native value that no rule coerces is named by its expression type, for every
+    // scalar type, not only PATH: `nulltype` rather than `null`, and an unresolved
+    // value with the type it stands for.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let values = [
+        (ExprValue::Null, "nulltype"),
+        (ExprValue::Unresolved(ExprType::INT), "unresolved[int]"),
+        (ExprValue::RangeExpr("1-3".parse().unwrap()), "range_expr"),
+        (ExprValue::new_path("/a", PathFormat::Posix), "path"),
+    ];
+    for param_type in ["STRING", "INT", "FLOAT", "BOOL"] {
+        let jt = decode_job_template(
+            minimal_expr_job_template(&format!(r#"{{"name": "P", "type": "{param_type}"}}"#)),
+            Some(&["EXPR"]),
+            &CallerLimits::default(),
+        )
+        .expect("template decodes");
+        for (value, type_text) in &values {
+            let mut input = JobParameterInputValues::new();
+            input.insert("P".into(), value.clone());
+            let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+                .expect_err(&format!("{value:?} is not a {param_type} value"));
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Validation error: Parameter 'P': Cannot coerce {type_text} to {param_type}"
+                ),
+                "{value:?} for {param_type}"
+            );
+        }
+    }
+}
