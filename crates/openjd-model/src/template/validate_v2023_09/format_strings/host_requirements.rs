@@ -139,11 +139,11 @@ pub(super) struct HostRequirementsStandards {
     pub(super) attributes: &'static [(&'static str, &'static [&'static str])],
     /// The values the format strings resolve to here are checked: always,
     /// except for a Job Environment's in a Job Template that lists
-    /// `CONTROL_FLOW` when no Step known to be enabled certainly enters it
-    /// ([`job_environment_taken`]). RFC 0011 `<Environment>` item 3
+    /// `CONTROL_FLOW` when a Step not known to be enabled may enter it and no
+    /// Step known to be enabled certainly enters it
+    /// ([`job_environment_value_deferred`]). RFC 0011 `<Environment>` item 3
     /// ("Before Job creation") resolves an Environment's `hostRequirements`
-    /// per Step, so an error in its resolved values is made before Job
-    /// creation only for such a Step; the rest is checked as for a value job
+    /// per Step, so such values are checked here only as values job
     /// creation may not evaluate ([`ResolvedConstraint::Deferred`]).
     pub(super) values_checked: bool,
 }
