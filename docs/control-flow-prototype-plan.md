@@ -12,8 +12,9 @@ The prototype has since been ported onto the `ENV_PARAMS` prototype (branch `cf-
 at `9ce4c67`), as the spec branch at `1ec05b0` requires: `CONTROL_FLOW` requires `ENV_PARAMS` and `EXPR`, and an
 Environment's `enableIf` is RFC 0010's expression field. See [M7](#m7-on-env_params). Where the sections below
 describe an Environment's `enableIf` as a `BoolOrFormatString` or `job::Environment.enabled`, M7 replaces them.
-The ported prototype, on `env-params-full` `b0e72a58` (the `ENV_PARAMS` branch on `main` `f691f677`), was
-last verified against commit `45b36384` of the spec branch (see the Conformance paragraph of [Test strategy](#test-strategy)).
+The ported prototype, on `env-params-full` `597e23b8` (the `ENV_PARAMS` branch on `main` `f691f677`), was
+last verified against commit `505edde7` of the spec branch, on openjd-specifications `mainline` `866974b9` (see the
+Conformance paragraph of [Test strategy](#test-strategy)).
 
 This plan maps the draft `CONTROL_FLOW` extension onto the openjd-rs crates. Its inputs are on branch
 `rfc-control-flow` of openjd-specifications, at commit `c3f583b`:
@@ -1591,7 +1592,10 @@ run there, with the 23 Windows-only tests skipped; the 49 failures (11 of them `
 unreleased, so the run takes `--include-unreleased`), all 537 pass on Linux, the 465 `ENV_PARAMS` tests pass as on
 `b0e72a58`, and the full 2023-09 suite passes 2,361 of the 2,362 tests that run there, with the 23 Windows-only tests
 skipped; the one failure, `EXPR` `2.10--range-expr-max-length-as-written.invalid`, fails on `b0e72a58` too, and every
-test outside `CONTROL_FLOW` has `b0e72a58`'s result. Raise any
+test outside `CONTROL_FLOW` has `b0e72a58`'s result. Restacked onto `597e23b8`, against the spec at `505edde7`
+(on `mainline` `866974b9`), whose set has 561 tests (4 `env_templates`, 286 `job_templates`, and 271 `jobs`), all 561
+pass on Linux, and the full 2023-09 suite passes all 2,387 tests that run there, with the 23 Windows-only tests
+skipped; every test outside `CONTROL_FLOW` has `597e23b8`'s result. Raise any
 disagreement between a test and an RFC on the RFC rather than changing the prototype to match the test.
 
 **Python parity (Q7)**: not applicable until openjd-model-for-python implements the extension. The M3 parser and the

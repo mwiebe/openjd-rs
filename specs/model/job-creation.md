@@ -1551,11 +1551,10 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   once per Environment, after the Steps' value checks (see [validation.md](validation.md)),
   with `check_job_environment_host_requirements`, when the attachments leave it first of its
   group for a Step known to be enabled, or leave no Step that is not known to be enabled that
-  may enter it (`Entered` or `NotKnown`), such as when an attached member of its group
-  supersedes it for every Step. For a stopped Step, which has only its step 4 statuses, an
-  earlier member of the group that step 4 enters with an `enableIf` known to be `true`
-  supersedes it. As without `CONTROL_FLOW`, no non-literal `default` of a grouped Job
-  Environment is checked;
+  may enter it by the bullets after Template Schemas §4 item 10, such as when an attached
+  member of its group that certainly applies to the Step (step 4), with an `enableIf` known to
+  be `true`, supersedes it for every Step. As without `CONTROL_FLOW`, a grouped Job
+  Environment's non-literal `default`s are not checked here;
 - step 8: an Environment's `hostRequirements` (with a document that lists `ENV_PARAMS`), when every
   item reads only `Job.EnvNames` and the Environment's own `Env.*` values, are resolved whole by job
   creation's resolver, for the Steps that certainly enter it and those it is certainly superseded
