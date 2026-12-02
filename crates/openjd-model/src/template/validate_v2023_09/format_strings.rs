@@ -2359,6 +2359,23 @@ fn compared_name(
     Some(known)
 }
 
+/// Job creation's checks of an Environment's `hostRequirements` `hr` at
+/// `hr_path` where some of the values they read are `unresolved[T]`
+/// (`ENV_PARAMS`, Template Schemas §4 items 5 and 7): the pass-8 checks
+/// ([`validate_host_requirements_fs`]) in `symtab`, under `ctx`, the
+/// context of the Environment's document. Each concrete value is checked
+/// as written, so an error is reported only where it holds whatever the
+/// unresolved values are.
+pub(crate) fn check_partially_resolved_host_requirements(
+    ctx: &ValidationContext,
+    hr: &HostRequirements,
+    symtab: &SymbolTable,
+    hr_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    validate_host_requirements_fs(&FsCtx::new(ctx, None), hr, symtab, hr_path, true, errors);
+}
+
 /// Pass-8 checks of one `hostRequirements` object (§3.3) at `hr_path`,
 /// against `hr_symtab`, the scope its format strings resolve in: a Step's
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's

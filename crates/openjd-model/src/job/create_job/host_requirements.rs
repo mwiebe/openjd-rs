@@ -626,18 +626,41 @@ struct Source {
     requirements: job::HostRequirements,
 }
 
+/// The note on an error of an Environment's `enableIf` evaluated once for
+/// the Job (Template Schemas §4 item 6).
+pub(super) const ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the Job, since no \
+     Step evaluated it, with every Env.Param.* and Env.RawParam.* unresolved.";
+
+/// The note on an error of a Step Environment's `enableIf` evaluated once
+/// for the Job (Template Schemas §4 item 6).
+pub(super) const STEP_ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the Job, since \
+     the Step has an earlier error, with the Step's let bindings unresolved.";
+
+/// The note on an error of an Environment's `hostRequirements` resolved
+/// once for the Job (Template Schemas §4 item 5).
+pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Job, since no \
+     Step resolved them, with every Env.Param.* and Env.RawParam.* unresolved.";
+
 /// §7.4.1 step 8: give every Step of `job` its combined host requirements
 /// (§3.3.3), in place of its own.
 ///
 /// Each Environment of `sub.candidates` with requirements is resolved once
 /// for each distinct set of values among the Steps that `states` says enter
-/// it ([`resolve_for_group`]), skipping a Step whose values for it were
-/// rejected (already reported). A requirement that resolves to nothing is
-/// added to each such Step's `discarded_host_requirements`. A Step's own
-/// requirements and its Environments', in Job order, are then [`combine`]d;
-/// a Step none of whose Environments has requirements keeps its own. Errors
-/// are filed in `staged` under step 8. See `specs/model/job-creation.md`,
-/// "Step 8: combined host requirements".
+/// it, or for which it is superseded with an `enableIf` that is not
+/// `false` ([`resolve_for_group`]), skipping a Step whose values for an
+/// entered one were rejected (already reported). Requirements resolved for
+/// a superseded one only report their errors (§4 item 7): they are not
+/// combined, and their discards are not recorded. Where some of a
+/// superseded one's values do not convert, they are `unresolved[T]` and
+/// its requirements are checked as at template validation
+/// ([`check_partially_resolved`]); where they are resolved for no Step,
+/// they are checked once for the Job the same way, with every value
+/// unresolved (§4 item 5). A requirement that resolves to nothing is added
+/// to each entering Step's `discarded_host_requirements`. A Step's own
+/// requirements and its Environments', in Job order, are then
+/// [`combine`]d; a Step none of whose Environments has requirements keeps
+/// its own. Errors are filed in `staged` under step 8. See
+/// `specs/model/job-creation.md`, "Step 8: combined host requirements".
 pub(super) fn combine_step_host_requirements(
     job: &mut job::Job,
     sub: &super::Submission<'_>,
@@ -659,12 +682,29 @@ pub(super) fn combine_step_host_requirements(
             .env_parameter_definitions
             .as_ref()
             .is_some_and(|d| !d.is_empty());
-        // The entering Steps, grouped by their values for this
-        // Environment (§3.2.2 equality), in Step order.
-        let mut groups: ByValues<Option<&job::EnvironmentParameterValues>, usize> =
+        // The Steps, grouped by their values for this Environment (§3.2.2
+        // equality), in Step order: those that enter it, and those for
+        // which it is superseded and every value converts.
+        let mut groups: ByValues<Option<job::EnvironmentParameterValues>, usize> =
+            ByValues::default();
+        // Those for which it is superseded and some value does not convert.
+        let mut partial: ByValues<super::env_params::SupersededValues<'_>, usize> =
             ByValues::default();
         for (s, step) in job.steps.iter().enumerate() {
             if !states[s].enters(e) {
+                let Some(sv) = states[s].superseded_values(e, source) else {
+                    continue;
+                };
+                let key = sv
+                    .values
+                    .as_ref()
+                    .map_or_else(String::new, |v| v.equality_key());
+                if sv.unresolved.is_empty() {
+                    groups.add(key, s, || sv.values);
+                } else {
+                    let names: Vec<&str> = sv.unresolved.iter().map(|(n, _)| *n).collect();
+                    partial.add(format!("{key}\0{}", names.join("\0")), s, || sv);
+                }
                 continue;
             }
             let values =
@@ -679,13 +719,18 @@ pub(super) fn combine_step_host_requirements(
             // `None` (no values) keys apart from every table, which is an
             // array.
             let key = values.map_or_else(String::new, |v| v.equality_key());
-            groups.add(key, s, || values);
+            groups.add(key, s, || values.cloned());
         }
+        let hr_path = path_field(&source.path, "hostRequirements");
         for (values, steps) in groups.groups() {
             let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
-            match resolve_for_group(sub, source, hr, *values, &names) {
+            match resolve_for_group(sub, source, hr, values.as_ref(), &names) {
                 Ok((requirements, discarded)) => {
                     for &s in steps {
+                        // A superseded Environment's are not combined.
+                        if !states[s].enters(e) {
+                            continue;
+                        }
                         resolved[s][e] = requirements.clone();
                         states[s]
                             .discarded_host_requirements
@@ -699,6 +744,36 @@ pub(super) fn combine_step_host_requirements(
                     .errors
                     .extend(ve.errors),
             }
+        }
+        for (sv, steps) in partial.groups() {
+            let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
+            check_partially_resolved(
+                sub,
+                source,
+                hr,
+                sv.values.as_ref(),
+                &sv.unresolved,
+                &hr_path,
+                &steps_note(&names),
+                staged.at(Stage::Step8, steps[0], e),
+            );
+        }
+        // §4 item 5: resolved for no Step, whatever the reason, so checked
+        // once for the Job, after every Step's errors.
+        if groups.groups().is_empty() && partial.groups().is_empty() {
+            let every: Vec<_> =
+                crate::template::validate_v2023_09::format_strings::env_params(source.environment)
+                    .collect();
+            check_partially_resolved(
+                sub,
+                source,
+                hr,
+                None,
+                &every,
+                &hr_path,
+                REQUIREMENTS_FOR_THE_JOB_NOTE,
+                staged.at(Stage::Step8, ANY, e),
+            );
         }
     }
 
@@ -723,6 +798,40 @@ pub(super) fn combine_step_host_requirements(
             staged.at(Stage::Step8, s, ANY),
         ));
     }
+}
+
+/// Environment `source`'s requirements `hr`, at `hr_path`, checked with
+/// the concrete values `values` and the parameters `unresolved` (name and
+/// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,
+/// as template validation checks them
+/// ([`check_partially_resolved_host_requirements`](crate::template::validate_v2023_09::format_strings::check_partially_resolved_host_requirements)),
+/// each error with `note` added. The result is discarded.
+#[allow(clippy::too_many_arguments)]
+fn check_partially_resolved(
+    sub: &super::Submission<'_>,
+    source: &super::Candidate<'_>,
+    hr: &template::HostRequirements,
+    values: Option<&job::EnvironmentParameterValues>,
+    unresolved: &[(&str, crate::types::JobParameterType)],
+    hr_path: &[PathElement],
+    note: &str,
+    errors: &mut ValidationErrors,
+) {
+    use crate::template::validate_v2023_09::format_strings as tvfs;
+    let mut symtab = match environment_symtab(sub, source, values) {
+        Ok(symtab) => symtab,
+        Err(e) => {
+            errors.add(hr_path, with_note(&e.to_string(), note));
+            return;
+        }
+    };
+    tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
+    let mut found = ValidationErrors::default();
+    tvfs::check_partially_resolved_host_requirements(&source.ctx, hr, &symtab, hr_path, &mut found);
+    errors.errors.extend(found.errors.into_iter().map(|mut e| {
+        e.message = with_note(&e.message, note);
+        e
+    }));
 }
 
 /// Environment `source`'s requirements `hr` resolved for the Steps named
