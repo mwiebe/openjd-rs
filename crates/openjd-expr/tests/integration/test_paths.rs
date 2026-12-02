@@ -1196,8 +1196,9 @@ fn guard_uri_keeps_percent_encoded_dot_dot() {
 }
 
 // The note in specs/expr/path-mapping.md lists these as known bugs: a
-// string base is compared unparsed, and the URI comparison accepts `\` as a
-// separator and, under the Windows path format, ignores ASCII case.
+// string base is compared unparsed, `\` counts as a separator after the base
+// in every format, and under the Windows path format the whole comparison,
+// URIs included, ignores ASCII case.
 #[test]
 fn is_relative_to_known_bugs() {
     assert_eq!(
@@ -1213,6 +1214,14 @@ fn is_relative_to_known_bugs() {
         )
         .to_display_string(),
         "false"
+    );
+    assert_eq!(
+        parts(r"'/allowed\\x'", PathFormat::Posix),
+        r#"["/", "allowed\\x"]"#
+    );
+    assert_eq!(
+        eval_guard(r"'/allowed\\x'", "'/allowed'", PathFormat::Posix),
+        "true"
     );
     assert_eq!(
         eval(r"path('s3://bucket/allowed\\x').is_relative_to(path('s3://bucket/allowed'))")
@@ -1232,6 +1241,35 @@ fn is_relative_to_known_bugs() {
         .to_display_string(),
         "true"
     );
+    assert_eq!(
+        eval_with_fmt(
+            "path('S3://BUCKET/allowed/x').is_relative_to(path('s3://bucket/allowed'))",
+            &empty,
+            PathFormat::Windows
+        )
+        .to_display_string(),
+        "true"
+    );
+}
+
+// Under the POSIX path format a URI must match byte for byte up to the `/`
+// after the base, scheme and authority included.
+#[test]
+fn is_relative_to_uri_posix_byte_for_byte() {
+    for p in [
+        "'S3://bucket/allowed/x'",
+        "'s3://BUCKET/allowed/x'",
+        "'s3://bucket/Allowed/x'",
+    ] {
+        assert_eq!(
+            eval(&format!(
+                "path({p}).is_relative_to(path('s3://bucket/allowed'))"
+            ))
+            .to_display_string(),
+            "false",
+            "{p}"
+        );
+    }
 }
 
 // === relative_to with exact Python names ===

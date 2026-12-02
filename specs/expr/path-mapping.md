@@ -347,8 +347,8 @@ Path-related operations in the expression language:
 | `with_number(n)` | `(path, int) -> path` / `(string, int) -> string` | Put frame number `n` into the stem (see below) |
 | `as_posix()` | `(path) -> string` | Convert to POSIX string |
 | `is_absolute()` | `(path) -> bool` | Check if path is absolute |
-| `is_relative_to(other)` | `(path, path) -> bool` | Lexical prefix test (see note below) |
-| `relative_to(other)` | `(path, path) -> path` | Compute relative path |
+| `is_relative_to(other)` | `(path, path) -> bool` / `(path, string) -> bool` | Lexical prefix test (see note below) |
+| `relative_to(other)` | `(path, path) -> path` / `(path, string) -> path` | Compute relative path |
 
 > **`is_relative_to` is a lexical prefix test, not a containment
 > check.** It matches `base` up to a separator, so `/allowed2/f` is
@@ -356,7 +356,8 @@ Path-related operations in the expression language:
 > segments are ordinary components (see
 > [`path-parse.md`](path-parse.md#normalization)), so
 > `path("/allowed/../etc/passwd").is_relative_to(path("/allowed"))`
-> returns `true`. This matches `PurePosixPath.is_relative_to()`.
+> returns `true`, as `PurePosixPath.is_relative_to()` does.
+> `relative_to` uses the same comparison.
 >
 > For a POSIX or Windows path, reject traversal by also checking for a
 > `..` component:
@@ -365,23 +366,32 @@ Path-related operations in the expression language:
 > components and keeps `..`, and on Windows `/` is a separator too, so
 > `path("C:/allowed\\..\\secret").parts` is
 > `["C:\\", "allowed", "..", "secret"]`. Windows compares the drive and
-> the components ignoring ASCII case. Make `base` a `path`: a string
-> `base` is compared as written, without that parsing, so
-> `path("/allowed/x").is_relative_to("/allowed/.")` and, on Windows,
-> `path("C:\\allowed\\x").is_relative_to("C:/allowed")` return `false`
-> (a known bug). The check stays lexical: a symbolic link under `base`
-> can still point outside it.
+> the components ignoring ASCII case. The check stays lexical: a
+> symbolic link under `base` can still point outside it.
+>
+> The comparison has these known bugs:
+>
+> - A string `base` is compared as written, without parsing, so
+>   `path("/allowed/x").is_relative_to("/allowed/.")` and, on Windows,
+>   `path("C:\\allowed\\x").is_relative_to("C:/allowed")` return
+>   `false`. Make `base` a `path`.
+> - `\` counts as a separator after `base` in every path format and in
+>   URIs, so on POSIX
+>   `path("/allowed\\x").is_relative_to(path("/allowed"))` returns
+>   `true` and passes the guard, although `.parts` holds `"allowed\\x"`
+>   as one component beside `allowed`, not under it.
+> - Under the Windows path format the whole comparison ignores ASCII
+>   case, URIs included.
 >
 > The check does not hold for a URI. A URI path keeps every byte as
 > given (see [Why URI paths are opaque](#why-uri-paths-are-opaque)), so
 > `path("s3://bucket/allowed/%2e%2e/secret").parts` is
 > `["s3://bucket", "allowed", "%2e%2e", "secret"]`, with no `..`
-> component, and a consumer that decodes percent-encoding before it
-> resolves dot segments still leaves `allowed/`. A URI base matches up
-> to a `/`, with the scheme and authority compared byte for byte. The
-> URI comparison also accepts `\` as a separator, although `.parts`
-> splits a URI on `/` only, and under the Windows path format it ignores
-> ASCII case; both are known bugs.
+> component. A consumer that decodes percent-encoding before it
+> resolves dot segments reads that as `s3://bucket/secret`, outside
+> `allowed/`. A URI base matches up to a `/`, and under the POSIX path
+> format the text before it, scheme and authority included, must match
+> byte for byte.
 
 `with_number(n)` rewrites the stem (the extension is kept) by the first
 rule that matches:
