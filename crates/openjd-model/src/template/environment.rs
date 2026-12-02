@@ -153,10 +153,10 @@ impl Environment {
     /// `false`, or a `BY_DEFAULT` one's entry, or an `ON_REQUEST` one's
     /// entry, is known to be disabled, or an `ON_REQUEST` one has no entry.
     ///
-    /// This is before the `exclusiveGroup` rule (§4 item 7), which can make
-    /// a Job Environment known not to be entered only after an Environment
-    /// known to be entered, and a Job Environment with a group is never
-    /// known to be entered by a validator not given the attachments.
+    /// This is before the `exclusiveGroup` bullet, by which an Environment
+    /// is also known not to be entered when an earlier one of its group is
+    /// known to be entered by the other bullets; the caller, which knows
+    /// the Job's Environments, applies it.
     pub(crate) fn may_be_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
         self.applies(true, entry) != KnownApplicability::DoesNotApply && enabled != Some(false)
     }

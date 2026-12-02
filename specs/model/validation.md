@@ -1231,15 +1231,18 @@ Consequences of the target types worth naming:
   may enter it and no Step known to be enabled certainly enters it
   (`job_environment_value_deferred` in `format_strings.rs`). Otherwise it checks them in full,
   as without `CONTROL_FLOW`, including when no Step may enter the Environment.
-  - A Step certainly enters it (`job_environment_taken`) by its `activation`, the Step's
-    literal `environment:` entry and the Environment's `enableIf` as known then. A Step with
-    an entry whose name is not literal is not counted, and an Environment with an
-    `exclusiveGroup` is never certainly entered, since an attached Environment, first in the
-    Job's Environment order, may supersede it (Template Schemas §4 after item 10).
+  - A Step certainly enters it (`job_environment_taken`, `known_to_enter_before_groups`) by
+    its `activation` and the Step's literal `environment:` entry, with the Environment's
+    `enableIf` absent or known to be `true`, an `ALWAYS` one's too. A Step with an entry whose
+    name is not literal is not counted, and an Environment with an `exclusiveGroup` is never
+    certainly entered, since an attached Environment, first in the Job's Environment order,
+    may supersede it (Template Schemas §4 after item 10).
   - A Step may enter it (`job_environment_may_be_taken`, `Environment::may_be_entered`)
     unless its Sessions are known not to: the Environment's `enableIf` is known to be
     `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST` one is known to be disabled,
-    or an `ON_REQUEST` one has no entry. An entry whose name is not literal may name it.
+    an `ON_REQUEST` one has no entry, or the Step certainly enters an earlier Job
+    Environment of its `exclusiveGroup`, leaving that one's group aside
+    (`known_to_enter_before_groups`). An entry whose name is not literal may name it.
   - The Step's own `enableIf`, and a body Step's loop's `enableIf` and `while`, count for
     neither.
 
@@ -1261,11 +1264,12 @@ Consequences of the target types worth naming:
   `ON_REQUEST` Job Environment that only a Step with `enableIf: Param.Run` requests is not
   reported before Job creation, and is reported when no Step requests it.
 
-  An Environment with an `exclusiveGroup` is checked this way at template validation. A
-  validator given the Environment Templates (`check_environment_templates`) knows when the
-  attachments leave it first of its group for a Step known to be enabled, and then checks
-  its resolved `hostRequirements` and the `default`s that Step takes, as template validation
-  does for an ungrouped one (`check_grouped_job_environment_values`).
+  An Environment with an `exclusiveGroup` that a Step not known to be enabled may enter is
+  therefore always deferred at template validation. A validator given the Environment
+  Templates (`check_environment_templates`) knows when the attachments leave it first of its
+  group for a Step known to be enabled, and then checks its resolved `hostRequirements` and
+  the `default`s that Step takes, as template validation does for an ungrouped one
+  (`check_grouped_job_environment_values`).
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,

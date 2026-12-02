@@ -1532,7 +1532,7 @@ for the top-level Steps, and are empty for a Step whose selection was not applie
 creation. For a Step whose selection was applied, a Step Environment's status is what its
 remaining group decided (`Entered` or `Disabled`) when that group was evaluated at creation;
 when it was not, the Step Environments are left out of `environment_statuses`, since their
-`enableIf` is not decided yet. A warning about a Step's entry (Template Schemas §3.2.1 items 1 and 2) is
+`enableIf` is not decided yet. A warning about a Step's entry (Template Schemas §3.2.1 item 2) is
 part of its selection, so `CreatedJob::warnings` holds it only for a Step whose selection is
 applied at creation, and `check_environment_templates` only for a Step known to be enabled;
 each selection also carries its own in `EnvironmentSelection::warnings`, for the caller to

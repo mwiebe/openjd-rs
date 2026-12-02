@@ -3734,15 +3734,45 @@ fn validate_loop_value(
     }
 }
 
+/// Whether a Step's `environment:` entries include one whose name is not
+/// literal, which may name any Environment.
+fn has_non_literal_entry(step: &StepTemplate) -> bool {
+    step.dependencies
+        .iter()
+        .flatten()
+        .any(|d| d.environment().is_some_and(|n| n.contains("{{")))
+}
+
+/// Whether Step `i` of `jt` is known to enter `jobEnvironments[k]` by the
+/// bullets after Template Schemas §4 item 10 other than the
+/// `exclusiveGroup` one: by its `activation` and the Step's literal entry
+/// for it, with its own `enableIf` absent or known to be `true`, as the
+/// paragraph after the bullets asks of an `ALWAYS` one too. A Step with an
+/// entry whose name is not literal is not counted, since that entry may
+/// name the Environment, disabled. The Step's own `enableIf` does not count.
+fn known_to_enter_before_groups(
+    jt: &JobTemplate,
+    known: &KnownEnableIfs,
+    k: usize,
+    i: usize,
+    step: &StepTemplate,
+) -> bool {
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
+        return false;
+    };
+    known.job_environment(k) == Some(true)
+        && !has_non_literal_entry(step)
+        && env.certainly_entered(Some(true), known.entry_in_step(i, step, &env.name))
+}
+
 /// Whether a Step known to be enabled certainly enters `jobEnvironments[k]`
-/// of `jt` (RFC 0011 `<Environment>` item 3), and, when `parameter` is
-/// given, takes that parameter's `default`: its entry for the Environment
-/// gives no value for it. Entered is decided by the Environment's
-/// `activation`, the Step's entry for it and the Environment's `enableIf`
-/// as known before Job creation. A Job Environment with an
-/// `exclusiveGroup` is never known to be entered here: an attached
-/// Environment, which comes first in the Job's Environment order, may
-/// supersede it (§4, after item 10).
+/// of `jt` (RFC 0011 `<Environment>` item 3, Template Schemas §4
+/// `CONTROL_FLOW` rule 3), and, when `parameter` is given, takes that
+/// parameter's `default`: none of its entries for the Environment gives a
+/// value for it. Entered is [`known_to_enter_before_groups`]. A Job
+/// Environment with an `exclusiveGroup` is never known to be entered here:
+/// an attached Environment, which comes first in the Job's Environment
+/// order, may supersede it (§4, after item 10).
 fn job_environment_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
@@ -3757,25 +3787,15 @@ fn job_environment_taken(
     }
     jt.step_templates().enumerate().any(|(i, st)| {
         let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
-        // An entry whose name is not literal may name the Environment.
-        if !known.step_known_enabled(i)
-            || deps
-                .iter()
-                .any(|d| d.environment().is_some_and(|n| n.contains("{{")))
-        {
-            return false;
-        }
         let supplied = parameter.is_some_and(|name| {
             deps.iter().any(|d| {
                 d.environment() == Some(env.name.as_str())
                     && d.parameters.as_ref().is_some_and(|p| p.get(name).is_some())
             })
         });
-        !supplied
-            && env.certainly_entered(
-                known.job_environment(k),
-                known.entry_in_step(i, st.step, &env.name),
-            )
+        known.step_known_enabled(i)
+            && !supplied
+            && known_to_enter_before_groups(jt, known, k, i, st.step)
     })
 }
 
@@ -3784,12 +3804,15 @@ fn job_environment_taken(
 /// Schemas §4 `CONTROL_FLOW` rule 3), and, when `parameter` is given, may
 /// take that parameter's `default`: none of its entries for the Environment
 /// both gives the parameter a value and has an `enableIf` that is absent or
-/// known to be `true`. The Step's own `enableIf`, and a body Step's loop's
-/// `enableIf` and `while`, do not count; whether it may enter is
-/// [`Environment::may_be_entered`], and an entry whose name is not literal
-/// may name the Environment. This and [`job_environment_taken`] decide
-/// which values of a Job Environment are checked before Job creation only
-/// as values that Job creation may not evaluate.
+/// known to be `true`. It may enter it unless the bullets after §4 item 10
+/// say it is known not to: [`Environment::may_be_entered`], where an entry
+/// whose name is not literal may request it, and, for one with an
+/// `exclusiveGroup`, an earlier Job Environment of its group that the Step
+/// is known to enter by the other bullets ([`known_to_enter_before_groups`])
+/// supersedes it. The Step's own `enableIf`, and a body Step's loop's
+/// `enableIf` and `while`, do not count. This and [`job_environment_taken`]
+/// decide which values of a Job Environment are checked before Job creation
+/// only as values that Job creation may not evaluate.
 fn job_environment_may_be_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
@@ -3799,20 +3822,26 @@ fn job_environment_may_be_taken(
     let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
         return false;
     };
+    let envs = jt.job_environments.as_deref().unwrap_or(&[]);
     jt.step_templates().enumerate().any(|(i, st)| {
         if known.step_known_enabled(i) {
             return false;
         }
         let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
         let mut entry = known.entry_in_step(i, st.step, &env.name);
-        if entry == KnownEntry::Absent
-            && deps
-                .iter()
-                .any(|d| d.environment().is_some_and(|n| n.contains("{{")))
-        {
+        if entry == KnownEntry::Absent && has_non_literal_entry(st.step) {
             entry = KnownEntry::NotKnown;
         }
         if !env.may_be_entered(known.job_environment(k), entry) {
+            return false;
+        }
+        let superseded = env.effective_exclusive_group().is_some_and(|g| {
+            envs[..k].iter().enumerate().any(|(e, earlier)| {
+                earlier.effective_exclusive_group() == Some(g)
+                    && known_to_enter_before_groups(jt, known, e, i, st.step)
+            })
+        });
+        if superseded {
             return false;
         }
         let supplied = parameter.is_some_and(|name| {
