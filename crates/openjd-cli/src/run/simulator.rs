@@ -422,7 +422,7 @@ struct StepAdvance {
 }
 
 /// Print the warnings of an Environment selection that is being applied
-/// (Template Schemas §3.2.1 items 1 and 2), as job creation prints those
+/// (Template Schemas §3.2.1 item 2), as job creation prints those
 /// of the selections it applies.
 fn report_selection_warnings(selection: Option<&openjd_model::job::EnvironmentSelection>) {
     for w in selection.into_iter().flat_map(|s| &s.warnings) {

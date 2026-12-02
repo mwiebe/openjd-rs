@@ -617,10 +617,10 @@ pub struct EnvironmentSelection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<SelectionError>,
     /// The warnings about the Step's entries the selection found (an
-    /// enabled `required: false` entry that names nothing, or one whose
-    /// `parameters` are ignored; Template Schemas §3.2.1 items 1 and 2),
-    /// for the caller to report when it applies the selection, since job
-    /// creation reports only those of the selections it applies.
+    /// enabled `required: false` entry that names nothing; Template Schemas
+    /// §3.2.1 item 2), for the caller to report when it applies the
+    /// selection, since job creation reports only those of the selections
+    /// it applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<SelectionError>,
     /// What the errors are reported for: `JobTemplate` when no Environment
