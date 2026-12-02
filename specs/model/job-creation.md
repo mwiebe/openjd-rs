@@ -1551,7 +1551,11 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   validation left to job creation: its `hostRequirements`, and the non-literal `default` of
   each parameter such a Step does not supply, once per Environment, after the Steps' value
   checks (see [validation.md](validation.md)), with
-  `check_grouped_job_environment_values`;
+  `check_grouped_job_environment_values`. So does one that template validation left to job
+  creation when the attachments leave no Step that is not known to be enabled that may enter
+  it (`Entered` or `NotKnown`, or stopped), such as an attached member of its group that
+  supersedes it for every Step: then its `hostRequirements` are checked as without
+  `CONTROL_FLOW`;
 - step 8: an Environment's `hostRequirements` (with a document that lists `ENV_PARAMS`), when every
   item reads only `Job.EnvNames` and the Environment's own `Env.*` values, are resolved whole by job
   creation's resolver, for the Steps that certainly enter it and those it is certainly superseded
