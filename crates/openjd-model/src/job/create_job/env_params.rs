@@ -630,8 +630,9 @@ impl<'a> DeclaringEnvironment<'a> {
             return None;
         }
         // The key holds only the values it reads, so Steps that differ in
-        // the others share one evaluation (§3.2.2 equality), and the names
-        // of those that are unresolved.
+        // the others share one evaluation (§3.2.2 equality). The read
+        // parameters it lacks are the unresolved ones, so it says which
+        // those are too.
         let mut read_values = SymbolTable::new();
         let mut unresolved = Vec::new();
         for (def, value) in known().filter(|(def, _)| read(def.name())) {
@@ -643,13 +644,9 @@ impl<'a> DeclaringEnvironment<'a> {
                 None => unresolved.push((def.name(), def.job_param_type())),
             }
         }
-        let mut key = job::equality_key(
+        let key = job::equality_key(
             openjd_expr::SerializedSymbolTable::from_symtab(&read_values).as_value(),
         );
-        for (name, _) in &unresolved {
-            key.push('\0');
-            key.push_str(name);
-        }
         let evaluate = || {
             let mut symtab = base.clone();
             let mut bound = Ok(());
@@ -1817,8 +1814,10 @@ pub(crate) fn report_shared_errors(
     let first_step = |name: &str| step_index.get(name).copied().unwrap_or(ANY);
     for c in 0..envs.len() {
         // §4 item 6: at job creation, an `enableIf` that no Step evaluated
-        // is evaluated once for the Job, after every Step's.
-        if sub.known.is_none() && envs.reached_as(c) == c {
+        // is evaluated once for the Job, after every Step's; so is a
+        // duplicate-named Job Environment's (a template-validation error),
+        // which no Step reaches, as its `hostRequirements` are (step 8).
+        if sub.known.is_none() {
             let (policy, base) = sub.scope(c);
             envs.get(c)
                 .evaluate_for_job(base, policy, staged.at(Stage::Step6, ANY, c));
