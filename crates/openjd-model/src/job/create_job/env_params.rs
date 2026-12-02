@@ -1864,6 +1864,10 @@ pub(crate) fn step6_enable_ifs_and_groups(
     // that was decided.
     let mut resolves_requirements = vec![false; envs.len()];
     let mut decided = vec![false; envs.len()];
+    // With CONTROL_FLOW, template validation reads the same supersession for
+    // Job Environments (`format_strings::job_environment_may_be_taken`),
+    // pinned to this by
+    // `template_validation_supersession_agrees_with_known_environment_statuses`.
     let decisions = template::decide_job_environments(
         (0..envs.len()).map(|c| {
             // A `jobEnvironments` entry whose name an earlier one has, or one that
