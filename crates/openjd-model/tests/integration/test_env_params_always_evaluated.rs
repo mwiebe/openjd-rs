@@ -1,0 +1,446 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `ENV_PARAMS`: job creation always evaluates an Environment's own
+//! `enableIf` and resolves its `hostRequirements` (Template Schemas §4
+//! items 5–7, §7.4.1 steps 6 and 8).
+//!
+//! - For a Step for which the Environment is superseded, the `enableIf` is
+//!   evaluated with the Step's effective values, and a value that fails to
+//!   resolve or does not convert is `unresolved[T]`; a missing value is
+//!   still a constraint 7 error. Unless the `enableIf` is `false` for the
+//!   Step, the `hostRequirements` are resolved the same way, and not
+//!   combined with the Step's.
+//! - An `enableIf` that no Step evaluates, and `hostRequirements` that no
+//!   Step resolves, whatever the reason, are evaluated once for the Job,
+//!   with every `Env.Param.*` and `Env.RawParam.*` unresolved (defaults
+//!   unused), and for a Step Environment its Step's `let` bindings too. An
+//!   error is reported only where it holds whatever those values are.
+
+use openjd_model::job::HostRequirements;
+
+use crate::env_params_common::{at, c7, check, create_err, create_ok, env, HEAD, STEP};
+
+/// The constraint 7 error at `steps[0]` for Job Environment `label`'s
+/// parameter `name`.
+fn missing_named(label: &str, name: &str) -> String {
+    at("steps[0]", &c7(&format!("'{name}' of Environment {label}")))
+}
+
+/// The note on an error of an Environment's `enableIf` evaluated for the Job.
+const ENABLE_IF_NOTE: &str = "Evaluated once for the Job, since no Step evaluated it, with every \
+                              Env.Param.* and Env.RawParam.* unresolved.";
+
+/// The note on an error of a Step Environment's `enableIf` evaluated for the Job.
+const STEP_ENABLE_IF_NOTE: &str = "Evaluated once for the Job, since the Step has an earlier \
+                                   error, with the Step's let bindings unresolved.";
+
+/// The note on an error of an Environment's `hostRequirements` resolved for the Job.
+const REQUIREMENTS_NOTE: &str = "Resolved once for the Job, since no Step resolved them, with \
+                                 every Env.Param.* and Env.RawParam.* unresolved.";
+
+/// A Job Template with the Job Parameters `X` (INT, default 10), `Y` (INT,
+/// default 1), `I` (INT, default 0) and `Many` (STRING, default `many`),
+/// the Job Environments `A` and `B` of group `G`, `B` with `b` (its own
+/// fields) and the INT parameter `N` with `n_def` (for example `minValue:
+/// 5`), and one Step `S` whose entry for `B` supplies `N: <n>`, or none
+/// when `n` is empty, and then has an `enableIf` that reads `Job.Name`, so
+/// that template validation leaves `N` to job creation. `A` is entered and
+/// `B` superseded.
+fn grouped(b: &str, n_def: &str, n: &str) -> String {
+    let params = if n.is_empty() {
+        ", enableIf: \"Job.Name == 'J'\"".to_string()
+    } else {
+        format!(", parameters: {{N: {n}}}")
+    };
+    format!(
+        "{HEAD}parameterDefinitions:\n\
+         - {{name: X, type: INT, default: 10}}\n- {{name: Y, type: INT, default: 1}}\n\
+         - {{name: I, type: INT, default: 0}}\n- {{name: Many, type: STRING, default: many}}\n\
+         jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+         - {{name: B, exclusiveGroup: G, {b}envParameterDefinitions: [{{name: N, type: INT{n_def}}}], \
+         variables: {{V: b}}}}\n\
+         steps:\n- name: S\n  dependencies: [{{environment: B{params}}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    )
+}
+
+/// The `hostRequirements` field of an Environment requiring
+/// `custom:attr.f` with `anyOf: ["<value>"]`.
+fn requires(value: &str) -> String {
+    format!("hostRequirements: {{attributes: [{{name: custom:attr.f, anyOf: [\"{value}\"]}}]}}, ")
+}
+
+/// The error at `path` of an index `5` out of bounds for `['a']` in a
+/// resolved format string, with `note`.
+fn index_error(path: &str, note: &str) -> String {
+    format!("{path}:\n\tFormat string error: Index 5 out of bounds for list of length 1. {note}")
+}
+
+/// The error at `path` of an index `5` out of bounds for `['a']` that
+/// template validation's checks report, at `[0, end]`, with `note`.
+fn checked_index_error(path: &str, end: usize, note: &str) -> String {
+    format!(
+        "{path}:\n\tFailed to parse interpolation expression at [0, {end}]. Index 5 out of bounds \
+         for list of length 1. {note}"
+    )
+}
+
+/// The error at `path -> enableIf` of a division by zero, with `note`.
+fn division_error(path: &str, note: &str) -> String {
+    format!("{path} -> enableIf:\n\tcould not be evaluated: Division by zero. {note}")
+}
+
+// ── A superseded Environment's enableIf (§4 item 7, §7.4.1 step 6) ───
+
+/// JB-212, JB-213, JB-154: a superseded Environment's `enableIf` is
+/// evaluated with the Step's value, which is used as it is: one that
+/// breaks a constraint is not checked, and one that does not convert or
+/// fails to resolve is `unresolved[int]`, so an error that depends on it is
+/// not reported. A missing value it reads is only a constraint 7 error, and
+/// one it does not read does not stop it.
+#[test]
+fn a_superseded_environments_enable_if_is_evaluated_for_the_step() {
+    let b = "enableIf: \"10 // Env.Param.N > 0\", ";
+    create_err(
+        &grouped(b, "", "0"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&division_error(
+            "jobEnvironments[1]",
+            "Resolved for Step 'S'.",
+        )],
+    );
+    // A value below its minimum is not checked, and is used.
+    create_err(
+        &grouped(b, ", minValue: 5", "0"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&division_error(
+            "jobEnvironments[1]",
+            "Resolved for Step 'S'.",
+        )],
+    );
+    for (why, n) in [
+        ("does not convert", "\"{{Param.Many}}\""),
+        ("fails to resolve", "\"{{ [1][Param.I + 5] }}\""),
+    ] {
+        let job = create_ok(&grouped(b, "", n), &[], &[]);
+        assert_eq!(
+            job.job.steps[0].environment_parameters, None,
+            "a value that {why}"
+        );
+    }
+    create_err(
+        &grouped(b, "", ""),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&missing_named("'B'", "N")],
+    );
+    // A missing value it does not read does not stop it.
+    let other = grouped(
+        "enableIf: \"10 // Env.Param.K > 0\", ",
+        "}, {name: K, type: INT",
+        "0",
+    )
+    .replace(
+        "parameters: {N: 0}",
+        "parameters: {K: 0}, enableIf: \"Job.Name == 'J'\"",
+    );
+    create_err(
+        &other,
+        &[],
+        &[],
+        "JobTemplate",
+        &[
+            &missing_named("'B'", "N"),
+            &division_error("jobEnvironments[1]", "Resolved for Step 'S'."),
+        ],
+    );
+}
+
+// ── A superseded Environment's hostRequirements (§4 item 7, §7.4.1 step 8)
+
+/// JB-218 to JB-221: a superseded Environment's `hostRequirements` are
+/// resolved for the Step unless its `enableIf` is `false` for it, and are
+/// not combined with the Step's, nor their discards recorded. With a value
+/// that does not convert they are checked as at template validation: an
+/// error that depends on it is not reported, and one that holds whatever
+/// it is, is.
+#[test]
+fn a_superseded_environments_requirements_are_resolved_for_the_step() {
+    let reqs = requires("{{ ['a'][Env.Param.N] }}");
+    create_err(
+        &grouped(&reqs, "", "5"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&index_error(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf",
+            "Resolved for Step 'S'.",
+        )],
+    );
+    // false for the Step: not resolved.
+    let job = create_ok(
+        &grouped(&format!("enableIf: \"Env.Param.N < 1\", {reqs}"), "", "5"),
+        &[],
+        &[],
+    );
+    assert_eq!(job.job.steps[0].host_requirements, None);
+    // An enableIf that is unresolved, since N does not convert, is not
+    // false: the requirements are checked, and only the error that holds
+    // whatever N is, is reported.
+    let both =
+        "hostRequirements: {attributes: [{name: custom:attr.f, anyOf: [\"{{ ['a'][Env.Param.N] \
+                }}\"]}, {name: custom:attr.g, anyOf: [\"{{ ['a'][Param.X // 2] }}\"]}]}, \
+                enableIf: \"Env.Param.N < 1\", ";
+    create_err(
+        &grouped(both, "", "\"{{Param.Many}}\""),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&checked_index_error(
+            "jobEnvironments[1] -> hostRequirements -> attributes[1] -> anyOf[0]",
+            25,
+            "Resolved for Step 'S'.",
+        )],
+    );
+    let job = create_ok(&grouped(&reqs, "", "\"{{Param.Many}}\""), &[], &[]);
+    assert_eq!(job.job.steps[0].host_requirements, None);
+    // A missing value: only the constraint 7 error.
+    create_err(
+        &grouped(&reqs, "", ""),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&missing_named("'B'", "N")],
+    );
+    // Not combined, and nothing discarded is recorded.
+    let own = "  hostRequirements: {amounts: [{name: amount.custom, max: 1}]}\n";
+    let b = "hostRequirements: {amounts: [{name: amount.custom, min: 2}], attributes: [{name: \
+             custom:attr.c, anyOf: \"{{ None }}\"}]}, ";
+    let jt = grouped(b, "", "5").replace("  script:", &format!("{own}  script:"));
+    let job = create_ok(&jt, &[], &[]);
+    let hr: &Option<HostRequirements> = &job.job.steps[0].host_requirements;
+    let amounts = hr
+        .as_ref()
+        .and_then(|h| h.amounts.as_ref())
+        .expect("amounts");
+    assert_eq!(amounts.len(), 1);
+    assert_eq!((amounts[0].min, amounts[0].max), (None, Some(1.0)));
+    assert_eq!(job.discarded_host_requirements, vec![vec![]]);
+}
+
+// ── An enableIf evaluated once for the Job (§4 item 6) ───────────────
+
+/// JB-214 to JB-217: an `enableIf` that no Step evaluates is evaluated once
+/// for the Job, with the Job Parameters concrete and every Environment
+/// parameter unresolved, its default unused. Where some Step evaluates it,
+/// it is not evaluated again; where none does because a value it reads is
+/// missing, it is.
+#[test]
+fn an_enable_if_no_step_evaluates_is_evaluated_for_the_job() {
+    let on_request = |enable_if: &str| {
+        format!(
+            "{HEAD}parameterDefinitions:\n- {{name: X, type: INT, default: 10}}\n\
+             - {{name: Y, type: INT, default: 1}}\njobEnvironments:\n\
+             - {{name: L, activation: ON_REQUEST, enableIf: \"{enable_if}\", envParameterDefinitions: \
+             [{{name: N, type: INT, default: 0}}], variables: {{V: l}}}}\n{STEP}"
+        )
+    };
+    let job_param = on_request("Param.X // Param.Y > 0");
+    create_err(
+        &job_param,
+        &[],
+        &[("Y", "0")],
+        "JobTemplate",
+        &[&division_error("jobEnvironments[0]", ENABLE_IF_NOTE)],
+    );
+    create_ok(&job_param, &[], &[]);
+    // Template validation cannot know Y, so it does not report it.
+    assert_eq!(check(&job_param, &[]).unwrap(), Vec::<String>::new());
+    // The default 0 is unused, so N is unresolved.
+    create_ok(&on_request("10 // Env.Param.N > 0"), &[], &[]);
+
+    // An attachment that no Step requests.
+    let attached = env("name: E, activation: ON_REQUEST, enableIf: \"Job.EnvNames[5] == 'x'\"");
+    create_err(
+        &format!("{HEAD}{STEP}"),
+        &[&attached],
+        &[],
+        "Submission",
+        &[&format!(
+            "EnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: \
+             Index 5 out of bounds for list of length 1. {ENABLE_IF_NOTE}"
+        )],
+    );
+
+    // Entered by S, so evaluated for S only.
+    let entered = job_param.replace("activation: ON_REQUEST, ", "");
+    create_err(
+        &entered,
+        &[],
+        &[("Y", "0")],
+        "JobTemplate",
+        &[&division_error(
+            "jobEnvironments[0]",
+            "Resolved for Step 'S'.",
+        )],
+    );
+    // N has no default and S supplies none, so it is not evaluated for S.
+    // S's entry reads Job.Name, so template validation leaves N to job
+    // creation.
+    let missing = entered
+        .replace("Param.X // Param.Y > 0", "Param.X // Param.Y > Env.Param.N")
+        .replace(", default: 0}", "}")
+        .replace(
+            "- name: S\n",
+            "- name: S\n  dependencies: [{environment: L, enableIf: \"Job.Name == 'J'\"}]\n",
+        );
+    create_err(
+        &missing,
+        &[],
+        &[("Y", "0")],
+        "JobTemplate",
+        &[
+            &missing_named("'L'", "N"),
+            &division_error("jobEnvironments[0]", ENABLE_IF_NOTE),
+        ],
+    );
+}
+
+/// §4 item 6: the Step Environments of a Step that an error of §7.4.1
+/// steps 2–4 stops are evaluated for no Step, so once for the Job, with
+/// `Step.Name` concrete and the Step's `let` bindings unresolved.
+#[test]
+fn a_stopped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
+    let jt = |enable_if: &str| {
+        format!(
+            "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}]\n\
+             steps:\n- name: S\n  let: [i = 4]\n  dependencies: [{{environment: Missing}}]\n  \
+             stepEnvironments:\n  - {{name: SE, enableIf: \"{enable_if}\", variables: {{V: s}}}}\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let missing = "steps[0] -> dependencies[0] -> environment:\n\tnames Environment 'Missing', \
+                   which is not a jobEnvironments entry of the Job Template, and no Environment \
+                   Template is attached. The entry is required; set 'required: false' if the Step \
+                   can run without the Environment (Template Schemas §3.2.1 item 2).";
+    create_err(
+        &jt("Param.L[4] == 1 and Step.Name == 'S'"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[
+            missing,
+            &format!(
+                "steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 \
+                 out of bounds for list of length 1. {STEP_ENABLE_IF_NOTE}"
+            ),
+        ],
+    );
+    // After the Job Environments' errors evaluated for the Job, in the
+    // Step Environments' order.
+    let with_env = jt("Param.L[4] == 1")
+        .replace(
+            "steps:\n",
+            "jobEnvironments:\n- {name: E, activation: ON_REQUEST, enableIf: \"Param.L[5] == \
+             1\", variables: {V: e}}\nsteps:\n",
+        )
+        .replace(
+            "  script:",
+            "  - {name: SE2, enableIf: \"Param.L[6] == 1\", variables: {V: t}}\n  script:",
+        );
+    create_err(
+        &with_env,
+        &[],
+        &[],
+        "JobTemplate",
+        &[
+            missing,
+            &format!(
+                "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 5 out of bounds \
+                 for list of length 1. {ENABLE_IF_NOTE}"
+            ),
+            &format!(
+                "steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 \
+                 out of bounds for list of length 1. {STEP_ENABLE_IF_NOTE}"
+            ),
+            &format!(
+                "steps[0] -> stepEnvironments[1] -> enableIf:\n\tcould not be evaluated: Index 6 \
+                 out of bounds for list of length 1. {STEP_ENABLE_IF_NOTE}"
+            ),
+        ],
+    );
+    // i is unresolved, and Step.Name is concrete.
+    create_err(
+        &jt("Param.L[i] == 1 and Step.Name == 'S'"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[missing],
+    );
+}
+
+// ── hostRequirements resolved once for the Job (§4 item 5) ───────────
+
+/// JB-222 to JB-225: `hostRequirements` that no Step resolves, whatever
+/// the reason, are checked once for the Job, with the Job Parameters
+/// concrete and every Environment parameter unresolved.
+#[test]
+fn requirements_no_step_resolves_are_resolved_for_the_job() {
+    let job = |activation: &str, value: &str| {
+        format!(
+            "{HEAD}parameterDefinitions: [{{name: I, type: INT, default: 0}}]\njobEnvironments:\n\
+             - {{name: L, {activation}{}envParameterDefinitions: [{{name: N, type: INT, default: 5, \
+             minValue: 5}}], variables: {{V: l}}}}\n{STEP}",
+            requires(value)
+        )
+    };
+    let path = "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf[0]";
+    let on_request = job("activation: ON_REQUEST, ", "{{ ['a'][Param.I] }}");
+    create_err(
+        &on_request,
+        &[],
+        &[("I", "5")],
+        "JobTemplate",
+        &[&checked_index_error(path, 20, REQUIREMENTS_NOTE)],
+    );
+    create_ok(&on_request, &[], &[]);
+    create_ok(
+        &job("activation: ON_REQUEST, ", "{{ ['a'][Env.Param.N] }}"),
+        &[],
+        &[],
+    );
+    // Resolved for S, which enters L: not again for the Job.
+    create_err(
+        &job("", "{{ ['a'][Param.I] }}"),
+        &[],
+        &[("I", "5")],
+        "JobTemplate",
+        &[&index_error(
+            "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf",
+            "Resolved for Step 'S'.",
+        )],
+    );
+    // S's value for N breaks its minimum, so they are resolved for no Step.
+    let bad_value = job("", "{{ ['a'][Param.I] }}").replace(
+        "- name: S\n",
+        "- name: S\n  dependencies: [{environment: L, parameters: {N: \"{{Param.I - 4}}\"}}]\n",
+    );
+    create_err(
+        &bad_value,
+        &[],
+        &[("I", "5")],
+        "JobTemplate",
+        &[
+            "steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less \
+             than minimum 5",
+            &checked_index_error(path, 20, REQUIREMENTS_NOTE),
+        ],
+    );
+}

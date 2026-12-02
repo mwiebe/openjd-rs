@@ -598,9 +598,10 @@ fn template_validation_holds_a_grouped_job_environment_to_constraint_7_but_not_i
 /// §4 item 7 and §7.4.1 step 6 for Job Environments, for each Step: the
 /// first member of a group whose `enableIf` does not disable it is
 /// entered. The later ones are superseded, which disables them for the
-/// Step (§3.2.2): their `enableIf` is not evaluated and their values are
-/// not checked, but an entry's keys still are, and each still applies to
-/// the Step, so it is held to §3.2 constraint 7. Only a `false` `enableIf`
+/// Step (§3.2.2): their values are not checked, and their `enableIf` is
+/// evaluated only to report its errors, but an entry's keys still are
+/// checked, and each still applies to the Step, so it is held to §3.2
+/// constraint 7. Only a `false` `enableIf`
 /// lets the next member in: a failed one, or one that reads a missing
 /// value, takes the group.
 #[test]
@@ -757,9 +758,11 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
                  - {{name: B, exclusiveGroup: G, {FAILING}, variables: {{V: b}}}}\n{STEP}"
             )
         };
+        // JB-211, JB-212: B is superseded, but its enableIf is still
+        // evaluated for the Step, and its error reported.
         rows.push((
-            "a superseded member's enableIf is not evaluated",
-            sub(jt("true"), &[]).enters(0, &["A"]).leaves_out(0, &["B"]),
+            "a superseded member's enableIf is evaluated, and its error reported",
+            sub(jt("true"), &[]).fails(&[&failing("jobEnvironments[1]", "Step 'S'")]),
         ));
         rows.push((
             "after a disabled member, the next one's enableIf is evaluated",
@@ -790,12 +793,15 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
              - {{name: B, exclusiveGroup: G, {FAILING}, variables: {{V: b}}}}\n{neither}"
         );
         rows.push((
-            "each Step decides which enableIfs are evaluated",
-            sub(&jt, &[]).fails(&[&failing("jobEnvironments[1]", "Step 'S'")]),
+            "B's enableIf is evaluated for the Step it is superseded for too",
+            sub(&jt, &[]).fails(&[&failing("jobEnvironments[1]", "Steps 'S0' and 'S'")]),
         ));
         rows.push((
-            "each Step decides, after a disabled attachment",
-            sub(&jt, &[&x]).fails(&[&failing("JobTemplate -> jobEnvironments[1]", "Step 'S'")]),
+            "B's enableIf is evaluated for both Steps, after a disabled attachment",
+            sub(&jt, &[&x]).fails(&[&failing(
+                "JobTemplate -> jobEnvironments[1]",
+                "Steps 'S0' and 'S'",
+            )]),
         ));
         rows.push((
             "one error names both Steps that evaluate it",
@@ -934,9 +940,10 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
 /// §4 item 7 and §7.4.1 step 6 with attached Environments: the attached
 /// Environments come first in the Job's Environment order (§1.1 item 7),
 /// so the first of a group, in the order of attachment, supersedes the
-/// later ones and the Job Environments of its group, without their
-/// `enableIf` being evaluated, their values checked or their host
-/// requirements combined. A superseded one still applies to the Step, so
+/// later ones and the Job Environments of its group, without their values
+/// being checked or their host requirements combined; their `enableIf` is
+/// evaluated only to report its errors. A superseded one still applies to
+/// the Step, so
 /// it is held to §3.2 constraint 7, and its entry's keys are checked. A
 /// Job Environment grouped with an attachment keeps its place among the
 /// Job Environments, is decided for every Step, and reports at the Job
@@ -1162,10 +1169,11 @@ fn the_first_attached_environment_of_a_group_is_entered() {
         };
         let y = env(&format!("name: Y, exclusiveGroup: G, {FAILING}"));
         rows.push((
-            "a superseded attachment's enableIf is not evaluated",
-            sub(format!("{HEAD}{STEP}"), &[&x("true"), &y])
-                .enters(0, &["X@0"])
-                .leaves_out(0, &["Y@1"]),
+            "a superseded attachment's enableIf is evaluated, and its error reported",
+            sub(format!("{HEAD}{STEP}"), &[&x("true"), &y]).fails(&[&failing(
+                "EnvironmentTemplate[1] -> environment",
+                "Step 'S'",
+            )]),
         ));
         rows.push((
             "after a disabled attachment, the next one's enableIf is evaluated",
@@ -1180,10 +1188,9 @@ fn the_first_attached_environment_of_a_group_is_entered() {
              {STEP}"
         );
         rows.push((
-            "an attachment supersedes a Job Environment without evaluating its enableIf",
+            "an attachment supersedes a Job Environment, whose enableIf is still evaluated",
             sub(&jt, &[&x("true")])
-                .enters(0, &["X@0"])
-                .leaves_out(0, &["B"]),
+                .fails(&[&failing("JobTemplate -> jobEnvironments[0]", "Step 'S'")]),
         ));
         rows.push((
             "after a disabled attachment, a Job Environment's enableIf is evaluated",
@@ -1365,10 +1372,10 @@ fn job_creation_reports_a_groups_errors_in_order() {
         let y = |name: &str| env(&format!("name: {name}, exclusiveGroup: G, {FAILING}"));
         rows.push((
             "a failed enableIf takes the group across attachments",
-            sub(format!("{HEAD}{STEP}"), &[&y("X"), &y("Y")]).fails(&[&failing(
-                "EnvironmentTemplate[0] -> environment",
-                "Step 'S'",
-            )]),
+            sub(format!("{HEAD}{STEP}"), &[&y("X"), &y("Y")]).fails(&[
+                &failing("EnvironmentTemplate[0] -> environment", "Step 'S'"),
+                &failing("EnvironmentTemplate[1] -> environment", "Step 'S'"),
+            ]),
         ));
         let jt = format!(
             "{HEAD}jobEnvironments:\n\
@@ -1377,7 +1384,10 @@ fn job_creation_reports_a_groups_errors_in_order() {
         );
         rows.push((
             "a failed enableIf takes the group of a disabled attachment",
-            sub(jt, &[&x]).fails(&[&failing("JobTemplate -> jobEnvironments[0]", "Step 'S'")]),
+            sub(jt, &[&x]).fails(&[
+                &failing("JobTemplate -> jobEnvironments[0]", "Step 'S'"),
+                &failing("JobTemplate -> jobEnvironments[1]", "Step 'S'"),
+            ]),
         ));
     }
     {
@@ -1460,8 +1470,9 @@ fn job_creation_reports_a_groups_errors_in_order() {
     }
     {
         // U's enableIf fails for S0. For S1, A comes first in the group and
-        // supersedes U, whose enableIf is not evaluated there. U applies to
-        // both Steps, so its unreachable P is an error, filed first.
+        // supersedes U, whose enableIf, which does not read the missing P,
+        // is still evaluated there and fails with the same values. U applies
+        // to both Steps, so its unreachable P is an error, filed first.
         let jt = format!(
             "{HEAD}jobEnvironments:\n- {{name: U, variables: {{V: u}}}}\nsteps:\n- name: S0\n  \
              script: {{actions: {{onRun: {{command: x}}}}}}\n- name: S1\n  dependencies: \
@@ -1473,7 +1484,10 @@ fn job_creation_reports_a_groups_errors_in_order() {
             "an unreachable attachment superseded for one Step, reported once",
             sub(jt, &[&a, &u]).message(two(
                 unreachable_u(1),
-                failing("EnvironmentTemplate[1] -> environment", "Step 'S0'"),
+                failing(
+                    "EnvironmentTemplate[1] -> environment",
+                    "Steps 'S0' and 'S1'",
+                ),
             )),
         ));
     }
