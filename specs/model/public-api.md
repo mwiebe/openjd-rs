@@ -1262,9 +1262,12 @@ impl MergedParameterDefinition {
     /// may narrow another's constraints to the empty set").
     pub fn validate_satisfiable(&self) -> Result<(), ModelError>;
 
-    /// Check a value against the merged constraints. A PATH or LIST[PATH]
-    /// value is checked as its text, and a value with none fails first with
-    /// `build_symbol_table`'s message (`Parameter 'P': Cannot coerce bool to PATH`).
+    /// Check a value against the merged constraints. A RANGE_EXPR
+    /// `range_expr` is checked in canonical form against the lengths of the
+    /// definitions whose document lists `ENV_PARAMS`, and against no lengths
+    /// when none does (§2.10). A PATH or LIST[PATH] value is checked as its
+    /// text, and a value with none fails first with `build_symbol_table`'s
+    /// message (`Parameter 'P': Cannot coerce bool to PATH`).
     pub fn check_constraints(&self, value: &ExprValue) -> Result<(), ModelError>;
     pub fn min_value_i64(&self) -> Option<i64>;
     pub fn max_value_i64(&self) -> Option<i64>;

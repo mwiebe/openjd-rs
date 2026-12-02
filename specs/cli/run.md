@@ -184,6 +184,14 @@ the value carries the contiguous display flag, so it is written `<N>-<M>` even w
 two values (`-t Frame=5-6` is written `5-6`, not `5,6`), as Template Schemas §3.4.1.5
 requires and as the chunks the CLI computes itself are.
 
+The value is accepted when it has the same values as one of the step's chunks
+(`RangeExpr` equality is by value), however it is spelled, and the parameter-space error
+quotes it in the form the chunk is written. **Divergence from openjd-cli (Python):** for a
+`CONTIGUOUS` parameter, Python rejects a value not spelled `<N>-<M>` (`-t Frame=5,6` gives
+`... is not a contiguous interval like '1-5' as required by the chunk range constraint`),
+while openjd-rs accepts it when `5-6` is a chunk and writes it `5-6`; and for `-t Frame=5`
+when `5` is not a chunk, openjd-rs's error quotes the value as `'5-5'`.
+
 The values of a task keep the order given: the order of the `--task-param` arguments, or of a
 `--tasks` map's keys in the JSON or YAML document. A JSON key given twice keeps its first position
 and its last value, as a Python `dict` does; a YAML document with a key given twice is refused
@@ -215,14 +223,6 @@ combination tree (`Mid, Alpha, Zeta` for `(Alpha, Zeta) * Mid`). **Divergence fr
 (Python):** Python prints the names in the order the `combination` expression gives them, left to
 right, so the two agree when the expression names the parameters in definition order or there is
 no `combination`, and differ otherwise (`Mid * Zeta * Alpha` prints `Mid, Zeta, Alpha` in Python).
-
-The value is accepted when it has the same values as one of the step's chunks
-(`RangeExpr` equality is by value), however it is spelled, and the parameter-space error
-quotes it in the form the chunk is written. **Divergence from openjd-cli (Python):** for a
-`CONTIGUOUS` parameter, Python rejects a value not spelled `<N>-<M>` (`-t Frame=5,6` gives
-`... is not a contiguous interval like '1-5' as required by the chunk range constraint`),
-while openjd-rs accepts it when `5-6` is a chunk and writes it `5-6`; and for `-t Frame=5`
-when `5` is not a chunk, openjd-rs's error quotes the value as `'5-5'`.
 
 ### Lazy Parameter Space Iteration
 

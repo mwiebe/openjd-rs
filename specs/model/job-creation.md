@@ -140,9 +140,11 @@ template evaluation on the host -- every `with_path_format` call in this crate p
 `LIST[PATH]` parameter values as strings. `build_symbol_table` does not bind `Param.*` for those two
 types at all, for the same reason.
 
-So a `LIST[PATH]` value is an `ExprValue::ListString` at every length, and `ExprValue::ListPath`, which
-carries a `PathFormat`, is not a shape a stored parameter value has. It is refused as input at any
-length. An empty list is where that could drift, having no elements to infer a variant from:
+So `preprocess_job_parameters` gives a `LIST[PATH]` value as an `ExprValue::ListString` at every
+length, and refuses `ExprValue::ListPath`, which carries a `PathFormat`, as input at any length.
+`create_job` keeps a hand-built value that skipped preprocess as given, a list of paths included (see
+[build_symbol_table](#build_symbol_table)). An empty list is where that could drift, having no
+elements to infer a variant from:
 `coerce_json_to_job_parameter_type` types it from a hint, and the hint must name `STRING`, the variant
 the coerced elements produce, rather than the declared `PATH`. Passing `PATH` gave the empty case a
 `ListPath` that `openjd-sessions::build_symbol_table` then dropped, leaving `Param.<name>` unbound at
