@@ -174,7 +174,8 @@ pub enum EnvironmentStatus {
     Entered,
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4). Its own `enableIf`
-    /// is not evaluated for the Step. Never an attached Environment whose
+    /// is not evaluated for the Step (one that no Step evaluates is
+    /// evaluated once for the Job, §4 item 6). Never an attached Environment whose
     /// Environment Template does not list `ENV_PARAMS`: it behaves as
     /// `ALWAYS`, and a disabled entry has no effect on it (§4 item 4).
     Declined,
@@ -182,8 +183,9 @@ pub enum EnvironmentStatus {
     /// 6).
     Disabled,
     /// An earlier Environment of its `exclusiveGroup` remains in the Step's
-    /// set (§4 item 7, §7.4.1 step 6). Its own `enableIf` is not evaluated
-    /// for the Step.
+    /// set (§4 item 7, §7.4.1 step 6). Its own `enableIf` is still
+    /// evaluated for the Step, and its `hostRequirements` resolved unless
+    /// that is `false`, only so that their errors are reported.
     Superseded,
     /// Given only by [`known_environment_statuses`], before the Job is
     /// created, never by job creation: which of the others it is, or for an

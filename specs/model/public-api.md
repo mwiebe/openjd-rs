@@ -453,7 +453,7 @@ Step Environments. `StepEnvironmentStatuses::environments` lists them with
 | `Entered` | The Step's Sessions enter it. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). |
-| `Superseded` | An earlier member of its `exclusiveGroup` remains in the Step's set (§4 item 7). `superseded_by` names that member. |
+| `Superseded` | An earlier member of its `exclusiveGroup` remains in the Step's set (§4 item 7). `superseded_by` names that member. Its own `enableIf` is still evaluated for the Step, only to report an error. |
 | `Undetermined` | Only from `known_environment_statuses`: decided when the Job is created, or the Step has an error from §7.4.1 steps 2–4. |
 
 The `Entered` items of scope `Attached` and `Job` are the Job Environments
