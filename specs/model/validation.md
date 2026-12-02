@@ -1242,17 +1242,20 @@ Consequences of the target types worth naming:
   (`job_environment_value_deferred` in `format_strings.rs`). Otherwise it checks them in full,
   as without `CONTROL_FLOW`, including when no Step may enter the Environment.
   - A Step certainly enters it (`job_environment_taken`, `known_to_enter_before_groups`) by
-    its `activation` and the Step's literal `environment:` entry, with the Environment's
-    `enableIf` absent or known to be `true`, an `ALWAYS` one's too. A Step with an entry whose
-    name is not literal is not counted, and an Environment with an `exclusiveGroup` is never
-    certainly entered, since an attached Environment, first in the Job's Environment order,
-    may supersede it (Template Schemas §4 after item 10).
+    its `activation` and the Step's `environment:` entry for it, with the Environment's
+    `enableIf` absent or known to be `true`, an `ALWAYS` one's too. An entry's name is
+    literal, whatever it contains (Template Schemas §4.1). An Environment with an
+    `exclusiveGroup` is never certainly entered, since an attached Environment, first in the
+    Job's Environment order, may supersede it (Template Schemas §4 after item 10).
   - A Step may enter it (`job_environment_may_be_taken`, `Environment::may_be_entered`)
     unless its Sessions are known not to: the Environment's `enableIf` is known to be
     `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST` one is known to be disabled,
     an `ON_REQUEST` one has no entry, or the Step certainly enters an earlier Job
     Environment of its `exclusiveGroup`, leaving that one's group aside
-    (`known_to_enter_before_groups`). An entry whose name is not literal may name it.
+    (`known_to_enter_before_groups`). Job creation's ENV_PARAMS step 6 makes the same
+    supersession decision, which `known_environment_statuses` reports;
+    `template_validation_supersession_agrees_with_known_environment_statuses` pins the two
+    together.
   - The Step's own `enableIf`, and a body Step's loop's `enableIf` and `while`, count for
     neither.
 
@@ -1276,10 +1279,12 @@ Consequences of the target types worth naming:
 
   An Environment with an `exclusiveGroup` that a Step not known to be enabled may enter is
   therefore always deferred at template validation. A validator given the Environment
-  Templates (`check_environment_templates`) knows when the attachments leave it first of its
-  group for a Step known to be enabled, and then checks its resolved `hostRequirements` and
-  the `default`s that Step takes, as template validation does for an ungrouped one
-  (`check_grouped_job_environment_values`).
+  Templates (`check_environment_templates`, `check_grouped_job_environments`) knows more,
+  and checks its resolved `hostRequirements` and the `default`s a Step takes
+  (`check_grouped_job_environment_values`) when the attachments leave it first of its group
+  for a Step known to be enabled, or leave no Step that is not known to be enabled that may
+  enter it, such as when an attached member of its group supersedes it for every Step. Then
+  only a Step known to be enabled that enters it takes its `default`s.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,
@@ -1669,6 +1674,9 @@ with `Loop.*` unknown) if it has one: an `until` loop runs its first iteration. 
   is a [value that may not be evaluated](#environment-parameter-scopes-env_params), since
   resolving and converting it is part of the Step's selection (RFC 0011 `<Environment>` item
   3, "Before Job creation");
+- pass 8: whether a Job Environment's `hostRequirements` and non-literal `default`s are
+  deferred ("A Job Environment's host requirement values (CONTROL_FLOW)" above), and
+  `check_environment_templates`'s check of a grouped one;
 - pass 10: the single-wrap-layer rule;
 - `check_environment_templates`: an entry that names nothing, a missing `required`
   Environment or an ambiguous name, the values, constraint 7, and the `ALWAYS` error;

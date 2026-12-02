@@ -19,8 +19,8 @@ use openjd_model::outputs::TaskOutputs;
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     advance_step_binding, check_environment_templates, create_job_with_environment_templates,
-    decode_job_template, AttachedEnvironmentTemplate, CallerLimits, CreatedJob, EnvironmentScope,
-    EnvironmentStatus, ModelError,
+    decode_job_template, known_environment_statuses, AttachedEnvironmentTemplate, CallerLimits,
+    CreatedJob, EnvironmentScope, EnvironmentStatus, ModelError,
 };
 
 use crate::env_params_common::{
@@ -3753,46 +3753,43 @@ fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_k
         }
     }
     // A grouped Job Environment is never known to be entered: an attached
-    // Environment may supersede it (Template Schemas §4, after item 10).
-    // Nor is one that a Step's entry with a name that is not literal may
-    // name, such as a disabled one. So a Step that may enter one leaves it
-    // to Job creation, and a Step known to be enabled alone does not.
+    // Environment may supersede it (Template Schemas §4, after item 10). So
+    // a Step that may enter one leaves it to Job creation, and a Step known
+    // to be enabled alone does not.
     let min_error =
         ["jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative."];
-    for (exclusive, entry) in [
-        ("  exclusiveGroup: G\n", ""),
-        (
-            "",
-            "  dependencies: [{environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}', enableIf: false}]\n",
-        ),
-    ] {
-        let src = |enable_if: &str| {
-            format!(
-                "jobEnvironments:\n- name: E\n{exclusive}  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{}",
-                step("S", enable_if, entry)
-            )
-        };
-        jt_ok(&src(pending), HR_HEADER);
-        fb1_check_err(&src(""), &min_error);
-    }
-    // An entry whose name is not literal may request an `ON_REQUEST` one.
-    let on_request = |entry: &str| {
+    let grouped = |enable_if: &str| {
         format!(
-            "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{}",
-            step("S", pending, entry)
+            "jobEnvironments:\n- name: E\n  exclusiveGroup: G\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{}",
+            step("S", enable_if, "")
         )
     };
-    jt_ok(
-        &on_request(
-            "  dependencies: [{environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}'}]\n",
+    jt_ok(&grouped(pending), HR_HEADER);
+    fb1_check_err(&grouped(""), &min_error);
+    // An entry's name is literal (Template Schemas §4.1), even with `{{`:
+    // S's entry names no Environment, so S is known to enter E by
+    // `BY_DEFAULT`, and T's names no Environment, so T never enters an
+    // `ON_REQUEST` E.
+    let braces = "  dependencies: [{environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}', required: false}]\n";
+    let literal = |activation: &str, steps: &str| {
+        format!(
+            "jobEnvironments:\n- name: E\n  activation: {activation}\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{steps}"
+        )
+    };
+    fb1_check_err(
+        &literal(
+            "BY_DEFAULT",
+            &format!("{}{}", step("S", "", braces), step("T", pending, "")),
         ),
-        HR_HEADER,
+        &min_error,
     );
-    fb1_check_err(&on_request(""), &min_error);
+    fb1_check_err(
+        &literal("ON_REQUEST", &step("T", pending, braces)),
+        &min_error,
+    );
     // Known not to be entered: the Environment's own `enableIf` is known to
     // be `false`; a later Environment of a group whose earlier one the Step
-    // is known to enter; a disabled literal entry, which a second entry
-    // whose name is not literal cannot override. So no Step may enter E.
+    // is known to enter; a disabled entry. So no Step may enter E.
     let amount = "  hostRequirements:\n    amounts: [{name: amount.custom, min: '{{-1}}'}]\n";
     let e1 = |enable_if: &str| {
         format!("- name: E1\n  exclusiveGroup: G\n{enable_if}  variables: {{U: u}}\n")
@@ -3804,7 +3801,10 @@ fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_k
             0,
         ),
         (
-            format!("{}- name: E\n  exclusiveGroup: G\n{amount}  variables: {{V: v}}\n", e1("")),
+            format!(
+                "{}- name: E\n  exclusiveGroup: G\n{amount}  variables: {{V: v}}\n",
+                e1("")
+            ),
             step("T", pending, ""),
             1,
         ),
@@ -3813,7 +3813,7 @@ fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_k
             step(
                 "T",
                 pending,
-                "  dependencies:\n  - {environment: E, enableIf: 'false'}\n  - {environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}'}\n",
+                "  dependencies: [{environment: E, enableIf: 'false'}]\n",
             ),
             0,
         ),
@@ -3834,6 +3834,16 @@ fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_k
         ),
         HR_HEADER,
     );
+    // Only an earlier member of E's own group supersedes it.
+    for e1_group in ["", "  exclusiveGroup: H\n"] {
+        jt_ok(
+            &format!(
+                "jobEnvironments:\n- name: E1\n{e1_group}  variables: {{U: u}}\n- name: E\n  exclusiveGroup: G\n{amount}  variables: {{V: v}}\nsteps:\n{}",
+                step("T", pending, "")
+            ),
+            HR_HEADER,
+        );
+    }
     // An `ALWAYS` Environment whose `enableIf` is not known is not known to
     // be entered, so a Step known to be enabled does not decide it.
     let always = format!(
@@ -4109,7 +4119,10 @@ fn an_environment_templates_default_is_checked_as_job_creation_may_not_evaluate_
 /// enabled, and then checks its resolved host requirements and the
 /// defaults that Step takes (RFC 0011 `<Environment>` item 3). `T`, which
 /// is not known to be enabled and may enter `E1`, makes template validation
-/// leave those values to Job creation.
+/// leave those values to Job creation. When an attachment supersedes `E1`
+/// for every Step, no Step may enter it, so its host requirements are
+/// checked as without `CONTROL_FLOW` (Template Schemas §4 `CONTROL_FLOW`
+/// rule 3), and no Step takes its `default`s.
 #[test]
 fn check_environment_templates_checks_a_grouped_job_environment_it_knows_is_entered() {
     let jt = jt_ok(
@@ -4118,7 +4131,7 @@ fn check_environment_templates_checks_a_grouped_job_environment_it_knows_is_ente
     );
     let other = |group: &str| {
         env_ok(&format!(
-            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nenvironment:\n  name: Other\n{group}  variables: {{W: w}}\n"
+            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nparameterDefinitions:\n- {{name: X, type: BOOL, default: true}}\nenvironment:\n  name: Other\n{group}  variables: {{W: w}}\n"
         ))
     };
     // `Other` has no group, so E1 is first of G and S enters it.
@@ -4133,9 +4146,19 @@ fn check_environment_templates_checks_a_grouped_job_environment_it_knows_is_ente
             "JobTemplate -> jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~",
         ],
     );
-    // `Other` in G comes first and supersedes E1.
+    // `Other` in G comes first and supersedes E1 for S and T.
     let grouped = other("  exclusiveGroup: G\n");
     let attached = [AttachedEnvironmentTemplate::new(&grouped)];
+    let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &["JobTemplate -> jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to an empty list. An empty list is not allowed; an expression that resolves to null omits the field instead (Template Schemas §3.3.2).",],
+    );
+    // `Other`'s `enableIf` is not known, so T may still enter E1, and S is
+    // not known to.
+    let undecided = other("  exclusiveGroup: G\n  enableIf: Param.X\n");
+    let attached = [AttachedEnvironmentTemplate::new(&undecided)];
     check_environment_templates(&jt, &attached, &template_ctx(&jt))
         .unwrap_or_else(|e| panic!("{e}"));
 }
@@ -4267,4 +4290,54 @@ environment:
          Step instances so far, take 512 bytes of memory, counting each copy this implementation \
          holds, over its limit of 1 byte."
     );
+}
+
+/// Template validation's reading of the `exclusiveGroup` bullet after
+/// Template Schemas §4 item 10 (an Environment is known not to be entered
+/// when the Step is known to enter an earlier one of its group), which
+/// decides whether a Step not known to be enabled may enter a grouped Job
+/// Environment (`job_environment_may_be_taken`), agrees with ENV_PARAMS's
+/// group decision as `known_environment_statuses` reports it with no
+/// attachments: E's `hostRequirements` get the full check exactly when E
+/// is not `Entered` or `Undetermined` for T.
+#[test]
+fn template_validation_supersession_agrees_with_known_environment_statuses() {
+    let src = |min: &str, activation: &str, enable_if: &str, entry: &str| {
+        format!(
+            "jobEnvironments:\n- name: E1\n  activation: {activation}\n  exclusiveGroup: G\n{enable_if}  variables: {{U: u}}\n- name: E\n  exclusiveGroup: G\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{min}'}}]\n  variables: {{V: v}}\nsteps:\n- name: T\n  enableIf: Param.Run\n{entry}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let mut full = 0;
+    for activation in ["BY_DEFAULT", "ON_REQUEST"] {
+        for enable_if in ["", "  enableIf: 'false'\n", "  enableIf: Param.Run\n"] {
+            for entry in [
+                "",
+                "  dependencies: [{environment: E1}]\n",
+                "  dependencies: [{environment: E1, enableIf: 'false'}]\n",
+                "  dependencies: [{environment: E1, enableIf: Param.Run}]\n",
+            ] {
+                let case = format!("{activation} {enable_if:?} {entry:?}");
+                let ok = jt_ok(&src("{{1}}", activation, enable_if, entry), HR_HEADER);
+                let statuses = known_environment_statuses(&ok, &[], &template_ctx(&ok));
+                let status = statuses[0]
+                    .environments
+                    .iter()
+                    .find(|e| e.name == "E")
+                    .map(|e| e.status);
+                let may_enter = matches!(
+                    status,
+                    Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+                );
+                let bad = format!("{HR_HEADER}{}", src("{{-1}}", activation, enable_if, entry));
+                let rejected =
+                    decode_job_template(yaml(&bad), Some(ALLOW), &CallerLimits::default()).is_err();
+                assert_eq!(rejected, !may_enter, "{case}: {status:?}");
+                full += usize::from(rejected);
+            }
+        }
+    }
+    // Both outcomes occur: E1 known to be entered (BY_DEFAULT with no
+    // `enableIf` and no disabled or undetermined entry, or ON_REQUEST
+    // requested by an enabled entry) supersedes E.
+    assert_eq!(full, 3);
 }

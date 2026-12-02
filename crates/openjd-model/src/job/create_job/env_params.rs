@@ -1631,7 +1631,10 @@ pub(crate) fn step6_enable_ifs_and_groups<'a>(
         };
     }
     // Per group: the first Environment that may take it, whether that one
-    // certainly does, and whether one certainly has.
+    // certainly does, and whether one certainly has. With CONTROL_FLOW,
+    // template validation reads the same supersession for Job Environments
+    // (`format_strings::job_environment_may_be_taken`), pinned to this by
+    // `template_validation_supersession_agrees_with_known_environment_statuses`.
     let mut groups: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     for c in 0..envs.len() {
         // A Job Environment whose name an earlier one has gets no decision

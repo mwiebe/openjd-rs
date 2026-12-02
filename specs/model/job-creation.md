@@ -1291,7 +1291,11 @@ entry. Each Step's states are computed once, and every later check reads them:
   validation left to job creation: its `hostRequirements`, and the non-literal `default` of
   each parameter such a Step does not supply, once per Environment, after the Steps' value
   checks (see [validation.md](validation.md)), with
-  `check_grouped_job_environment_values`;
+  `check_grouped_job_environment_values`. So does one that template validation left to job
+  creation when the attachments leave no Step that is not known to be enabled that may enter
+  it (`Entered` or `Undetermined`, or stopped), such as an attached member of its group that
+  supersedes it for every Step: then its `hostRequirements` are checked as without
+  `CONTROL_FLOW`;
 - step 8: the literal requirements of the Step and of each Environment certainly entered are
   combined, leaving out those job creation skips: one whose `enableIf` is not evaluated, and one
   with parameters that gets no values (an attachment an entry not known to be disabled names
