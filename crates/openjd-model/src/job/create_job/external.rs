@@ -876,7 +876,9 @@ fn check_wrap_layers(
         );
         (state.index, state.template.name.as_str(), layers)
     });
-    report_wrap_layers(steps, |i, message| {
+    // Which Environments a Step's Sessions enter depends on the Step, so no
+    // layer is shared by all of them.
+    report_wrap_layers(&[], steps, |i, message| {
         staged
             .at(Stage::Step7, i, ANY)
             .add(&states[i].path, message);
