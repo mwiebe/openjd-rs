@@ -343,7 +343,8 @@ reading of §4 item 4 and §3.2 item 3.2: whether an Environment applies to a St
 Step's entry for it and whether its document lists ENV_PARAMS; what a disabled entry does to
 it (nothing, declines it, or an error); and, before the Job is created, whether a Step
 certainly enters it and whether it may enter it (the bullets after §4 item 10, without the
-`exclusiveGroup` bullet, which template validation applies over the Job's Environments).
+`exclusiveGroup` bullet, which template validation applies over the Job's Environments, and
+`check_environment_templates` over the attachments too).
 
 Template validation reads §4 item 4 and §3.2 item 3.2 through one crate-private reading:
 whether an Environment applies to a Step, given the Step's entry for it and whether its
