@@ -1206,14 +1206,16 @@ fn an_error_about_several_steps_is_filed_under_the_first() {
 fn an_error_of_steps_2_to_4_stops_its_step() {
     let mut rows = Vec::new();
     {
-        // The entry for the ALWAYS A is disabled (step 4), so SE's failing
-        // enableIf (step 6) is not reported.
+        // The entry for the ALWAYS A is disabled (step 4), so SE's enableIf,
+        // which fails with S's let binding i (step 6), is evaluated only for
+        // the Job, with i unresolved, and reports nothing.
         let jt = format!(
             "{HEAD}parameterDefinitions: [{{name: B, type: BOOL, default: false}}, {{name: L, \
              type: 'LIST[INT]', default: [1]}}]\njobEnvironments:\n- {{name: A, activation: ALWAYS, \
-             variables: {{V: a}}}}\nsteps:\n- name: S\n  dependencies: [{{environment: A, enableIf: \
-             \"Param.B\"}}]\n  stepEnvironments:\n  - {{name: SE, enableIf: \"Param.L[4] == 1\", \
-             variables: {{V: s}}}}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+             variables: {{V: a}}}}\nsteps:\n- name: S\n  let: [i = 4]\n  dependencies: \
+             [{{environment: A, enableIf: \"Param.B\"}}]\n  stepEnvironments:\n  - {{name: SE, \
+             enableIf: \"Param.L[i] == 1\", variables: {{V: s}}}}\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
         );
         rows.push(("a step 4 error", case(&jt, &[], "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> dependencies[0] -> enableIf:\n\tis false, so Step 'S' would decline Environment 'A', whose activation is ALWAYS: no Step can leave out an ALWAYS Environment (Template Schemas §3.2 item 3.2).")));
     }

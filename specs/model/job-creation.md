@@ -647,7 +647,8 @@ The sections below follow §7.4.1: what is done before any Step, then steps 2–
 in turn, after its `let` bindings (except step 7's single-layer rule, checked once every Step is
 decided), then step 8, then the result. A Step with an error from steps 1–4 is **stopped**:
 steps 5–8 are not taken for it, and it counts as entering no Environment ([Error
-order](#error-order)). Paths are written as they are without attachments (`steps[i]`); with
+order](#error-order)); its Step Environments' `enableIf`s are evaluated once for the Job instead
+([Evaluated for the Job](#evaluated-for-the-job)). Paths are written as they are without attachments (`steps[i]`); with
 attachments every path starts with its document (`JobTemplate -> steps[i]`,
 `EnvironmentTemplate[i]`, or the attachment's label).
 
@@ -740,7 +741,8 @@ entries (§4 item 4):
 
 A declined Environment is not entered, exactly as an `ON_REQUEST` one the Step does not request:
 its own `enableIf` is not evaluated for the Step, and neither the value checks, nor constraint
-7, nor its `hostRequirements` apply to the Step. A disabled entry naming an `ALWAYS`
+7, nor its `hostRequirements` apply to the Step (one that no Step evaluates or resolves is
+evaluated once for the Job, [Evaluated for the Job](#evaluated-for-the-job)). A disabled entry naming an `ALWAYS`
 Environment is an error at `steps[i] -> dependencies[j] -> enableIf`, "is false, so Step 'S'
 would decline Environment 'E', whose activation is ALWAYS: no Step can leave out an ALWAYS
 Environment (Template Schemas §3.2 item 3.2).", once for each such Environment it names.
@@ -829,8 +831,9 @@ Template and an attachment has the same first member whichever documents its mem
 from. One map of taken groups, each to the Environment that took it, is kept per Step:
 
 - an Environment whose group is taken is **superseded** (`Superseded`, its `superseded_by`
-  naming the one that took it), and its `enableIf` is not evaluated for the Step, so one that
-  would fail is no error;
+  naming the one that took it). Its `enableIf` is still evaluated for the Step, only so that an
+  error is reported (§4 item 7), and its result does not change the Step's set (see
+  [Superseded](#superseded));
 - any other has its `enableIf` decided: `false` **disables** it (`Disabled`); otherwise (`true`,
   absent, not evaluated, or failed) it is entered, and it takes its group.
 
@@ -863,6 +866,15 @@ so constraint 7 holds for it (step 5), and so does constraint 5 for the Step's e
   then checks the Environment for those Steps as if it is not disabled, so their other mistakes
   for it (a value that breaks a constraint, a `default` that does not convert, a second wrapping
   layer, its host requirements) are reported in the same run.
+- <a id="superseded"></a>**A superseded Environment** (§4 item 7). Its `enableIf` is evaluated
+  as above, with the Step's effective values used as they are, unchecked (§3.2.2 item 3): a
+  value that fails to resolve or does not convert is bound as `unresolved[T]` of its parameter's
+  type (both `Env.Param.<name>` and `Env.RawParam.<name>`), so an error that depends on it is not
+  reported; one that is missing still stops the evaluation (constraint 7). Steps share an
+  evaluation, entering and superseded alike, when the values it reads are equal and the same
+  ones are unresolved, and a failure is reported once for them, as above. Unless the result is
+  `false`, or a value is missing, the Environment's `hostRequirements` are resolved for the Step
+  at step 8, and not combined. An unresolved result is not `false`.
 - **An `ALWAYS` Environment** cannot be disabled (§4 item 4, §3.2.2 item 6). The Steps its
   `enableIf` is `false` for are treated as entering it, so it is checked as entered for them,
   and one error at `<environment path> -> enableIf` names them all: "Environment 'Lic' has
@@ -974,9 +986,43 @@ ones are handled alike.
   hostRequirements` path with the Environment's name. The §3.3 list-length and duplicate-name
   limits are not applied to the combined set, and the number of its capabilities is not
   limited.
+- **Superseded.** An Environment superseded for a Step whose `enableIf` is not `false` for it
+  (step 6) is resolved for that Step too, only so that an error is reported (§4 item 7): with
+  every value converting, in the same resolution as the entering Steps with equal values; with
+  some value that fails to resolve or does not convert, that value is `unresolved[T]` and the
+  requirements are checked as template validation checks them (pass 8,
+  `check_partially_resolved_host_requirements`), so an error is reported only where it holds
+  whatever that value is, with the same note. The result is not combined, and the requirements
+  it discards are not recorded.
 - **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
   none of whose entered Environments has requirements left keeps its own unchanged (`None` when
   it has none).
+
+#### Evaluated for the Job
+
+An Environment's own `enableIf` that no Step evaluated at step 6, and its `hostRequirements`
+that no Step resolved at step 8, whatever the reason (an `ON_REQUEST` one no Step requests, a
+`BY_DEFAULT` one every Step declines, one every Step disables or reads a missing value for, or
+one whose only Steps are stopped), are evaluated once for the Job (§4 items 5 and 6, §7.4.1
+steps 6 and 8), only so that an error is reported. Their scope is the one they have for a Step
+(the merged Job Parameters, `Job.Name` and `Job.EnvNames`, all concrete) with every
+`Env.Param.<name>` and `Env.RawParam.<name>` of the Environment bound as `unresolved[T]` of its
+parameter's type, the `default`s unused. The `enableIf` is evaluated as at step 6, and an error
+(an evaluation failure, a `null`, or a value or unresolved type that does not fit `bool`) is
+reported at `<environment path> -> enableIf`, filed after every Step's step 6 errors, with
+"Evaluated once for the Job, since no Step evaluated it, with every Env.Param.* and
+Env.RawParam.* unresolved." appended. The `hostRequirements` are checked as template validation
+checks them (pass 8), and each error is reported at its field, filed after every Step's step 8
+errors, with "Resolved once for the Job, since no Step resolved them, with every Env.Param.* and
+Env.RawParam.* unresolved." appended. So `1 / 0`, an undefined name, and `Param.X // Param.Y`
+with `Y` of `0` are errors, and `10 // Env.Param.N` is not. The results are discarded.
+
+A stopped Step's Step Environments (which read no `Env.*` values) have their `enableIf`s
+evaluated once for the Job the same way, in the Step's template scope with `Step.Name` concrete
+and each of the Step's `let` bindings as `unresolved[T]` of the type of its value, each error at
+`steps[i] -> stepEnvironments[j] -> enableIf`, filed after every Step's step 6 errors, with
+"Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
+unresolved." appended. `check_environment_templates` evaluates nothing for the Job.
 
 #### The result
 
@@ -1031,9 +1077,9 @@ so the order across keys does not depend on the order the checks run in. Templat
 | Step 3 | an entry that names no Environment while required, or names several | the entry's index |
 | Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |
 | Step 5 | an entry's undeclared key (constraint 5); constraint 7, for every Environment that applies to the Step, superseded or disabled included (by the first Environment the message names); an unreachable attachment's parameters | the Environment's place in the Job's Environment order (from step 5 on, an error is about an Environment, so it is ordered by the Environment, not by the entry that names it); an unreachable attachment's error, about no Step, by the attachment |
-| Step 6 | an Environment's own `enableIf` that fails, or an `ALWAYS` one's that is `false`; a Step Environment's `enableIf` that fails | as for step 5, Step Environments after every Job Environment |
+| Step 6 | an Environment's own `enableIf` that fails (superseded included), or an `ALWAYS` one's that is `false`; a Step Environment's `enableIf` that fails; an `enableIf` evaluated for the Job | as for step 5, Step Environments after every Job Environment; one evaluated for the Job after every Step's |
 | Step 7 | the value checks (constraint 6); the single-layer rule | as for step 5; the single-layer rule after the Step's Environments |
-| Step 8 | an Environment's resolved `hostRequirements`; a combination's conflict | as for step 5; the conflict after the Step's Environments |
+| Step 8 | an Environment's resolved `hostRequirements` (superseded included); a combination's conflict; `hostRequirements` resolved for the Job | as for step 5; the conflict after the Step's Environments; one resolved for the Job after every Step's |
 
 An error that names several Steps (a failed `enableIf` or `hostRequirements` resolution, shared
 by Steps with equal values; the single-layer rule for one list of layers) is filed under the first
