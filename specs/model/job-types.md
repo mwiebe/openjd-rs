@@ -45,9 +45,10 @@ pub struct Job {
 ```
 
 `parameters` uses `IndexMap` (not `HashMap`) so its order is deterministic. `create_job`
-lists the entries of the `JobParameterValues` it was given for the job template's
-parameters in definition order, then every other entry (such as parameters an environment
-template contributes) in name order, which is byte order and so case-sensitive. Equality
+lists the entries of the `JobParameterValues` it was given, each in its stored form (a
+path value as its text), for the job template's parameters in definition order, then
+every other entry (such as parameters an environment template contributes) in name
+order, which is byte order and so case-sensitive. Equality
 and hashing ignore this order (see [public-api.md](public-api.md)), but serialization and
 iteration follow it.
 
