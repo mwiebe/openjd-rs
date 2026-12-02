@@ -36,8 +36,8 @@ pub(crate) use env_params::{
     KnownEnableIfs,
 };
 use env_params::{
-    job_environment_taken, validate_enable_if, validate_env_enable_if, validate_env_entry_values,
-    validate_env_param_defaults, EntryScope,
+    job_environment_value_deferred, validate_enable_if, validate_env_enable_if,
+    validate_env_entry_values, validate_env_param_defaults, EntryScope,
 };
 pub(crate) use eval::FsEval;
 use eval::{check_steps_refs_only, validate_fs_with, validate_int_range_fs};
@@ -176,16 +176,19 @@ pub fn validate_format_strings(
     };
     for (i, env) in jt.job_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, i);
-        // With CONTROL_FLOW a value of a Job Environment is checked before
-        // Job creation only for a Step known to be enabled (RFC 0011
-        // `<Environment>` item 3).
+        // With CONTROL_FLOW a value of a Job Environment that a Step not
+        // known to be enabled may take, and no Step known to be enabled is
+        // known to take, is checked before Job creation only as a value Job
+        // creation may not evaluate; any other is checked as ENV_PARAMS
+        // checks it (RFC 0011 `<Environment>` item 3).
         let cf = f.cf.is_some();
+        let deferred =
+            |parameter: Option<&str>| cf && job_environment_value_deferred(jt, known, i, parameter);
         let taken = |name: &str| {
-            defaults_taken.get(i).is_some_and(|t| t.contains(name))
-                && (!cf || job_environment_taken(jt, known, i, Some(name)))
+            defaults_taken.get(i).is_some_and(|t| t.contains(name)) && !deferred(Some(name))
         };
         let mut fe = f_none.clone();
-        fe.standards.values_checked = !cf || job_environment_taken(jt, known, i, None);
+        fe.standards.values_checked = !deferred(None);
         validate_environment(
             &fe,
             env,

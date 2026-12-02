@@ -558,7 +558,7 @@ pub(super) fn validate_env_param_defaults(
 /// `exclusiveGroup` is never known to be entered here: an attached
 /// Environment, which comes first in the Job's Environment order, may
 /// supersede it (§4, after item 10).
-pub(super) fn job_environment_taken(
+fn job_environment_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
     k: usize,
@@ -594,9 +594,76 @@ pub(super) fn job_environment_taken(
     })
 }
 
+/// Whether a Step that is not known to be enabled may enter
+/// `jobEnvironments[k]` of `jt` (RFC 0011 `<Environment>` item 3, Template
+/// Schemas §4 `CONTROL_FLOW` rule 3), and, when `parameter` is given, may
+/// take that parameter's `default`: none of its entries for the Environment
+/// both gives the parameter a value and has an `enableIf` that is absent or
+/// known to be `true`. The Step's own `enableIf`, and a body Step's loop's
+/// `enableIf` and `while`, do not count; whether it may enter is
+/// [`Environment::may_be_entered`], and an entry whose name is not literal
+/// may name the Environment. This and [`job_environment_taken`] decide
+/// which values of a Job Environment are checked before Job creation only
+/// as values that Job creation may not evaluate.
+fn job_environment_may_be_taken(
+    jt: &JobTemplate,
+    known: &KnownEnableIfs,
+    k: usize,
+    parameter: Option<&str>,
+) -> bool {
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
+        return false;
+    };
+    jt.step_templates().enumerate().any(|(i, st)| {
+        if known.step_known_enabled(i) {
+            return false;
+        }
+        let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
+        let mut entry = known.entry_in_step(i, st.step, &env.name);
+        if entry == KnownEntry::Absent
+            && deps
+                .iter()
+                .any(|d| d.environment().is_some_and(|n| n.contains("{{")))
+        {
+            entry = KnownEntry::NotKnown;
+        }
+        if !env.may_be_entered(known.job_environment(k), entry) {
+            return false;
+        }
+        let supplied = parameter.is_some_and(|name| {
+            deps.iter().enumerate().any(|(j, d)| {
+                d.environment() == Some(env.name.as_str())
+                    && known.entry(i, j) == Some(true)
+                    && d.parameters.as_ref().is_some_and(|p| p.get(name).is_some())
+            })
+        });
+        !supplied
+    })
+}
+
+/// Whether the values of `jobEnvironments[k]` of `jt` that `parameter`
+/// names (its `default` when given, else its `hostRequirements`) are, with
+/// `CONTROL_FLOW`, checked before Job creation only as values that Job
+/// creation may not evaluate: a Step that is not known to be enabled may
+/// take or enter them ([`job_environment_may_be_taken`]) and no Step known
+/// to be enabled is known to ([`job_environment_taken`]). Otherwise they
+/// are checked as `ENV_PARAMS` checks them (Template Schemas §4
+/// `CONTROL_FLOW` rule 3).
+pub(super) fn job_environment_value_deferred(
+    jt: &JobTemplate,
+    known: &KnownEnableIfs,
+    k: usize,
+    parameter: Option<&str>,
+) -> bool {
+    job_environment_may_be_taken(jt, known, k, parameter)
+        && !job_environment_taken(jt, known, k, parameter)
+}
+
 /// The checks of `jobEnvironments[k]`'s resolved values that pass 8 leaves
-/// to Job creation for a Job Environment with an `exclusiveGroup`
-/// ([`job_environment_taken`]): its `hostRequirements` in full, and the
+/// to Job creation for a Job Environment with an `exclusiveGroup` that a
+/// Step not known to be enabled may enter, since it is never certainly
+/// entered there ([`job_environment_value_deferred`]): its
+/// `hostRequirements` in full, and the
 /// non-literal `default` of each parameter `takes_default` names. A
 /// validator given the Environment Templates (`check_environment_templates`)
 /// makes them, with `CONTROL_FLOW`, for an Environment it knows a Step known

@@ -636,6 +636,12 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   resolve nowhere and exceeded budgets, so the Expression Language's deferred value errors are gone; a cancel sent
   before Run is held by `HelperRunGate`; and `openjd check`'s left-out lines and `openjd summary` read the model's
   Environment statuses.
+* Restacked onto `env-params-full` at `597e23b8`, for spec `505edde7`: an enabled entry that supplies parameters to an
+  Environment that declares none is a constraint 5 error whatever `required` says, which a Step's Environment
+  selection makes. A Job Environment's `hostRequirements` and non-literal `default`s are values that Job creation may
+  not evaluate only when a Step not known to be enabled may enter the Environment (or take the `default`) and no Step
+  known to be enabled certainly does (`job_environment_value_deferred`); otherwise they are checked as `ENV_PARAMS`
+  checks them, including when no Step may enter the Environment.
 
 ### Model specs to update
 

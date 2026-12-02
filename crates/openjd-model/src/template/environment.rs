@@ -146,6 +146,21 @@ impl Environment {
             && (!self.activation().can_be_disabled() || enabled == Some(true))
     }
 
+    /// Whether a Step's Sessions may enter the Environment, as known before
+    /// the Job is created (§4, after item 10), with `enabled` and `entry` as
+    /// for [`certainly_entered`](Self::certainly_entered): unless they are
+    /// known not to, which is when its own `enableIf` is known to be
+    /// `false`, or a `BY_DEFAULT` one's entry, or an `ON_REQUEST` one's
+    /// entry, is known to be disabled, or an `ON_REQUEST` one has no entry.
+    ///
+    /// This is before the `exclusiveGroup` rule (§4 item 7), which can make
+    /// a Job Environment known not to be entered only after an Environment
+    /// known to be entered, and a Job Environment with a group is never
+    /// known to be entered by a validator not given the attachments.
+    pub(crate) fn may_be_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
+        self.applies(true, entry) != KnownApplicability::DoesNotApply && enabled != Some(false)
+    }
+
     /// The `activation` the Environment behaves with in a document that
     /// lists `ENV_PARAMS` exactly when `lists_env_params`: `ALWAYS` in one
     /// that does not, whatever it writes (§4 item 4), else
@@ -516,5 +531,34 @@ mod tests {
             EnvironmentActivation::default(),
             EnvironmentActivation::ByDefault
         );
+    }
+
+    #[test]
+    fn may_be_entered_unless_known_not_to_be() {
+        for activation in [Always, ByDefault, OnRequest] {
+            let e = env(activation);
+            for entry in [Absent, Enabled, Disabled, Undetermined] {
+                // An `enableIf` known to be `false` leaves every Step out.
+                assert!(
+                    !e.may_be_entered(Some(false), entry),
+                    "{activation:?} {entry:?}"
+                );
+                let applies = e.applies(true, entry) != KnownApplicability::DoesNotApply;
+                for enabled in [Some(true), None] {
+                    assert_eq!(
+                        e.may_be_entered(enabled, entry),
+                        applies,
+                        "{activation:?} {entry:?} {enabled:?}"
+                    );
+                }
+            }
+        }
+        // The cases `applies` leaves out.
+        assert!(!env(OnRequest).may_be_entered(Some(true), Absent));
+        assert!(!env(OnRequest).may_be_entered(None, Disabled));
+        assert!(!env(ByDefault).may_be_entered(Some(true), Disabled));
+        assert!(env(ByDefault).may_be_entered(None, Absent));
+        assert!(env(OnRequest).may_be_entered(None, Undetermined));
+        assert!(env(Always).may_be_entered(None, Disabled));
     }
 }
