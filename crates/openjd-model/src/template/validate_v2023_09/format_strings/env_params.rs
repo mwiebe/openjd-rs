@@ -573,10 +573,15 @@ pub(crate) fn known_to_enter_before_groups(
 /// of `jt` (RFC 0011 `<Environment>` item 3, Template Schemas §4
 /// `CONTROL_FLOW` rule 3), and, when `parameter` is given, takes that
 /// parameter's `default`: none of its entries for the Environment gives a
-/// value for it. Entered is [`known_to_enter_before_groups`]. A Job
-/// Environment with an `exclusiveGroup` is never known to be entered here:
-/// an attached Environment, which comes first in the Job's Environment
-/// order, may supersede it (§4, after item 10).
+/// value for it. Entered is [`Environment::certainly_entered`]: by the
+/// bullets after §4 item 10 other than the `exclusiveGroup` one, as
+/// [`known_to_enter_before_groups`] reads them, except that an `ALWAYS`
+/// Environment counts whatever its own `enableIf` is known to be. Rule 3
+/// counts it as known to be entered, as §7.4.2 case 4 does, since the
+/// Step's values for it are resolved before that `enableIf` is evaluated
+/// and a `false` result rejects the Job. A Job Environment with an `exclusiveGroup` is never
+/// known to be entered here: an attached Environment, which comes first in
+/// the Job's Environment order, may supersede it (§4, after item 10).
 fn job_environment_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
@@ -599,7 +604,10 @@ fn job_environment_taken(
         });
         known.step_known_enabled(i)
             && !supplied
-            && known_to_enter_before_groups(jt, known, k, i, st.step)
+            && env.certainly_entered(
+                known.job_environment(k),
+                known.entry_in_step(i, st.step, &env.name),
+            )
     })
 }
 
@@ -685,7 +693,11 @@ fn job_environment_may_be_taken(
 /// take or enter them ([`job_environment_may_be_taken`]) and no Step known
 /// to be enabled is known to ([`job_environment_taken`]). Otherwise they
 /// are checked as `ENV_PARAMS` checks them (Template Schemas §4
-/// `CONTROL_FLOW` rule 3).
+/// `CONTROL_FLOW` rule 3). Rule 3 also never defers a `default` that a Step
+/// known to be enabled certainly uses for the Environment's own `enableIf`;
+/// pass 8 applies that with
+/// [`defaults_read_for_enable_if`](super::super::env_params::defaults_read_for_enable_if),
+/// which needs the Environments' index.
 pub(crate) fn job_environment_value_deferred(
     jt: &JobTemplate,
     known: &KnownEnableIfs,

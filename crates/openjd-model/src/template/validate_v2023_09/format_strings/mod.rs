@@ -33,7 +33,8 @@ use constraints::ResolvedConstraint;
 use control_flow::{validate_condition, validate_job_output_values, validate_loop_expressions};
 pub(crate) use env_params::{
     check_job_environment_host_requirements, known_enable_ifs,
-    known_environment_template_enable_if, step_may_enter_job_environment, KnownEnableIfs,
+    known_environment_template_enable_if, known_to_enter_before_groups,
+    step_may_enter_job_environment, KnownEnableIfs,
 };
 use env_params::{
     job_environment_value_deferred, validate_enable_if, validate_env_enable_if,
@@ -169,10 +170,13 @@ pub fn validate_format_strings(
     let job_scope = f.job_scope();
     let default_scope = f.env_default_scope();
     let envs_path = path_field(&[], "jobEnvironments");
-    let defaults_taken = if f.env_params {
-        super::env_params::defaults_taken(jt, job_envs, known)
+    let (defaults_taken, defaults_read) = if f.env_params {
+        (
+            super::env_params::defaults_taken(jt, job_envs, known),
+            super::env_params::defaults_read_for_enable_if(jt, job_envs, known),
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     for (i, env) in jt.job_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, i);
@@ -180,12 +184,16 @@ pub fn validate_format_strings(
         // known to be enabled may take, and no Step known to be enabled is
         // known to take, is checked before Job creation only as a value Job
         // creation may not evaluate; any other is checked as ENV_PARAMS
-        // checks it (RFC 0011 `<Environment>` item 3).
+        // checks it (RFC 0011 `<Environment>` item 3). A `default` that a
+        // Step known to be enabled certainly uses for the Environment's own
+        // `enableIf` is never such a value (Template Schemas §4
+        // `CONTROL_FLOW` rule 3).
         let cf = f.cf.is_some();
         let deferred =
             |parameter: Option<&str>| cf && job_environment_value_deferred(jt, known, i, parameter);
         let taken = |name: &str| {
-            defaults_taken.get(i).is_some_and(|t| t.contains(name)) && !deferred(Some(name))
+            defaults_taken.get(i).is_some_and(|t| t.contains(name))
+                && (defaults_read.get(i).is_some_and(|r| r.contains(name)) || !deferred(Some(name)))
         };
         let mut fe = f_none.clone();
         fe.standards.values_checked = !deferred(None);

@@ -3854,16 +3854,19 @@ fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_k
             HR_HEADER,
         );
     }
-    // An `ALWAYS` Environment whose `enableIf` is not known is not known to
-    // be entered, so a Step known to be enabled does not decide it.
+    // A Step known to be enabled is known to enter an `ALWAYS` Environment
+    // whatever its `enableIf`, which cannot disable it (§3.2.2 item 6), so E
+    // is checked as without CONTROL_FLOW even where T, which is not known
+    // to be enabled, may enter it. With only T, it is left to T.
     let always = format!(
         "jobEnvironments:\n- name: E\n  activation: ALWAYS\n  enableIf: Param.Run\n{amount}  variables: {{V: v}}\nsteps:\n"
     );
-    jt_ok(
+    fb1_check_err(
         &format!("{always}{}{}", step("K", "", ""), step("T", pending, "")),
-        HR_HEADER,
+        &min_error,
     );
     fb1_check_err(&format!("{always}{}", step("K", "", "")), &min_error);
+    jt_ok(&format!("{always}{}", step("T", pending, "")), HR_HEADER);
     // The expression form's own checks, `{{[]}}` resolving to an empty
     // list, and a type error, are left to those Steps too, as a part of an
     // expression that a run may skip (Expression Language, "Names that
@@ -3944,11 +3947,11 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
         )],
     );
     jt_ok(&template("{{[1]}}", "  enableIf: 'false'\n", ""), HEADER);
-    // K, known to be enabled, takes N's default whenever E's `enableIf`,
-    // which reads it, is evaluated for K, but is not known to enter E. With
-    // no Step that is not known to be enabled that may take it, N's default
-    // is checked as without CONTROL_FLOW, which reports its type error; T,
-    // which may take it, leaves it to Job creation.
+    // K, known to be enabled, is not known to enter E, but certainly uses
+    // N's default for E's `enableIf`, which reads it (§7.4.2), so the
+    // default is checked as without CONTROL_FLOW, which reports its type
+    // error, even where T, which is not known to be enabled, may take it
+    // (Template Schemas §4 CONTROL_FLOW rule 3).
     let read = |steps: &str| {
         format!(
             "parameterDefinitions:\n- {{name: F, type: BOOL, default: false}}\njobEnvironments:\n- name: E\n  enableIf: \"Env.Param.N > 0\"\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: '{{{{[1]}}}}'}}\n  variables: {{V: v}}\n- name: Y\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: 1}}\n  variables: {{W: w}}\nsteps:\n- name: K\n  script: {{actions: {{onRun: {{command: x}}}}}}\n{steps}"
@@ -3971,7 +3974,24 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
         "  dependencies: [{environment: E, enableIf: Param.F, parameters: {N: 1}}]\n",
         "  dependencies: [{environment: Y, parameters: {N: 1}}]\n",
     ] {
-        jt_ok(&t(entry), HEADER);
+        check_err(&t(entry), &[&type_error]);
+    }
+    // K does not use the default for E's `enableIf` when it supplies N, or
+    // when its entry for E is not known to be enabled, or declines E; then
+    // T, which may take it, leaves it to Job creation.
+    let k = |k_entry: &str| {
+        read("- name: T\n  enableIf: Param.F\n  script: {actions: {onRun: {command: x}}}\n")
+            .replace(
+                "- name: K\n  script",
+                &format!("- name: K\n{k_entry}  script"),
+            )
+    };
+    for k_entry in [
+        "  dependencies: [{environment: E, parameters: {N: 1}}]\n",
+        "  dependencies: [{environment: E, enableIf: Param.F}]\n",
+        "  dependencies: [{environment: E, enableIf: 'false'}]\n",
+    ] {
+        jt_ok(&k(k_entry), HEADER);
     }
     // S, known to be enabled, is known to take N's default of a BY_DEFAULT
     // E even with T present: its entry for another Environment does not
@@ -3982,6 +4002,29 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
     check_err(
         &t("  dependencies: [{environment: E, parameters: {N: 1}}]\n"),
         &[&type_error],
+    );
+    // K is known to take N's default of an ALWAYS E whatever E's `enableIf`,
+    // which cannot disable it (§3.2.2 item 6, §7.4.2 case 4), so it is
+    // checked as without CONTROL_FLOW even where T may take it; with only T
+    // it is left to T, and with K's entry giving N a value K does not take
+    // it.
+    let always = |k_entry: &str| {
+        format!(
+            "parameterDefinitions:\n- {{name: F, type: BOOL, default: false}}\njobEnvironments:\n- name: E\n  activation: ALWAYS\n  enableIf: Param.F\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: '{{{{[1]}}}}'}}\n  variables: {{V: v}}\nsteps:\n- name: K\n{k_entry}  script: {{actions: {{onRun: {{command: x}}}}}}\n- name: T\n  enableIf: Param.F\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    check_err(&always(""), &[&type_error]);
+    check_err(
+        &always("  dependencies: [{environment: E}]\n"),
+        &[&type_error],
+    );
+    jt_ok(
+        &always("  dependencies: [{environment: E, parameters: {N: 1}}]\n"),
+        HEADER,
+    );
+    jt_ok(
+        &always("").replace("- name: K\n", "- name: K\n  enableIf: Param.F\n"),
+        HEADER,
     );
 }
 
@@ -4538,15 +4581,15 @@ fn a_later_member_of_a_group_does_not_supersede_a_job_environment() {
 }
 
 /// An ungrouped Job Environment's values are decided by template
-/// validation alone, which the attachments cannot change: an `ALWAYS` one
-/// whose `enableIf` is not known is not known to be entered by a Step known
-/// to be enabled (Template Schemas §4, the paragraph after the bullets after
-/// item 10), so with a Step not known to be enabled it stays deferred for
-/// `check_environment_templates` too, whatever is attached.
+/// validation alone, which the attachments cannot change: a `BY_DEFAULT`
+/// one whose `enableIf` is not known is not known to be entered by a Step
+/// known to be enabled (Template Schemas §4, the bullets after item 10), so
+/// with a Step not known to be enabled that may enter it, it stays deferred
+/// for `check_environment_templates` too, whatever is attached.
 #[test]
 fn check_environment_templates_leaves_an_ungrouped_job_environment_to_template_validation() {
     let jt = jt_ok(
-        "parameterDefinitions:\n- {name: Run, type: BOOL, default: true}\njobEnvironments:\n- name: E\n  activation: ALWAYS\n  enableIf: Param.Run\n  hostRequirements:\n    attributes: [{name: custom:attr.a, anyOf: '{{[]}}'}]\n  variables: {V: v}\nsteps:\n- name: K\n  script: {actions: {onRun: {command: x}}}\n- name: T\n  enableIf: Param.Run\n  script: {actions: {onRun: {command: x}}}\n",
+        "parameterDefinitions:\n- {name: Run, type: BOOL, default: true}\njobEnvironments:\n- name: E\n  enableIf: Param.Run\n  hostRequirements:\n    attributes: [{name: custom:attr.a, anyOf: '{{[]}}'}]\n  variables: {V: v}\nsteps:\n- name: K\n  script: {actions: {onRun: {command: x}}}\n- name: T\n  enableIf: Param.Run\n  script: {actions: {onRun: {command: x}}}\n",
         HEADER,
     );
     check_environment_templates(&jt, &[], &template_ctx(&jt)).unwrap_or_else(|e| panic!("{e}"));

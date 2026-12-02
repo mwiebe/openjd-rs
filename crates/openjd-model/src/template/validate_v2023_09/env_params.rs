@@ -295,10 +295,66 @@ impl IndexedJobEnvironment<'_> {
         supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
     ) -> impl Fn(&str) -> bool + '_ {
         let all = self.checks_values(entry, supplied);
-        let read = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
-            && self.env.effective_exclusive_group().is_none()
-            && self.env.applies(true, entry) == KnownApplicability::Applies;
+        let read = self.enable_if_evaluated(entry);
         move |name| all || (read && self.read_names.contains(name))
+    }
+
+    /// Whether job creation evaluates the Environment's own `enableIf` for
+    /// a Step whose entry for it is `entry`, whatever the `enableIf` gives,
+    /// and so certainly resolves each value it reads (§3.2.2 item 2,
+    /// §7.4.2): the entry is absent or known to be enabled, the
+    /// Environment applies to the Step, and no Environment of an
+    /// `exclusiveGroup` can supersede it.
+    fn enable_if_evaluated(&self, entry: KnownEntry) -> bool {
+        matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
+            && self.env.effective_exclusive_group().is_none()
+            && self.env.applies(true, entry) == KnownApplicability::Applies
+    }
+}
+
+/// Call `visit` with each `jobEnvironments` index, what is known of the
+/// entry, and the entry's `parameters`, for every Step known to be enabled
+/// (with `CONTROL_FLOW`, RFC 0011 `<Environment>` item 3; every Step
+/// otherwise) and each Job Environment it has an `environment:` entry for
+/// (its first, a second being a constraint 3 error), then once with
+/// [`KnownEntry::Absent`] for each Job Environment that such a Step has no
+/// entry for. An entry that is not the one its name resolves to (a
+/// duplicated name, reported elsewhere) is not visited. One pass over the
+/// Steps' `dependencies` entries.
+fn visit_known_enabled_entries<'a>(
+    jt: &JobTemplate,
+    job_envs: &IndexedJobEnvironments<'a>,
+    known: &KnownEnableIfs,
+    mut visit: impl FnMut(usize, KnownEntry, Option<&BTreeMap<String, EnvironmentParameterValue>>),
+) {
+    // The number of Steps with an entry naming each Environment.
+    let mut with_entry = vec![0usize; job_envs.envs.len()];
+    let mut steps_taking = 0usize;
+    for (i, st) in jt.step_templates().enumerate() {
+        if !known.step_known_enabled(i) {
+            continue;
+        }
+        steps_taking += 1;
+        let step = st.step;
+        let mut seen = HashSet::new();
+        for (j, d) in step.dependencies.iter().flatten().enumerate() {
+            let Some(name) = d.environment().filter(|n| seen.insert(*n)) else {
+                continue;
+            };
+            let Some(k) = job_envs.index_of(name) else {
+                continue;
+            };
+            with_entry[k] += 1;
+            let entry = KnownEntry::from_known_enable_if(known.entry(i, j));
+            visit(k, entry, d.parameters.as_ref().map(|p| &p.0));
+        }
+    }
+    // The Steps with no entry are alike.
+    for (k, n) in with_entry.into_iter().enumerate() {
+        let reached = job_envs.index_of(job_envs.envs[k].env.name.as_str()) == Some(k);
+        if reached && n < steps_taking {
+            visit(k, KnownEntry::Absent, None);
+        }
     }
 }
 
@@ -317,51 +373,44 @@ pub(crate) fn defaults_taken<'a>(
     known: &KnownEnableIfs,
 ) -> Vec<HashSet<&'a str>> {
     let mut taken = vec![HashSet::new(); job_envs.envs.len()];
-    // The number of Steps with an entry naming each Environment.
-    let mut with_entry = vec![0usize; job_envs.envs.len()];
-    let mut take =
-        |k: usize,
-         entry: KnownEntry,
-         supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>| {
-            let index = &job_envs.envs[k];
-            let resolved = index.certainly_resolved(entry, supplied);
-            for &name in &index.names {
-                if !supplied.is_some_and(|p| p.contains_key(name)) && resolved(name) {
-                    taken[k].insert(name);
+    visit_known_enabled_entries(jt, job_envs, known, |k, entry, supplied| {
+        let index = &job_envs.envs[k];
+        let resolved = index.certainly_resolved(entry, supplied);
+        for &name in &index.names {
+            if !supplied.is_some_and(|p| p.contains_key(name)) && resolved(name) {
+                taken[k].insert(name);
+            }
+        }
+    });
+    taken
+}
+
+/// For each `jobEnvironments` entry, the names of its parameters whose
+/// `default` a Step known to be enabled certainly uses for the
+/// Environment's own `enableIf` (§7.4.2, the paragraph after its cases): the
+/// `enableIf` reads the parameter, job creation
+/// [evaluates](IndexedJobEnvironment::enable_if_evaluated) it for the Step, and the
+/// Step's entry does not supply the parameter. A subset of
+/// [`defaults_taken`]. With `CONTROL_FLOW` such a `default` is not one that
+/// Job creation may not evaluate (Template Schemas §4 `CONTROL_FLOW` rule
+/// 3).
+pub(crate) fn defaults_read_for_enable_if<'a>(
+    jt: &JobTemplate,
+    job_envs: &IndexedJobEnvironments<'a>,
+    known: &KnownEnableIfs,
+) -> Vec<HashSet<&'a str>> {
+    let mut read = vec![HashSet::new(); job_envs.envs.len()];
+    visit_known_enabled_entries(jt, job_envs, known, |k, entry, supplied| {
+        let index = &job_envs.envs[k];
+        if index.enable_if_evaluated(entry) {
+            for &name in &index.read_names {
+                if !supplied.is_some_and(|p| p.contains_key(name)) {
+                    read[k].insert(name);
                 }
             }
-        };
-    // The Steps that may take a default before Job creation: with
-    // CONTROL_FLOW, only those known to be enabled (RFC 0011 `<Environment>`
-    // item 3).
-    let mut steps_taking = 0usize;
-    for (i, st) in jt.step_templates().enumerate() {
-        if !known.step_known_enabled(i) {
-            continue;
         }
-        steps_taking += 1;
-        let step = st.step;
-        let mut seen = HashSet::new();
-        for (j, d) in step.dependencies.iter().flatten().enumerate() {
-            let Some(name) = d.environment().filter(|n| seen.insert(*n)) else {
-                continue;
-            };
-            let Some(k) = job_envs.index_of(name) else {
-                continue;
-            };
-            with_entry[k] += 1;
-            let entry = KnownEntry::from_known_enable_if(known.entry(i, j));
-            take(k, entry, d.parameters.as_ref().map(|p| &p.0));
-        }
-    }
-    // The Steps with no entry take the defaults alike.
-    for (k, n) in with_entry.into_iter().enumerate() {
-        let reached = job_envs.index_of(job_envs.envs[k].env.name.as_str()) == Some(k);
-        if reached && n < steps_taking {
-            take(k, KnownEntry::Absent, None);
-        }
-    }
-    taken
+    });
+    read
 }
 
 /// The §3.2 constraint 7 message for the Step named `step`: `missing` holds each
