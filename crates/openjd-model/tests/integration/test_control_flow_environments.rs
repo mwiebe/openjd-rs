@@ -1066,6 +1066,59 @@ steps:
     );
 }
 
+/// Template validation reports the single-layer rule at the Step's own
+/// path: a loop's body Step B at `steps[0] -> loop -> steps[0]`, and Step S
+/// after the loop at `steps[1]`, while S's index among the Job's Steps, a
+/// loop's body Steps included, is 2.
+#[test]
+fn the_single_wrap_layer_rule_is_reported_at_the_steps_own_path_after_a_loop() {
+    let body = format!(
+        r#"
+jobEnvironments:
+- name: JW{}
+- name: JW2{}
+steps:
+- name: L
+  loop:
+    maxIterations: 2
+    variables: [{{name: N, type: INT, initial: "0", next: "{{{{Loop.N + 1}}}}"}}]
+    until: "Loop.N >= 1"
+    steps:
+    - name: B
+      script: {{actions: {{onRun: {{command: echo, args: [b]}}}}}}
+    - name: B2
+      script: {{actions: {{onRun: {{command: echo, args: [b]}}}}}}
+- name: S
+  stepEnvironments:
+  - name: SW{}
+  script: {{actions: {{onRun: {{command: echo, args: [s]}}}}}}
+"#,
+        wrap_hooks("  "),
+        wrap_hooks("  "),
+        wrap_hooks("    ")
+    );
+    let err = decode_job_template(
+        yaml(&format!("{WRAP_HEADER}{body}")),
+        Some(ALLOW),
+        &CallerLimits::default(),
+    )
+    .unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[
+            "steps[0] -> loop -> steps[0]:\n\tthe Sessions of Steps 'B' and 'B2' would enter 2 \
+             Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): \
+             'JW', 'JW2'. A Session may have at most one Environment defining wrap hooks (RFC \
+             0008).",
+            "steps[1]:\n\tits Sessions would enter 3 Environments that define wrap hooks \
+             (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'JW', 'JW2', 'SW' \
+             (stepEnvironments). A Session may have at most one Environment defining wrap hooks \
+             (RFC 0008).",
+        ],
+    );
+}
+
 fn wrap_hooks(indent: &str) -> String {
     [
         "script:",
@@ -4026,6 +4079,36 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
         &always("").replace("- name: K\n", "- name: K\n  enableIf: Param.F\n"),
         HEADER,
     );
+}
+
+/// A Step that is not known to be enabled may take a `default` unless one
+/// of its entries for the Environment both gives the parameter a value and
+/// has an `enableIf` that is absent or known to be `true` (Template Schemas
+/// §4 `CONTROL_FLOW` rule 3). Here K, known to be enabled, takes N's
+/// default without being known to enter E: its entry gives M, which E's
+/// `enableIf` reads, a literal that does not convert, so job creation does
+/// not evaluate that `enableIf` for K (§3.2.2 item 2) and resolves every
+/// value of K's. N's default is then deferred exactly when T may take it.
+#[test]
+fn a_step_not_known_to_be_enabled_cannot_take_a_default_its_enabled_entry_supplies() {
+    let src = |t_entry: &str| {
+        format!(
+            "parameterDefinitions:\n- {{name: F, type: BOOL, default: false}}\njobEnvironments:\n- name: E\n  enableIf: \"Env.Param.M > 0\"\n  envParameterDefinitions:\n  - {{name: M, type: INT, default: 1}}\n  - {{name: N, type: INT, default: '{{{{[1]}}}}'}}\n  variables: {{V: v}}\nsteps:\n- name: K\n  dependencies: [{{environment: E, parameters: {{M: abc}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n- name: T\n  enableIf: Param.F\n  dependencies: [{t_entry}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let m = "steps[0] -> dependencies[0] -> parameters -> M:\n\tis not a valid INT value: Cannot parse 'abc' as integer";
+    let n = "jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\tFailed to parse interpolation expression at [0, 7]. Cannot coerce list[int] to int\n  [1]\n  ^~~";
+    // T's entry gives N a value and is enabled, so T cannot take N's
+    // default: only K does, and it is checked in full.
+    check_err(&src("{environment: E, parameters: {N: 1}}"), &[n, m]);
+    // T may take it: its entry that gives N a value is not known to be
+    // enabled, or names another Environment, or gives N no value.
+    for t_entry in [
+        "{environment: E, enableIf: Param.F, parameters: {N: 1}}",
+        "{environment: E, parameters: {M: 1}}",
+    ] {
+        check_err(&src(t_entry), &[m]);
+    }
 }
 
 /// What a field whose values are checked only for the Steps that take it
