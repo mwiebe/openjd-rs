@@ -42,10 +42,11 @@ use crate::types::{JobParameterType, ValidationContext};
 use super::external::{
     Attachments, EnvironmentStatus, OptionalEntryNotFound, SubmissionWarning, EVERY_ATTACHED,
 };
-use super::host_requirements::{steps_note, steps_phrase, with_note, ByValues};
+use super::host_requirements::{steps_note, with_note};
 use super::parameters::coerce_from_str;
 use super::staged::{Stage, StagedErrors, ANY};
 use super::{DiscardedHostRequirement, EvalBudgets, Submission};
+use crate::template::validate_v2023_09::helpers::{steps_phrase, ByValues};
 
 /// The context and evaluation budgets every value conversion reads.
 #[derive(Clone, Copy)]
@@ -630,9 +631,10 @@ impl<'a> DeclaringEnvironment<'a> {
     /// Constraint 5: every supplied key names a declared parameter. An
     /// Environment that declares none rejects any key, with one error. As
     /// at template validation, only an entry's first undeclared key lists
-    /// the declared names, and every list is capped
-    /// ([`tv::capped_name_list`]), so messages stay short however long the
-    /// names are.
+    /// the declared names, and every list is capped ([`capped_name_list`]),
+    /// so messages stay short however long the names are.
+    ///
+    /// [`capped_name_list`]: crate::template::validate_v2023_09::helpers::capped_name_list
     fn check_supplied_keys(&self, s: &Supplied<'_>, errors: &mut ValidationErrors) {
         let mut keys = tv::SuppliedKeys::new(
             &self.label,

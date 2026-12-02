@@ -331,7 +331,12 @@ pub(crate) fn capped_name_list<'n>(names: impl Iterator<Item = &'n str>, total: 
 
 /// Values computed once per distinct key, with the members that share each,
 /// in the order they were added. The `WRAP_ACTIONS` single-layer rule
-/// groups Steps by their layer list with it.
+/// groups Steps by their layer list with it. Job creation groups with it
+/// too: "evaluate once per distinct set of values, report once naming the
+/// Steps" (`ENV_PARAMS`, §3.2.2) for an Environment's `enableIf` and
+/// `hostRequirements`, keyed by
+/// [`job::equality_key`](crate::job::equality_key)s, and requirements by
+/// capability in `create_job::host_requirements`.
 pub(crate) struct ByValues<T, M> {
     by_key: HashMap<String, usize>,
     groups: Vec<(T, Vec<M>)>,
@@ -379,7 +384,7 @@ pub(crate) fn steps_phrase<S: AsRef<str>>(names: &[S]) -> String {
 
 /// `labels` for a message: `a and b` for two, else a capped
 /// comma-separated list.
-fn name_list(labels: &[&str]) -> String {
+pub(crate) fn name_list(labels: &[&str]) -> String {
     match labels {
         [a, b] => format!("{a} and {b}"),
         _ => capped_name_list(labels.iter().copied(), labels.len()),
