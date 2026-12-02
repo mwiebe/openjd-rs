@@ -152,10 +152,10 @@ types at all, for the same reason.
 
 So `preprocess_job_parameters` gives a `LIST[PATH]` value as an `ExprValue::ListString` at every
 length, and refuses `ExprValue::ListPath`, which carries a `PathFormat`, as input at any length.
-`create_job` refuses a hand-built value that skipped preprocess unless it is in its stored form or
-a form it converts to that, and it stores a list of paths as a list of strings (see
-[build_symbol_table](#build_symbol_table)). An empty list is where that could drift, having no
-elements to infer a variant from:
+`create_job` takes a hand-built value that skipped preprocess only when it is typed as the job
+template defines it and is in its stored form or one of the forms converted to it, and it stores a
+list of paths as a list of strings (see [build_symbol_table](#build_symbol_table)). An empty list
+is where that could drift, having no elements to infer a variant from:
 `coerce_json_to_job_parameter_type` types it from a hint, and the hint must name `STRING`, the variant
 the coerced elements produce, rather than the declared `PATH`. Passing `PATH` gave the empty case a
 `ListPath` that `openjd-sessions::build_symbol_table` then dropped, leaving `Param.<name>` unbound at

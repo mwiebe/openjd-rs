@@ -555,12 +555,13 @@ produces always pass these type checks: PATH values are strings and LIST_PATH va
 of strings.
 The values come from `SessionConfig::job_parameter_values`, not from `Job.parameters`, and
 `openjd run` fills it with preprocess's output. A caller that fills it another way can pass
-other forms (such as LIST_PATH given as JSON text, or a single string), which fail here. A PATH or LIST_PATH value longer than 32 KiB
-(`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
-`SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
-bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The
-session's path mapping trie is limited by `SessionLimits::max_path_mapping_trie_bytes`
-(default 30 MiB). All other parameter values are coerced to their declared
+other forms (such as LIST_PATH given as JSON text, or a single string), which fail here.
+A PATH or LIST_PATH value longer than 32 KiB (`openjd_expr::path_mapping::MAX_PATH_LEN`)
+fails symbol table construction with `SessionError::Runtime`: `Failed to apply path
+mapping to <key>: the path is <n> bytes long, more than the limit of 32768 bytes`, as
+`apply_path_mapping` does. The session's path mapping trie is limited by
+`SessionLimits::max_path_mapping_trie_bytes` (default 30 MiB).
+All other parameter values are coerced to their declared
 parameter type when seeded, for `Param.*`, `RawParam.*`, `Task.Param.*`, and
 `Task.RawParam.*` alike: values cross the language boundary as strings (an INT parameter
 arrives as `"5"`), and typed expression evaluation requires typed symbols, so the value

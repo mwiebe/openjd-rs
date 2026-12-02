@@ -48,9 +48,8 @@ pub struct Job {
 lists the entries of the `JobParameterValues` it was given, each in its stored form (a
 path value as its text), for the job template's parameters in definition order, then
 every other entry (such as parameters an environment template contributes) in name
-order, which is byte order and so case-sensitive. Equality
-and hashing ignore this order (see [public-api.md](public-api.md)), but serialization and
-iteration follow it.
+order, which is byte order and so case-sensitive. Equality and hashing ignore this
+order (see [public-api.md](public-api.md)), but serialization and iteration follow it.
 
 **Divergence from the Python reference:** openjd-model-for-python 0.14's `create_job` builds
 `Job.parameters` from the job template, so it holds only the job template's parameters. Here
