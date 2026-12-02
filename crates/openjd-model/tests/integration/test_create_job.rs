@@ -8509,7 +8509,7 @@ fn a_native_nulltype_list_with_elements_is_not_an_empty_list() {
     for (param_type, expected) in [
         (
             "LIST[STRING]",
-            "Validation error: Parameter 'L': Cannot coerce list to LIST[STRING]",
+            "Validation error: Parameter 'L': Cannot coerce list[nulltype] to LIST[STRING]",
         ),
         (
             "LIST[INT]",
