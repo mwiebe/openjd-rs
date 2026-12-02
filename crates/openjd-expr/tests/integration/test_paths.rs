@@ -1209,7 +1209,8 @@ fn guard_uri_keeps_percent_encoded_dot_dot() {
 // The note in specs/expr/path-mapping.md lists these as known bugs: a
 // string base is compared unparsed, `\` counts as a separator at the end of
 // the base or right after it in every format, the Windows comparison ignores
-// ASCII case only (URIs included), and no relative path is relative to `.`.
+// ASCII case only (URIs included), and no relative path but `.` is relative
+// to `.`. `relative_to` uses the same comparison.
 #[test]
 fn is_relative_to_known_bugs() {
     assert_eq!(
@@ -1255,6 +1256,25 @@ fn is_relative_to_known_bugs() {
         "path('a').relative_to(path('.'))",
         &empty,
         &["relative_to failed: 'a' is not relative to '.'"],
+    );
+    assert_eq!(
+        eval_px("path('.').is_relative_to(path('.'))").to_display_string(),
+        "true"
+    );
+    // `relative_to` uses the same comparison.
+    assert_err_posix(
+        "path('/allowed/x').relative_to('/allowed/.')",
+        &empty,
+        &["relative_to failed: '/allowed/x' is not relative to '/allowed/.'"],
+    );
+    assert_eq!(
+        eval_px(r"path('/allowed\\x').relative_to(path('/allowed'))").to_display_string(),
+        "x"
+    );
+    assert_eq!(
+        eval_px(r"path('s3://bucket/allowed\\x').relative_to(path('s3://bucket/allowed'))")
+            .to_display_string(),
+        "x"
     );
     assert_eq!(
         eval_px(r"path('s3://bucket/allowed\\x').is_relative_to(path('s3://bucket/allowed'))")
