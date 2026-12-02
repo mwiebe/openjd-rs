@@ -1078,6 +1078,10 @@ fn uri_vs_filesystem() {
 // These pin the examples in the `is_relative_to` note in
 // specs/expr/path-mapping.md.
 
+fn eval_px(expr: &str) -> ExprValue {
+    eval_with_fmt(expr, &SymbolTable::new(), PathFormat::Posix)
+}
+
 fn eval_guard(p: &str, base: &str, fmt: PathFormat) -> String {
     let expr = format!("path({p}).is_relative_to(path({base})) and '..' not in path({p}).parts");
     eval_with_fmt(&expr, &SymbolTable::new(), fmt).to_display_string()
@@ -1090,7 +1094,8 @@ fn parts(p: &str, fmt: PathFormat) -> String {
 #[test]
 fn is_relative_to_does_not_resolve_dot_dot() {
     assert_eq!(
-        eval("path('/allowed/../etc/passwd').is_relative_to(path('/allowed'))").to_display_string(),
+        eval_px("path('/allowed/../etc/passwd').is_relative_to(path('/allowed'))")
+            .to_display_string(),
         "true"
     );
 }
@@ -1098,11 +1103,11 @@ fn is_relative_to_does_not_resolve_dot_dot() {
 #[test]
 fn is_relative_to_matches_whole_components() {
     assert_eq!(
-        eval("path('/allowed2/f').is_relative_to(path('/allowed'))").to_display_string(),
+        eval_px("path('/allowed2/f').is_relative_to(path('/allowed'))").to_display_string(),
         "false"
     );
     assert_eq!(
-        eval("path('s3://bucket/allowed2/f').is_relative_to(path('s3://bucket/allowed'))")
+        eval_px("path('s3://bucket/allowed2/f').is_relative_to(path('s3://bucket/allowed'))")
             .to_display_string(),
         "false"
     );
@@ -1113,13 +1118,13 @@ fn not_in_and_parenthesized_not_agree() {
     // `not ('..') in xs` parses as `not ('..' in xs)`, the same as `'..' not in xs`.
     for p in ["'/allowed/../x'", "'/allowed/x'"] {
         assert_eq!(
-            eval(&format!("not ('..') in path({p}).parts")).to_display_string(),
-            eval(&format!("'..' not in path({p}).parts")).to_display_string(),
+            eval_px(&format!("not ('..') in path({p}).parts")).to_display_string(),
+            eval_px(&format!("'..' not in path({p}).parts")).to_display_string(),
             "{p}"
         );
     }
     assert_eq!(
-        eval("'..' not in path('/allowed/../x').parts").to_display_string(),
+        eval_px("'..' not in path('/allowed/../x').parts").to_display_string(),
         "false"
     );
 }
@@ -1144,8 +1149,11 @@ fn guard_posix() {
         r#"["/", "allowed", "sub"]"#
     );
     // specs/expr/path-parse.md "Normalization".
-    assert_eq!(eval("string(path('/a/./b'))").to_display_string(), "/a/b");
-    assert_eq!(eval("string(path('/a//b'))").to_display_string(), "/a/b");
+    assert_eq!(
+        eval_px("string(path('/a/./b'))").to_display_string(),
+        "/a/b"
+    );
+    assert_eq!(eval_px("string(path('/a//b'))").to_display_string(), "/a/b");
 }
 
 #[test]
@@ -1199,13 +1207,13 @@ fn guard_uri_keeps_percent_encoded_dot_dot() {
 }
 
 // The note in specs/expr/path-mapping.md lists these as known bugs: a
-// string base is compared unparsed, `\` counts as a separator after the base
-// in every format, and under the Windows path format the whole comparison,
-// URIs included, ignores ASCII case.
+// string base is compared unparsed, `\` counts as a separator at the end of
+// the base or right after it in every format, the Windows comparison ignores
+// ASCII case only (URIs included), and no relative path is relative to `.`.
 #[test]
 fn is_relative_to_known_bugs() {
     assert_eq!(
-        eval("path('/allowed/x').is_relative_to('/allowed/.')").to_display_string(),
+        eval_px("path('/allowed/x').is_relative_to('/allowed/.')").to_display_string(),
         "false"
     );
     let empty = SymbolTable::new();
@@ -1227,11 +1235,29 @@ fn is_relative_to_known_bugs() {
         "true"
     );
     assert_eq!(
-        eval(r"path('/allowed\\x2').is_relative_to(path('/allowed\\'))").to_display_string(),
+        eval_px(r"path('/allowed\\x2').is_relative_to(path('/allowed\\'))").to_display_string(),
         "true"
     );
     assert_eq!(
-        eval(r"path('s3://bucket/allowed\\x').is_relative_to(path('s3://bucket/allowed'))")
+        eval_with_fmt(
+            r"path('C:\\É\\x').is_relative_to(path('C:\\é'))",
+            &empty,
+            PathFormat::Windows
+        )
+        .to_display_string(),
+        "false"
+    );
+    assert_eq!(
+        eval_px("path('a').is_relative_to(path('.'))").to_display_string(),
+        "false"
+    );
+    assert_err_posix(
+        "path('a').relative_to(path('.'))",
+        &empty,
+        &["relative_to failed: 'a' is not relative to '.'"],
+    );
+    assert_eq!(
+        eval_px(r"path('s3://bucket/allowed\\x').is_relative_to(path('s3://bucket/allowed'))")
             .to_display_string(),
         "true"
     );
@@ -1269,7 +1295,7 @@ fn is_relative_to_uri_posix_byte_for_byte() {
         "'s3://bucket/Allowed/x'",
     ] {
         assert_eq!(
-            eval(&format!(
+            eval_px(&format!(
                 "path({p}).is_relative_to(path('s3://bucket/allowed'))"
             ))
             .to_display_string(),

@@ -381,7 +381,11 @@ Path-related operations in the expression language:
 >   `true` and passes the guard, although `.parts` holds `"allowed\\x"`
 >   as one component beside `allowed`, not under it.
 > - Under the Windows path format the whole comparison ignores ASCII
->   case, URIs included.
+>   case, URIs included, but not other case: `path("C:\\É\\x")` is not
+>   relative to `path("C:\\é")`, although `PureWindowsPath` says it is.
+> - A relative path is never relative to `path(".")`:
+>   `path("a").is_relative_to(path("."))` returns `false`, and
+>   `path("a").relative_to(path("."))` raises `ExpressionError`.
 >
 > The check does not hold for a URI. A URI path keeps every byte as
 > given (see [Why URI paths are opaque](#why-uri-paths-are-opaque)), so
