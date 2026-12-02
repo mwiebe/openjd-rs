@@ -715,13 +715,13 @@ steps:
 /// RFC 0008: a Step that declines a wrapping Environment does not count it
 /// as a layer. Every Step declining one leaves one layer each; a Step that
 /// declines none has two, reported at the Step, and Steps over the limit
-/// with the same layers get one error naming them, at the first (BX-69),
+/// with the same layers get one error naming them, at the first,
 /// while different layers get one each. An expression entry may decline
 /// it, so the rule is left to job creation, which checks the final set and
 /// groups the Steps with the same final layers too. A Step stopped by a
 /// §7.4.1 step 1–4 error enters no Environment for the rule, so it is
 /// neither named in nor first of a group, and the other Steps' error is
-/// still reported (BX-69). A declined Job Environment wrapper leaves an
+/// still reported. A declined Job Environment wrapper leaves an
 /// attached one the only layer, at check and at job creation.
 #[test]
 fn a_declined_wrapper_is_not_a_layer() {
@@ -914,7 +914,7 @@ fn a_declined_wrapper_is_not_a_layer() {
                 ),
             ),
             // Two Steps that do not decline it: check reports them in one
-            // error (BX-69), and a third with other layers in its own.
+            // error, and a third with other layers in its own.
             (
                 "an attached wrapper, grouped",
                 Stages::of(wrap_job(
