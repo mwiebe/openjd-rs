@@ -96,10 +96,6 @@ pub fn document_string_to_object(
 /// set and the caller's allowlist, accumulating problems into
 /// `errors`.
 ///
-/// `ENV_PARAMS` is recognized only when `accept_unreleased_env_params`
-/// (`CallerLimits::accept_unreleased_env_params`) is set; otherwise it is
-/// reported as unsupported, as an unknown name is.
-///
 /// The returned [`Extensions`] contains every entry that was both
 /// recognized by [`ModelExtension`] and permitted by
 /// `supported_extensions`. Invalid entries don't stop the function;
@@ -122,7 +118,6 @@ pub fn document_string_to_object(
 fn validate_extensions_list(
     template_exts: Option<&[ExtensionName]>,
     supported_extensions: Option<&[&str]>,
-    accept_unreleased_env_params: bool,
     errors: &mut ValidationErrors,
 ) -> Extensions {
     let path = path_field(&[], "extensions");
@@ -171,12 +166,10 @@ fn validate_extensions_list(
     let mut unsupported: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for ext in exts {
         let name = ext.as_str();
-        // `ENV_PARAMS` is supported only for a caller that opts in
-        // (`CallerLimits::accept_unreleased_env_params`); for any other it
-        // is reported like an unknown name.
-        let known = ModelExtension::from_listed_name(name)
-            .filter(|known| *known != ModelExtension::EnvParams || accept_unreleased_env_params);
-        match (known, allowlist.contains(name)) {
+        match (
+            ModelExtension::from_str(name).ok(),
+            allowlist.contains(name),
+        ) {
             (Some(known), true) => {
                 result.insert(known);
             }
@@ -386,12 +379,8 @@ pub fn decode_job_template(
     // (empty list, duplicates, unsupported names) are reported through
     // `errors` with path `extensions` and aggregated messages.
     let mut errors = ValidationErrors::default();
-    let extensions = validate_extensions_list(
-        jt.extensions.as_deref(),
-        supported_extensions,
-        caller_limits.accept_unreleased_env_params,
-        &mut errors,
-    );
+    let extensions =
+        validate_extensions_list(jt.extensions.as_deref(), supported_extensions, &mut errors);
     check_type_name_canonical_case(&job_type_names, &task_type_names, &extensions, &mut errors);
     errors.into_result("JobTemplate")?;
 
@@ -455,12 +444,8 @@ pub fn decode_environment_template(
     // Build extension set with collect-all error reporting. Same helper
     // as decode_job_template; the error model name is different.
     let mut errors = ValidationErrors::default();
-    let extensions = validate_extensions_list(
-        et.extensions.as_deref(),
-        supported_extensions,
-        caller_limits.accept_unreleased_env_params,
-        &mut errors,
-    );
+    let extensions =
+        validate_extensions_list(et.extensions.as_deref(), supported_extensions, &mut errors);
     check_type_name_canonical_case(&job_type_names, &task_type_names, &extensions, &mut errors);
     errors.into_result("EnvironmentTemplate")?;
 

@@ -3335,6 +3335,38 @@ pub(crate) fn check_carried_forward_let_bindings(
 mod tests {
     use super::*;
 
+    /// Template validation's task scope types each task parameter's
+    /// `Task.Param.*` and `Task.RawParam.*` by `TaskParameterType::expr_type`
+    /// and `raw_expr_type`, as job
+    /// creation's check scope does (see `create_job::instantiate`'s test).
+    #[test]
+    fn task_scope_types_task_parameters_by_their_type() {
+        let jt = crate::template::test_support::template_with_every_task_parameter_type();
+        let ctx = jt.default_validation_context();
+        let f = FsCtx::new(&ctx, jt.parameter_definitions.as_deref());
+        let step = &jt.steps[0];
+        let symtab = f.task_scope(step, &SymbolTable::new());
+        let defs = &step
+            .parameter_space
+            .as_ref()
+            .unwrap()
+            .task_parameter_definitions;
+        assert_eq!(defs.len(), 5);
+        for tp in defs {
+            let t = tp.task_param_type();
+            for (key, want) in [
+                (format!("Task.Param.{}", tp.name()), t.expr_type()),
+                (format!("Task.RawParam.{}", tp.name()), t.raw_expr_type()),
+            ] {
+                assert_eq!(
+                    symtab.get_value(&key),
+                    Some(&ExprValue::unresolved(want)),
+                    "{key}"
+                );
+            }
+        }
+    }
+
     /// The charge for one kept binding covers its deque slots, its entry in
     /// the bindings vector, its name, and its value.
     #[test]
