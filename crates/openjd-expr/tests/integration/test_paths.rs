@@ -1209,8 +1209,8 @@ fn guard_uri_keeps_percent_encoded_dot_dot() {
 // The note in specs/expr/path-mapping.md lists these as known bugs: a
 // string base is compared unparsed, `\` counts as a separator at the end of
 // the base or right after it in every format, the Windows comparison ignores
-// ASCII case only (URIs included), and no relative path but `.` is relative
-// to `.`. `relative_to` uses the same comparison.
+// ASCII case only (URIs included), and a `.` base does not match the relative
+// paths under it. `relative_to` uses the same comparison.
 #[test]
 fn is_relative_to_known_bugs() {
     assert_eq!(

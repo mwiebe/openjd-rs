@@ -383,7 +383,7 @@ Path-related operations in the expression language:
 > - Under the Windows path format the whole comparison ignores ASCII
 >   case, URIs included, but not other case: `path("C:\\É\\x")` is not
 >   relative to `path("C:\\é")`, although `PureWindowsPath` says it is.
-> - No relative path other than `.` itself is relative to `path(".")`:
+> - A `path(".")` base does not match the relative paths under it:
 >   `path("a").is_relative_to(path("."))` returns `false`, and
 >   `path("a").relative_to(path("."))` raises `ExpressionError`.
 >
