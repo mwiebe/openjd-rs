@@ -20,7 +20,9 @@
 
 use openjd_model::job::HostRequirements;
 
-use crate::env_params_common::{at, c7, check, create_err, create_ok, env, HEAD, STEP};
+use crate::env_params_common::{
+    assert_errors, at, c7, check, create_err, create_ok, env, job_ok, Submission, HEAD, STEP,
+};
 
 /// The constraint 7 error at `steps[0]` for Job Environment `label`'s
 /// parameter `name`.
@@ -445,7 +447,7 @@ fn requirements_no_step_resolves_are_resolved_for_the_job() {
     );
 }
 
-// ── Audit round 1 ─────────────────────────────────────────────────────
+// ── Superseded and Job-level edge cases ──────────────────────────────
 
 /// A superseded Environment whose literal `enableIf` is `false` for the
 /// Step has its `hostRequirements` resolved for no Step, so they are
@@ -604,4 +606,88 @@ fn requirements_checked_for_the_job_order_and_bounds() {
             &[("X", "1")],
         );
     }
+}
+
+/// Two Steps for which `B`, of group `G` after `A`, is superseded, each
+/// supplying `N: <n0>` and `N: <n1>` and `M` as `{{Param.Many}}`, which does
+/// not convert, so `M` is unresolved for both; `b` is `B`'s own fields.
+fn two_superseded(b: &str, n0: &str, n1: &str) -> String {
+    format!(
+        "{HEAD}parameterDefinitions: [{{name: Many, type: STRING, default: many}}]\n\
+         jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+         - {{name: B, exclusiveGroup: G, {b}envParameterDefinitions: [{{name: N, type: INT}}, \
+         {{name: M, type: INT}}], variables: {{V: b}}}}\nsteps:\n\
+         - name: S1\n  dependencies: [{{environment: B, parameters: {{N: {n0}, M: \"{{{{Param.Many}}}}\"}}}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n\
+         - name: S2\n  dependencies: [{{environment: B, parameters: {{N: {n1}, M: \"{{{{Param.Many}}}}\"}}}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    )
+}
+
+/// Steps whose concrete values differ, with the same parameter unresolved,
+/// get separate evaluations of a superseded Environment's `enableIf` and
+/// separate checks of its `hostRequirements`: only the Step whose value
+/// makes the error certain reports it.
+#[test]
+fn superseded_steps_with_an_unresolved_value_are_evaluated_by_their_values() {
+    create_err(
+        &two_superseded("enableIf: \"10 // Env.Param.N > Env.Param.M\", ", "1", "0"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&division_error(
+            "jobEnvironments[1]",
+            "Resolved for Step 'S2'.",
+        )],
+    );
+    create_err(
+        &two_superseded(&requires("{{ ['a'][Env.Param.N] }}"), "0", "5"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&checked_index_error(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf[0]",
+            24,
+            "Resolved for Step 'S2'.",
+        )],
+    );
+}
+
+/// A bound that depends on an unresolved value is not compared, whether a
+/// Step's value for it is unresolved or it is checked for the Job.
+#[test]
+fn a_bound_that_depends_on_an_unresolved_value_is_not_compared() {
+    let head = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                FEATURE_BUNDLE_1]\nname: J\n";
+    let bounds =
+        "hostRequirements: {amounts: [{name: amount.custom, min: \"{{Env.Param.N}}\", max: 1}]}, ";
+    for b in [bounds.to_string(), format!("enableIf: false, {bounds}")] {
+        create_ok(
+            &grouped(&b, "", "\"{{Param.Many}}\"").replacen(HEAD, head, 1),
+            &[],
+            &[],
+        );
+    }
+}
+
+/// A Job Environment named like an earlier one (a template-validation
+/// error, made here by editing a decoded template), which no Step reaches,
+/// has its `enableIf` evaluated for the Job.
+#[test]
+fn a_duplicate_named_job_environments_enable_if_is_evaluated_for_the_job() {
+    let src = format!(
+        "{HEAD}parameterDefinitions:\n- {{name: X, type: INT, default: 10}}\n\
+         - {{name: Y, type: INT, default: 1}}\njobEnvironments:\n- {{name: A, variables: {{V: a}}}}\n\
+         - {{name: D, enableIf: \"Param.X // Param.Y > 0\", variables: {{V: d}}}}\n{STEP}"
+    );
+    let mut jt = job_ok(&src);
+    jt.job_environments.as_mut().unwrap()[1].name = "A".to_string();
+    let err = Submission::of(jt, Vec::new(), &[("Y", "0")])
+        .create()
+        .expect_err("the enableIf fails for the Job");
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[&division_error("jobEnvironments[1]", ENABLE_IF_NOTE)],
+    );
 }

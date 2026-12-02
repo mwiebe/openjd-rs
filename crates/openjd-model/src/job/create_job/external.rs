@@ -184,9 +184,9 @@ pub enum EnvironmentStatus {
     Disabled,
     /// An earlier Environment of its `exclusiveGroup` remains in the Step's
     /// set (§4 item 7, §7.4.1 step 6). Its own `enableIf` is still
-    /// evaluated for the Step, and its `hostRequirements` resolved unless
-    /// that is `false` or a value is missing, only so that their errors are
-    /// reported.
+    /// evaluated for the Step unless it reads a missing value, and its
+    /// `hostRequirements` resolved unless that is `false` or a value is
+    /// missing, only so that their errors are reported.
     Superseded,
     /// Given only by [`known_environment_statuses`], before the Job is
     /// created, never by job creation: which of the others it is, or for an
