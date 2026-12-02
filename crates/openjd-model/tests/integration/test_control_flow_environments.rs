@@ -2133,11 +2133,16 @@ steps:
     )
     .unwrap_err()
     .to_string();
-    assert!(
-        err.contains(
-            "steps[1] -> dependencies[1] -> parameters:\n\tEnvironment 'X' (EnvironmentTemplate[0]) declares no parameters, so this entry must not supply any; it supplies K."
-        ),
-        "{err}"
+    let (first, rest) = err.split_once('\n').unwrap();
+    assert_eq!(first, "Step 'A' failed in its enablement group:");
+    assert_errors(
+        rest,
+        "Submission",
+        &[
+            "JobTemplate -> steps[1] -> dependencies[1] -> parameters:\n\tEnvironment 'X' \
+           (EnvironmentTemplate[0]) declares no parameters, so this entry must not supply \
+           any; it supplies K.",
+        ],
     );
     let skipped = advance(
         &jt,
@@ -3784,6 +3789,61 @@ fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_k
         HR_HEADER,
     );
     fb1_check_err(&on_request(""), &min_error);
+    // Known not to be entered: the Environment's own `enableIf` is known to
+    // be `false`; a later Environment of a group whose earlier one the Step
+    // is known to enter; a disabled literal entry, which a second entry
+    // whose name is not literal cannot override. So no Step may enter E.
+    let amount = "  hostRequirements:\n    amounts: [{name: amount.custom, min: '{{-1}}'}]\n";
+    let e1 = |enable_if: &str| {
+        format!("- name: E1\n  exclusiveGroup: G\n{enable_if}  variables: {{U: u}}\n")
+    };
+    for (envs, steps, k) in [
+        (
+            format!("- name: E\n  enableIf: 'false'\n{amount}  variables: {{V: v}}\n"),
+            step("T", pending, ""),
+            0,
+        ),
+        (
+            format!("{}- name: E\n  exclusiveGroup: G\n{amount}  variables: {{V: v}}\n", e1("")),
+            step("T", pending, ""),
+            1,
+        ),
+        (
+            format!("- name: E\n{amount}  variables: {{V: v}}\n"),
+            step(
+                "T",
+                pending,
+                "  dependencies:\n  - {environment: E, enableIf: 'false'}\n  - {environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}'}\n",
+            ),
+            0,
+        ),
+    ] {
+        fb1_check_err(
+            &format!("jobEnvironments:\n{envs}steps:\n{steps}"),
+            &[&format!(
+                "jobEnvironments[{k}] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative."
+            )],
+        );
+    }
+    // E1's `enableIf` is not known, so T may enter E.
+    jt_ok(
+        &format!(
+            "jobEnvironments:\n{}- name: E\n  exclusiveGroup: G\n{amount}  variables: {{V: v}}\nsteps:\n{}",
+            e1("  enableIf: Param.Run\n"),
+            step("T", pending, "")
+        ),
+        HR_HEADER,
+    );
+    // An `ALWAYS` Environment whose `enableIf` is not known is not known to
+    // be entered, so a Step known to be enabled does not decide it.
+    let always = format!(
+        "jobEnvironments:\n- name: E\n  activation: ALWAYS\n  enableIf: Param.Run\n{amount}  variables: {{V: v}}\nsteps:\n"
+    );
+    jt_ok(
+        &format!("{always}{}{}", step("K", "", ""), step("T", pending, "")),
+        HR_HEADER,
+    );
+    fb1_check_err(&format!("{always}{}", step("K", "", "")), &min_error);
     // The expression form's own checks, `{{[]}}` resolving to an empty
     // list, and a type error, are left to those Steps too, as a part of an
     // expression that a run may skip (Expression Language, "Names that
@@ -3893,6 +3953,11 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
     ] {
         jt_ok(&t(entry), HEADER);
     }
+    // S, known to be enabled, is known to take N's default of a BY_DEFAULT
+    // E even with T present: its entry for another Environment does not
+    // give E's N a value.
+    let other = "parameterDefinitions:\n- {name: F, type: BOOL, default: false}\njobEnvironments:\n- name: E\n  envParameterDefinitions:\n  - {name: N, type: INT, default: '{{[1]}}'}\n  variables: {V: v}\n- name: Y\n  envParameterDefinitions:\n  - {name: N, type: INT, default: 1}\n  variables: {W: w}\nsteps:\n- name: S\n  dependencies: [{environment: Y, parameters: {N: 1}}]\n  script: {actions: {onRun: {command: x}}}\n- name: T\n  enableIf: Param.F\n  script: {actions: {onRun: {command: x}}}\n";
+    check_err(other, &[&type_error]);
     // T's entry gives N a value, so T cannot take it.
     check_err(
         &t("  dependencies: [{environment: E, parameters: {N: 1}}]\n"),
