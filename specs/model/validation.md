@@ -1273,11 +1273,14 @@ Consequences of the target types worth naming:
   and checks its `hostRequirements` in full (`check_job_environment_host_requirements`)
   when the attachments leave it first of its group for a Step known to be enabled, or leave
   no Step that is not known to be enabled that may enter it, such as when an attached member
-  of its group supersedes it for every Step. A Step's step 6 statuses decide both; a Step
-  with an error from §7.4.1 steps 2–4 has only its step 4 statuses, so for it an earlier
-  member of the group that step 4 enters, with an `enableIf` known to be `true`, supersedes
-  the Environment. Like `ENV_PARAMS`, which checks no non-literal `default` of a grouped Job
-  Environment before the Job is created, it does not check their `default`s.
+  of its group supersedes it for every Step. Whether a Step known to be enabled enters it is
+  its step 6 status. Whether another Step may enter it follows the bullets after Template
+  Schemas §4 item 10 for every Step, with an error or not: template validation's reading
+  (`step_may_enter_job_environment`), and an attachment of its group that certainly applies
+  to the Step (step 4) with an `enableIf` known to be `true` supersedes it. Like
+  `ENV_PARAMS`, which checks a grouped Job Environment's non-literal `default`s before the
+  Job is created only as values that may not be evaluated, it does not check their
+  `default`s.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,

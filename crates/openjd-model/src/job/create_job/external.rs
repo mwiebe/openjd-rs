@@ -882,10 +882,13 @@ pub fn check_environment_templates(
 /// enabled may enter it ([`job_environment_value_deferred`]), when the
 /// attachments show that it is not such a value after all: a Step known to
 /// be enabled (`step_runs`) enters it, or no Step that is not known to be
-/// enabled may enter it, such as when an attached member of its group
-/// supersedes it for every Step. It is then checked as `ENV_PARAMS` checks
-/// it, which is in full. `ENV_PARAMS` checks no non-literal `default` of a
-/// grouped Job Environment before the Job is created, so neither does this.
+/// enabled may enter it by the bullets after Template Schemas §4 item 10,
+/// such as when an attached member of its group that the Step is known to
+/// enter supersedes it for every Step. It is then checked as `ENV_PARAMS`
+/// checks it, which is in full. `ENV_PARAMS` checks a grouped Job
+/// Environment's non-literal `default`s before the Job is created only as
+/// values Job creation may not evaluate, which template validation has
+/// done, so this does not check them.
 /// Filed after the Steps' errors of §7.4.1 step 5.
 ///
 /// [`job_environment_value_deferred`]: crate::template::validate_v2023_09::format_strings::job_environment_value_deferred
@@ -901,36 +904,26 @@ fn check_grouped_job_environments(
         return;
     };
     let attached = sub.attached.len();
-    // Whether Environment `e` of the Job's Environments has an `enableIf`
-    // absent or known to be `true` before the Job is created.
-    let enabled = |e: usize| {
-        if e < attached {
-            known.attached.get(e).copied().flatten() == Some(true)
-        } else {
-            known.enable_ifs.job_environment(e - attached) == Some(true)
-        }
-    };
-    // Whether the Step of `state` may enter Environment `c` (§4, after item
-    // 10). Step 6 decides it, and the group's supersession, for a Step that
-    // is not stopped; a stopped Step has its step 4 status only, so the
-    // `exclusiveGroup` bullet is applied here: an earlier member of the
-    // group that step 4 enters, with an `enableIf` known to be `true`.
-    let may_enter = |state: &StepState<'_>, c: usize| {
-        if !matches!(
-            state.envs[c].status,
-            Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
-        ) {
-            return false;
-        }
-        let group = envs.get(c).env.effective_exclusive_group();
-        let superseded = state.stopped
-            && (0..c).any(|e| {
-                envs.reached_environment(e) == e
-                    && envs.get(e).env.effective_exclusive_group() == group
-                    && state.envs[e].status == Some(EnvironmentStatus::Entered)
-                    && enabled(e)
-            });
-        !superseded
+    // Whether the Step of `state` may enter Job Environment `k` (§4, after
+    // item 10): by what the Job Template tells, as template validation
+    // reads it, and unless an attachment of its group is one the Step is
+    // known to enter by the other bullets: it certainly applies to the Step
+    // (step 4) and its `enableIf` is known to be `true`. A Step stopped
+    // before step 4 has no attachment that certainly applies.
+    let may_enter = |state: &StepState<'_>, k: usize| {
+        let group = envs.job[k].env.effective_exclusive_group();
+        tvfs::step_may_enter_job_environment(
+            sub.job_template,
+            &known.enable_ifs,
+            k,
+            state.index,
+            state.template,
+        ) && !(0..attached).any(|a| {
+            envs.reached_environment(a) == a
+                && envs.get(a).env.effective_exclusive_group() == group
+                && state.certainly_applies(a)
+                && known.attached.get(a).copied().flatten() == Some(true)
+        })
     };
     for k in 0..envs.job.len() {
         let c = attached + k;
@@ -946,7 +939,7 @@ fn check_grouped_job_environments(
         let may = states
             .iter()
             .zip(step_runs)
-            .any(|(state, runs)| !runs && may_enter(state, c));
+            .any(|(state, runs)| !runs && may_enter(state, k));
         if known_enters || !may {
             let found = tvfs::check_job_environment_host_requirements(sub.job_template, sub.ctx, k);
             staged

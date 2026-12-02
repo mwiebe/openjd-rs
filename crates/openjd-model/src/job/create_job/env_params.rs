@@ -1254,6 +1254,14 @@ impl<'a> StepState<'a> {
         !self.stopped && self.envs[c].status == Some(EnvironmentStatus::Entered)
     }
 
+    /// Whether Environment `c` certainly applies to the Step, whatever its
+    /// own `enableIf` or group ([`EnvState`]'s step 4 decision): by its
+    /// `activation` and the Step's entry for it. `false` for a Step stopped
+    /// before step 4.
+    pub(crate) fn certainly_applies(&self, c: usize) -> bool {
+        self.envs[c].applies
+    }
+
     /// Whether an entry that is not known to be disabled names Environment
     /// `c` ambiguously (§3.2.1 item 3): job creation computes no values
     /// for it then, since such an enabled entry stops the Step.
