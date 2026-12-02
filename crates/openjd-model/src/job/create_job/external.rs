@@ -908,20 +908,21 @@ fn check_grouped_job_environments(
     // The bullets after §4 item 10, for every Step, with an error or not:
     // an attachment is known to be entered by the bullets other than the
     // `exclusiveGroup` one when it certainly applies to the Step (step 4)
-    // and its `enableIf` is known to be `true`, and known not to be when
-    // step 4 leaves it out or declines it, or step 6 disables it, which it
-    // does for an `enableIf` known to be `false` unless an earlier member of
-    // its group may take the group (that member then already leaves `k` not
-    // known to be entered). A Job Environment is read as template
-    // validation reads it.
+    // and its `enableIf` is known to be `true`, and known not to be when its
+    // `enableIf` is known to be `false`, or step 4 leaves it out or declines
+    // it, or step 6 disables or supersedes it. (Step 6 is not taken for a
+    // stopped Step, and leaves an attachment whose entry is not known
+    // `Undetermined`, so its `enableIf` is read here.) A Job Environment is
+    // read as template validation reads it, by `Environment::may_be_entered`.
     let attachment_entered = |state: &StepState<'_>, a: usize| {
         state.certainly_applies(a) && attachment_enabled(a) == Some(true)
     };
     let attachment_not_entered = |state: &StepState<'_>, a: usize| {
-        !matches!(
-            state.envs[a].status,
-            Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
-        )
+        attachment_enabled(a) == Some(false)
+            || !matches!(
+                state.envs[a].status,
+                Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+            )
     };
     // `k` has a group: the loop below takes only those.
     let in_group = |a: usize, k: usize| {

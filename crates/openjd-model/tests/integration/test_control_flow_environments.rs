@@ -4663,3 +4663,73 @@ fn a_job_environment_enable_if_known_to_be_true_is_known_to_be_entered() {
         &["jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative."],
     );
 }
+
+/// For a Step known to be enabled, `check_environment_templates` reads an
+/// earlier attached member of a grouped Job Environment's group as known
+/// not to be entered when its `enableIf` is known to be `false`, whether
+/// the Step is stopped or its entry for the attachment is not known, and as
+/// possibly entered when the Step enters it or may; and only earlier
+/// members count (Template Schemas §4, after item 10). T, not known to be
+/// enabled, may enter E1 in each case, so E1 is checked exactly when K is
+/// known to enter it.
+#[test]
+fn a_step_known_to_be_enabled_reads_each_earlier_attachment_by_the_bullets() {
+    let error = "JobTemplate -> jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to an empty list. An empty list is not allowed; an expression that resolves to null omits the field instead (Template Schemas §3.3.2).";
+    let missing = "JobTemplate -> steps[0] -> dependencies[0] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and none of the attached Environment Templates (EnvironmentTemplate[0]) defines it. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).";
+    let jt = |later: &str, k_entries: &str, t_entries: &str| {
+        jt_ok(
+            &format!(
+                "parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\njobEnvironments:\n- name: E1\n  exclusiveGroup: G\n  hostRequirements:\n    attributes: [{{name: custom:attr.a, anyOf: '{{{{[]}}}}'}}]\n  variables: {{V: v}}\n{later}steps:\n- name: K\n{k_entries}  script: {{actions: {{onRun: {{command: x}}}}}}\n- name: T\n  enableIf: Param.Run\n{t_entries}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            ),
+            HEADER,
+        )
+    };
+    let other = |enable_if: &str| {
+        env_ok(&format!(
+            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nenvironment:\n  name: Other\n  exclusiveGroup: G\n{enable_if}  variables: {{W: w}}\n"
+        ))
+    };
+    let check = |jt: &JobTemplate, attachment: &EnvironmentTemplate| {
+        let attached = [AttachedEnvironmentTemplate::new(attachment)];
+        check_environment_templates(jt, &attached, &template_ctx(jt))
+    };
+    let disabled = other("  enableIf: 'false'\n");
+    let declines = "  dependencies: [{environment: Other, enableIf: 'false'}]\n";
+    // Other's `enableIf` is `false`: K stopped, K's entry not known, and K
+    // with no entry (step 6 disables it) are all known to enter E1.
+    let err = check(
+        &jt("", "  dependencies: [{environment: Missing}]\n", declines),
+        &disabled,
+    )
+    .unwrap_err();
+    assert_errors(&err.to_string(), "Submission", &[missing, error]);
+    for k in [
+        "  dependencies: [{environment: Other, enableIf: Param.Run}]\n",
+        "",
+    ] {
+        let err = check(&jt("", k, declines), &disabled).unwrap_err();
+        assert_errors(&err.to_string(), "Submission", &[error]);
+    }
+    // K enters Other, stopped or not, or may: not known to enter E1, and T,
+    // which declines Other, may.
+    let enabled = other("");
+    for k in [
+        "",
+        "  dependencies: [{environment: Other, enableIf: Param.Run}]\n",
+    ] {
+        check(&jt("", k, declines), &enabled).unwrap_or_else(|e| panic!("{k}: {e}"));
+    }
+    let err = check(
+        &jt("", "  dependencies: [{environment: Missing}]\n", declines),
+        &enabled,
+    )
+    .unwrap_err();
+    assert_errors(&err.to_string(), "Submission", &[missing]);
+    // A later member of the group does not stop K being known to enter E1.
+    let later = "- name: E2\n  exclusiveGroup: G\n  variables: {U: u}\n";
+    let unrelated = env_ok(
+        "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nenvironment:\n  name: Other\n  variables: {W: w}\n",
+    );
+    let err = check(&jt(later, "", ""), &unrelated).unwrap_err();
+    assert_errors(&err.to_string(), "Submission", &[error]);
+}
