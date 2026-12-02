@@ -8397,6 +8397,44 @@ fn an_empty_list_of_lists_is_not_a_list_of_strings() {
 }
 
 #[test]
+fn a_native_nulltype_list_with_elements_is_not_an_empty_list() {
+    // Only an empty `list[nulltype]` stands for `[]`. A caller can build a ListList
+    // that has elements and the `nulltype` hint directly, and its elements are
+    // checked rather than dropped.
+    let td = TestDirs::new();
+    let value = openjd_expr::ExprValue::ListList(
+        vec![
+            openjd_expr::ExprValue::String("a".into()),
+            openjd_expr::ExprValue::Null,
+        ],
+        openjd_expr::ExprType::NULLTYPE,
+        0,
+    );
+    for (param_type, expected) in [
+        (
+            "LIST[STRING]",
+            "Validation error: Parameter 'L': Cannot coerce list to LIST[STRING]",
+        ),
+        (
+            "LIST[INT]",
+            "Validation error: Parameter 'L': item[0]: Value 'a' is not a valid integer or integer string.",
+        ),
+    ] {
+        let jt = decode_job_template(
+            minimal_expr_job_template(&format!(r#"{{"name": "L", "type": "{param_type}"}}"#)),
+            Some(&["EXPR"]),
+            &CallerLimits::default(),
+        )
+        .expect("template decodes");
+        let mut input = JobParameterInputValues::new();
+        input.insert("L".into(), value.clone());
+        let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+            .expect_err("a list[nulltype] with elements is not an empty list");
+        assert_eq!(err.to_string(), expected, "{param_type}");
+    }
+}
+
+#[test]
 fn a_native_empty_list_still_meets_its_length_constraints() {
     let td = TestDirs::new();
     for param_type in ["LIST[STRING]", "LIST[PATH]", "LIST[BOOL]", "LIST[INT]"] {
@@ -10024,4 +10062,43 @@ fn create_job_orders_parameters_by_template_definition_then_name() {
             assert_eq!(key, &param.name, "run {run}");
         }
     }
+}
+
+#[test]
+fn job_parameter_values_in_order_lists_a_name_defined_twice_once_per_definition() {
+    // Validation refuses a name defined twice, so only a template that has not been
+    // validated reaches this. Its entry is listed once per definition, and the
+    // values no definition names follow in byte-wise name order.
+    let mut jt = decode_job_template(
+        minimal_job_template(
+            r#"{"name": "Zed", "type": "STRING", "default": "z"},
+               {"name": "Alp", "type": "STRING", "default": "a"}"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let defs = jt.parameter_definitions.as_mut().unwrap();
+    defs.push(defs[0].clone());
+    let mut values = openjd_model::JobParameterValues::new();
+    for name in ["b_extra", "Alp", "B_extra", "Zed", "a_extra"] {
+        values.insert(
+            name.into(),
+            openjd_model::JobParameterValue {
+                param_type: openjd_model::JobParameterType::String,
+                value: openjd_expr::ExprValue::String(name.into()),
+            },
+        );
+    }
+    let names: Vec<&str> = openjd_model::job_parameter_values_in_order(&jt, &values)
+        .into_iter()
+        .map(|(name, value)| {
+            assert_eq!(value.value, openjd_expr::ExprValue::String(name.clone()));
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["Zed", "Alp", "Zed", "B_extra", "a_extra", "b_extra"]
+    );
 }
