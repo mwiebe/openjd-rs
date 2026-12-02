@@ -3641,20 +3641,25 @@ fn a_steps_own_host_requirement_values_known_at_validation_are_checked_whatever_
         .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}"));
 }
 
-/// RFC 0011 `<Environment>` item 3 ("Before Job creation"): a Job
-/// Environment's host requirements are resolved per Step, so an error in
-/// their resolved values is reported at template validation only when a
-/// Step known to be enabled enters it, and so are its types.
+/// RFC 0011 `<Environment>` item 3 ("Before Job creation") and Template
+/// Schemas §4 `CONTROL_FLOW` rule 3: a Job Environment's host requirements
+/// are resolved per Step, so when a Step not known to be enabled may enter
+/// it and no Step known to be enabled is known to, they are checked at
+/// template validation only as a value Job creation may not evaluate, which
+/// leaves an error in their resolved values, and a type error, to each
+/// Step's Environment selection. Otherwise, including when no Step may
+/// enter it, they are checked as without `CONTROL_FLOW`.
 #[test]
-fn a_job_environments_host_requirement_values_are_checked_only_for_a_step_known_to_be_enabled() {
+fn a_job_environments_host_requirement_values_are_deferred_only_for_a_step_not_known_to_be_enabled()
+{
     let env = |activation: &str, any_of: &str| {
         format!(
             "jobEnvironments:\n- name: E\n  activation: {activation}\n  hostRequirements:\n    attributes: [{{name: custom:attr.a, anyOf: {any_of}}}]\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\n"
         )
     };
-    let step = |enable_if: &str, entry: &str| {
+    let step = |name: &str, enable_if: &str, entry: &str| {
         format!(
-            "steps:\n- name: S\n{enable_if}{entry}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            "- name: {name}\n{enable_if}{entry}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
         )
     };
     let errors = [
@@ -3662,28 +3667,82 @@ fn a_job_environments_host_requirement_values_are_checked_only_for_a_step_known_
         "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to no values: every item resolves to null or an empty list. An empty list is not allowed (Template Schemas §3.3.2); to have no requirement, write the field as one expression that resolves to null.",
     ];
     let request = "  dependencies: [{environment: E}]\n";
+    let request_if =
+        |enable_if: &str| format!("  dependencies: [{{environment: E, enableIf: {enable_if}}}]\n");
+    let pending = "  enableIf: Param.Run\n";
     for any_of in ["[\"{{null}}\"]", "[\"{{[]}}\"]"] {
-        // No Step known to be enabled enters E: left to each Step's
-        // Environment selection.
-        for (activation, enable_if, entry) in [
-            ("BY_DEFAULT", "  enableIf: Param.Run\n", ""),
-            ("ON_REQUEST", "", ""),
-            ("ON_REQUEST", "  enableIf: Param.Run\n", request),
+        // A Step not known to be enabled may enter E, and no Step known to
+        // be enabled is known to: left to each Step's Environment selection.
+        for (activation, steps) in [
+            ("BY_DEFAULT", step("T", pending, "")),
+            ("ON_REQUEST", step("T", pending, request)),
+            // The round 9 example: S is known to be enabled, and its entry
+            // for E is disabled or not known to be enabled.
+            (
+                "ON_REQUEST",
+                format!(
+                    "{}{}",
+                    step("T", pending, request),
+                    step("S", "", &request_if("'false'"))
+                ),
+            ),
+            (
+                "ON_REQUEST",
+                format!(
+                    "{}{}",
+                    step("T", pending, request),
+                    step("S", "", &request_if("Param.Run"))
+                ),
+            ),
             (
                 "BY_DEFAULT",
-                "",
-                "  dependencies: [{environment: E, enableIf: Param.Run}]\n",
+                format!(
+                    "{}{}",
+                    step("T", pending, ""),
+                    step("S", "", &request_if("Param.Run"))
+                ),
             ),
         ] {
             jt_ok(
-                &format!("{}{}", env(activation, any_of), step(enable_if, entry)),
+                &format!("{}steps:\n{steps}", env(activation, any_of)),
                 HR_HEADER,
             );
         }
-        // A Step known to be enabled enters it.
-        for (activation, entry) in [("BY_DEFAULT", ""), ("ALWAYS", ""), ("ON_REQUEST", request)] {
+        // Checked as without CONTROL_FLOW: a Step known to be enabled is
+        // known to enter E; or no Step may enter it; or only a Step known
+        // to be enabled may.
+        for (activation, steps) in [
+            ("BY_DEFAULT", step("S", "", "")),
+            ("ALWAYS", step("S", "", "")),
+            ("ON_REQUEST", step("S", "", request)),
+            (
+                "ON_REQUEST",
+                format!("{}{}", step("T", pending, request), step("S", "", request)),
+            ),
+            (
+                "ON_REQUEST",
+                format!("{}{}", step("S", "", ""), step("T", pending, "")),
+            ),
+            (
+                "ON_REQUEST",
+                format!(
+                    "{}{}",
+                    step("S", "", ""),
+                    step("T", pending, &request_if("'false'"))
+                ),
+            ),
+            ("BY_DEFAULT", step("S", "", &request_if("Param.Run"))),
+            (
+                "BY_DEFAULT",
+                format!(
+                    "{}{}",
+                    step("T", pending, &request_if("'false'")),
+                    step("S", "", "")
+                ),
+            ),
+        ] {
             fb1_check_err(
-                &format!("{}{}", env(activation, any_of), step("", entry)),
+                &format!("{}steps:\n{steps}", env(activation, any_of)),
                 &errors,
             );
         }
@@ -3691,7 +3750,10 @@ fn a_job_environments_host_requirement_values_are_checked_only_for_a_step_known_
     // A grouped Job Environment is never known to be entered: an attached
     // Environment may supersede it (Template Schemas §4, after item 10).
     // Nor is one that a Step's entry with a name that is not literal may
-    // name, such as a disabled one.
+    // name, such as a disabled one. So a Step that may enter one leaves it
+    // to Job creation, and a Step known to be enabled alone does not.
+    let min_error =
+        ["jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative."];
     for (exclusive, entry) in [
         ("  exclusiveGroup: G\n", ""),
         (
@@ -3699,32 +3761,51 @@ fn a_job_environments_host_requirement_values_are_checked_only_for_a_step_known_
             "  dependencies: [{environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}', enableIf: false}]\n",
         ),
     ] {
-        jt_ok(
-            &format!(
-                "jobEnvironments:\n- name: E\n{exclusive}  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\n{}",
-                step("", entry)
-            ),
-            HR_HEADER,
-        );
+        let src = |enable_if: &str| {
+            format!(
+                "jobEnvironments:\n- name: E\n{exclusive}  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{}",
+                step("S", enable_if, entry)
+            )
+        };
+        jt_ok(&src(pending), HR_HEADER);
+        fb1_check_err(&src(""), &min_error);
     }
-    // The expression form's own checks: `{{[]}}` resolves to an empty list.
-    let src = format!(
-        "{}{}",
-        "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  hostRequirements:\n    attributes: [{name: custom:attr.a, anyOf: '{{[]}}'}]\n  variables: {V: v}\n",
-        step("", "")
-    );
-    jt_ok(&src, HR_HEADER);
-    // A type error is left to those Steps too, as a part of an expression
-    // that a run may skip (Expression Language, "Names that Resolve
-    // Nowhere").
+    // An entry whose name is not literal may request an `ON_REQUEST` one.
+    let on_request = |entry: &str| {
+        format!(
+            "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{-1}}}}'}}]\n  variables: {{V: v}}\nsteps:\n{}",
+            step("S", pending, entry)
+        )
+    };
     jt_ok(
-        &format!(
-            "{}{}",
-            "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  hostRequirements:\n    amounts: [{name: amount.custom, min: '{{[1]}}'}]\n  variables: {V: v}\n",
-            step("", "")
+        &on_request(
+            "  dependencies: [{environment: '{{\\\"E\\\" if Param.Run else \\\"X\\\"}}'}]\n",
         ),
         HR_HEADER,
     );
+    fb1_check_err(&on_request(""), &min_error);
+    // The expression form's own checks, `{{[]}}` resolving to an empty
+    // list, and a type error, are left to those Steps too, as a part of an
+    // expression that a run may skip (Expression Language, "Names that
+    // Resolve Nowhere"), and are reported when no Step may enter E.
+    for (hr, message) in [
+        (
+            "attributes: [{name: custom:attr.a, anyOf: '{{[]}}'}]",
+            "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to an empty list. An empty list is not allowed; an expression that resolves to null omits the field instead (Template Schemas §3.3.2).",
+        ),
+        (
+            "amounts: [{name: amount.custom, min: '{{[1]}}'}]",
+            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFailed to parse interpolation expression at [0, 7]. Cannot coerce list[int] to float?\n  [1]\n  ^~~",
+        ),
+    ] {
+        let src = |steps: &str| {
+            format!(
+                "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  hostRequirements:\n    {hr}\n  variables: {{V: v}}\nsteps:\n{steps}"
+            )
+        };
+        jt_ok(&src(&step("T", pending, request)), HR_HEADER);
+        fb1_check_err(&src(&step("S", "", "")), &[message]);
+    }
 }
 
 /// RFC 0011 `<Environment>` item 3 ("Before Job creation") and Template
@@ -3783,6 +3864,40 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
         )],
     );
     jt_ok(&template("{{[1]}}", "  enableIf: 'false'\n", ""), HEADER);
+    // K, known to be enabled, takes N's default whenever E's `enableIf`,
+    // which reads it, is evaluated for K, but is not known to enter E. With
+    // no Step that is not known to be enabled that may take it, N's default
+    // is checked as without CONTROL_FLOW, which reports its type error; T,
+    // which may take it, leaves it to Job creation.
+    let read = |steps: &str| {
+        format!(
+            "parameterDefinitions:\n- {{name: F, type: BOOL, default: false}}\njobEnvironments:\n- name: E\n  enableIf: \"Env.Param.N > 0\"\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: '{{{{[1]}}}}'}}\n  variables: {{V: v}}\n- name: Y\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: 1}}\n  variables: {{W: w}}\nsteps:\n- name: K\n  script: {{actions: {{onRun: {{command: x}}}}}}\n{steps}"
+        )
+    };
+    let type_error = format!(
+        "{path}:\n\tFailed to parse interpolation expression at [0, 7]. Cannot coerce list[int] to int\n  [1]\n  ^~~"
+    );
+    let t = |entry: &str| {
+        read(&format!(
+            "- name: T\n  enableIf: Param.F\n{entry}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        ))
+    };
+    check_err(&read(""), &[&type_error]);
+    // T may take it: it has no entry, or one that gives N no value, or
+    // one that is not known to be enabled, or one for another Environment.
+    for entry in [
+        "",
+        "  dependencies: [{environment: E}]\n",
+        "  dependencies: [{environment: E, enableIf: Param.F, parameters: {N: 1}}]\n",
+        "  dependencies: [{environment: Y, parameters: {N: 1}}]\n",
+    ] {
+        jt_ok(&t(entry), HEADER);
+    }
+    // T's entry gives N a value, so T cannot take it.
+    check_err(
+        &t("  dependencies: [{environment: E, parameters: {N: 1}}]\n"),
+        &[&type_error],
+    );
 }
 
 /// What a field whose values are checked only for the Steps that take it
@@ -3927,11 +4042,13 @@ fn an_environment_templates_default_is_checked_as_job_creation_may_not_evaluate_
 /// A validator given the Environment Templates knows when a grouped Job
 /// Environment is entered first of its group by a Step known to be
 /// enabled, and then checks its resolved host requirements and the
-/// defaults that Step takes (RFC 0011 `<Environment>` item 3).
+/// defaults that Step takes (RFC 0011 `<Environment>` item 3). `T`, which
+/// is not known to be enabled and may enter `E1`, makes template validation
+/// leave those values to Job creation.
 #[test]
 fn check_environment_templates_checks_a_grouped_job_environment_it_knows_is_entered() {
     let jt = jt_ok(
-        "jobEnvironments:\n- name: E1\n  exclusiveGroup: G\n  envParameterDefinitions:\n  - {name: N, type: INT, default: '{{1 // 0}}'}\n  - {name: M, type: INT, default: '{{1 // 0}}'}\n  hostRequirements:\n    attributes: [{name: custom:attr.a, anyOf: '{{[]}}'}]\n  variables: {V: v}\nsteps:\n- name: S\n  dependencies: [{environment: E1, parameters: {M: 1}}]\n  script: {actions: {onRun: {command: x}}}\n",
+        "parameterDefinitions:\n- {name: Run, type: BOOL, default: true}\njobEnvironments:\n- name: E1\n  exclusiveGroup: G\n  envParameterDefinitions:\n  - {name: N, type: INT, default: '{{1 // 0}}'}\n  - {name: M, type: INT, default: '{{1 // 0}}'}\n  hostRequirements:\n    attributes: [{name: custom:attr.a, anyOf: '{{[]}}'}]\n  variables: {V: v}\nsteps:\n- name: S\n  dependencies: [{environment: E1, parameters: {M: 1}}]\n  script: {actions: {onRun: {command: x}}}\n- name: T\n  enableIf: Param.Run\n  dependencies: [{environment: E1, parameters: {N: 1, M: 1}}]\n  script: {actions: {onRun: {command: x}}}\n",
         HEADER,
     );
     let other = |group: &str| {

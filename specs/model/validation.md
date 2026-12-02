@@ -1223,20 +1223,33 @@ Consequences of the target types worth naming:
   runs pass 8 without these four checks and makes them itself (see job-creation.md
   "Superseded"). Without `ENV_PARAMS` job creation alone makes them.
 - **A Job Environment's host requirement values (CONTROL_FLOW).** RFC 0011 `<Environment>`
-  item 3 ("Before Job creation") resolves an Environment's `hostRequirements` per Step, and
-  makes an error in their resolved values before Job creation only for a Step known to be
-  enabled. So in a Job Template that lists `CONTROL_FLOW`, pass 8 checks the values of
-  `jobEnvironments[k].hostRequirements` (every resolved-value constraint, the checks over
-  more than one field above, and name uniqueness) in full only when a Step known to be
-  enabled certainly enters it: by its `activation`, the Step's literal `environment:` entry
-  and the Environment's `enableIf` as known then. A Step with an entry whose name is not
-  literal is not counted, and an Environment with an `exclusiveGroup` is never certainly
-  entered, since an attached Environment, first in the Job's Environment order, may
-  supersede it (Template Schemas §4 after item 10). `job_environment_taken` in `format_strings.rs` makes
-  this decision. The same holds for a
-  non-literal Environment parameter `default` (Template Schemas §4.5 item 2): its value is
-  checked in full only when such a Step takes it, entering the Environment with no value for
-  the parameter in its entry. Otherwise each such value is a
+  item 3 ("Before Job creation") and Template Schemas §4 `CONTROL_FLOW` rule 3 resolve an
+  Environment's `hostRequirements` per Step. So in a Job Template that lists `CONTROL_FLOW`,
+  pass 8 checks the values of `jobEnvironments[k].hostRequirements` (every resolved-value
+  constraint, the checks over more than one field above, and name uniqueness) as a value
+  that may not be evaluated, described below, exactly when a Step not known to be enabled
+  may enter it and no Step known to be enabled certainly enters it
+  (`job_environment_value_deferred` in `format_strings.rs`). Otherwise it checks them in full,
+  as without `CONTROL_FLOW`, including when no Step may enter the Environment.
+  - A Step certainly enters it (`job_environment_taken`) by its `activation`, the Step's
+    literal `environment:` entry and the Environment's `enableIf` as known then. A Step with
+    an entry whose name is not literal is not counted, and an Environment with an
+    `exclusiveGroup` is never certainly entered, since an attached Environment, first in the
+    Job's Environment order, may supersede it (Template Schemas §4 after item 10).
+  - A Step may enter it (`job_environment_may_be_taken`, `Environment::may_be_entered`)
+    unless its Sessions are known not to: the Environment's `enableIf` is known to be
+    `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST` one is known to be disabled,
+    or an `ON_REQUEST` one has no entry. An entry whose name is not literal may name it.
+  - The Step's own `enableIf`, and a body Step's loop's `enableIf` and `while`, count for
+    neither.
+
+  The same holds for a non-literal Environment parameter `default` (Template Schemas §4.5
+  item 2), with "takes" for "enters": a Step may take it when it may enter the
+  Environment and none of its entries for it both gives the parameter a value and is known
+  to be enabled, and certainly takes it when it certainly enters the Environment and its
+  entry gives no value for the parameter. A `default` that is not deferred is checked as
+  `ENV_PARAMS` checks it, in full only where `defaults_taken` says a Step known to be enabled
+  takes it. A value that is deferred is a
   [value that may not be evaluated](#environment-parameter-scopes-env_params): only the
   errors the Expression Language reports in a part of an expression that a run may skip
   (`ExpressionError::is_independent_of_values`: a name that resolves nowhere and an
@@ -1244,12 +1257,9 @@ Consequences of the target types worth naming:
   target type as at Job creation. The same check is made for an `environment:` entry's values
   for a Step not known to be enabled, whose resolution and conversion are part of its
   Environment selection. Each Step that takes the field checks its value in its Environment
-  selection. Literal text is checked by structure whatever. A type error in such a value
-  (`min: '{{[1]}}'`) is therefore not reported before Job creation: this follows RFC 0010's
-  rule for a value job creation may not evaluate, where RFC 0011 `<Environment>` item 3
-  ("Before Job creation") asks for the value's type checks too. Without `CONTROL_FLOW` a Job
-  Environment's host requirement values are checked in full, and a `default` as the
-  `ENV_PARAMS` rule above says.
+  selection. Literal text is checked by structure whatever. So `min: '{{[1]}}'` in an
+  `ON_REQUEST` Job Environment that only a Step with `enableIf: Param.Run` requests is not
+  reported before Job creation, and is reported when no Step requests it.
 
   An Environment with an `exclusiveGroup` is checked this way at template validation. A
   validator given the Environment Templates (`check_environment_templates`) knows when the
