@@ -699,11 +699,12 @@ pub(super) fn combine_step_host_requirements(
                     .values
                     .as_ref()
                     .map_or_else(String::new, |v| v.equality_key());
+                // The values hold every parameter that converts, so they
+                // also say which are unresolved.
                 if sv.unresolved.is_empty() {
                     groups.add(key, s, || sv.values);
                 } else {
-                    let names: Vec<&str> = sv.unresolved.iter().map(|(n, _)| *n).collect();
-                    partial.add(format!("{key}\0{}", names.join("\0")), s, || sv);
+                    partial.add(key, s, || sv);
                 }
                 continue;
             }
@@ -828,6 +829,25 @@ fn check_partially_resolved(
     tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
     let mut found = ValidationErrors::default();
     tvfs::check_partially_resolved_host_requirements(&source.ctx, hr, &symtab, hr_path, &mut found);
+    // Pass 8 compares an amount's bounds only when both are literals; one
+    // job creation resolves compares them whenever both resolve, so do the
+    // same where both resolve here whatever the unresolved values are.
+    for (i, a) in hr.amounts.iter().flatten().enumerate() {
+        let bound = |fs: &Option<openjd_expr::FormatString>| {
+            let fs = fs.as_ref()?;
+            ranges::resolve_to_f64(fs, &symtab, "", sub.budgets)
+                .ok()
+                .flatten()
+        };
+        if let (Some(min), Some(max)) = (bound(&a.min), bound(&a.max)) {
+            if min > max {
+                found.add(
+                    &path_index(&path_field(hr_path, "amounts"), i),
+                    format!("min ({min}) > max ({max})."),
+                );
+            }
+        }
+    }
     errors.errors.extend(found.errors.into_iter().map(|mut e| {
         e.message = with_note(&e.message, note);
         e

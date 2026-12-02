@@ -444,3 +444,164 @@ fn requirements_no_step_resolves_are_resolved_for_the_job() {
         ],
     );
 }
+
+// ── Audit round 1 ─────────────────────────────────────────────────────
+
+/// A superseded Environment whose literal `enableIf` is `false` for the
+/// Step has its `hostRequirements` resolved for no Step, so they are
+/// checked once for the Job, where an error that depends on `N` is not
+/// reported.
+#[test]
+fn a_superseded_environments_literal_false_enable_if_skips_its_requirements() {
+    let reqs = requires("{{ ['a'][Env.Param.N] }}");
+    let job = create_ok(
+        &grouped(&format!("enableIf: false, {reqs}"), "", "5"),
+        &[],
+        &[],
+    );
+    assert_eq!(job.job.steps[0].host_requirements, None);
+}
+
+/// A missing value stops a superseded Environment's `enableIf` and
+/// `hostRequirements` for the Step, so neither is evaluated for it, and
+/// each is evaluated once for the Job.
+#[test]
+fn a_missing_value_stops_a_superseded_environments_fields_for_the_step() {
+    let b = format!(
+        "enableIf: \"Param.X // Param.Y > Env.Param.N\", {}",
+        requires("{{ ['a'][Param.X - 5] }}")
+    );
+    create_err(
+        &grouped(&b, "", ""),
+        &[],
+        &[("Y", "0")],
+        "JobTemplate",
+        &[
+            &missing_named("'B'", "N"),
+            &division_error("jobEnvironments[1]", ENABLE_IF_NOTE),
+            &checked_index_error(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf[0]",
+                24,
+                REQUIREMENTS_NOTE,
+            ),
+        ],
+    );
+}
+
+/// `check_environment_templates` evaluates nothing for the Job, and no
+/// superseded Environment's `enableIf` for a Step.
+#[test]
+fn check_evaluates_no_field_only_job_creation_evaluates() {
+    let superseded = grouped("enableIf: \"Param.X // Param.Y > 0\", ", "", "5");
+    assert_eq!(check(&superseded, &[]).unwrap(), Vec::<String>::new());
+    let stopped = format!(
+        "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}]\n\
+         steps:\n- name: S\n  dependencies: [{{environment: Missing}}]\n  \
+         stepEnvironments:\n  - {{name: SE, enableIf: \"Param.L[4] == 1\", variables: {{V: s}}}}\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    );
+    let err = check(&stopped, &[]).expect_err("the missing entry");
+    assert!(!err.to_string().contains("stepEnvironments"), "{err}");
+}
+
+/// A stopped Step's Step Environment `enableIf` is evaluated for the Job
+/// with `Step.Name` concrete: `Step.Name == 'T'` makes it `false` whatever
+/// the rest is, so the later error is not reached.
+#[test]
+fn a_stopped_steps_step_environment_enable_if_has_step_name_concrete() {
+    let jt = |name: &str| {
+        format!(
+            "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}]\n\
+             steps:\n- name: S\n  dependencies: [{{environment: Missing}}]\n  \
+             stepEnvironments:\n  - {{name: SE, enableIf: \"Step.Name == '{name}' and Param.L[4] == \
+             1\", variables: {{V: s}}}}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let err = |name: &str| {
+        crate::env_params_common::create(&jt(name), &[], &[])
+            .expect_err("the missing entry")
+            .to_string()
+    };
+    assert!(
+        err("S").contains("stepEnvironments[0] -> enableIf"),
+        "{}",
+        err("S")
+    );
+    assert!(!err("T").contains("stepEnvironments"), "{}", err("T"));
+}
+
+/// `hostRequirements` checked for the Job come after every Step's step 8
+/// errors, and an amount's bounds are compared there and where a value is
+/// unresolved, as when they are resolved for a Step.
+#[test]
+fn requirements_checked_for_the_job_order_and_bounds() {
+    let head = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                FEATURE_BUNDLE_1]\nname: J\n";
+    // Step S1 enters E, whose requirements fail for it; L, which no Step
+    // enters, is checked for the Job, after S1's error.
+    let jt = format!(
+        "{head}parameterDefinitions: [{{name: I, type: INT, default: 0}}, {{name: X, type: INT, \
+         default: 10}}]\njobEnvironments:\n\
+         - {{name: L, activation: ON_REQUEST, {}variables: {{V: l}}}}\n\
+         - {{name: E, activation: ON_REQUEST, {}variables: {{V: e}}}}\n\
+         steps:\n- name: S0\n  script: {{actions: {{onRun: {{command: x}}}}}}\n\
+         - name: S1\n  dependencies: [{{environment: E}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n",
+        requires("{{ ['a'][Param.I] }}"),
+        requires("{{ ['a'][Param.I // 1] }}"),
+    );
+    create_err(
+        &jt,
+        &[],
+        &[("I", "5")],
+        "JobTemplate",
+        &[
+            &index_error(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf",
+                "Resolved for Step 'S1'.",
+            ),
+            &checked_index_error(
+                "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf[0]",
+                20,
+                REQUIREMENTS_NOTE,
+            ),
+        ],
+    );
+    let bounds =
+        "hostRequirements: {amounts: [{name: amount.custom, min: \"{{Param.X}}\", max: 1}]}, ";
+    let bounds_error = |note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> amounts[0]:\n\tmin (10) > max (1). {note}"
+        )
+    };
+    let with_head = |s: String| s.replacen(HEAD, head, 1);
+    create_err(
+        &with_head(grouped(bounds, "", "1")),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&bounds_error("Resolved for Step 'S'.")],
+    );
+    create_err(
+        &with_head(grouped(bounds, "", "\"{{Param.Many}}\"")),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&bounds_error("Resolved for Step 'S'.")],
+    );
+    create_err(
+        &with_head(grouped(&format!("enableIf: false, {bounds}"), "", "1")),
+        &[],
+        &[],
+        "JobTemplate",
+        &[&bounds_error(REQUIREMENTS_NOTE)],
+    );
+    // Equal bounds are within the rule, on both paths.
+    for b in [bounds.to_string(), format!("enableIf: false, {bounds}")] {
+        create_ok(
+            &with_head(grouped(&b, "", "\"{{Param.Many}}\"")),
+            &[],
+            &[("X", "1")],
+        );
+    }
+}

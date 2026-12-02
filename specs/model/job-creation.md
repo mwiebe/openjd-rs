@@ -938,8 +938,8 @@ ones are handled alike.
   some value that fails to resolve or does not convert, that value is `unresolved[T]` and the
   requirements are checked as template validation checks them (pass 8,
   `check_partially_resolved_host_requirements`), so an error is reported only where it holds
-  whatever that value is, with the same note. The result is not combined, and the requirements
-  it discards are not recorded.
+  whatever that value is, with the same note, and an amount's `min` and `max` are compared where
+  both resolve. The result is not combined, and the requirements it discards are not recorded.
 - **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
   none of whose entered Environments has requirements left keeps its own unchanged (`None` when
   it has none).
@@ -958,15 +958,19 @@ parameter's type, the `default`s unused. The `enableIf` is evaluated as at step 
 reported at `<environment path> -> enableIf`, filed after every Step's step 6 errors, with
 "Evaluated once for the Job, since no Step evaluated it, with every Env.Param.* and
 Env.RawParam.* unresolved." appended. The `hostRequirements` are checked as template validation
-checks them (pass 8), and each error is reported at its field, filed after every Step's step 8
+checks them (pass 8), an amount's `min` and `max` compared where both resolve, and each error is
+reported at its field, filed after every Step's step 8
 errors, with "Resolved once for the Job, since no Step resolved them, with every Env.Param.* and
 Env.RawParam.* unresolved." appended. So `1 / 0`, an undefined name, and `Param.X // Param.Y`
-with `Y` of `0` are errors, and `10 // Env.Param.N` is not. The results are discarded.
+with `Y` of `0` are errors, and `10 // Env.Param.N` is not. The results are discarded. A Job
+Environment named like an earlier one (a template-validation error), which no Step reaches, is
+evaluated for the Job the same way.
 
 A stopped Step's Step Environments (which read no `Env.*` values) have their `enableIf`s
 evaluated once for the Job the same way, in the Step's template scope with `Step.Name` concrete
 and each of the Step's `let` bindings as `unresolved[T]` of the type of its value, each error at
-`steps[i] -> stepEnvironments[j] -> enableIf`, filed after every Step's step 6 errors, with
+`steps[i] -> stepEnvironments[j] -> enableIf`, filed after every Step's step 6 errors (by `j`,
+then by Step, so several stopped Steps' errors interleave), with
 "Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
 unresolved." appended. `check_environment_templates` evaluates nothing for the Job.
 
