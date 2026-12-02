@@ -88,11 +88,8 @@ the 11 `*UserInterface` struct types (`StringUserInterface`,
 `BoolUserInterface`, `RangeExprUserInterface`,
 `ListSimpleUserInterface`, `ListPathUserInterface`,
 `ListIntUserInterface`, `ListFloatUserInterface`,
-`HiddenOnlyUserInterface`), `template::FileFilter`,
-`template::StepParameterSpaceDefinition`, and the ENV_PARAMS types
-`template::EnvironmentActivation`, `template::EnvironmentParameterDefinition`,
-`template::EnvironmentParameterValue`, `template::EnvironmentParameterValueMap`
-and `template::ExprField` (see [template-types.md](template-types.md)) — are all reachable as
+`HiddenOnlyUserInterface`), `template::FileFilter`, and
+`template::StepParameterSpaceDefinition` — are all reachable as
 `openjd_model::template::*`. Callers can read fields, write
 function signatures that take `&template::StepTemplate`, and
 pattern-match on `template::JobParameterDefinition` variants to
@@ -497,12 +494,7 @@ impl JobTemplate {
 
     /// Build a ModelProfile from the template's declared
     /// specificationVersion + extensions. Entries in `extensions` that
-    /// don't name a known `ModelExtension` are silently skipped.
-    /// `ENV_PARAMS` is included; decoding accepts a template that lists
-    /// it only with `CallerLimits::accept_unreleased_env_params`, but a
-    /// template deserialized directly, without `decode_*`, is not
-    /// validated and keeps it, so `create_job` needs a context that
-    /// enables ENV_PARAMS for it.
+    /// don't parse as a known `ModelExtension` are silently skipped.
     pub fn profile(&self) -> ModelProfile;
 
     /// Convenience: `ValidationContext::from_profile(self.profile())`.
@@ -1240,16 +1232,7 @@ impl ModelExtension {
 }
 
 pub type Extensions = HashSet<ModelExtension>;
-```
 
-`ModelExtension::ALL` lists the extensions the library fully supports, which callers use as
-their default allowlist. `EnvParams` is not in it, and `"ENV_PARAMS".parse::<ModelExtension>()`
-fails as for any unknown name. Decoding accepts a template that lists `ENV_PARAMS` only with
-the `#[doc(hidden)]` opt-in `CallerLimits::accept_unreleased_env_params` (below), which only
-this crate's tests set. Both are unstable and may change in any release. See
-[README.md](README.md#specification-version-coverage).
-
-```rust
 /// Model-side profile: spec revision + enabled extensions.
 ///
 /// `ModelProfile` is the bridge to `openjd-expr`: call
@@ -1331,13 +1314,6 @@ pub struct CallerLimits {
     /// spec-recommended default (`openjd_expr::DEFAULT_OPERATION_LIMIT`,
     /// 10 million).
     pub max_eval_operations: Option<usize>,
-    /// Not a limit: accept a template that lists `ENV_PARAMS`, whose
-    /// support is not complete. Default `false`, under which decoding
-    /// reports `ENV_PARAMS` as unsupported even when
-    /// `supported_extensions` lists it. Only this crate's own tests set
-    /// it; it goes away once the extension is fully supported.
-    #[doc(hidden)]
-    pub accept_unreleased_env_params: bool,
 }
 
 /// The thing every validation and instantiation function takes — a

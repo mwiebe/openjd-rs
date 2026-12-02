@@ -267,6 +267,8 @@ pub(super) struct Submission<'a> {
     /// The attached Environment Templates, in the scheduler's order.
     pub(super) attached: &'a [AttachedEnvironmentTemplate<'a>],
     job_parameter_values: &'a JobParameterValues,
+    /// The Job Template's parameter names, in definition order.
+    parameter_order: Vec<String>,
     pub(super) ctx: &'a ValidationContext,
     /// The prefix of every path into the Job Template: `JobTemplate` when
     /// Environment Templates are attached, and empty when none is, so that
@@ -322,11 +324,13 @@ impl<'a> Submission<'a> {
         // is not known here, so only its canonical form is checked, and
         // only in a template that lists ENV_PARAMS (§2.10);
         // `preprocess_job_parameters` checks the value as written.
-        for param in &parameters::merge_job_parameter_definitions(job_template, &[])? {
+        let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
+        for param in &merged {
             if let Some(jpv) = job_parameter_values.get(&param.name) {
                 param.check_constraints(&jpv.value)?;
             }
         }
+        let parameter_order = merged.into_iter().map(|p| p.name).collect();
         let limits = EffectiveLimits::from_context(ctx);
         let budgets = EvalBudgets::from_ctx(ctx);
         let has_expr = ctx.profile.has_extension(ModelExtension::Expr);
@@ -367,6 +371,7 @@ impl<'a> Submission<'a> {
             job_template,
             attached,
             job_parameter_values,
+            parameter_order,
             ctx,
             job_path,
             job_name,
@@ -423,6 +428,7 @@ impl<'a> Submission<'a> {
             job_template,
             attached,
             job_parameter_values: no_values,
+            parameter_order: Vec::new(),
             ctx,
             job_path,
             job_name: String::new(),
@@ -479,6 +485,37 @@ impl<'a> Submission<'a> {
         Ok(())
     }
 
+    /// `Job.parameters`: the entries given for the Job Template's
+    /// parameters, in definition order, then the rest, such as those
+    /// Environment Templates contribute, in byte-wise name order.
+    /// `job_parameter_values` is a HashMap, so its iteration order can
+    /// differ from one map to the next.
+    fn parameters(&self) -> IndexMap<String, job::JobParameter> {
+        let values = self.job_parameter_values;
+        let defined: std::collections::HashSet<&str> =
+            self.parameter_order.iter().map(String::as_str).collect();
+        let mut others: Vec<_> = values
+            .iter()
+            .filter(|(name, _)| !defined.contains(name.as_str()))
+            .collect();
+        others.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        self.parameter_order
+            .iter()
+            .filter_map(|name| values.get_key_value(name))
+            .chain(others)
+            .map(|(name, pv)| {
+                (
+                    name.clone(),
+                    job::JobParameter {
+                        name: name.clone(),
+                        param_type: pv.param_type,
+                        value: pv.value.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// The Job from the Job Template alone: without the attached
     /// Environments, and with no Step's `environments` set.
     fn job(&self, steps: Vec<job::Step>) -> job::Job {
@@ -495,20 +532,7 @@ impl<'a> Submission<'a> {
                     .filter_map(|e| std::str::FromStr::from_str(e.as_str()).ok())
                     .collect()
             }),
-            parameters: self
-                .job_parameter_values
-                .iter()
-                .map(|(name, pv)| {
-                    (
-                        name.clone(),
-                        job::JobParameter {
-                            name: name.clone(),
-                            param_type: pv.param_type,
-                            value: pv.value.clone(),
-                        },
-                    )
-                })
-                .collect::<IndexMap<_, _>>(),
+            parameters: self.parameters(),
             steps,
             job_environments: jt.job_environments.as_ref().map(|envs| {
                 envs.iter()
