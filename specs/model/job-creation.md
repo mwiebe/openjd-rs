@@ -1548,16 +1548,16 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   layer function template validation and job creation share (`wrap_layers_of_documents`), so this
   is its third caller and a clash that exists only with the attachments is reported, including one
   entered because its `enableIf` is not evaluated, as job creation counts it. With `CONTROL_FLOW`,
-  a Job Environment with an `exclusiveGroup` that the attachments leave first of its group for
-  a Step known to be enabled also gets the checks of its own resolved values that template
-  validation left to job creation: its `hostRequirements`, and the non-literal `default` of
-  each parameter such a Step does not supply, once per Environment, after the Steps' value
-  checks (see [validation.md](validation.md)), with
-  `check_grouped_job_environment_values`. So does one that template validation left to job
-  creation when the attachments leave no Step that is not known to be enabled that may enter
-  it (`Entered` or `NotKnown`, or stopped), such as an attached member of its group that
-  supersedes it for every Step: then its `hostRequirements` are checked as without
-  `CONTROL_FLOW`;
+  a Job Environment with an `exclusiveGroup` whose `hostRequirements` template validation left
+  to job creation, because a Step not known to be enabled may enter it, gets their full check
+  once per Environment, after the Steps' value checks (see [validation.md](validation.md)),
+  with `check_job_environment_host_requirements`, when the attachments leave it first of its
+  group for a Step known to be enabled, or leave no Step that is not known to be enabled that
+  may enter it (`Entered` or `NotKnown`), such as when an attached member of its group
+  supersedes it for every Step. For a stopped Step, which has only its step 4 statuses, an
+  earlier member of the group that step 4 enters with an `enableIf` known to be `true`
+  supersedes it. As without `CONTROL_FLOW`, no non-literal `default` of a grouped Job
+  Environment is checked;
 - step 8: an Environment's `hostRequirements` (with a document that lists `ENV_PARAMS`), when every
   item reads only `Job.EnvNames` and the Environment's own `Env.*` values, are resolved whole by job
   creation's resolver, for the Steps that certainly enter it and those it is certainly superseded
