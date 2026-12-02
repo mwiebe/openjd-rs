@@ -8399,8 +8399,8 @@ fn an_empty_list_of_lists_is_not_a_list_of_strings() {
 #[test]
 fn a_native_nulltype_list_with_elements_is_not_an_empty_list() {
     // Only an empty `list[nulltype]` stands for `[]`. A caller can build a ListList
-    // that has elements and the `nulltype` hint directly, and its elements are
-    // checked rather than dropped.
+    // that has elements and the `nulltype` hint directly. It is not taken as `[]`:
+    // LIST[STRING] refuses the whole list, and LIST[INT] checks each element.
     let td = TestDirs::new();
     let value = openjd_expr::ExprValue::ListList(
         vec![
