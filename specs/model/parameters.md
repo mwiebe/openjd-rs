@@ -222,16 +222,17 @@ two input modes:
   native value for PATH is refused before it is resolved, in the same form as STRING's refusal of
   a list: `Parameter 'P': Cannot coerce bool to PATH`. STRING itself takes a native int, float or
   bool as its text. openjd-model-for-python refuses these values for PATH too: its `Path()` raises
-  `TypeError`. A refused value is named by its expression type, so a list says what it holds
-  (`Cannot coerce list[list[int]] to LIST[STRING]`, `Cannot coerce nulltype to PATH`,
-  `Cannot coerce unresolved[int] to INT`). A list is named by the element type it stores, so a
-  `ListList` built by hand with an element type its elements don't have is named by that type: one
-  holding `"a"` and `null` with element type `nulltype` is `list[nulltype]`. A native list under
-  `LIST[INT]`, `LIST[FLOAT]` or `LIST[LIST[INT]]` is coerced element by element through the same
-  rule as the JSON text form (`coerce_list_elements`), so `[" 1", "2 "]` as a list of strings is
-  `[1, 2]`, exactly as the text `'[" 1", "2 "]'` is, and a FLOAT string keeps its spelling. A list
-  of lists is always rebuilt this way, so it comes out as `list[list[int]]` even when empty. A
-  native empty list with no element type (`list[nulltype]`, which the Python
+  `TypeError`. A refused value is named by its expression type (`ExprValue::expr_type`):
+  `Cannot coerce list[list[int]] to LIST[STRING]`, `Cannot coerce nulltype to PATH`,
+  `Cannot coerce unresolved[int] to INT`. A `ListList` is named `list[E]` for the element type `E`
+  it stores, not by its elements, so one built by hand holding `"a"` and `null` with element type
+  `nulltype` is `list[nulltype]`. Two element types give another name: `unresolved[T]` gives
+  `unresolved[list[T]]`, and an element type already at the type depth limit gives `list[any]`. A
+  native list under `LIST[INT]`, `LIST[FLOAT]` or `LIST[LIST[INT]]` is coerced element by element
+  through the same rule as the JSON text form (`coerce_list_elements`), so `[" 1", "2 "]` as a list
+  of strings is `[1, 2]`, exactly as the text `'[" 1", "2 "]'` is, and a FLOAT string keeps its
+  spelling. A list of lists is always rebuilt this way, so it comes out as `list[list[int]]` even
+  when empty. A native empty list with no element type (`list[nulltype]`, which the Python
   bindings pass for `[]`) is accepted for every list type and comes out as that type's `[]` text
   does. Otherwise the other list types need their exact list variant: a `ListPath` value,
   empty or not, is refused for `LIST[STRING]` and `LIST[PATH]` by design. **Known gaps:** a native `LIST[BOOL]`

@@ -10364,3 +10364,44 @@ fn a_scalar_parameter_names_a_refused_native_value_by_its_expression_type() {
         }
     }
 }
+
+#[test]
+fn a_hand_built_list_is_named_by_the_element_type_it_stores() {
+    // A ListList is named `list[E]` for its stored element type `E`, not by its
+    // elements. An `unresolved[T]` element type gives `unresolved[list[T]]`, and an
+    // element type already at the type depth limit gives `list[any]`.
+    use openjd_expr::{ExprType, ExprValue};
+    let td = TestDirs::new();
+    let mut deepest = ExprType::INT;
+    while let Ok(deeper) = ExprType::list(deepest.clone()) {
+        deepest = deeper;
+    }
+    let jt = decode_job_template(
+        minimal_expr_job_template(r#"{"name": "L", "type": "LIST[STRING]"}"#),
+        Some(&["EXPR"]),
+        &CallerLimits::default(),
+    )
+    .expect("template decodes");
+    let held = vec![ExprValue::String("a".into()), ExprValue::Null];
+    for (element_type, type_text) in [
+        (ExprType::INT, "list[int]"),
+        (
+            ExprType::unresolved(ExprType::INT).unwrap(),
+            "unresolved[list[int]]",
+        ),
+        (deepest, "list[any]"),
+    ] {
+        let mut input = JobParameterInputValues::new();
+        input.insert(
+            "L".into(),
+            ExprValue::ListList(held.clone(), element_type.clone(), 0),
+        );
+        let err = preprocess_job_parameters(&jt, &input, &[], &round_trip_options(&td))
+            .expect_err("a hand-built ListList is not a LIST[STRING] value");
+        assert_eq!(
+            err.to_string(),
+            format!("Validation error: Parameter 'L': Cannot coerce {type_text} to LIST[STRING]"),
+            "{type_text}"
+        );
+    }
+}

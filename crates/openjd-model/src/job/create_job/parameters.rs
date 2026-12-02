@@ -824,7 +824,8 @@ pub(super) fn coerce_to_job_parameter_type(
 }
 
 /// The message for a native `value` that no rule coerces to `param_type`. It names
-/// the value's expression type, so a list says what it holds (`list[list[int]]`).
+/// the value's expression type ([`openjd_expr::ExprValue::expr_type`]), so a list
+/// of lists of ints is `list[list[int]]`.
 fn cannot_coerce(value: &openjd_expr::ExprValue, param_type: JobParameterType) -> String {
     format!(
         "Cannot coerce {} to {}",
