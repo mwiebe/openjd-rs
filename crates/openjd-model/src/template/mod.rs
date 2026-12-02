@@ -34,20 +34,6 @@ pub use parameters::{
     JobStringParameterDefinition, PathUserInterface, StringUserInterface,
 };
 pub use parameters::{FlexFloat, FlexInt};
-/// `deserialize_with` for an optional key whose value may not be `null`:
-/// a present key decodes as `Some`, and a present `null` is a decode error
-/// at the key ("invalid type: null, expected ..."), where a plain `Option`
-/// would read it as absent. Pair it with `#[serde(default)]`, which gives
-/// `None` when the key is absent. The `ENV_PARAMS` keys use it, so that a
-/// `null` value cannot hide a key that template validation rejects.
-pub(crate) fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
 // expr_parameters (EXPR-extension job parameter types)
 pub(crate) use expr_parameters::{check_range_expr_length, RangeExprLengthCheck};
 pub use expr_parameters::{
@@ -88,7 +74,39 @@ pub use task_parameters::{
     StringTaskParameterDefinition, TaskParameterDefinition,
 };
 // constrained_strings
-pub(crate) use constrained_strings::is_identifier;
 #[cfg(test)]
 pub use constrained_strings::Identifier;
 pub use constrained_strings::{is_identifier, Description, ExtensionName};
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::template::JobTemplate;
+
+    /// A job template whose one Step has a task parameter of every type, named
+    /// for its type (`I`, `F`, `S`, `P`, `C` for CHUNK[INT]).
+    pub(crate) fn template_with_every_task_parameter_type() -> JobTemplate {
+        let v: serde_json::Value = serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["EXPR", "TASK_CHUNKING"],
+            "name": "every-task-parameter-type",
+            "steps": [{
+                "name": "S",
+                "parameterSpace": {"taskParameterDefinitions": [
+                    {"name": "I", "type": "INT", "range": [1]},
+                    {"name": "F", "type": "FLOAT", "range": [1.5]},
+                    {"name": "S", "type": "STRING", "range": ["s"]},
+                    {"name": "P", "type": "PATH", "range": ["/p"]},
+                    {"name": "C", "type": "CHUNK[INT]", "range": "1-3",
+                     "chunks": {"defaultTaskCount": 2, "rangeConstraint": "CONTIGUOUS"}}
+                ]},
+                "script": {"actions": {"onRun": {"command": "echo"}}}
+            }]
+        });
+        crate::decode_job_template(
+            v,
+            Some(&["EXPR", "TASK_CHUNKING"]),
+            &crate::CallerLimits::default(),
+        )
+        .unwrap()
+    }
+}

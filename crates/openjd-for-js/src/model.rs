@@ -304,7 +304,6 @@ impl JsCallerLimits {
             max_resolved_data_len: self.max_resolved_data_len,
             max_eval_memory_bytes: self.max_eval_memory_bytes,
             max_eval_operations: self.max_eval_operations,
-            accept_unreleased_env_params: false,
         }
     }
 

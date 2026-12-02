@@ -227,9 +227,6 @@ pub(crate) fn validate_job_template(
     // Pass 11: ENV_PARAMS (validate or reject)
     env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
 
-    // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
-    env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
-
     errors.into_result("JobTemplate")
 }
 

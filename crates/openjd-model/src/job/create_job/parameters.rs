@@ -734,22 +734,6 @@ impl MergedParameterDefinition {
         crate::template::check_range_expr_length(name, what, s, min, max)
             .map_err(ModelError::DecodeValidation)
     }
-
-    /// Check a RANGE_EXPR value as written, a submitted string or number or
-    /// a `default`, against the merged `minLength` and `maxLength` of the
-    /// definitions whose document lists `ENV_PARAMS` (§2.10). Its canonical
-    /// form is checked by [`check_constraints`](Self::check_constraints),
-    /// against the same bounds.
-    pub(crate) fn check_range_expr_written(&self, written: &str) -> Result<(), ModelError> {
-        Self::check_range_expr_length(
-            &self.name,
-            written,
-            r,
-            self.env_params_min_length,
-            self.env_params_max_length,
-        )
-        .map_err(ModelError::DecodeValidation)
-    }
 }
 
 /// Coerce an `ExprValue` to the target `JobParameterType`.
