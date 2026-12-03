@@ -926,7 +926,9 @@ fn an_attribute_list_that_resolves_empty_or_too_long_is_checked_everywhere() {
 /// unresolved value as any number of values, unless its type is `string`,
 /// so a list is reported only when a rule holds whatever that value is. A name
 /// that embeds an unresolved value is named by its template text, and the
-/// single-valued rule is reported once where pass 8 already reports it.
+/// single-valued rule is reported once where pass 8 already reports it. A
+/// list known at template validation to hold more than 50 values is
+/// reported there, by pass 8, before the Job is created.
 #[test]
 fn an_attribute_list_count_that_depends_on_an_unresolved_value_is_not_reported() {
     let os = "attr.worker.os.family";

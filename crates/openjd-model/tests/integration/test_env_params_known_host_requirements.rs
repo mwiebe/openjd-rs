@@ -11,7 +11,9 @@
 //! leaves the check to job creation, and without `ENV_PARAMS` job creation
 //! alone makes them.
 
-use crate::env_params_common::{env_err, env_ok, job_err, job_err_with, job_ok, jt_with, ALLOW};
+use crate::env_params_common::{
+    create_err, env_err, env_ok, job_err, job_err_with, job_ok, jt_with, ALLOW,
+};
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -108,6 +110,18 @@ fn known_cases() -> Vec<(String, &'static str, String)> {
             "amounts[0]",
             "min (5) > max (2.5).".into(),
         ),
+        // Text with interpolations is known by its text, as job creation
+        // reads it.
+        (
+            "{amounts: [{name: amount.worker.vcpu, min: '{{5}}.5', max: 2}]}".into(),
+            "amounts[0]",
+            "min (5.5) > max (2).".into(),
+        ),
+        (
+            "{amounts: [{name: amount.worker.vcpu, min: ' {{3}}{{0}} ', max: '{{2}}'}]}".into(),
+            "amounts[0]",
+            "min (30) > max (2).".into(),
+        ),
         (
             "{attributes: [{name: attr.worker.os.family, allOf: [\"{{'linux'}}\", \
              \"{{'windows'}}\"]}]}"
@@ -185,8 +199,9 @@ fn a_steps_host_requirement_values_known_at_validation_are_checked() {
     }
 }
 
-/// A rule broken by literals alone is reported once, by structure, and a
-/// list of more than 50 items as written is reported by structure only.
+/// A rule that structure checks is reported once, by structure: one broken
+/// by literals alone, a list of more than 50 items as written, and a list
+/// written as `[]`. A bound that is not a finite number is not compared.
 #[test]
 fn a_rule_that_literals_break_is_reported_by_structure_alone() {
     for (hr, field, message) in [
@@ -200,13 +215,25 @@ fn a_rule_that_literals_break_is_reported_by_structure_alone() {
             "attributes[0] -> allOf",
             SINGLE_VALUED,
         ),
+        // 51 items as written, the fewest structure reports.
         (
             format!(
                 "{{attributes: [{{name: custom:attr.a, anyOf: [{}, \"{{{{['a', 'b']}}}}\"]}}]}}",
-                literals(51)
+                literals(50)
             ),
             "attributes[0] -> anyOf",
             "exceeds 50 elements.",
+        ),
+        (
+            "{attributes: [{name: custom:attr.a, anyOf: []}]}".to_string(),
+            "attributes[0] -> anyOf",
+            "must not be empty.",
+        ),
+        // A bound that is not a finite number is not compared.
+        (
+            "{amounts: [{name: amount.worker.vcpu, min: '1e999', max: '{{2}}'}]}".to_string(),
+            "amounts[0] -> min",
+            "must be a finite number.",
         ),
     ] {
         job_err(
@@ -227,9 +254,19 @@ fn known_host_requirement_values_that_break_no_rule_are_valid() {
     }
 }
 
-/// A value that may resolve otherwise leaves the check to job creation.
+/// A value that may resolve otherwise leaves the check to job creation,
+/// which reports it for the values that break the rule.
 #[test]
 fn a_value_not_known_at_validation_leaves_the_check_to_job_creation() {
+    create_err(
+        &step_hr(
+            "{amounts: [{name: amount.worker.vcpu, min: '{{5 if Param.Run else 1}}', max: '{{2}}'}]}",
+        ),
+        &[],
+        &[],
+        "JobTemplate",
+        &["steps[0] -> hostRequirements -> amounts[0]:\n\tmin (5) > max (2)."],
+    );
     for hr in [
         "{amounts: [{name: amount.worker.vcpu, min: '{{5 if Param.Run else 1}}', max: '{{2}}'}]}",
         "{attributes: [{name: attr.worker.os.family, allOf: [linux, \"{{'windows' if Param.Run \
@@ -243,8 +280,8 @@ fn a_value_not_known_at_validation_leaves_the_check_to_job_creation() {
     }
 }
 
-/// Without `ENV_PARAMS` template validation makes none of these checks; a
-/// Step's requirements that break them are reported by job creation.
+/// Without `ENV_PARAMS` template validation makes none of these checks;
+/// job creation reports a Step's requirements that break them.
 #[test]
 fn without_env_params_known_values_are_not_checked_at_validation() {
     let allow: Vec<&str> = ALLOW
@@ -265,6 +302,16 @@ fn without_env_params_known_values_are_not_checked_at_validation() {
         )
         .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}\n\n{src}"));
     }
+    create_err(
+        &step_hr_with(
+            "EXPR, FEATURE_BUNDLE_1",
+            "{amounts: [{name: amount.worker.vcpu, min: '{{5}}', max: '{{2}}'}]}",
+        ),
+        &[],
+        &[],
+        "JobTemplate",
+        &["steps[0] -> hostRequirements -> amounts[0]:\n\tmin (5) > max (2)."],
+    );
     // Structure's checks of literals are unchanged.
     job_err_with(
         &step_hr_with(
