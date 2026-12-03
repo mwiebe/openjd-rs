@@ -765,7 +765,7 @@ fn single_layer_rule_counts_only_environments_certainly_entered() {
                     &[],
                     &[
                         "jobEnvironments[0] -> enableIf:\n\tresolved to null, which does not fit \
-                         type bool (Template Schemas §7.6). Resolved for Step 'S'.",
+                         type bool (Template Schemas §7.6). Evaluated for Step 'S'.",
                         &step_layers,
                     ],
                 ),
@@ -958,7 +958,7 @@ fn a_job_environments_enable_if_runs_under_the_caller_limits() {
                     },
                     "sum([1] * Param.N) > 0",
                     "could not be evaluated: Expression operation count (1004) exceeded limit \
-                     (50). Resolved for Step 'S'.",
+                     (50). Evaluated for Step 'S'.",
                 ),
             ),
             (
@@ -970,7 +970,7 @@ fn a_job_environments_enable_if_runs_under_the_caller_limits() {
                     },
                     "len([1] * Param.N) > 0",
                     "could not be evaluated: Expression memory usage (64384 bytes) exceeded \
-                     limit (2000 bytes). Resolved for Step 'S'.",
+                     limit (2000 bytes). Evaluated for Step 'S'.",
                 ),
             ),
         ],
@@ -1313,7 +1313,7 @@ fn equal_values_written_differently_share_one_enable_if_evaluation() {
     let failed = |steps: &str| {
         format!(
             "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Division by zero. \
-             Resolved for {steps}.\n  Env.Param.F / (Env.Param.F - Env.Param.F) > 0\n  \
+             Evaluated for {steps}.\n  Env.Param.F / (Env.Param.F - Env.Param.F) > 0\n  \
              ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
         )
     };

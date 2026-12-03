@@ -342,7 +342,7 @@ fn range_expr_spellings_share_an_enable_if_and_a_host_requirements_resolution() 
         &[],
         "JobTemplate",
         &["jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 10 out of bounds for \
-           range_expr of length 3. Resolved for Steps 'A' and 'B'.\n  Env.Param.F[10] == 1\n  \
+           range_expr of length 3. Evaluated for Steps 'A' and 'B'.\n  Env.Param.F[10] == 1\n  \
            ~~~~~~~~~~~^~~~"],
     );
     create_err(

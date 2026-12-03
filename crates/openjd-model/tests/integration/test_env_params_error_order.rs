@@ -460,7 +460,7 @@ fn errors_are_reported_by_step_then_by_step() {
              {{Z: 1}}}}]\n  script: {{actions: {{onRun: {{command: x, args: \
              ['{{{{Param.L[4]}}}}']}}}}}}\n"
     );
-        rows.push(("stages within one Step", case(&jt, &[], "Model validation error: 4 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tEnvironment 'J' declares no parameter 'Z'. Declared: P.\nsteps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'J'.\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1. Resolved for Step 'S'.\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+        rows.push(("stages within one Step", case(&jt, &[], "Model validation error: 4 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tEnvironment 'J' declares no parameter 'Z'. Declared: P.\nsteps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'J'.\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1. Evaluated for Step 'S'.\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     {
         // In S: Y's missing P (step 5, at the second place) and the Job
@@ -478,7 +478,7 @@ fn errors_are_reported_by_step_then_by_step() {
     );
         let x = env(&format!("name: X, {FAILING}"));
         let y = env("name: Y, envParameterDefinitions: [{name: P, type: STRING}]");
-        rows.push(("step 5 before an earlier Environment's step 6", case(&jt, &[&x, &y], "Model validation error: 4 validation errors for Submission\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'P' of Environment 'Y' (EnvironmentTemplate[1]).\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> Q:\n\tEnvironment 'J' declares no parameter 'Q'. Declared: P.\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+        rows.push(("step 5 before an earlier Environment's step 6", case(&jt, &[&x, &y], "Model validation error: 4 validation errors for Submission\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'P' of Environment 'Y' (EnvironmentTemplate[1]).\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> Q:\n\tEnvironment 'J' declares no parameter 'Q'. Declared: P.\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     {
         // X (first attached) has a value below its minimum (§7.4.1 step 7); Y
@@ -519,7 +519,7 @@ fn errors_are_reported_by_step_then_by_step() {
              minValue: 5}]",
         );
         let x = env("name: X, envParameterDefinitions: [{name: P, type: STRING}]");
-        rows.push(("an unreachable Step Environment's error at its attachment", case(&jt, &[&a, &x1, &x], "Model validation error: 3 validation errors for Submission\nJobTemplate -> steps[0]:\n\tcannot supply the parameters without a default of Environment 'X' (EnvironmentTemplate[2]): P. It has the same name as a stepEnvironments entry of this Step, so no 'environment:' dependency of this Step can reach it (Template Schemas §3.2.1 item 5), and its activation is BY_DEFAULT, so it applies to this Step (§3.2 constraint 7).\nJobTemplate -> jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5")));
+        rows.push(("an unreachable Step Environment's error at its attachment", case(&jt, &[&a, &x1, &x], "Model validation error: 3 validation errors for Submission\nJobTemplate -> steps[0]:\n\tcannot supply the parameters without a default of Environment 'X' (EnvironmentTemplate[2]): P. It has the same name as a stepEnvironments entry of this Step, so no 'environment:' dependency of this Step can reach it (Template Schemas §3.2.1 item 5), and its activation is BY_DEFAULT, so it applies to this Step (§3.2 constraint 7).\nJobTemplate -> jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5")));
     }
     {
         // U (first) is named like the Job Environment U, so no Step can supply
@@ -566,7 +566,7 @@ fn errors_are_reported_by_step_then_by_step() {
         )
         };
         let enable_if = "EnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be \
-                         evaluated: Division by zero. Resolved for Steps 'S0' and 'S1'.\n  \
+                         evaluated: Division by zero. Evaluated for Steps 'S0' and 'S1'.\n  \
                          Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  \
                          ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~";
         let host = "EnvironmentTemplate[1] -> environment -> hostRequirements -> amounts[0] -> \
@@ -658,7 +658,7 @@ fn errors_are_reported_by_step_then_by_step() {
              environment: {{name: W2, {WRAP}}}\n"
         );
         let b = B_HOST;
-        rows.push(("without ENV_PARAMS, the single-layer rule between steps 6 and 8", case(&jt, &[&a, &w2, b], "Model validation error: 3 validation errors for Submission\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Division by zero. Resolved for Step 'S'.\n  Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~\nJobTemplate -> steps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W2' (EnvironmentTemplate[1]), 'W1'. A Session may have at most one Environment defining wrap hooks (RFC 0008).\nEnvironmentTemplate[2] -> environment -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S'.\n  Env.Param.L[4]\n  ~~~~~~~~~~~^~~")));
+        rows.push(("without ENV_PARAMS, the single-layer rule between steps 6 and 8", case(&jt, &[&a, &w2, b], "Model validation error: 3 validation errors for Submission\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Division by zero. Evaluated for Step 'S'.\n  Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~\nJobTemplate -> steps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W2' (EnvironmentTemplate[1]), 'W1'. A Session may have at most one Environment defining wrap hooks (RFC 0008).\nEnvironmentTemplate[2] -> environment -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S'.\n  Env.Param.L[4]\n  ~~~~~~~~~~~^~~")));
     }
     {
         // W2 (first) wraps, as does the Job Environment W1; Y (second) misses Q.
@@ -898,7 +898,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
     );
         let x0 = env("name: X0");
         let x1 = env(&format!("name: X1, {FAILING}"));
-        rows.push(("step 6 by Environment order", case(&jt, &[&x0, &x1], "Model validation error: 3 validation errors for Submission\nEnvironmentTemplate[1] -> environment -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+        rows.push(("step 6 by Environment order", case(&jt, &[&x0, &x1], "Model validation error: 3 validation errors for Submission\nEnvironmentTemplate[1] -> environment -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     {
         // Attachments 0 and 2 are both named A (§3.2.1 item 3), and attachment
@@ -1038,7 +1038,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
         let hosts = [failing_host("H1"), failing_host("H2")];
         let enable_ifs: Vec<&str> = enable_ifs.iter().map(String::as_str).collect();
         let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
-        let enable_if_errors = "Model validation error: 2 validation errors for Submission\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Division by zero. Resolved for Step 'S'.\n  Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~\nEnvironmentTemplate[1] -> environment -> enableIf:\n\tcould not be evaluated: Division by zero. Resolved for Step 'S'.\n  Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~";
+        let enable_if_errors = "Model validation error: 2 validation errors for Submission\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Division by zero. Evaluated for Step 'S'.\n  Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~\nEnvironmentTemplate[1] -> environment -> enableIf:\n\tcould not be evaluated: Division by zero. Evaluated for Step 'S'.\n  Env.Param.X / (Env.Param.X - Env.Param.X) > 0\n  ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~";
         let host_errors = "Model validation error: 2 validation errors for Submission\nEnvironmentTemplate[0] -> environment -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S'.\n  Env.Param.L[4]\n  ~~~~~~~~~~~^~~\nEnvironmentTemplate[1] -> environment -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S'.\n  Env.Param.L[4]\n  ~~~~~~~~~~~^~~";
         for (name, exts, envs, expected) in [
             (
@@ -1111,7 +1111,7 @@ fn an_error_about_several_steps_is_filed_under_the_first() {
                  - {name: SE, enableIf: \"Param.L[4] == 1\", variables: {V: s}}\n"
             )
         );
-        rows.push(("an enableIf error naming two Steps", case(&jt, &[], "Model validation error: 2 validation errors for JobTemplate\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved for Steps 'S0' and 'S2'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nsteps[1] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+        rows.push(("an enableIf error naming two Steps", case(&jt, &[], "Model validation error: 2 validation errors for JobTemplate\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Steps 'S0' and 'S2'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nsteps[1] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     {
         // A's enableIf is false for S0 and S2, which take P's default; S1
@@ -1141,7 +1141,7 @@ fn an_error_about_several_steps_is_filed_under_the_first() {
              - name: S1\n  dependencies: [{{environment: A, parameters: {{P: 'no'}}}}, {{environment: \
              J, parameters: {{S: '1'}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
         );
-        rows.push(("a step 6 ALWAYS error under its first Step", case(&jt, &[], &format!("Model validation error: 2 validation errors for JobTemplate\njobEnvironments[1] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved for Step 'S0'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\n{}", always_false("jobEnvironments[0]", "A", "Step 'S1'")))));
+        rows.push(("a step 6 ALWAYS error under its first Step", case(&jt, &[], &format!("Model validation error: 2 validation errors for JobTemplate\njobEnvironments[1] -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S0'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\n{}", always_false("jobEnvironments[0]", "A", "Step 'S1'")))));
     }
     {
         // S0 is stopped by its entry's failed enableIf; S1's Step Environment's

@@ -461,7 +461,7 @@ pub fn not_allowed(path: &str, name: &str, value: &str) -> String {
 /// The error of [`FAILING`]'s `enableIf` at `path` for `steps` (for example `Step 'S'`).
 pub fn failing(path: &str, steps: &str) -> String {
     format!(
-        "{path} -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Resolved \
+        "{path} -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated \
          for {steps}.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~"
     )
 }

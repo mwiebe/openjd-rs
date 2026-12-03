@@ -21,7 +21,8 @@
 use openjd_model::job::HostRequirements;
 
 use crate::env_params_common::{
-    assert_errors, at, c7, check, create_err, create_ok, env, job_ok, Submission, HEAD, STEP,
+    assert_errors, assert_message, at, c7, check, create, create_err, create_ok, env, job_ok,
+    Submission, HEAD, STEP,
 };
 
 /// The constraint 7 error at `steps[0]` for Job Environment `label`'s
@@ -81,12 +82,10 @@ fn index_error(path: &str, note: &str) -> String {
 }
 
 /// The error at `path` of an index `5` out of bounds for `['a']` that
-/// template validation's checks report, at `[0, end]`, with `note`.
-fn checked_index_error(path: &str, end: usize, note: &str) -> String {
-    format!(
-        "{path}:\n\tFailed to parse interpolation expression at [0, {end}]. Index 5 out of bounds \
-         for list of length 1. {note}"
-    )
+/// template validation's checks find, at a list element's path, with
+/// `note`: worded as a full resolution words it ([`index_error`]).
+fn checked_index_error(path: &str, note: &str) -> String {
+    index_error(path, note)
 }
 
 /// The error at `path -> enableIf` of a division by zero, with `note`.
@@ -112,7 +111,7 @@ fn a_superseded_environments_enable_if_is_evaluated_for_the_step() {
         "JobTemplate",
         &[&division_error(
             "jobEnvironments[1]",
-            "Resolved for Step 'S'.",
+            "Evaluated for Step 'S'.",
         )],
     );
     // A value below its minimum is not checked, and is used.
@@ -123,7 +122,7 @@ fn a_superseded_environments_enable_if_is_evaluated_for_the_step() {
         "JobTemplate",
         &[&division_error(
             "jobEnvironments[1]",
-            "Resolved for Step 'S'.",
+            "Evaluated for Step 'S'.",
         )],
     );
     for (why, n) in [
@@ -160,7 +159,7 @@ fn a_superseded_environments_enable_if_is_evaluated_for_the_step() {
         "JobTemplate",
         &[
             &missing_named("'B'", "N"),
-            &division_error("jobEnvironments[1]", "Resolved for Step 'S'."),
+            &division_error("jobEnvironments[1]", "Evaluated for Step 'S'."),
         ],
     );
 }
@@ -207,7 +206,6 @@ fn a_superseded_environments_requirements_are_resolved_for_the_step() {
         "JobTemplate",
         &[&checked_index_error(
             "jobEnvironments[1] -> hostRequirements -> attributes[1] -> anyOf[0]",
-            25,
             "Resolved for Step 'S'.",
         )],
     );
@@ -290,7 +288,7 @@ fn an_enable_if_no_step_evaluates_is_evaluated_for_the_job() {
         "JobTemplate",
         &[&division_error(
             "jobEnvironments[0]",
-            "Resolved for Step 'S'.",
+            "Evaluated for Step 'S'.",
         )],
     );
     // N has no default and S supplies none, so it is not evaluated for S.
@@ -388,6 +386,117 @@ fn a_stopped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
     );
 }
 
+/// Two stopped Steps' Step Environment `enableIf` errors evaluated for the
+/// Job are reported in template order: every error of the first Step, in
+/// its entries' order, then the second's.
+#[test]
+fn stopped_steps_step_environment_errors_follow_the_template_order() {
+    let step = |name: &str, a: usize, b: usize| {
+        format!(
+            "- name: {name}\n  dependencies: [{{environment: Missing}}]\n  stepEnvironments:\n  \
+             - {{name: SE1, enableIf: \"Param.L[{a}] == 1\", variables: {{V: s}}}}\n  \
+             - {{name: SE2, enableIf: \"Param.L[{b}] == 1\", variables: {{V: t}}}}\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let jt = format!(
+        "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}]\nsteps:\n{}{}",
+        step("S0", 4, 5),
+        step("S1", 6, 7)
+    );
+    let missing = |s: usize| {
+        format!(
+            "steps[{s}] -> dependencies[0] -> environment:\n\tnames Environment 'Missing', \
+             which is not a jobEnvironments entry of the Job Template, and no Environment \
+             Template is attached. The entry is required; set 'required: false' if the Step \
+             can run without the Environment (Template Schemas §3.2.1 item 2)."
+        )
+    };
+    let error = |s: usize, e: usize, index: usize| {
+        format!(
+            "steps[{s}] -> stepEnvironments[{e}] -> enableIf:\n\tcould not be evaluated: Index \
+             {index} out of bounds for list of length 1. {STEP_ENABLE_IF_NOTE}\n  Param.L[{index}] \
+             == 1\n  ~~~~~~~^~~"
+        )
+    };
+    assert_message(
+        create(&jt, &[], &[]),
+        &[
+            "Model validation error: 6 validation errors for JobTemplate".to_string(),
+            missing(0),
+            missing(1),
+            error(0, 0, 4),
+            error(0, 1, 5),
+            error(1, 0, 6),
+            error(1, 1, 7),
+        ]
+        .join("\n"),
+    );
+}
+
+/// The whole messages of the same evaluation error in an Environment's
+/// `hostRequirements` resolved for a Step it is superseded for and once
+/// for the Job: the same wording as a full resolution, `Format string
+/// error:` and the field, with only the note differing; and an `enableIf`
+/// error's note says it was evaluated, not resolved.
+#[test]
+fn errors_evaluated_for_a_step_or_the_job_read_alike() {
+    let head = HEAD.replace("EXPR]", "EXPR, FEATURE_BUNDLE_1]");
+    let jt = format!(
+        "{head}parameterDefinitions:\n- {{name: Two, type: INT, default: 2}}\n\
+         jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+         - name: E\n  exclusiveGroup: G\n  enableIf: \"1 // (Param.Two - 2) > Env.Param.N\"\n  \
+         envParameterDefinitions: [{{name: N, type: INT}}]\n  \
+         hostRequirements: {{amounts: [{{name: amount.worker.vcpu, min: \"{{{{ 1 // (Param.Two - 2) \
+         }}}}\"}}]}}\n  variables: {{V: e}}\n\
+         - name: F\n  enableIf: false\n  \
+         hostRequirements: {{amounts: [{{name: amount.worker.vcpu, min: \"{{{{ 1 // (Param.Two - 2) \
+         }}}}\"}}]}}\n  variables: {{V: f}}\n\
+         steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{N: 1}}}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    );
+    let min = |env: usize, note: &str| {
+        format!(
+            "jobEnvironments[{env}] -> hostRequirements -> amounts[0] -> min:\n\tFormat string \
+             error: hostRequirements amount min: Division by zero. {note}\n  1 // (Param.Two - \
+             2)\n  ~~^~~~~~~~~~~~~~~~~~"
+        )
+    };
+    assert_message(
+        create(&jt, &[], &[]),
+        &format!(
+            "Model validation error: 3 validation errors for JobTemplate\n\
+             jobEnvironments[1] -> enableIf:\n\tcould not be evaluated: Division by zero. \
+             Evaluated for Step 'S'.\n  1 // (Param.Two - 2) > Env.Param.N\n  \
+             ~~^~~~~~~~~~~~~~~~~~\n{}\n{}",
+            min(1, "Resolved for Step 'S'."),
+            min(2, REQUIREMENTS_NOTE)
+        ),
+    );
+    // A capability name's evaluation error, for the Job, names the field.
+    for (kind, field, other) in [
+        ("amount", "amounts", ", min: 1"),
+        ("attribute", "attributes", ", anyOf: [x]"),
+    ] {
+        let jt = format!(
+            "{head}parameterDefinitions:\n- {{name: Two, type: INT, default: 2}}\n\
+             jobEnvironments:\n- name: F\n  enableIf: false\n  hostRequirements: \
+             {{{field}: [{{name: \"{kind}.worker.{{{{ ['a'][Param.Two] }}}}\"{other}}}]}}\n  \
+             variables: {{V: f}}\n\
+             steps:\n- name: S\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        );
+        assert_message(
+            create(&jt, &[], &[]),
+            &format!(
+                "Model validation error: 1 validation error for JobTemplate\n\
+                 jobEnvironments[0] -> hostRequirements -> {field}[0] -> name:\n\tFormat string \
+                 error: hostRequirements {kind} name: Index 2 out of bounds for list of length 1. \
+                 {REQUIREMENTS_NOTE}\n  ['a'][Param.Two]\n  ~~~~~^~~~~~~~~~~"
+            ),
+        );
+    }
+}
+
 // ── hostRequirements resolved once for the Job (§4 item 5) ───────────
 
 /// JB-222 to JB-225: `hostRequirements` that no Step resolves, whatever
@@ -410,7 +519,7 @@ fn requirements_no_step_resolves_are_resolved_for_the_job() {
         &[],
         &[("I", "5")],
         "JobTemplate",
-        &[&checked_index_error(path, 20, REQUIREMENTS_NOTE)],
+        &[&checked_index_error(path, REQUIREMENTS_NOTE)],
     );
     create_ok(&on_request, &[], &[]);
     create_ok(
@@ -442,7 +551,7 @@ fn requirements_no_step_resolves_are_resolved_for_the_job() {
         &[
             "steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less \
              than minimum 5",
-            &checked_index_error(path, 20, REQUIREMENTS_NOTE),
+            &checked_index_error(path, REQUIREMENTS_NOTE),
         ],
     );
 }
@@ -483,7 +592,6 @@ fn a_missing_value_stops_a_superseded_environments_fields_for_the_step() {
             &division_error("jobEnvironments[1]", ENABLE_IF_NOTE),
             &checked_index_error(
                 "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf[0]",
-                24,
                 REQUIREMENTS_NOTE,
             ),
         ],
@@ -564,7 +672,6 @@ fn requirements_checked_for_the_job_order_and_bounds() {
             ),
             &checked_index_error(
                 "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf[0]",
-                20,
                 REQUIREMENTS_NOTE,
             ),
         ],
@@ -637,7 +744,7 @@ fn superseded_steps_with_an_unresolved_value_are_evaluated_by_their_values() {
         "JobTemplate",
         &[&division_error(
             "jobEnvironments[1]",
-            "Resolved for Step 'S2'.",
+            "Evaluated for Step 'S2'.",
         )],
     );
     create_err(
@@ -647,7 +754,6 @@ fn superseded_steps_with_an_unresolved_value_are_evaluated_by_their_values() {
         "JobTemplate",
         &[&checked_index_error(
             "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf[0]",
-            24,
             "Resolved for Step 'S2'.",
         )],
     );
@@ -707,7 +813,7 @@ fn a_superseded_environments_failed_enable_if_still_resolves_its_requirements() 
         &[],
         "JobTemplate",
         &[
-            &division_error("jobEnvironments[1]", "Resolved for Step 'S'."),
+            &division_error("jobEnvironments[1]", "Evaluated for Step 'S'."),
             &index_error(
                 "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf",
                 "Resolved for Step 'S'.",

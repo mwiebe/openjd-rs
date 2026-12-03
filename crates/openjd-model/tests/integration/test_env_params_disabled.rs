@@ -95,7 +95,7 @@ fn x_not_int(name: &str) -> String {
 fn resolves_to_null(steps: &str) -> String {
     format!(
         "EnvironmentTemplate[0] -> environment -> enableIf:\n\tresolved to null, which does not \
-         fit type bool (Template Schemas §7.6). Resolved for {steps}."
+         fit type bool (Template Schemas §7.6). Evaluated for {steps}."
     )
 }
 
@@ -745,7 +745,7 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
     let out_of_bounds = |steps: &str| {
         format!(
             "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 5 out of bounds for \
-             list of length 1. Resolved for {steps}."
+             list of length 1. Evaluated for {steps}."
         )
     };
     let path_jt = |enable_if: &str| {
