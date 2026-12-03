@@ -9991,7 +9991,8 @@ steps:
             stderr.starts_with(
                 "ERROR: Step 'L[0].B' failed in its enablement group:\nModel validation error: 1 \
                  validation error for JobTemplate\nsteps[0] -> loop -> steps[0] -> dependencies[0] \
-                 -> parameters -> Q:\n\tEnvironment 'E' declares no parameter 'Q'. Declared: K.\n"
+                 -> parameters -> Q:\n\tStep 'B' supplies parameter 'Q' to Environment 'E', \
+                 which declares no such parameter. Declared: K.\n"
             ),
             "{stderr}"
         );
