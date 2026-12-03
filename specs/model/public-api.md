@@ -434,7 +434,7 @@ pub struct SupersedingEnvironment {
 pub enum EnvironmentScope { Attached, Job, Step }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentStatus { Entered, Declined, Disabled, Superseded, Undetermined }
+pub enum EnvironmentStatus { Entered, Declined, Disabled, Superseded, NotKnown }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OptionalEntryNotFound {
@@ -454,10 +454,10 @@ Step Environments. `StepEnvironmentStatuses::environments` lists them with
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). |
 | `Superseded` | An earlier member of its `exclusiveGroup` remains in the Step's set (§4 item 7). `superseded_by` names that member. Its own `enableIf` is still evaluated for the Step unless it reads a missing value, and its `hostRequirements` resolved unless that is `false` or a value is missing, only to report their errors. |
-| `Undetermined` | Only from `known_environment_statuses`: decided when the Job is created, or the Step has an error from §7.4.1 steps 2–4. |
+| `NotKnown` | Only from `known_environment_statuses`: decided when the Job is created, or the Step has an error from §7.4.1 steps 2–4. |
 
 The `Entered` items of scope `Attached` and `Job` are the Job Environments
-`job::Step::environments` lists, and those of scope `Step` are
+`job::Step::entered_job_environments` lists, and those of scope `Step` are
 `job::Step::step_environments`. An attached Environment whose Environment
 Template does not list `ENV_PARAMS` behaves as `ALWAYS` (§4 item 4) and is
 always `Entered`, as is every Environment of a Job Template that does not
@@ -627,7 +627,7 @@ See [template-types.md](template-types.md#stepdependency-32),
 Job creation keeps only the Step entries in `job::Step::dependencies`, each
 as `dependsOn` (a `step: X` entry becomes `dependsOn: X`), so
 `job::StepDependency` has no ENV_PARAMS fields; the `environment:` entries
-become `job::Step::environments` and `environment_parameters`.
+become `job::Step::entered_job_environments` and `environment_parameters`.
 
 `ExtensionName` and `Description` are constrained string newtypes
 defined in the `template::constrained_strings` submodule (which is
@@ -970,20 +970,20 @@ pub struct job::Step {
     /// The Job Environments the Step's Sessions enter, in
     /// `Job::job_environments` order; `None` means every one. Serde:
     /// default, skipped when `None`.
-    pub environments: Option<Vec<EnvironmentRef>>,
+    pub entered_job_environments: Option<Vec<EnvironmentRef>>,
 }
 
 impl job::Step {
     /// Whether the Step's Sessions enter the Job Environment `name` of `document`.
-    #[must_use] pub fn enters_environment(&self, document: &Document, name: &str) -> bool;
+    #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
     /// The Step's `environment_parameters` entry for that Environment, if any.
     #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
         -> Option<&EnvironmentParameterValues>;
-    /// `self.environments == other.environments`.
-    #[must_use] pub fn same_environments(&self, other: &job::Step) -> bool;
+    /// `self.entered_job_environments == other.entered_job_environments`.
+    #[must_use] pub fn enters_same_job_environments(&self, other: &job::Step) -> bool;
     /// §3.2.2 equality of the two Steps' effective values, matched by
     /// (document, environment).
-    #[must_use] pub fn environment_values_equal(&self, other: &job::Step) -> bool;
+    #[must_use] pub fn environment_parameters_equal(&self, other: &job::Step) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
@@ -1025,7 +1025,7 @@ pub struct job::EnvironmentRef {
 /// path mapped; with `map_path` `None` no `Env.Param` is bound. Any other
 /// value is bound unchanged under both names. A symbol that cannot be set
 /// is reported through `error` as `cannot bind '<key>': ...`.
-pub fn job::bind_env_param<E>(
+pub fn job::bind_environment_parameter<E>(
     symtab: &mut SymbolTable,
     name: &str,
     value: &ExprValue,

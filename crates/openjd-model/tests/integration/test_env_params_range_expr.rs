@@ -213,7 +213,7 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
     let created = create_ok(&src, &[], &[]);
     let job = &created.job;
     // A's three frames: the enableIf reads the range_expr and is false.
-    assert_eq!(job.steps[0].environments, Some(vec![]));
+    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
     let [b, c, e, f, g, h, i, k, l, d] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|n| &job.steps[n]);
     // B, C, E, F, G, and H all denote 1, 3, 5, 7, 9.
     for step in [b, c, e, f, g, h] {
@@ -223,7 +223,7 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
             "{}",
             step.name
         );
-        assert!(b.environment_values_equal(step), "{}", step.name);
+        assert!(b.environment_parameters_equal(step), "{}", step.name);
     }
     // I, K, and L denote 1 to 4.
     for step in [i, k, l] {
@@ -233,16 +233,16 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
             "{}",
             step.name
         );
-        assert!(i.environment_values_equal(step), "{}", step.name);
+        assert!(i.environment_parameters_equal(step), "{}", step.name);
     }
-    assert!(!b.environment_values_equal(i));
+    assert!(!b.environment_parameters_equal(i));
     // D takes the default.
     assert_eq!(
         rendered_values(d),
         ["JobTemplate/Cache: Frames=range_expr:1-10"]
     );
-    assert!(!b.environment_values_equal(d));
-    assert!(b.same_environments(c));
+    assert!(!b.environment_parameters_equal(d));
+    assert!(b.enters_same_job_environments(c));
 }
 
 #[test]
@@ -274,12 +274,12 @@ fn a_range_expr_default_is_its_canonical_form() {
             step.name
         );
     }
-    assert!(a.environment_values_equal(b));
+    assert!(a.environment_parameters_equal(b));
     assert_eq!(
         rendered_values(d),
         ["JobTemplate/E: I=int:5, R=range_expr:7, S=range_expr:1-4"]
     );
-    assert!(c.environment_values_equal(d));
+    assert!(c.environment_parameters_equal(d));
 }
 
 #[test]
@@ -301,9 +301,9 @@ fn an_expression_valued_range_expr_is_its_canonical_form() {
     let created = create_ok(&src, &[], &[]);
     let [x, l] = [0, 1].map(|n| &created.job.steps[n]);
     assert_eq!(rendered_values(x), ["JobTemplate/E: R=range_expr:13-19"]);
-    assert!(x.environment_values_equal(l));
+    assert!(x.environment_parameters_equal(l));
     for step in [x, l] {
-        assert_eq!(step.environments, None, "{}", step.name);
+        assert_eq!(step.entered_job_environments, None, "{}", step.name);
         let attrs = step
             .host_requirements
             .as_ref()
@@ -373,7 +373,7 @@ fn an_enable_if_reads_a_range_expr_literal_in_canonical_form() {
               {R: '19-18:-5,13-18', U: 1, N: 'x'}}]\n  script: {actions: {onRun: {command: x}}}\n");
     job_ok(&src);
     assert_eq!(
-        create_ok(&src, &[], &[]).job.steps[0].environments,
+        create_ok(&src, &[], &[]).job.steps[0].entered_job_environments,
         Some(vec![])
     );
 }

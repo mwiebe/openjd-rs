@@ -100,7 +100,8 @@ pub fn validate_structure(
             // PATH and LIST[PATH] defaults are checked here only in a document
             // that lists ENV_PARAMS (§2.2, §2.12).
             if env_params {
-                for e in crate::job::create_job::parameters::path_default_errors_in_every_format(p)
+                for e in
+                    crate::job::create_job::parameters::path_default_errors_in_both_path_formats(p)
                 {
                     errors.add(&p_path, e);
                 }

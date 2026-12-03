@@ -31,9 +31,10 @@ use openjd_model::template::{EnvironmentParameterValue, EnvironmentTemplate, Job
 use openjd_model::{CallerLimits, CreatedJob, ModelError};
 
 use crate::env_params_common::{
-    always_false, ambiguous, assert_errors, assert_message, at, c7, c7_attached, env, env_ok,
-    failing, job_ok, job_params_with, jt_with, missing_entry, submission, table, template_ctx,
-    unreachable_by_name, Submission, EVERY_SESSION, FAILING, HEAD, STEP, WRAP,
+    always_false, ambiguous, assert_errors, assert_message, at, env, env_ok, failing, job_ok,
+    job_params_with, jt_with, missing_attached_parameters_message, missing_entry,
+    missing_parameters_message, submission, table, template_ctx, unreachable_by_name, Submission,
+    EVERY_SESSION, FAILING, HEAD, STEP, WRAP,
 };
 
 /// Create the Job from `jt_src` with `env_srcs` attached, in order, and
@@ -353,7 +354,10 @@ fn errors_are_reported_by_step_then_by_step() {
                 &format!(
                     "Model validation error: 2 validation errors for JobTemplate\n{}\n{}",
                     missing_entry("steps[1] -> dependencies[0] -> environment", "Missing", &[]),
-                    at("steps[0]", &c7("'Seats' of Environment 'Lic'"))
+                    at(
+                        "steps[0]",
+                        &missing_parameters_message("'Seats' of Environment 'Lic'")
+                    )
                 ),
             ),
         ));
@@ -397,9 +401,14 @@ fn errors_are_reported_by_step_then_by_step() {
                 .to_string(),
             at(
                 "JobTemplate -> steps[0]",
-                &c7_attached("'P' of Environment 'Y' (EnvironmentTemplate[1])"),
+                &missing_attached_parameters_message(
+                    "'P' of Environment 'Y' (EnvironmentTemplate[1])",
+                ),
             ),
-            at("JobTemplate -> steps[0]", &c7("'Q' of Environment 'K'")),
+            at(
+                "JobTemplate -> steps[0]",
+                &missing_parameters_message("'Q' of Environment 'K'"),
+            ),
             failing("EnvironmentTemplate[0] -> environment", "Step 'A'"),
             failing("JobTemplate -> jobEnvironments[0]", "Step 'A'"),
             "JobTemplate -> steps[0]:\n\tStep 'A': no host can satisfy the combined host \
@@ -555,7 +564,7 @@ fn errors_are_reported_by_step_then_by_step() {
                  FEATURE_BUNDLE_1]\nenvironment: {name: B, envParameterDefinitions: [{name: L, \
                  type: 'LIST[INT]', default: [1]}], hostRequirements: {amounts: [{name: \
                  amount.worker.vcpu, min: \"{{Env.Param.L[4]}}\"}]}, variables: {V: b}}\n";
-        let c7 = |step: usize| {
+        let missing_parameters_message = |step: usize| {
             format!(
             "JobTemplate -> steps[{step}]:\n\tmust supply, in an 'environment:' dependency, \
                  every parameter without a default of each Environment that applies to it (every \
@@ -582,8 +591,8 @@ fn errors_are_reported_by_step_then_by_step() {
                     "Model validation error: 5 validation errors for Submission\nJobTemplate -> \
                  steps[1] -> script -> actions -> onRun -> timeout:\n\ttimeout must be > \
                  0.\n{}\n{}\n{enable_if}\n{host}",
-                    c7(0),
-                    c7(1)
+                    missing_parameters_message(0),
+                    missing_parameters_message(1)
                 ),
             ),
         ));
@@ -712,7 +721,9 @@ fn an_unreachable_attachments_error_follows_the_steps_values() {
         &[
             &at(
                 "JobTemplate -> steps[0]",
-                &c7_attached("'R' of Environment 'Other' (EnvironmentTemplate[1])"),
+                &missing_attached_parameters_message(
+                    "'R' of Environment 'Other' (EnvironmentTemplate[1])",
+                ),
             ),
             &unreachable_by_name(0, "Own", "Q", EVERY_SESSION),
         ],
@@ -827,7 +838,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
         );
         let x2 = env("name: X2, envParameterDefinitions: [{name: P, type: STRING}]");
         let x0p = env("name: X0, envParameterDefinitions: [{name: P, type: STRING}]");
-        let c7 = |missing: &str| {
+        let missing_parameters_message = |missing: &str| {
             format!(
                 "JobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every \
                  parameter without a default of each Environment that applies to it (every attached \
@@ -848,7 +859,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
                 &[&x0, &x1, &x2],
                 &format!(
             "Model validation error: 3 validation errors for Submission\n{key}\n{}\n{value}",
-            c7("'P' of Environment 'X2' (EnvironmentTemplate[2])")
+            missing_parameters_message("'P' of Environment 'X2' (EnvironmentTemplate[2])")
         ),
             ),
         ));
@@ -859,7 +870,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
                 &[&x0p, &x1, &x2],
                 &format!(
             "Model validation error: 3 validation errors for Submission\n{}\n{key}\n{value}",
-            c7(
+            missing_parameters_message(
                 "'P' of Environment 'X0' (EnvironmentTemplate[0]); 'P' of Environment 'X2' \
                     (EnvironmentTemplate[2])"
             )

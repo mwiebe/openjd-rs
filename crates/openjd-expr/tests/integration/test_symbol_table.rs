@@ -862,12 +862,12 @@ fn symbol_table_deserialize_accepts_exactly_max_entries() {
 /// passes and fails on its first (nameless) entry.
 #[test]
 fn entries_checks_the_cap_before_reading_an_entry() {
-    use openjd_expr::TransportError;
+    use openjd_expr::SerializedSymbolTableError;
     let nameless = |n| {
         SerializedSymbolTable::from_value(serde_json::Value::Array(vec![serde_json::json!({}); n]))
     };
     let over = nameless(MAX_SYMBOL_TABLE_ENTRIES + 1);
-    let too_many = TransportError::TooManyEntries(MAX_SYMBOL_TABLE_ENTRIES + 1);
+    let too_many = SerializedSymbolTableError::TooManyEntries(MAX_SYMBOL_TABLE_ENTRIES + 1);
     assert_eq!(over.entries().err(), Some(too_many.clone()));
     // `to_symtab` reports it too, before reading an entry.
     assert_eq!(
@@ -876,14 +876,14 @@ fn entries_checks_the_cap_before_reading_an_entry() {
     );
     let at = nameless(MAX_SYMBOL_TABLE_ENTRIES);
     let first = at.entries().unwrap().next().unwrap();
-    assert_eq!(first, Err(TransportError::NoName(0)));
+    assert_eq!(first, Err(SerializedSymbolTableError::NoName(0)));
 }
 
 /// Each malformed transport value or entry gives its own error, and
 /// `Display` (what `to_symtab` reports) names what is wrong.
 #[test]
 fn entries_reports_each_malformed_entry() {
-    use openjd_expr::TransportError as E;
+    use openjd_expr::SerializedSymbolTableError as E;
     use serde_json::json;
     let first_error = |v: serde_json::Value| -> E {
         let t = SerializedSymbolTable::from_value(v);

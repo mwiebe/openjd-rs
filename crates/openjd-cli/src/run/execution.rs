@@ -112,7 +112,7 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
     // enters. The combined Job lists the attached Environments first, so a
     // Session enters them first.
     let labels = crate::common::environment_labels(&args.environments);
-    let attached = crate::common::attach(&env_templates, &labels);
+    let attached = crate::common::attach_environment_templates(&env_templates, &labels);
     let created = openjd_model::create_job_with_environment_templates(
         &job_template,
         &attached,
@@ -302,7 +302,7 @@ async fn run_workload(
 }
 
 /// The Job Environments of the combined Job (the attached ones, then the
-/// Job Template's own) that `step` enters ([`Step::enters_environment`],
+/// Job Template's own) that `step` enters ([`Step::enters_job_environment`],
 /// Template Schemas §4 item 4 `activation`, item 6 `enableIf`, and item 7
 /// `exclusiveGroup`), in Job
 /// order, each with the Step's Environment parameter values for it, if any.
@@ -317,7 +317,7 @@ fn job_environment_targets<'a>(
         .flatten()
         .zip(&prepared.environment_documents)
         .enumerate()
-        .filter(|(_, (env, document))| step.enters_environment(document, &env.name))
+        .filter(|(_, (env, document))| step.enters_job_environment(document, &env.name))
         .map(|(index, (env, document))| JobEnvironmentTarget {
             index,
             env,

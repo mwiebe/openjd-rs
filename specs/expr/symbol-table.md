@@ -212,7 +212,7 @@ builder) are not affected.
 bind `Env.Param.*` values and the CLI uses to display them.
 
 Exceeding the cap produces a `Deserialize` error for `SymbolTable`, or
-`TransportError::TooManyEntries` from `entries` (which `to_symtab` reports as
+`SerializedSymbolTableError::TooManyEntries` from `entries` (which `to_symtab` reports as
 its `String` error); both name the violated limit.
 
 ### JSON Transport for Values

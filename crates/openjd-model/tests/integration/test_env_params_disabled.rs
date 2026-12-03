@@ -17,10 +17,12 @@
 //! reads a literal value that does not convert (§3.2.2 item 2, §7.6 rule 5).
 
 use crate::env_params_common::{
-    ambiguous, amount_conflict, at, below_minimum, c7, c7_attached, check_err_and_create_err,
-    check_err_same_as_create, create_err, env, not_allowed, repro, table, undeclared,
-    unreachable_ambiguous, unreachable_by_name, wrap_layers_for_steps, Created, Expect, Known,
-    Stages, ENV_HEAD, EVERY_SESSION, HEAD, RUN, STEP, UNDECLINED, UNDECLINED_PLAIN, WHATEVER,
+    ambiguous, amount_conflict, at, below_minimum, check_err_and_create_err,
+    check_err_same_as_create, create_err, env, job_environment_without_default_and_plain_step,
+    missing_attached_parameters_message, missing_parameters_message, not_allowed, table,
+    undeclared, unreachable_ambiguous, unreachable_by_name, wrap_layers_for_steps, Created, Expect,
+    Stages, ValidationThenCreation, ENV_HEAD, EVERY_SESSION, HEAD, RUN, STEP, UNDECLINED,
+    UNDECLINED_PLAIN, WHATEVER,
 };
 
 /// A Job Environment `E` with the given `enableIf` line (empty for none)
@@ -118,7 +120,10 @@ fn value_checks_follow_what_is_known() {
         "Mode",
         "c",
     );
-    let lic_missing = at("steps[0]", &c7("'Product' of Environment 'Lic'"));
+    let lic_missing = at(
+        "steps[0]",
+        &missing_parameters_message("'Product' of Environment 'Lic'"),
+    );
     let typed = "{N: \"{{ 'x' }}\", L: \"a{{Param.Use}}\"}";
     let use_expr = "  enableIf: \"Param.Use == 'yes'\"\n";
     // A literal 0 for an INT with minValue 1 converts, so the enableIf
@@ -184,7 +189,7 @@ fn value_checks_follow_what_is_known() {
     );
     let att_missing = at(
         "JobTemplate -> steps[0]",
-        &c7_attached("'P' of Environment 'Lic' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message("'P' of Environment 'Lic' (EnvironmentTemplate[0])"),
     );
     let all_checks = [
         att_undeclared.as_str(),
@@ -384,7 +389,7 @@ fn value_checks_follow_what_is_known() {
             (
                 "raw param: missing value",
                 Stages::of(ranged("Env.RawParam.Seats > 1", ""))
-                    .rejects(&[&at("steps[0]", &c7("'Seats' of Environment 'Lic'"))]),
+                    .rejects(&[&at("steps[0]", &missing_parameters_message("'Seats' of Environment 'Lic'"))]),
             ),
             (
                 "raw param: unconvertible literal read",
@@ -505,12 +510,12 @@ fn value_checks_follow_what_is_known() {
 #[test]
 fn the_enable_if_reads_the_steps_concrete_values() {
     // JB-184: A supplies X, and the enableIf is evaluated with it.
-    let supplied = repro("Env.Param.X == 'b'").replace(
+    let supplied = job_environment_without_default_and_plain_step("Env.Param.X == 'b'").replace(
         "  - name: A\n",
         "  - name: A\n    dependencies: [{environment: E, parameters: {X: a}}]\n",
     );
     let unconvertible = |enable_if: &str| {
-        Known::of(seats(enable_if))
+        ValidationThenCreation::of(seats(enable_if))
             .valid()
             .creates(&[], Created::Err(&[SEATS_NOT_INT]))
     };
@@ -518,11 +523,12 @@ fn the_enable_if_reads_the_steps_concrete_values() {
         &[
             (
                 "supplied: false",
-                Known::of(supplied.clone()).creates(&[], Created::Disabled),
+                ValidationThenCreation::of(supplied.clone()).creates(&[], Created::Disabled),
             ),
             (
                 "supplied: true",
-                Known::of(supplied.replace("X: a", "X: b")).creates(&[], Created::Entered),
+                ValidationThenCreation::of(supplied.replace("X: a", "X: b"))
+                    .creates(&[], Created::Entered),
             ),
             ("unconvertible: read", unconvertible("Env.Param.Seats > 0")),
             (
@@ -540,12 +546,12 @@ fn the_enable_if_reads_the_steps_concrete_values() {
             // With a value that converts, it is evaluated.
             (
                 "convertible: true or",
-                Known::of(seats("true or Env.Param.Seats > 0"))
+                ValidationThenCreation::of(seats("true or Env.Param.Seats > 0"))
                     .creates(&[("N", "2")], Created::Entered),
             ),
             (
                 "convertible: false and",
-                Known::of(seats("false and Env.Param.Seats > 0"))
+                ValidationThenCreation::of(seats("false and Env.Param.Seats > 0"))
                     .creates(&[("N", "2")], Created::Disabled),
             ),
             // JB-110: the enableIf reads only a Job Parameter, so it is
@@ -553,12 +559,12 @@ fn the_enable_if_reads_the_steps_concrete_values() {
             // does not, and it is.
             (
                 "unconvertible: not read",
-                Known::of(seats("Param.Use == 'yes'"))
+                ValidationThenCreation::of(seats("Param.Use == 'yes'"))
                     .creates(&[], Created::Disabled)
                     .creates(&[("Use", "yes")], Created::Err(&[SEATS_NOT_INT])),
             ),
         ],
-        Known::run,
+        ValidationThenCreation::run,
     );
 }
 
@@ -597,11 +603,14 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
     };
     let plain_a = [HEAD, "steps:\n- name: A\n  ", RUN, "\n"].concat();
     let plain_s = [HEAD, STEP].concat();
-    let missing = at("steps[0]", &c7("'N' of Environment 'E'"));
+    let missing = at(
+        "steps[0]",
+        &missing_parameters_message("'N' of Environment 'E'"),
+    );
     let attached_missing = |name: &str| {
         at(
             "JobTemplate -> steps[0]",
-            &c7_attached(&format!(
+            &missing_attached_parameters_message(&format!(
                 "'N' of Environment '{name}' (EnvironmentTemplate[0])"
             )),
         )
@@ -609,26 +618,29 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
     let optional = "None if Env.Param.N > 0 else true";
     let optional_job = "None if Env.Param.N > 0 and Job.Name != '' else true";
     let unresolved = "Env.Param.N + 1 > 3";
-    let missing_y = at("steps[0]", &c7("'Y' of Environment 'E'"));
+    let missing_y = at(
+        "steps[0]",
+        &missing_parameters_message("'Y' of Environment 'E'"),
+    );
     table(
         &[
             (
                 "optional type: job environment",
-                Known::of(job_env(optional)).rejects(&[&missing]),
+                ValidationThenCreation::of(job_env(optional)).rejects(&[&missing]),
             ),
             (
                 "optional type: attachment",
-                Known::of(plain_a.clone())
+                ValidationThenCreation::of(plain_a.clone())
                     .attach(&[&attached("E", optional)])
                     .creates(&[], Created::Err(&[&attached_missing("E")])),
             ),
             (
                 "optional type, reading Job.Name: job environment",
-                Known::of(job_env(optional_job)).rejects(&[&missing]),
+                ValidationThenCreation::of(job_env(optional_job)).rejects(&[&missing]),
             ),
             (
                 "optional type, reading Job.Name: attachment",
-                Known::of(plain_a.clone())
+                ValidationThenCreation::of(plain_a.clone())
                     .attach(&[&attached("E", optional_job)])
                     .creates(&[], Created::Err(&[&attached_missing("E")])),
             ),
@@ -636,7 +648,7 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
             // validation, not an error.
             (
                 "unresolved INT: job environment",
-                Known::of(
+                ValidationThenCreation::of(
                     [
                         HEAD,
                         "jobEnvironments:\n- name: E\n",
@@ -649,13 +661,13 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
             ),
             (
                 "unresolved INT: attachment",
-                Known::of(plain_s)
+                ValidationThenCreation::of(plain_s)
                     .attach(&[&attached("A", unresolved)])
                     .creates(&[], Created::Err(&[&attached_missing("A")])),
             ),
             (
                 "a missing PATH parameter read as Env.RawParam",
-                Known::of(
+                ValidationThenCreation::of(
                     [
                         HEAD,
                         "jobEnvironments:\n- name: E\n  enableIf: \"Env.RawParam.P == '/x'\"\n  \
@@ -665,42 +677,49 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
                     ]
                     .concat(),
                 )
-                .rejects(&[&at("steps[0]", &c7("'P', 'Q' of Environment 'E'"))]),
+                .rejects(&[&at(
+                    "steps[0]",
+                    &missing_parameters_message("'P', 'Q' of Environment 'E'"),
+                )]),
             ),
             (
                 "BY_DEFAULT: X makes it false, Y missing",
-                Known::of(x_and_y("BY_DEFAULT", "{X: 2}")).rejects(&[&missing_y]),
+                ValidationThenCreation::of(x_and_y("BY_DEFAULT", "{X: 2}")).rejects(&[&missing_y]),
             ),
             (
                 "BY_DEFAULT: X makes it true, Y missing",
-                Known::of(x_and_y("BY_DEFAULT", "{X: 1}")).rejects(&[&missing_y]),
+                ValidationThenCreation::of(x_and_y("BY_DEFAULT", "{X: 1}")).rejects(&[&missing_y]),
             ),
             (
                 "BY_DEFAULT: X makes it false",
-                Known::of(x_and_y("BY_DEFAULT", "{X: 2, Y: 0}")).creates(&[], Created::Disabled),
+                ValidationThenCreation::of(x_and_y("BY_DEFAULT", "{X: 2, Y: 0}"))
+                    .creates(&[], Created::Disabled),
             ),
             (
                 "BY_DEFAULT: X makes it true",
-                Known::of(x_and_y("BY_DEFAULT", "{X: 1, Y: 0}")).creates(&[], Created::Entered),
+                ValidationThenCreation::of(x_and_y("BY_DEFAULT", "{X: 1, Y: 0}"))
+                    .creates(&[], Created::Entered),
             ),
             (
                 "ON_REQUEST: X makes it false, Y missing",
-                Known::of(x_and_y("ON_REQUEST", "{X: 2}")).rejects(&[&missing_y]),
+                ValidationThenCreation::of(x_and_y("ON_REQUEST", "{X: 2}")).rejects(&[&missing_y]),
             ),
             (
                 "ON_REQUEST: X makes it true, Y missing",
-                Known::of(x_and_y("ON_REQUEST", "{X: 1}")).rejects(&[&missing_y]),
+                ValidationThenCreation::of(x_and_y("ON_REQUEST", "{X: 1}")).rejects(&[&missing_y]),
             ),
             (
                 "ON_REQUEST: X makes it false",
-                Known::of(x_and_y("ON_REQUEST", "{X: 2, Y: 0}")).creates(&[], Created::Disabled),
+                ValidationThenCreation::of(x_and_y("ON_REQUEST", "{X: 2, Y: 0}"))
+                    .creates(&[], Created::Disabled),
             ),
             (
                 "ON_REQUEST: X makes it true",
-                Known::of(x_and_y("ON_REQUEST", "{X: 1, Y: 0}")).creates(&[], Created::Entered),
+                ValidationThenCreation::of(x_and_y("ON_REQUEST", "{X: 1, Y: 0}"))
+                    .creates(&[], Created::Entered),
             ),
         ],
-        Known::run,
+        ValidationThenCreation::run,
     );
 }
 
@@ -733,7 +752,12 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
              {RUN}\n"
         )
     };
-    let once_missing = |step: usize| at(&format!("steps[{step}]"), &c7("'P' of Environment 'E'"));
+    let once_missing = |step: usize| {
+        at(
+            &format!("steps[{step}]"),
+            &missing_parameters_message("'P' of Environment 'E'"),
+        )
+    };
     let q_low = |step: usize| {
         below_minimum(
             &format!("steps[{step}] -> dependencies[0] -> parameters -> Q"),
@@ -816,35 +840,39 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
         &[
             (
                 "Job Environment without a value",
-                Known::of(once_jt("")).rejects(&[&once_missing(0), &once_missing(1)]),
+                ValidationThenCreation::of(once_jt(""))
+                    .rejects(&[&once_missing(0), &once_missing(1)]),
             ),
             // With P, template validation reports nothing: the enableIf
             // reads a Job Parameter, so it is undetermined, and the value
             // checks are left to job creation.
             (
                 "Job Environment, the Steps' own mistakes",
-                Known::of(once_jt(", P: p")).valid().creates(
-                    &[],
-                    Created::Err(&[
-                        &format!(
-                            "{}\n  Param.L[5] == 1 or Env.Param.P != ''\n  ~~~~~~~^~~",
-                            out_of_bounds("Steps 'A' and 'B'")
-                        ),
-                        &q_low(0),
-                        &q_low(1),
-                    ]),
-                ),
+                ValidationThenCreation::of(once_jt(", P: p"))
+                    .valid()
+                    .creates(
+                        &[],
+                        Created::Err(&[
+                            &format!(
+                                "{}\n  Param.L[5] == 1 or Env.Param.P != ''\n  ~~~~~~~^~~",
+                                out_of_bounds("Steps 'A' and 'B'")
+                            ),
+                            &q_low(0),
+                            &q_low(1),
+                        ]),
+                    ),
             ),
             (
                 "Steps that differ in a PATH value it reads",
-                Known::of(path_jt("Param.L[5] == 1 or Env.RawParam.D == '/a'")).creates(
-                    &[],
-                    Created::Err(&[&out_of_bounds("Step 'A'"), &out_of_bounds("Step 'B'")]),
-                ),
+                ValidationThenCreation::of(path_jt("Param.L[5] == 1 or Env.RawParam.D == '/a'"))
+                    .creates(
+                        &[],
+                        Created::Err(&[&out_of_bounds("Step 'A'"), &out_of_bounds("Step 'B'")]),
+                    ),
             ),
             (
                 "Steps that differ in a PATH value it does not read",
-                Known::of(path_jt("Param.L[5] == 1")).creates(
+                ValidationThenCreation::of(path_jt("Param.L[5] == 1")).creates(
                     &[],
                     Created::Err(&[&format!(
                         "{}\n  Param.L[5] == 1\n  ~~~~~~~^~~",
@@ -854,14 +882,18 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
             ),
             (
                 "attachment, unreachable parameter",
-                Known::of(shadowing).attach(&[&unreachable]).creates(
-                    &[],
-                    Created::Err(&[&unreachable_by_name(0, "Gpu", "P", WHATEVER), &at_s]),
-                ),
+                ValidationThenCreation::of(shadowing)
+                    .attach(&[&unreachable])
+                    .creates(
+                        &[],
+                        Created::Err(&[&unreachable_by_name(0, "Gpu", "P", WHATEVER), &at_s]),
+                    ),
             ),
             (
                 "attachment, default and wrap layers",
-                Known::of(outer).attach(&[wrapping]).creates(
+                ValidationThenCreation::of(outer)
+                    .attach(&[wrapping])
+                    .creates(
                     &[],
                     Created::Err(&[
                         &resolves_to_null("Steps 'B' and 'C'"),
@@ -877,14 +909,16 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
             // not combined.
             (
                 "attachment, missing parameter",
-                Known::of(vcpu.clone())
+                ValidationThenCreation::of(vcpu.clone())
                     .attach(&[&host("{name: P, type: STRING}, ")])
                     .creates(
                         &[],
                         Created::Err(&[
                             &at(
                                 "JobTemplate -> steps[0]",
-                                &c7_attached("'P' of Environment 'A' (EnvironmentTemplate[0])"),
+                                &missing_attached_parameters_message(
+                                    "'P' of Environment 'A' (EnvironmentTemplate[0])",
+                                ),
                             ),
                             &at_s,
                         ]),
@@ -892,23 +926,25 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
             ),
             (
                 "attachment, host conflict",
-                Known::of(vcpu).attach(&[&host("")]).creates(
-                    &[],
-                    Created::Err(&[
-                        &at_s,
-                        &amount_conflict(
-                            "JobTemplate -> steps[0]",
-                            "S",
-                            "amount.worker.vcpu",
-                            "EnvironmentTemplate[0] -> environment -> hostRequirements \
+                ValidationThenCreation::of(vcpu)
+                    .attach(&[&host("")])
+                    .creates(
+                        &[],
+                        Created::Err(&[
+                            &at_s,
+                            &amount_conflict(
+                                "JobTemplate -> steps[0]",
+                                "S",
+                                "amount.worker.vcpu",
+                                "EnvironmentTemplate[0] -> environment -> hostRequirements \
                              (Environment 'A') requires min 8, and JobTemplate -> steps[0] -> \
                              hostRequirements requires max 4",
-                        ),
-                    ]),
-                ),
+                            ),
+                        ]),
+                    ),
             ),
         ],
-        Known::run,
+        ValidationThenCreation::run,
     );
 }
 

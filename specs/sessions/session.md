@@ -375,7 +375,7 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
 The Session enters exactly the Environments its caller passes, in the order passed; no API
 of this crate takes "the Job's Environments". With `ENV_PARAMS` the caller passes a Step's
 Environment set: the combined `job::Job::job_environments` entries the Step enters
-(`job::Step::enters_environment`), in Job order, then the Step's `step_environments`. Job
+(`job::Step::enters_job_environment`), in Job order, then the Step's `step_environments`. Job
 creation decides that set (see
 [job-creation.md](../model/job-creation.md#environments-and-their-values-env_params)); the
 Session never sees an Environment that is left out of it. A Session may run a Step's Tasks
@@ -383,8 +383,8 @@ only when the Environments it has entered and not exited are the Step's set, eac
 with values equal to the Step's (§3.2.2; How Jobs Are Run, Environment Parameters). The
 Session does not enforce that rule, since it does not know which Step a Task belongs to;
 `environment_parameters` lets the caller check it (see below). Two Steps can run in turn
-without exiting or entering anything only when `job::Step::same_environments` and
-`job::Step::environment_values_equal` hold for them. The Session does not read an
+without exiting or entering anything only when `job::Step::enters_same_job_environments` and
+`job::Step::environment_parameters_equal` hold for them. The Session does not read an
 Environment's `hostRequirements`; job creation combined them into
 `job::Step::host_requirements` (§3.3.3).
 
@@ -410,7 +410,7 @@ name (an `<Identifier>`, no repeats). Otherwise it returns
 [error-handling.md](error-handling.md#invalidenvironmentparameters)).
 
 Each entry `{name, type, value}` is bound twice (§4.5; How Jobs Are Run, Environment
-Parameters) by `openjd_model::job::bind_env_param`, with the Session's path mapping:
+Parameters) by `openjd_model::job::bind_environment_parameter`, with the Session's path mapping:
 
 | Type | `Env.Param.<name>` | `Env.RawParam.<name>` |
 |------|--------------------|-----------------------|

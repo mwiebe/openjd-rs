@@ -457,30 +457,36 @@ impl SerializedSymbolTable {
     /// present.
     pub fn entries(
         &self,
-    ) -> Result<impl Iterator<Item = Result<TransportEntry<'_>, TransportError>>, TransportError>
-    {
-        let arr = self.0.as_array().ok_or(TransportError::NotAnArray)?;
+    ) -> Result<
+        impl Iterator<Item = Result<SerializedSymbolTableEntry<'_>, SerializedSymbolTableError>>,
+        SerializedSymbolTableError,
+    > {
+        let arr = self
+            .0
+            .as_array()
+            .ok_or(SerializedSymbolTableError::NotAnArray)?;
         if arr.len() > MAX_SYMBOL_TABLE_ENTRIES {
-            return Err(TransportError::TooManyEntries(arr.len()));
+            return Err(SerializedSymbolTableError::TooManyEntries(arr.len()));
         }
         Ok(arr.iter().enumerate().map(|(index, entry)| {
             let name = entry
                 .get("name")
                 .and_then(|n| n.as_str())
-                .ok_or(TransportError::NoName(index))?;
+                .ok_or(SerializedSymbolTableError::NoName(index))?;
             let type_str = entry
                 .get("type")
                 .and_then(|t| t.as_str())
-                .ok_or_else(|| TransportError::NoType(name.to_string()))?;
-            let ty = ExprType::parse(type_str).map_err(|e| TransportError::BadType {
-                name: name.to_string(),
-                type_str: type_str.to_string(),
-                reason: e.to_string(),
-            })?;
+                .ok_or_else(|| SerializedSymbolTableError::NoType(name.to_string()))?;
+            let ty =
+                ExprType::parse(type_str).map_err(|e| SerializedSymbolTableError::BadType {
+                    name: name.to_string(),
+                    type_str: type_str.to_string(),
+                    reason: e.to_string(),
+                })?;
             let value = entry
                 .get("value")
-                .ok_or_else(|| TransportError::NoValue(name.to_string()))?;
-            Ok(TransportEntry { name, ty, value })
+                .ok_or_else(|| SerializedSymbolTableError::NoValue(name.to_string()))?;
+            Ok(SerializedSymbolTableEntry { name, ty, value })
         }))
     }
 
@@ -524,7 +530,7 @@ impl<'de> serde::Deserialize<'de> for SerializedSymbolTable {
 /// One `{name, type, value}` entry of a [`SerializedSymbolTable`], from
 /// [`SerializedSymbolTable::entries`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct TransportEntry<'a> {
+pub struct SerializedSymbolTableEntry<'a> {
     /// The entry's `name`, a symbol path.
     pub name: &'a str,
     /// The entry's `type`, parsed.
@@ -533,7 +539,7 @@ pub struct TransportEntry<'a> {
     pub value: &'a serde_json::Value,
 }
 
-impl TransportEntry<'_> {
+impl SerializedSymbolTableEntry<'_> {
     /// Decode the value to its type, with path values in `path_format`
     /// ([`ExprValue::from_transport_value`]).
     pub fn decode(
@@ -549,7 +555,7 @@ impl TransportEntry<'_> {
 /// message [`SerializedSymbolTable::to_symtab`] reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum TransportError {
+pub enum SerializedSymbolTableError {
     /// The transport value is not a JSON array.
     NotAnArray,
     /// The array holds this many entries, more than [`MAX_SYMBOL_TABLE_ENTRIES`].
@@ -571,7 +577,7 @@ pub enum TransportError {
     NoValue(String),
 }
 
-impl std::fmt::Display for TransportError {
+impl std::fmt::Display for SerializedSymbolTableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SerializedSymbolTable: ")?;
         match self {
@@ -590,7 +596,7 @@ impl std::fmt::Display for TransportError {
     }
 }
 
-impl std::error::Error for TransportError {}
+impl std::error::Error for SerializedSymbolTableError {}
 
 /// Construct a [`SymbolTable`] from key-value pairs.
 ///

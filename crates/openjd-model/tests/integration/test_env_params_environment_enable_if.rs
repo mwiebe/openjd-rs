@@ -21,10 +21,11 @@
 use openjd_model::CallerLimits;
 
 use crate::env_params_common::{
-    amount_conflict, assert_errors, at, c7, c7_attached, check_err, check_ok, create, create_err,
-    create_ok, doc_expect, entered_own, gate, job_env_ref, job_err, jt, left_out_refs,
-    left_out_step_environments, rendered_values, submission, table, template_ctx, two_wrap_layers,
-    Expect, Stages, ENV_HEAD, HEAD, RUN, STEP, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
+    amount_conflict, assert_errors, at, check_err, check_ok, create, create_err, create_ok,
+    doc_expect, entered_own, gate, job_env_ref, job_err, jt, left_out_refs,
+    left_out_step_environments, missing_attached_parameters_message, missing_parameters_message,
+    rendered_values, submission, table, template_ctx, two_wrap_layers, Expect, Stages, ENV_HEAD,
+    HEAD, RUN, STEP, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
 };
 
 const NOT_FIT_INT: &str = "the integer scalar 1 does not fit type bool: an expression field of \
@@ -476,7 +477,7 @@ fn an_enable_if_reads_its_scope() {
             (
                 "a string: missing values",
                 Stages::of(upper("", ""))
-                    .rejects(&[&at("steps[0]", &c7("'D', 'Q' of Environment 'E'"))]),
+                    .rejects(&[&at("steps[0]", &missing_parameters_message("'D', 'Q' of Environment 'E'"))]),
             ),
             (
                 "Env.RawParam of a PATH in an enabled attachment",
@@ -569,11 +570,14 @@ fn constraint_7_holds_whatever_the_enable_if() {
              steps:\n- name: S\n{deps}  {RUN}\n"
         ))
     };
-    let missing = at("steps[0]", &c7("'Product' of Environment 'Lic'"));
+    let missing = at(
+        "steps[0]",
+        &missing_parameters_message("'Product' of Environment 'Lic'"),
+    );
     let rejected = |enable_if: &str| Stages::of(src(enable_if, "")).rejects(&[&missing]);
     let attached_missing = at(
         "JobTemplate -> steps[0]",
-        &c7_attached("'P' of Environment 'Att' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message("'P' of Environment 'Att' (EnvironmentTemplate[0])"),
     );
     let attached = |enable_if: &str| {
         Stages::of(jt(STEP))
@@ -808,7 +812,7 @@ steps:
     // A supplies Packages and enters Conda, with its values and its host
     // requirements.
     assert_eq!(entered_own(job, 0), ["First", "Conda"]);
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
     assert_eq!(
         rendered_values(&job.steps[0]),
         ["JobTemplate/Conda: Packages=string:colmap"]
@@ -819,7 +823,10 @@ steps:
     // requirements.
     for s in [1, 2] {
         assert_eq!(entered_own(job, s), ["First"]);
-        assert_eq!(job.steps[s].environments, Some(vec![job_env_ref("First")]));
+        assert_eq!(
+            job.steps[s].entered_job_environments,
+            Some(vec![job_env_ref("First")])
+        );
         assert_eq!(job.steps[s].environment_parameters, None);
         assert_eq!(job.steps[s].host_requirements, None);
     }
@@ -833,10 +840,10 @@ steps:
             vec![job_env_ref("Conda")]
         ]
     );
-    // `same_environments` compares the final sets: B and C enter the same
+    // `enters_same_job_environments` compares the final sets: B and C enter the same
     // Job Environments, and A's differ from both.
-    assert!(job.steps[1].same_environments(&job.steps[2]));
-    assert!(!job.steps[0].same_environments(&job.steps[1]));
+    assert!(job.steps[1].enters_same_job_environments(&job.steps[2]));
+    assert!(!job.steps[0].enters_same_job_environments(&job.steps[1]));
     // Job.EnvNames still lists Conda (§7.3.1).
     let names: Vec<&str> = job
         .job_environments
@@ -992,7 +999,7 @@ fn a_job_environments_enable_if_runs_under_the_caller_limits() {
                 &[&at("jobEnvironments[0] -> enableIf", message)],
             );
             let created = s.create().unwrap();
-            assert_eq!(created.job.steps[0].environments, None);
+            assert_eq!(created.job.steps[0].entered_job_environments, None);
         },
     );
 }
@@ -1292,7 +1299,7 @@ fn check_environment_templates_counts_only_certainly_entered_environments() {
     });
     // Job creation applies the expression: false for this Job's name.
     let created = create_ok(&gpu_step, &[&gpu_att("\"Job.Name == 'K'\"")], &[]);
-    assert_eq!(created.job.steps[0].environments, Some(vec![]));
+    assert_eq!(created.job.steps[0].entered_job_environments, Some(vec![]));
 }
 
 /// Steps whose effective values for the parameters an `enableIf` reads are
