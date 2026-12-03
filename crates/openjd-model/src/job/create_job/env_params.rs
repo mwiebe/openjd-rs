@@ -1915,8 +1915,10 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
 /// `note`, only where it holds whatever the unresolved values in that
 /// scope are, filed after every Step's errors of step 6 and the
 /// Environments evaluated for the Job, by the Step's index `step_index`
-/// and then entry, and the result is discarded. [`evaluate_step_environment_enable_ifs_for_job`] and, with `CONTROL_FLOW`,
+/// and then entry, and the result is discarded.
+/// [`evaluate_step_environment_enable_ifs_for_job`] and, with `CONTROL_FLOW`,
 /// [`evaluate_for_job_with_control_flow`] make this evaluation.
+#[allow(clippy::too_many_arguments)]
 fn step_environments_once_for_job(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
