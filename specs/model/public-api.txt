@@ -56,8 +56,8 @@ pub enum openjd_model::create_job::EnvironmentStatus
 pub openjd_model::create_job::EnvironmentStatus::Declined
 pub openjd_model::create_job::EnvironmentStatus::Disabled
 pub openjd_model::create_job::EnvironmentStatus::Entered
+pub openjd_model::create_job::EnvironmentStatus::NotKnown
 pub openjd_model::create_job::EnvironmentStatus::Superseded
-pub openjd_model::create_job::EnvironmentStatus::Undetermined
 impl core::clone::Clone for openjd_model::EnvironmentStatus
 pub fn openjd_model::EnvironmentStatus::clone(&self) -> openjd_model::EnvironmentStatus
 impl core::cmp::Eq for openjd_model::EnvironmentStatus
@@ -347,8 +347,8 @@ pub enum openjd_model::job::create_job::EnvironmentStatus
 pub openjd_model::job::create_job::EnvironmentStatus::Declined
 pub openjd_model::job::create_job::EnvironmentStatus::Disabled
 pub openjd_model::job::create_job::EnvironmentStatus::Entered
+pub openjd_model::job::create_job::EnvironmentStatus::NotKnown
 pub openjd_model::job::create_job::EnvironmentStatus::Superseded
-pub openjd_model::job::create_job::EnvironmentStatus::Undetermined
 impl core::clone::Clone for openjd_model::EnvironmentStatus
 pub fn openjd_model::EnvironmentStatus::clone(&self) -> openjd_model::EnvironmentStatus
 impl core::cmp::Eq for openjd_model::EnvironmentStatus
@@ -920,8 +920,8 @@ pub fn openjd_model::job::ResolvedChunks::deserialize<__D>(__D) -> core::result:
 pub struct openjd_model::job::Step
 pub openjd_model::job::Step::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Step::description: core::option::Option<alloc::string::String>
+pub openjd_model::job::Step::entered_job_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
 pub openjd_model::job::Step::environment_parameters: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentParameterValues>>
-pub openjd_model::job::Step::environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Step::name: alloc::string::String
 pub openjd_model::job::Step::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
@@ -929,10 +929,10 @@ pub openjd_model::job::Step::resolved_symtab: core::option::Option<openjd_expr::
 pub openjd_model::job::Step::script: openjd_model::job::StepScript
 pub openjd_model::job::Step::step_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::Environment>>
 impl openjd_model::job::Step
-pub fn openjd_model::job::Step::enters_environment(&self, &openjd_model::job::Document, &str) -> bool
+pub fn openjd_model::job::Step::enters_job_environment(&self, &openjd_model::job::Document, &str) -> bool
+pub fn openjd_model::job::Step::enters_same_job_environments(&self, &openjd_model::job::Step) -> bool
+pub fn openjd_model::job::Step::environment_parameters_equal(&self, &openjd_model::job::Step) -> bool
 pub fn openjd_model::job::Step::environment_parameters_for(&self, &openjd_model::job::Document, &str) -> core::option::Option<&openjd_model::job::EnvironmentParameterValues>
-pub fn openjd_model::job::Step::environment_values_equal(&self, &openjd_model::job::Step) -> bool
-pub fn openjd_model::job::Step::same_environments(&self, &openjd_model::job::Step) -> bool
 impl core::clone::Clone for openjd_model::job::Step
 pub fn openjd_model::job::Step::clone(&self) -> openjd_model::job::Step
 impl core::cmp::PartialEq for openjd_model::job::Step
@@ -1050,7 +1050,7 @@ impl serde_core::ser::Serialize for openjd_model::job::StepScript
 pub fn openjd_model::job::StepScript::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepScript
 pub fn openjd_model::job::StepScript::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub fn openjd_model::job::bind_env_param<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
+pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
 pub type openjd_model::job::MapPath<'a, E> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<openjd_expr::value::ExprValue, E>
 pub mod openjd_model::step_dependency_graph
 pub struct openjd_model::step_dependency_graph::StepDependencyEdge
@@ -2397,8 +2397,8 @@ pub enum openjd_model::EnvironmentStatus
 pub openjd_model::EnvironmentStatus::Declined
 pub openjd_model::EnvironmentStatus::Disabled
 pub openjd_model::EnvironmentStatus::Entered
+pub openjd_model::EnvironmentStatus::NotKnown
 pub openjd_model::EnvironmentStatus::Superseded
-pub openjd_model::EnvironmentStatus::Undetermined
 impl core::clone::Clone for openjd_model::EnvironmentStatus
 pub fn openjd_model::EnvironmentStatus::clone(&self) -> openjd_model::EnvironmentStatus
 impl core::cmp::Eq for openjd_model::EnvironmentStatus

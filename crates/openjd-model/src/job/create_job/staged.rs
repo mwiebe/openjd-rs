@@ -11,7 +11,7 @@
 //! in the Step's `dependencies`). [`StagedErrors::finish`] reports them in
 //! key order, and in the order they were filed within a key. An error that
 //! is not about one Step, such as an unreachable attachment's, is filed
-//! after the Steps' errors of its step ([`ANY`]); an error that names
+//! after the Steps' errors of its step ([`NO_SINGLE_INDEX`]); an error that names
 //! several Steps, such as a failed `enableIf`, is filed under the first.
 //!
 //! The checks job creation makes in the template-validation style before
@@ -56,7 +56,7 @@ pub(crate) enum Stage {
 }
 
 /// The Step or position of an error that is about no single one.
-pub(crate) const ANY: usize = usize::MAX;
+pub(crate) const NO_SINGLE_INDEX: usize = usize::MAX;
 
 /// A job creation's errors, filed by [`Stage`], Step, and position.
 #[derive(Default)]
@@ -135,7 +135,9 @@ mod tests {
         staged.at(Stage::Step7, 0, 1).add(&[], "7/0/1 a");
         staged.at(Stage::Step3, 1, 0).add(&[], "3/1/0");
         staged.at(Stage::Step7, 0, 0).add(&[], "7/0/0");
-        staged.at(Stage::Step7, ANY, 0).add(&[], "7/any");
+        staged
+            .at(Stage::Step7, NO_SINGLE_INDEX, 0)
+            .add(&[], "7/any");
         staged.at(Stage::Step7, 0, 1).add(&[], "7/0/1 b");
         staged.at(Stage::Step7, 2, 0).add(&[], "7/2/0");
         staged.at(Stage::Validation, 0, 0).add(&[], "validation");
@@ -170,7 +172,9 @@ mod tests {
         let mut staged = StagedErrors::default();
         staged.at(Stage::Step3, 0, 0).add(&[], "3");
         staged.at(Stage::Step2, 1, 0).add(&[], "2");
-        staged.at(Stage::Validation, ANY, 0).add(&[], "v");
+        staged
+            .at(Stage::Validation, NO_SINGLE_INDEX, 0)
+            .add(&[], "v");
         staged.discard_after(Stage::Step2);
         assert_eq!(
             messages(staged, "M"),
@@ -185,9 +189,11 @@ mod tests {
             .at(Stage::Step6, 0, 0)
             .add(&[], "6/0 filed before the stop");
         staged.at(Stage::Step2, 0, 0).add(&[], "2/0");
-        staged.at(Stage::Step8, 0, ANY).add(&[], "8/0");
+        staged.at(Stage::Step8, 0, NO_SINGLE_INDEX).add(&[], "8/0");
         staged.at(Stage::Step5, 1, 0).add(&[], "5/1");
-        staged.at(Stage::Step7, ANY, 0).add(&[], "7/any");
+        staged
+            .at(Stage::Step7, NO_SINGLE_INDEX, 0)
+            .add(&[], "7/any");
         assert_eq!(
             messages(staged, "M"),
             "Model validation error: 3 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/any"

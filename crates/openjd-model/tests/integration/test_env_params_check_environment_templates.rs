@@ -14,11 +14,11 @@ use openjd_model::{check_environment_templates, EnvironmentStatus, ModelError};
 
 use crate::env_params_common::{
     always_disabled, ambiguous, amount_conflict, assert_errors, at, attached_env,
-    attribute_conflict, c7_attached, check, check_err, check_err_same_as_create, check_ok, create,
-    create_err, create_ok, ext_attachment, ext_missing, job_err, job_ok, missing_entry, model,
-    none_declared, rendered_values, requests_ext, submission, table, template_ctx, two_wrap_layers,
-    undeclared, unreachable_by_name, warnings, Submission, CONDA, DOCKER, ENV_HEAD, HEAD,
-    PLAIN_HEAD, RUN, STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
+    attribute_conflict, check, check_err, check_err_same_as_create, check_ok, create, create_err,
+    create_ok, ext_attachment, ext_missing, job_err, job_ok, missing_attached_parameters_message,
+    missing_entry, model, none_declared, rendered_values, requests_ext, submission, table,
+    template_ctx, two_wrap_layers, undeclared, unreachable_by_name, warnings, Submission, CONDA,
+    DOCKER, ENV_HEAD, HEAD, PLAIN_HEAD, RUN, STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
 };
 
 /// What `openjd run` reports for the same submission: the warnings of
@@ -834,7 +834,7 @@ fn constraints_5_to_7_at_check() {
     .concat();
     let missing_q = at(
         "JobTemplate -> steps[0]",
-        &c7_attached("'Q' of Environment 'E' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message("'Q' of Environment 'E' (EnvironmentTemplate[0])"),
     );
     table(
         &[
@@ -885,7 +885,9 @@ fn constraints_5_to_7_at_check() {
                     &[&need_env()],
                     &[&format!(
                         "JobTemplate -> steps[1]:\n\t{}",
-                        c7_attached("'Need' of Environment 'E' (EnvironmentTemplate[0])")
+                        missing_attached_parameters_message(
+                            "'Need' of Environment 'E' (EnvironmentTemplate[0])"
+                        )
                     )],
                 ),
             ),
@@ -1063,7 +1065,7 @@ fn what_check_counts_as_entered() {
     let os = "attributes: [{name: attr.worker.os.family, anyOf: [";
     let missing_n = at(
         "JobTemplate -> steps[0]",
-        &c7_attached("'N' of Environment 'A' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message("'N' of Environment 'A' (EnvironmentTemplate[0])"),
     );
     let always_linux = format!(
         "{ENV_HEAD}environment:\n  name: C\n  activation: ALWAYS\n  envParameterDefinitions: \

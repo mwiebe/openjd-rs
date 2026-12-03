@@ -29,16 +29,17 @@ use openjd_model::{CreatedJob, EnvironmentStatus};
 use openjd_model::job::Document;
 
 use crate::env_params_common::{
-    always_disabled, ambiguous, amount_conflict, at, attached_env, c7, check_err_and_create_err,
-    check_ok, create_err, create_ok, job_err, job_ok, left_out_refs, missing_entry, not_allowed,
-    requirement_names, table, two_wrap_layers, undeclared, wrap_env, wrap_job,
-    wrap_layers_for_steps, Created, Expect, Known, Stages, ENV_HEAD, HEAD, RUN, WRAP_HEAD,
+    always_disabled, ambiguous, amount_conflict, at, attached_env, check_err_and_create_err,
+    check_ok, create_err, create_ok, job_err, job_ok, left_out_refs, missing_entry,
+    missing_parameters_message, not_allowed, requirement_names, table, two_wrap_layers, undeclared,
+    wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages, ValidationThenCreation,
+    ENV_HEAD, HEAD, RUN, WRAP_HEAD,
 };
 
 /// Whether Step `step`'s Sessions enter the Environment `name` of
 /// `document`.
 fn enters(created: &CreatedJob, step: usize, document: &Document, name: &str) -> bool {
-    created.job.steps[step].enters_environment(document, name)
+    created.job.steps[step].enters_job_environment(document, name)
 }
 
 /// The §3.2 item 3.2 error for Step A's disabled entry naming the `ALWAYS`
@@ -210,7 +211,10 @@ fn a_declined_environments_parameters_are_not_listed_as_missing() {
     );
     job_err(
         &src,
-        &[&at("steps[0]", &c7("'Seat' of Environment 'Other'"))],
+        &[&at(
+            "steps[0]",
+            &missing_parameters_message("'Seat' of Environment 'Other'"),
+        )],
     );
 }
 
@@ -230,7 +234,7 @@ fn a_disabled_entrys_values_are_checked_only_if_enabled() {
         &[
             (
                 "literal outside allowedValues: false",
-                Known::of(lic("BY_DEFAULT", "false", "houdini"))
+                ValidationThenCreation::of(lic("BY_DEFAULT", "false", "houdini"))
                     .valid()
                     .creates(&[], Created::Ok),
             ),
@@ -238,14 +242,14 @@ fn a_disabled_entrys_values_are_checked_only_if_enabled() {
             // created.
             (
                 "format string outside allowedValues: expression",
-                Known::of(lic("BY_DEFAULT", MODE_ON, "\"{{ 'hou' + 'dini' }}\""))
+                ValidationThenCreation::of(lic("BY_DEFAULT", MODE_ON, "\"{{ 'hou' + 'dini' }}\""))
                     .valid()
                     .creates(&[], Created::Ok)
                     .creates(&[("Mode", "on")], Created::Err(&[&houdini])),
             ),
             (
                 "undeclared key and literal outside allowedValues: expression",
-                Known::of(lic("BY_DEFAULT", MODE_ON, "houdini").replace(
+                ValidationThenCreation::of(lic("BY_DEFAULT", MODE_ON, "houdini").replace(
                     "parameters: {Product: houdini}",
                     "parameters: {Product: houdini, Bogus: x}",
                 ))
@@ -262,21 +266,23 @@ fn a_disabled_entrys_values_are_checked_only_if_enabled() {
             // Pass 8 types a format-string value only for an enabled entry.
             (
                 "mistyped format string: false",
-                Known::of(typed("false")).valid().creates(&[], Created::Ok),
+                ValidationThenCreation::of(typed("false"))
+                    .valid()
+                    .creates(&[], Created::Ok),
             ),
             (
                 "mistyped format string: true",
-                Known::of(typed("true")).rejects(&[TYPED_ERROR]),
+                ValidationThenCreation::of(typed("true")).rejects(&[TYPED_ERROR]),
             ),
             (
                 "mistyped format string: expression",
-                Known::of(typed(MODE_ON))
+                ValidationThenCreation::of(typed(MODE_ON))
                     .valid()
                     .creates(&[], Created::Ok)
                     .creates(&[("Mode", "on")], Created::Err(&[TYPED_AT_CREATION])),
             ),
         ],
-        Known::run,
+        ValidationThenCreation::run,
     );
 }
 

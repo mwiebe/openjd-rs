@@ -159,7 +159,7 @@ pub fn create_job_with_environment_templates(
         else {
             continue;
         };
-        take_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
+        take_job_creation_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
         instantiate::finish_step(&mut step, &mut state);
         steps.push(step);
         states.push(state);
@@ -169,13 +169,13 @@ pub fn create_job_with_environment_templates(
     // and the errors so far are reported.
     if steps.len() < job_template.steps.len() {
         staged.discard_after(Stage::Step2);
-        staged.finish(sub.model())?;
+        staged.finish(sub.model_name())?;
         return Err(ModelError::DecodeValidation(
             "internal error: a step was skipped without a recorded error".to_string(),
         ));
     }
     staged
-        .at(Stage::Validation, staged::ANY, 0)
+        .at(Stage::Validation, staged::NO_SINGLE_INDEX, 0)
         .errors
         .extend(attachment_errors.errors);
     env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
@@ -185,10 +185,10 @@ pub fn create_job_with_environment_templates(
 
 /// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
 /// no fixed set of Environments, so steps 5–8 are not taken for it, at job
-/// creation and before it ([`Submission::known`]) alike; at job creation
+/// creation and before it ([`Submission::before_job_creation`]) alike; at job creation
 /// its Step Environments' `enableIf`s are evaluated once for the Job
-/// instead ([`env_params::step_environments_for_job`]).
-pub(super) fn take_steps<'a>(
+/// instead ([`env_params::evaluate_step_environment_enable_ifs_for_job`]).
+pub(super) fn take_job_creation_steps<'a>(
     sub: &Submission<'_>,
     envs: &env_params::Environments<'a>,
     state: &mut env_params::StepState<'a>,
@@ -200,10 +200,10 @@ pub(super) fn take_steps<'a>(
     env_params::step4_environment_set(envs, state, staged);
     state.stopped = staged.stopped(state.index);
     if state.stopped {
-        env_params::step_environments_for_job(sub, envs, state, staged);
+        env_params::evaluate_step_environment_enable_ifs_for_job(sub, envs, state, staged);
     } else {
         env_params::step5_effective_values(sub, envs, state, staged);
-        env_params::step6_enable_ifs_groups(sub, envs, state, staged);
+        env_params::step6_enable_ifs_and_groups(sub, envs, state, staged);
         env_params::step7_value_checks(envs, state, staged);
     }
 }
@@ -400,7 +400,7 @@ impl<'a> Submission<'a> {
     /// over, before any Job Parameter value is known: `ctx` is the Job
     /// Template's own context with the caller's limits, every symbol table
     /// is empty, and each `enableIf` is what template validation knows.
-    pub(super) fn known(
+    pub(super) fn before_job_creation(
         job_template: &'a JobTemplate,
         attached: &'a [AttachedEnvironmentTemplate<'a>],
         no_values: &'a JobParameterValues,
@@ -451,7 +451,7 @@ impl<'a> Submission<'a> {
 
     /// The model the error is for: `Submission` when Environment Templates
     /// are attached, else `JobTemplate`.
-    pub(super) fn model(&self) -> &'static str {
+    pub(super) fn model_name(&self) -> &'static str {
         if self.attached.is_empty() {
             "JobTemplate"
         } else {
@@ -521,7 +521,7 @@ impl<'a> Submission<'a> {
     }
 
     /// The Job from the Job Template alone: without the attached
-    /// Environments, and with no Step's `environments` set.
+    /// Environments, and with no Step's `entered_job_environments` set.
     fn job(&self, steps: Vec<job::Step>) -> job::Job {
         let jt = self.job_template;
         job::Job {

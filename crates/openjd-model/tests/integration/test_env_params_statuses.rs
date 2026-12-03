@@ -22,7 +22,7 @@
 //! group member the Step enters (`superseded_by`).
 //!
 //! `known_environment_statuses` gives the same before any Job Parameter
-//! value is known, with `Undetermined` where job creation decides.
+//! value is known, with `NotKnown` where job creation decides.
 
 use openjd_model::job::Document;
 use openjd_model::{
@@ -57,8 +57,8 @@ fn create_labelled(jt_src: &str, env_srcs: &[&str], labels: &[&str]) -> CreatedJ
 }
 
 /// What was known before the Job was created holds: every status job
-/// creation gives is known, or `Undetermined`, and so is each winner; and
-/// every known Environment that is not `Undetermined` was considered.
+/// creation gives is known, or `NotKnown`, and so is each winner; and
+/// every known Environment that is not `NotKnown` was considered.
 fn check_known_agrees(known: &[StepEnvironmentStatuses], created: &CreatedJob) {
     assert_eq!(known.len(), created.environment_statuses.len());
     for (k, c) in known.iter().zip(&created.environment_statuses) {
@@ -69,7 +69,7 @@ fn check_known_agrees(known: &[StepEnvironmentStatuses], created: &CreatedJob) {
         for st in &c.environments {
             let k = k.environments.iter().find(|x| same(x, st));
             let k = k.unwrap_or_else(|| panic!("{st:?} is not known"));
-            if k.status != EnvironmentStatus::Undetermined {
+            if k.status != EnvironmentStatus::NotKnown {
                 assert_eq!(k.status, st.status, "{st:?}");
                 if k.superseded_by.is_some() {
                     assert_eq!(k.superseded_by, st.superseded_by, "{st:?}");
@@ -79,7 +79,7 @@ fn check_known_agrees(known: &[StepEnvironmentStatuses], created: &CreatedJob) {
         for st in k
             .environments
             .iter()
-            .filter(|x| x.status != EnvironmentStatus::Undetermined)
+            .filter(|x| x.status != EnvironmentStatus::NotKnown)
         {
             assert!(c.environments.iter().any(|x| same(x, st)), "{st:?}");
         }
@@ -123,7 +123,7 @@ fn lines(s: &StepEnvironmentStatuses) -> Vec<String> {
                 EnvironmentStatus::Declined => "declined",
                 EnvironmentStatus::Disabled => "disabled",
                 EnvironmentStatus::Superseded => "superseded",
-                EnvironmentStatus::Undetermined => "undetermined",
+                EnvironmentStatus::NotKnown => "undetermined",
             };
             let group = s
                 .exclusive_group
@@ -162,7 +162,7 @@ fn check_invariants(created: &CreatedJob) {
             .iter()
             .flatten()
             .zip(&created.environment_documents)
-            .filter(|(e, d)| step.enters_environment(d, &e.name))
+            .filter(|(e, d)| step.enters_job_environment(d, &e.name))
             .map(|(e, d)| (d, e.name.as_str()))
             .collect();
         let entered_by_status: Vec<(&Document, &str)> = s
@@ -1179,7 +1179,7 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
             "job A@JobTemplate [G]: entered"
         ]
     );
-    assert_eq!(created.job.steps[0].environments, None);
+    assert_eq!(created.job.steps[0].entered_job_environments, None);
     let wrapping = format!(
         "{WRAP_HEAD}parameterDefinitions: [{{name: N, type: INT, default: 1}}]\n\
          jobEnvironments:\n- {{name: JG, enableIf: \"Param.N > 1\", {WRAP}}}\n{STEP}"

@@ -44,7 +44,7 @@
 //! - §3.2 constraints 5 and 6 (against literal values) for entries that
 //!   name a `jobEnvironments` entry of the same Job Template and whose
 //!   `enableIf` is known to be `true`, constraint 6 only where
-//!   [`JobEnvIndex::values_checked`] holds;
+//!   [`IndexedJobEnvironment::checks_values`] holds;
 //! - §3.2 constraint 7 over the `jobEnvironments` entries that apply to
 //!   each Step, by their `activation` and the Step's entries alone, for
 //!   entries whose `enableIf` is known (the checked-at paragraph; §7.6 rule
@@ -70,7 +70,8 @@ use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::expr_parameters::BoolValue;
 use crate::template::{
     DisabledEntryEffect, Environment, EnvironmentParameterDefinition, EnvironmentParameterValue,
-    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, Known, KnownEntry, StepDependency,
+    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, KnownApplicability, KnownEntry,
+    StepDependency,
 };
 use crate::types::{JobParameterType, ModelExtension, ValidationContext};
 
@@ -101,7 +102,7 @@ enum EnvPlacement {
 /// O(1), the Environment's `enableIf` is parsed once, and the constraint 5
 /// list of declared names is built at most once, and only if a message
 /// needs it.
-pub(crate) struct JobEnvIndex<'a> {
+pub(crate) struct IndexedJobEnvironment<'a> {
     /// The Environment.
     pub(crate) env: &'a Environment,
     /// What its own `enableIf` is known to be (§7.6 rule 5).
@@ -182,16 +183,16 @@ impl<'a> EntryNames<'a> {
     }
 }
 
-/// The [`JobEnvIndex`] of each `jobEnvironments` entry, looked up by name
+/// The [`IndexedJobEnvironment`] of each `jobEnvironments` entry, looked up by name
 /// as an entry resolves it ([`EntryNames`]).
-pub(crate) struct JobEnvs<'a> {
+pub(crate) struct IndexedJobEnvironments<'a> {
     names: EntryNames<'a>,
-    envs: Vec<JobEnvIndex<'a>>,
+    envs: Vec<IndexedJobEnvironment<'a>>,
 }
 
-impl<'a> JobEnvs<'a> {
+impl<'a> IndexedJobEnvironments<'a> {
     /// The Job Environment an entry naming `name` refers to.
-    pub(crate) fn get(&self, name: &str) -> Option<&JobEnvIndex<'a>> {
+    pub(crate) fn get(&self, name: &str) -> Option<&IndexedJobEnvironment<'a>> {
         match self.names.resolve(name) {
             EntryTarget::JobEnvironment(k) => Some(&self.envs[k]),
             _ => None,
@@ -207,13 +208,13 @@ impl<'a> JobEnvs<'a> {
     }
 }
 
-/// The [`JobEnvs`] of `jt`, empty when it does not list `ENV_PARAMS`: pass
+/// The [`IndexedJobEnvironments`] of `jt`, empty when it does not list `ENV_PARAMS`: pass
 /// 11 then rejects every `environment:` entry and Environment parameter.
-pub(crate) fn job_env_index<'a>(
+pub(crate) fn index_job_environments<'a>(
     jt: &'a JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
-) -> JobEnvs<'a> {
+) -> IndexedJobEnvironments<'a> {
     let envs: &[Environment] = if ctx.profile.has_extension(ModelExtension::EnvParams) {
         jt.job_environments.as_deref().unwrap_or(&[])
     } else {
@@ -229,7 +230,7 @@ pub(crate) fn job_env_index<'a>(
             }
         }
         let reads = enable_if_reads(env, ctx);
-        JobEnvIndex {
+        IndexedJobEnvironment {
             env,
             enabled: known.job_environment(k),
             read_names: reads.iter().map(|d| d.name()).collect(),
@@ -239,19 +240,19 @@ pub(crate) fn job_env_index<'a>(
             declared: OnceCell::new(),
         }
     };
-    JobEnvs {
+    IndexedJobEnvironments {
         names: EntryNames::new([], envs.iter().map(|e| e.name.as_str())),
         envs: envs.iter().enumerate().map(index).collect(),
     }
 }
 
-impl JobEnvIndex<'_> {
+impl IndexedJobEnvironment<'_> {
     /// Whether template validation checks a Step's values for the
     /// Environment against their types and constraints (constraint 6, for
     /// literal values in pass 11), where `entry` is what is known of the
     /// Step's `environment:` entry for it and `supplied` that entry's
     /// `parameters`. Pass 8 checks a format-string value in full under
-    /// [`resolved_values`](Self::resolved_values), which includes this.
+    /// [`certainly_resolved`](Self::certainly_resolved), which includes this.
     ///
     /// Constraint 6 does not apply to a Step for which the Environment is
     /// disabled (§3.2.2), and a check before job creation reports only a
@@ -272,22 +273,22 @@ impl JobEnvIndex<'_> {
     ///
     /// For any other Step the values are checked when the Job is created.
     /// Constraints 5 and 7 do not depend on this.
-    pub(crate) fn values_checked(
+    pub(crate) fn checks_values(
         &self,
         entry: KnownEntry,
         supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
     ) -> bool {
         matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
-            && self.env.group().is_none()
+            && self.env.effective_exclusive_group().is_none()
             && (self.env.certainly_entered(self.enabled, entry)
-                || (self.env.applies(true, entry) == Known::Entered
-                    && reads_unconvertible(&self.reads, supplied)))
+                || (self.env.applies(true, entry) == KnownApplicability::Applies
+                    && reads_unconvertible_literal(&self.reads, supplied)))
     }
 
     /// Which of the Step's values for the Environment job creation
     /// certainly resolves, reporting a failure to resolve or convert one,
     /// where `entry` and `supplied` are as for
-    /// [`values_checked`](Self::values_checked): every one where those
+    /// [`checks_values`](Self::checks_values): every one where those
     /// values are checked, and otherwise each one the Environment's own
     /// `enableIf` reads, since evaluating it for the Step needs the value
     /// (§3.2.2 item 2). The `enableIf` is evaluated for the Step whatever it
@@ -295,15 +296,15 @@ impl JobEnvIndex<'_> {
     /// the Environment applies to the Step, and no Environment of an
     /// `exclusiveGroup` can supersede it. Decided once for the entry; the
     /// result tells a parameter's name in O(1).
-    pub(crate) fn resolved_values(
+    pub(crate) fn certainly_resolved(
         &self,
         entry: KnownEntry,
         supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
     ) -> impl Fn(&str) -> bool + '_ {
-        let all = self.values_checked(entry, supplied);
+        let all = self.checks_values(entry, supplied);
         let read = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
-            && self.env.group().is_none()
-            && self.env.applies(true, entry) == Known::Entered;
+            && self.env.effective_exclusive_group().is_none()
+            && self.env.applies(true, entry) == KnownApplicability::Applies;
         move |name| all || (read && self.read_names.contains(name))
     }
 }
@@ -312,14 +313,14 @@ impl JobEnvIndex<'_> {
 /// `default` some Step is known to take (§4.5 item 2): a Step whose first
 /// `environment:` entry naming the Environment (a second is a constraint 3
 /// error) does not supply the parameter, or that has no such entry, and
-/// for which job creation [certainly resolves](JobEnvIndex::resolved_values)
+/// for which job creation [certainly resolves](IndexedJobEnvironment::certainly_resolved)
 /// the value. Empty for an entry that is not the one its name resolves to
 /// (a duplicated name, reported elsewhere), which no Step's entry reaches.
 /// One pass over the Steps' `dependencies` entries, each checked against
 /// at most the 50 definitions of the Environment it names.
 pub(crate) fn defaults_taken<'a>(
     jt: &JobTemplate,
-    job_envs: &JobEnvs<'a>,
+    job_envs: &IndexedJobEnvironments<'a>,
     known: &KnownEnableIfs,
 ) -> Vec<HashSet<&'a str>> {
     let mut taken = vec![HashSet::new(); job_envs.envs.len()];
@@ -330,7 +331,7 @@ pub(crate) fn defaults_taken<'a>(
          entry: KnownEntry,
          supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>| {
             let index = &job_envs.envs[k];
-            let resolved = index.resolved_values(entry, supplied);
+            let resolved = index.certainly_resolved(entry, supplied);
             for &name in &index.names {
                 if !supplied.is_some_and(|p| p.contains_key(name)) && resolved(name) {
                     taken[k].insert(name);
@@ -347,7 +348,7 @@ pub(crate) fn defaults_taken<'a>(
                 continue;
             };
             with_entry[k] += 1;
-            let entry = KnownEntry::from_known(known.entry(i, j));
+            let entry = KnownEntry::from_known_enable_if(known.entry(i, j));
             take(k, entry, d.parameters.as_ref().map(|p| &p.0));
         }
     }
@@ -375,7 +376,7 @@ pub(crate) fn defaults_taken<'a>(
 /// names, so the report grows with the number of Steps and not with Steps
 /// times parameters. A Step that misses parameters of both its Job
 /// Environments ([`EVERY_JOB_ENVIRONMENT`]) and its attached Environments
-/// (job creation's `EVERY_ATTACHED`) gets one error for each, at the same
+/// (job creation's `EVERY_ATTACHED_ENVIRONMENT`) gets one error for each, at the same
 /// path. The list holds at most 50 names and
 /// [`MAX_DECLARED_LIST_CHARS`] characters (the first name is always
 /// listed, however long), then "and N more".
@@ -485,7 +486,7 @@ impl<'a> SuppliedKeys<'a> {
     /// order, which is sorted) to an Environment that declares no
     /// parameters. `true` when it did, so the
     /// caller checks no key: every key would repeat the error.
-    pub(crate) fn none_declared<'k>(
+    pub(crate) fn report_if_none_declared<'k>(
         &self,
         keys: impl ExactSizeIterator<Item = &'k str>,
         errors: &mut ValidationErrors,
@@ -507,7 +508,7 @@ impl<'a> SuppliedKeys<'a> {
     }
 
     /// Report `key`, which names no declared parameter.
-    pub(crate) fn undeclared(&mut self, key: &str, errors: &mut ValidationErrors) {
+    pub(crate) fn report_undeclared(&mut self, key: &str, errors: &mut ValidationErrors) {
         let msg = if self.listed {
             format!("Environment {} declares no parameter '{key}'.", self.label)
         } else {
@@ -563,12 +564,12 @@ pub(super) fn check_expr_prerequisite(
 }
 
 /// Validate `ENV_PARAMS` rules for a Job Template; `job_envs` is
-/// [`job_env_index`]'s.
+/// [`index_job_environments`]'s.
 pub fn validate_env_params_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
-    job_envs: &JobEnvs<'_>,
+    job_envs: &IndexedJobEnvironments<'_>,
     errors: &mut ValidationErrors,
 ) {
     let active = ctx.profile.has_extension(ModelExtension::EnvParams);
@@ -830,7 +831,7 @@ fn check_definition(
         // §4.5 item 2: a literal `default` is checked at template
         // validation against the type and constraints.
         EnvironmentParameterValue::Literal(lit) => {
-            convert_literal_value(def, lit, &default_path, errors);
+            convert_and_check_literal_value(def, lit, &default_path, errors);
         }
         // §4.5 item 1: a list type has no string form.
         EnvironmentParameterValue::FormatString(fs) => {
@@ -865,7 +866,7 @@ fn check_environment_entry<'a>(
     known: Option<bool>,
     dep_path: &[PathElement],
     step: &mut StepCtx<'a>,
-    job_env: Option<&JobEnvIndex<'_>>,
+    job_env: Option<&IndexedJobEnvironment<'_>>,
     errors: &mut ValidationErrors,
 ) {
     check_entry_as_written(dep, env_name, known, dep_path, step, job_env, errors);
@@ -874,15 +875,15 @@ fn check_environment_entry<'a>(
     };
     let params_path = path_field(dep_path, "parameters");
     let job_env = job_env.filter(|_| known == Some(true));
-    let values_checked =
-        job_env.is_some_and(|e| e.values_checked(KnownEntry::from_known(known), Some(&params.0)));
+    let checks_values = job_env
+        .is_some_and(|e| e.checks_values(KnownEntry::from_known_enable_if(known), Some(&params.0)));
     // Constraint 5.
     let label = format!("'{env_name}'");
     let mut keys =
         job_env.map(|e| SuppliedKeys::new(&label, &e.names, &e.declared, params_path.clone()));
     if keys
         .as_ref()
-        .is_some_and(|k| k.none_declared(params.0.keys().map(String::as_str), errors))
+        .is_some_and(|k| k.report_if_none_declared(params.0.keys().map(String::as_str), errors))
     {
         return;
     }
@@ -895,18 +896,18 @@ fn check_environment_entry<'a>(
             continue;
         };
         let Some(def) = job_env.defs.get(key.as_str()) else {
-            keys.undeclared(key, errors);
+            keys.report_undeclared(key, errors);
             continue;
         };
         // Constraint 6, against literal values, and the single-expression
         // rule for a list-typed parameter (a list type has no string form,
         // so another format string cannot convert to it).
-        if !values_checked {
+        if !checks_values {
             continue;
         }
         match value {
             EnvironmentParameterValue::Literal(lit) => {
-                convert_literal_value(def, lit, &value_path, errors);
+                convert_and_check_literal_value(def, lit, &value_path, errors);
             }
             EnvironmentParameterValue::FormatString(fs) => {
                 check_list_format_string(def.job_param_type(), fs, &value_path, errors);
@@ -924,7 +925,7 @@ fn check_entry_as_written<'a>(
     known: Option<bool>,
     dep_path: &[PathElement],
     step: &mut StepCtx<'a>,
-    job_env: Option<&JobEnvIndex<'_>>,
+    job_env: Option<&IndexedJobEnvironment<'_>>,
     errors: &mut ValidationErrors,
 ) {
     let env_path = path_field(dep_path, "environment");
@@ -1032,13 +1033,13 @@ fn check_key_as_written(
 /// Environment.
 fn check_required_parameters_supplied(
     jt: &JobTemplate,
-    job_envs: &JobEnvs<'_>,
+    job_envs: &IndexedJobEnvironments<'_>,
     known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
     // Distinct Job Environments in written order, with their label and
     // the names of their parameters without a `default`.
-    let mut required: Vec<(&JobEnvIndex<'_>, String, Vec<&str>)> = Vec::new();
+    let mut required: Vec<(&IndexedJobEnvironment<'_>, String, Vec<&str>)> = Vec::new();
     let mut seen = HashSet::new();
     for env in jt.job_environments.iter().flatten() {
         let Some(index) = job_envs
@@ -1075,8 +1076,10 @@ fn check_required_parameters_supplied(
         let mut disabled: HashSet<&str> = HashSet::new();
         for (index, label, names) in &required {
             let entry = entries.get(index.env.name.as_str());
-            let state = entry.map_or(KnownEntry::Absent, |(_, k)| KnownEntry::from_known(*k));
-            if index.env.applies(true, state) != Known::Entered {
+            let state = entry.map_or(KnownEntry::Absent, |(_, k)| {
+                KnownEntry::from_known_enable_if(*k)
+            });
+            if index.env.applies(true, state) != KnownApplicability::Applies {
                 continue;
             }
             if state == KnownEntry::Disabled {
@@ -1114,7 +1117,8 @@ pub(crate) fn enable_if_reads<'a>(
     let Some(field @ ExprField::Expression(_)) = &env.enable_if else {
         return Vec::new();
     };
-    let Some(symbols) = expr_field::accessed_symbols(field, &ExprFieldEval::template_scope(ctx))
+    let Some(symbols) =
+        expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
     else {
         return Vec::new();
     };
@@ -1144,7 +1148,7 @@ pub(crate) fn enable_if_reads<'a>(
 /// A missing value is not counted: it is a constraint 7 error already. A
 /// format-string value or `default` is not known here, so it is not
 /// counted either.
-pub(crate) fn reads_unconvertible(
+pub(crate) fn reads_unconvertible_literal(
     reads: &[&EnvironmentParameterDefinition],
     supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
 ) -> bool {
@@ -1154,7 +1158,7 @@ pub(crate) fn reads_unconvertible(
             .or(def.default.as_ref())
         {
             Some(EnvironmentParameterValue::Literal(lit)) => {
-                convert_literal_value(def, lit, &[], &mut ValidationErrors::default())
+                convert_and_check_literal_value(def, lit, &[], &mut ValidationErrors::default())
                     .0
                     .is_none()
             }
@@ -2112,7 +2116,7 @@ fn check_no_object_or_null(
 /// constraints (a violation is reported). Job creation needs the converted
 /// value either way, since it is known to an Environment's `enableIf`
 /// whether or not it meets its constraints (§3.2.2).
-pub(crate) fn convert_literal_value(
+pub(crate) fn convert_and_check_literal_value(
     def: &EnvironmentParameterDefinition,
     lit: &serde_json::Value,
     path: &[PathElement],
@@ -2256,9 +2260,9 @@ mod tests {
         let path = path_field(&[], "parameters");
         let keys = SuppliedKeys::new("'E'", &[], &list, path);
         let mut errors = ValidationErrors::default();
-        assert!(!keys.none_declared([].into_iter(), &mut errors));
+        assert!(!keys.report_if_none_declared([].into_iter(), &mut errors));
         assert!(errors.errors.is_empty());
-        assert!(keys.none_declared(["A", "B"].into_iter(), &mut errors));
+        assert!(keys.report_if_none_declared(["A", "B"].into_iter(), &mut errors));
         assert_eq!(
             messages(&errors),
             [
@@ -2269,16 +2273,16 @@ mod tests {
     }
 
     /// Only the first undeclared key lists the declared names; an
-    /// Environment that declares some takes any keys past `none_declared`.
+    /// Environment that declares some takes any keys past `report_if_none_declared`.
     #[test]
     fn only_the_first_undeclared_key_lists_the_declared_names() {
         let list = OnceCell::new();
         let names = ["X", "Y"];
         let mut keys = SuppliedKeys::new("'E' (t.yaml)", &names, &list, vec![]);
         let mut errors = ValidationErrors::default();
-        assert!(!keys.none_declared(["Z"].into_iter(), &mut errors));
-        keys.undeclared("Z", &mut errors);
-        keys.undeclared("W", &mut errors);
+        assert!(!keys.report_if_none_declared(["Z"].into_iter(), &mut errors));
+        keys.report_undeclared("Z", &mut errors);
+        keys.report_undeclared("W", &mut errors);
         assert_eq!(
             messages(&errors),
             [
