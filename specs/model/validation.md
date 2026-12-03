@@ -1239,8 +1239,8 @@ Consequences of the target types worth naming:
     case 4). An entry's name is literal, whatever it contains (Template Schemas §4.1). An
     Environment with an `exclusiveGroup` is never certainly entered, since an attached
     Environment, first in the Job's Environment order, may supersede it (Template Schemas §4
-    after item 10), and `ENV_PARAMS` checks none of its non-literal `default`s before Job
-    creation.
+    after item 10), and `ENV_PARAMS` checks none of its non-literal `default`s in full before
+    Job creation, only as values that may not be evaluated.
   - A Step may take it when it may enter the Environment (`step_may_enter_job_environment`,
     `Environment::may_be_entered`), unless its Sessions are known not to: the Environment's
     `enableIf` is known to be `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST`

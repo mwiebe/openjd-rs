@@ -2027,14 +2027,14 @@ pub(crate) fn evaluate_for_job_with_control_flow(
 /// read as `unresolved[T]` of their types, and the Step's `let` bindings,
 /// evaluated there and then made `unresolved[T]` of the types of their
 /// values. A binding's error is not reported here: the binding is
-/// `unresolved[any]`, and the group that evaluates it reports it.
+/// `unresolved[any]`, and the error is reported only where a group of the
+/// Step evaluates the binding, which for a skipped Step is never.
 fn control_flow_step_scope(sub: &Submission<'_>, step: &ForJobStep<'_>) -> SymbolTable {
     let mut symtab = sub.symtab.clone();
-    // A Step name is an `<Identifier>`, and `Step` is not a scope root
-    // the template scope holds, so `set` cannot fail.
+    // The Job's template scope has no `Step` root, so `set` cannot fail.
     let _ = symtab.set("Step.Name", ExprValue::String(step.template.name.clone()));
-    // The template's own Steps, so the names are distinct roots; seeding
-    // fails only on a symbol-table collision template validation rejects.
+    // Seeding fails only on a symbol-table collision, which template
+    // validation rejects.
     let _ = steps_scope::add_control_flow_scope(
         &mut symtab,
         sub.job_template,
