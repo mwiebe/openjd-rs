@@ -126,6 +126,61 @@ fn an_enable_if_only_a_pending_step_evaluates_is_evaluated_for_the_job() {
     );
 }
 
+/// An `ON_REQUEST` Job Environment that no Step requests has its `enableIf`
+/// evaluated once for the Job, once.
+#[test]
+fn an_enable_if_no_step_requests_is_evaluated_for_the_job_once() {
+    creation_fails(
+        &format!(
+            "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  enableIf: Param.X // Param.Y > 0\n  variables: {{V: v}}\nsteps:\n- name: S\n{SCRIPT}"
+        ),
+        &[],
+        &[("Y", "0")],
+        &[&division_error(
+            "jobEnvironments[0] -> enableIf",
+            "Param.X // Param.Y > 0",
+            "~~~~~~~~^~~~~~~~~~",
+            ENABLE_IF_NOTE,
+        )],
+    );
+}
+
+/// The evaluation once for the Job is filed after every Step's errors of
+/// its stage: the error S's selection finds in Lic2, then Lic's, which only
+/// a pending Step requests, then S's Step Environment's, which S's failed
+/// selection leaves unevaluated.
+#[test]
+fn the_evaluation_for_the_job_is_filed_after_the_steps_errors() {
+    let body = format!(
+        "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  enableIf: Param.X // Param.Y > 0\n  variables: {{V: v}}\n- name: Lic2\n  activation: ON_REQUEST\n  enableIf: Param.X // Param.Y > 1\n  variables: {{V: v}}\nsteps:\n{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic}}]\n{SCRIPT}- name: S\n  dependencies: [{{environment: Lic2}}]\n  stepEnvironments:\n  - name: SEnv\n    enableIf: Param.X // Param.Y > 0\n    variables: {{V: v}}\n{SCRIPT}"
+    );
+    creation_fails(
+        &body,
+        &[],
+        &[("Y", "0")],
+        &[
+            &division_error(
+                "jobEnvironments[1] -> enableIf",
+                "Param.X // Param.Y > 1",
+                "~~~~~~~~^~~~~~~~~~",
+                "Resolved for Step 'S'.",
+            ),
+            &division_error(
+                "jobEnvironments[0] -> enableIf",
+                "Param.X // Param.Y > 0",
+                "~~~~~~~~^~~~~~~~~~",
+                ENABLE_IF_NOTE,
+            ),
+            &division_error(
+                "steps[2] -> stepEnvironments[0] -> enableIf",
+                "Param.X // Param.Y > 0",
+                "~~~~~~~~^~~~~~~~~~",
+                STEP_NOTE,
+            ),
+        ],
+    );
+}
+
 /// A Step whose selection job creation applies evaluates the Environment's
 /// `enableIf` with its own values, so it is not also evaluated for the
 /// Job, and an error that depends on the unresolved values is not reported.
@@ -278,12 +333,10 @@ fn a_skipped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
         )],
     );
     let jt = jt_ok(&body);
-    let err = create_with(&jt, &[], &[("Y", "0")]).unwrap_err();
-    let message = err.to_string();
-    assert!(!message.contains(STEP_NOTE), "{message}");
-    assert!(
-        message.starts_with("Model validation error: 1 validation error"),
-        "{message}"
+    assert_errors(
+        &create_with(&jt, &[], &[("Y", "0")]).unwrap_err().to_string(),
+        "JobTemplate",
+        &["steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Division by zero\n  Param.X // Param.Y > 0\n  ~~~~~~~~^~~~~~~~~~"],
     );
 }
 
