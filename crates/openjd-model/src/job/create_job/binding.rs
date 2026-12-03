@@ -648,7 +648,7 @@ pub(super) fn bind_step(
                     evaluated: true,
                 });
             }
-            step.entered_job_environments = selection.environments;
+            step.entered_job_environments = selection.entered_job_environments;
             step.environment_parameters = selection.environment_parameters;
             environment_host_requirements = selection.host_requirements;
             wrap_layers = selection.wrap_layers;

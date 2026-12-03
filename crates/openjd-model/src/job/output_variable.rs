@@ -596,9 +596,10 @@ pub struct PendingBinding {
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentSelection {
     /// The Job Environments the Step's Sessions enter, as
-    /// [`Step::environments`](super::Step::environments) gives them.
+    /// [`Step::entered_job_environments`](super::Step::entered_job_environments)
+    /// gives them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environments: Option<Vec<super::EnvironmentRef>>,
+    pub entered_job_environments: Option<Vec<super::EnvironmentRef>>,
     /// The Step's effective Environment parameter values, as
     /// [`Step::environment_parameters`](super::Step::environment_parameters)
     /// gives them.
@@ -637,7 +638,7 @@ impl EnvironmentSelection {
     /// for a Step of a Job with no Environments.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.environments.is_none()
+        self.entered_job_environments.is_none()
             && self.environment_parameters.is_none()
             && self.host_requirements.is_empty()
             && self.wrap_layers.is_empty()

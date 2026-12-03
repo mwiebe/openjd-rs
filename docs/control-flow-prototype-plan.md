@@ -12,8 +12,8 @@ The prototype has since been ported onto the `ENV_PARAMS` prototype (branch `cf-
 at `9ce4c67`), as the spec branch at `1ec05b0` requires: `CONTROL_FLOW` requires `ENV_PARAMS` and `EXPR`, and an
 Environment's `enableIf` is RFC 0010's expression field. See [M7](#m7-on-env_params). Where the sections below
 describe an Environment's `enableIf` as a `BoolOrFormatString` or `job::Environment.enabled`, M7 replaces them.
-The ported prototype, on `env-params-full` `4e85f18f` (the `ENV_PARAMS` branch on `main` `99327147`), was
-last verified against commit `c3455ddb` of the spec branch, on openjd-specifications `mainline` `866974b9` (see the
+The ported prototype, on `env-params-full` `285f9fb7` (the `ENV_PARAMS` branch on `main` `da74c336`), was
+last verified against commit `28ea13ce` of the spec branch, on openjd-specifications `mainline` `c8e579a4` (see the
 Conformance paragraph of [Test strategy](#test-strategy)).
 
 This plan maps the draft `CONTROL_FLOW` extension onto the openjd-rs crates. Its inputs are on branch
@@ -630,9 +630,9 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   constraint properties (RFC 0011 `<JobOutputDefinition>` item 5); and `CallerLimits::max_job_output_bytes` bounds a
   Job's job output values (RFC 0011 §Job outputs item 7), which the CLI sets to 100,000,000 bytes.
 * Ported onto `env-params-full` at `b0e72a58`, whose `ENV_PARAMS` job creation takes §7.4.1 steps 2–7 per Step on a
-  `StepState` (`take_job_creation_steps`): each Step's Environment selection is that Step's state after the steps, with step 8's
-  host requirements, so `CONTROL_FLOW` no longer has its own selection pass. Where `ENV_PARAMS` now covers a rule the
-  prototype had its own version of, the prototype uses `ENV_PARAMS`'s: a value job creation may not evaluate (an
+  `StepState` (`take_job_creation_steps`): each Step's Environment selection is that Step's state after the steps,
+  with step 8's host requirements, so `CONTROL_FLOW` no longer has its own selection pass. Where `ENV_PARAMS` now
+  covers a rule the prototype had its own version of, the prototype uses `ENV_PARAMS`'s: a value job creation may not evaluate (an
   entry value or a Job Environment field for a Step not known to be enabled) is checked reporting only names that
   resolve nowhere and exceeded budgets, so the Expression Language's deferred value errors are gone; a cancel sent
   before Run is held by `HelperRunGate`; and `openjd check`'s left-out lines and `openjd summary` read the model's
@@ -656,6 +656,12 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   unresolved (`evaluate_for_job_with_control_flow`, Template Schemas §4 `CONTROL_FLOW` rules 1 and 3). An
   Environment's `hostRequirements` are no longer a value that Job creation may not evaluate, so template validation
   checks them as `ENV_PARAMS` does, and only a non-literal `default` is deferred.
+* Restacked onto `env-params-full` at `285f9fb7`, whose pass 8 makes the checks of a `hostRequirements` object's
+  values known at template validation (an amount's `min` greater than its `max`, and an attribute's `anyOf` or `allOf`
+  values counted) for every `ENV_PARAMS` document, with a `known_value_checks` argument that Job creation's check of an
+  Environment's partially resolved requirements turns off. The prototype has no copy of those checks of its own. The
+  restack follows `285f9fb7`'s renames, among them the Job Step key `enteredJobEnvironments`
+  (`job::Step::entered_job_environments`), and `job::EnvironmentSelection` names its field the same way.
 
 ### Model specs to update
 
@@ -1612,7 +1618,10 @@ skipped; every test outside `CONTROL_FLOW` has `597e23b8`'s result. Restacked on
 `c3455ddb` (§7.4.2's `ENV_PARAMS` tests and the `CONTROL_FLOW` tests on `mainline` `866974b9`), whose `CONTROL_FLOW`
 set has 564 tests (4 `env_templates`, 289 `job_templates`, and 271 `jobs`), all 564 pass on Linux, and the full
 2023-09 suite passes all 2,402 tests that run there, with the 23 Windows-only tests skipped; every test outside
-`CONTROL_FLOW` has `4e85f18f`'s result. Raise any
+`CONTROL_FLOW` has `4e85f18f`'s result. Restacked onto `285f9fb7`, against the spec at `28ea13ce` (on `mainline`
+`c8e579a4`), whose `CONTROL_FLOW` set has 570 tests, all 570 pass on Linux, and the full 2023-09 suite passes all
+2,426 tests that run there, with the 23 Windows-only tests skipped; every test outside `CONTROL_FLOW` has
+`285f9fb7`'s result. Raise any
 disagreement between a test and an RFC on the RFC rather than changing the prototype to match the test.
 
 **Python parity (Q7)**: not applicable until openjd-model-for-python implements the extension. The M3 parser and the

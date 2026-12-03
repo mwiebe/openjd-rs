@@ -642,7 +642,7 @@ pub(super) fn combined_environments(
 }
 
 /// Set `step`'s `environment_parameters` (its checked values, taken from
-/// `state`, in the Job's Environment order) and `environments` (the Job's
+/// `state`, in the Job's Environment order) and `entered_job_environments` (the Job's
 /// Environments its Sessions enter, or `None` when they enter every one).
 pub(super) fn set_step_environments(
     sub: &super::Submission<'_>,
@@ -799,7 +799,7 @@ fn check_wrap_layers(
 /// Environments (the attachments and the Job Template's own), labelled as
 /// the single-layer message names them.
 pub(super) fn job_wrap_layers(sub: &super::Submission<'_>, state: &StepState<'_>) -> Vec<String> {
-    // By `(document, name)`, as a Step's `environments` names them.
+    // By `(document, name)`, as a Step's `entered_job_environments` names them.
     let enters = |cand: &super::Candidate<'_>| {
         sub.candidates.iter().enumerate().any(|(d, other)| {
             state.enters(d)
