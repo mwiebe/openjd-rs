@@ -737,14 +737,14 @@ impl<'a> DeclaringEnvironment<'a> {
         ctx: &ValidationContext,
         errors: &mut ValidationErrors,
     ) {
-        self.evaluate_for_job_unless(|_| true, base, ctx, ENABLE_IF_FOR_THE_JOB_NOTE, errors);
+        self.evaluate_enable_if_for_job_unless(|_| true, base, ctx, ENABLE_IF_FOR_THE_JOB_NOTE, errors);
     }
 
     /// [`evaluate_enable_if_for_job`](Self::evaluate_enable_if_for_job), unless a Step named
     /// in `counts` evaluated the `enableIf`, with `note` on its error. With
     /// `CONTROL_FLOW`, `counts` names the Steps whose Environment selection
     /// job creation applies (Template Schemas §4 `CONTROL_FLOW` rule 3).
-    pub(crate) fn evaluate_for_job_unless(
+    pub(crate) fn evaluate_enable_if_for_job_unless(
         &self,
         counts: impl Fn(&str) -> bool,
         base: &SymbolTable,
@@ -2092,7 +2092,7 @@ pub(crate) fn report_enable_if_errors(
         // `Env.*` values, which are unresolved here as there. With
         // CONTROL_FLOW, job creation makes this evaluation once it knows
         // which Steps' selections it applies
-        // ([`evaluate_for_job_with_control_flow`]), with its own note.
+        // ([`evaluate_enable_ifs_for_job_with_control_flow`]), with its own note.
         let for_the_job = if sub.known.is_none() {
             !sub.control_flow
         } else {
@@ -2108,7 +2108,7 @@ pub(crate) fn report_enable_if_errors(
             } else {
                 ENABLE_IF_FOR_THE_JOB_NOTE
             };
-            de.evaluate_for_job_unless(
+            de.evaluate_enable_if_for_job_unless(
                 |_| true,
                 base,
                 ctx,
@@ -2215,7 +2215,7 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
     {
         return;
     }
-    step_environments_once_for_job(
+    evaluate_step_environment_enable_ifs_once_for_job(
         sub,
         envs,
         state.template,
@@ -2236,10 +2236,10 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
 /// errors of step 6 and the Environments of the Job evaluated for it, by
 /// the Step's index `step_index` and then entry, and the result is
 /// discarded. [`evaluate_step_environment_enable_ifs_for_job`] and, with
-/// `CONTROL_FLOW`, [`evaluate_for_job_with_control_flow`] make this
+/// `CONTROL_FLOW`, [`evaluate_enable_ifs_for_job_with_control_flow`] make this
 /// evaluation.
 #[allow(clippy::too_many_arguments)]
-fn step_environments_once_for_job(
+fn evaluate_step_environment_enable_ifs_once_for_job(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
     step: &template::StepTemplate,
@@ -2287,7 +2287,7 @@ fn step_environments_once_for_job(
 }
 
 /// One Step, top-level or of a loop's body, as the evaluation once for the
-/// Job with `CONTROL_FLOW` sees it ([`evaluate_for_job_with_control_flow`]).
+/// Job with `CONTROL_FLOW` sees it ([`evaluate_enable_ifs_for_job_with_control_flow`]).
 pub(crate) struct ForJobStep<'a> {
     /// The Step as written.
     pub(crate) template: &'a template::StepTemplate,
@@ -2311,7 +2311,7 @@ pub(crate) struct ForJobStep<'a> {
 /// Environment selections and groups that job creation makes, whatever any
 /// Step's `enableIf`. It is made for each Job Environment and attached
 /// Environment whose `enableIf` no Step whose selection job creation
-/// applies evaluated ([`DeclaringEnvironment::evaluate_for_job_unless`]),
+/// applies evaluated ([`DeclaringEnvironment::evaluate_enable_if_for_job_unless`]),
 /// and for the Step Environments of each Step whose group of
 /// `stepEnvironments` and `script` fields job creation does not evaluate,
 /// which includes every Step of a loop's body. A Step Environment's
@@ -2321,7 +2321,7 @@ pub(crate) struct ForJobStep<'a> {
 /// read as `unresolved[T]` of its type. Each evaluation decides nothing for
 /// any Step: a Step whose selection or group comes later evaluates these
 /// fields with its own values.
-pub(crate) fn evaluate_for_job_with_control_flow(
+pub(crate) fn evaluate_enable_ifs_for_job_with_control_flow(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
     steps: &[ForJobStep<'_>],
@@ -2335,7 +2335,7 @@ pub(crate) fn evaluate_for_job_with_control_flow(
     for c in 0..envs.len() {
         let de = envs.get(c);
         let ctx = &sub.candidates[c].ctx;
-        de.evaluate_for_job_unless(
+        de.evaluate_enable_if_for_job_unless(
             |name| applied.contains(name),
             de.enable_if_base(sub, c, ctx),
             ctx,
@@ -2344,7 +2344,7 @@ pub(crate) fn evaluate_for_job_with_control_flow(
         );
     }
     for step in steps.iter().filter(|s| !s.remaining_evaluated) {
-        step_environments_once_for_job(
+        evaluate_step_environment_enable_ifs_once_for_job(
             sub,
             envs,
             step.template,
