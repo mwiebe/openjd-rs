@@ -24,7 +24,9 @@ use openjd_model::{
 };
 
 use crate::env_params_common::{
-    assert_errors, env_ok, job_params_with, rendered_values, template_ctx, yaml,
+    assert_errors, env_ok, job_params_with, missing_attached_parameters_message,
+    missing_parameters_message, none_declared, rendered_values, template_ctx, undeclared, yaml,
+    DISABLED_NOTE,
 };
 
 /// The extensions the tests decode with.
@@ -222,14 +224,10 @@ fn a_step_enable_if_true_whatever_its_steps_inputs_is_known_to_be_enabled() {
     };
     check_err(
         &src("Steps.A.Output.Ok or true"),
-        &[
-            "steps[1]:\n\tmust supply, in an 'environment:' dependency, every parameter without \
-           a default of each Environment that applies to it (every jobEnvironments entry with \
-           activation ALWAYS, each one with activation BY_DEFAULT that the Step does not \
-           decline, and each one with activation ON_REQUEST that the Step requests; Template \
-           Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: \
-           'Pkg' of Environment 'E'.",
-        ],
+        &[&format!(
+            "steps[1]:\n\t{}",
+            missing_parameters_message("S", "'Pkg' of Environment 'E'")
+        )],
     );
     jt_ok(&src("Steps.A.Output.Ok"), HEADER);
 }
@@ -334,28 +332,29 @@ steps:
     )
 }
 
-const SELECTION_ERRORS: &[&str] = &[
+fn selection_errors() -> Vec<String> {
+    vec![
     "steps[0] -> dependencies[0] -> enableIf:\n\tis false, so Step 'S' would decline Environment \
      'Lic', whose activation is ALWAYS: no Step can leave out an ALWAYS Environment (Template \
-     Schemas §3.2 item 3.2).",
+     Schemas §3.2 item 3.2).".to_string(),
     "steps[0] -> dependencies[1] -> parameters -> N:\n\tParameter 'N': value 0 is less than \
-     minimum 1",
-    "steps[0] -> dependencies[1] -> parameters -> Q:\n\tEnvironment 'Opt' declares no parameter \
-     'Q'. Declared: N.",
-    "steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a \
-     default of each Environment that applies to it (every jobEnvironments entry with \
-     activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, \
-     and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 \
-     constraint 7), whatever that Environment's own enableIf is; missing: 'Seats' of \
-     Environment 'Lic' (the Step's 'environment:' dependency for it is disabled by its \
-     enableIf, so it supplies nothing; Template Schemas §3.2 item 3.2).",
-];
+     minimum 1".to_string(),
+    undeclared("steps[0] -> dependencies[1]", "S", "Q", "'Opt'", "N"),
+    format!(
+        "steps[0]:\n\t{}",
+        missing_parameters_message("S", &format!("'Seats' of Environment 'Lic'{DISABLED_NOTE}"))
+    ),
+    ]
+}
 
 #[test]
 fn selection_checks_are_made_at_template_validation_for_a_step_known_to_be_enabled() {
     check_err(
         &selection_errors_step("\"Param.F or true\""),
-        SELECTION_ERRORS,
+        &selection_errors()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
     );
 }
 
@@ -407,31 +406,22 @@ steps:
 
 #[test]
 fn a_body_step_is_known_to_be_enabled_only_when_its_loop_runs_its_first_iteration() {
+    let missing = format!(
+        "steps[0] -> loop -> steps[0]:\n\t{}",
+        missing_parameters_message("Body", "'N' of Environment 'Opt'")
+    );
     // An `until` loop runs its first iteration.
     check_err(
         &loop_body_requests("until: \"Loop.Iteration >= 0\""),
-        &[
-            "steps[0] -> loop -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every \
-           parameter without a default of each Environment that applies to it (every \
-           jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT \
-           that the Step does not decline, and each one with activation ON_REQUEST that the \
-           Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own \
-           enableIf is; missing: 'N' of Environment 'Opt'.",
-        ],
+        &[&missing],
     );
     // A `while` that is not known may run none.
     jt_ok(&loop_body_requests("while: \"Param.F\""), HEADER);
     // A `while`, or the loop's `enableIf`, known to be true (Template
     // Schemas §7.6 rule 5).
-    let missing = "steps[0] -> loop -> steps[0]:\n\tmust supply, in an 'environment:' dependency, \
-        every parameter without a default of each Environment that applies to it (every \
-        jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that \
-        the Step does not decline, and each one with activation ON_REQUEST that the Step \
-        requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf \
-        is; missing: 'N' of Environment 'Opt'.";
     check_err(
         &loop_body_requests("while: \"Param.F or true\""),
-        &[missing],
+        &[&missing],
     );
     let enabled = |enable_if: &str| {
         loop_body_requests("until: \"Loop.Iteration >= 0\"").replace(
@@ -439,7 +429,7 @@ fn a_body_step_is_known_to_be_enabled_only_when_its_loop_runs_its_first_iteratio
             &format!("  enableIf: \"{enable_if}\"\n  loop:\n"),
         )
     };
-    check_err(&enabled("Param.F or true"), &[missing]);
+    check_err(&enabled("Param.F or true"), &[&missing]);
     jt_ok(&enabled("Param.F"), HEADER);
 }
 
@@ -770,8 +760,13 @@ environment:
         rest,
         "Submission",
         &[
-            "JobTemplate -> steps[1] -> dependencies[1] -> parameters -> Q:\n\tEnvironment 'E' \
-             declares no parameter 'Q'. Declared: K.",
+            &undeclared(
+                "JobTemplate -> steps[1] -> dependencies[1]",
+                "S",
+                "Q",
+                "'E'",
+                "K",
+            ),
             "JobTemplate -> steps[1] -> dependencies[2] -> parameters -> Z:\n\tParameter 'Z': \
              value 1 is less than minimum 5",
         ],
@@ -1091,12 +1086,10 @@ steps:
         &err.to_string(),
         "JobTemplate",
         &[
-            "steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a \
-             default of each Environment that applies to it (every jobEnvironments entry with \
-             activation ALWAYS, each one with activation BY_DEFAULT that the Step does not \
-             decline, and each one with activation ON_REQUEST that the Step requests; Template \
-             Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: \
-             'Q' of Environment 'H'.",
+            &format!(
+                "steps[0]:\n\t{}",
+                missing_parameters_message("C", "'Q' of Environment 'H'")
+            ),
             "steps[1]:\n\tStep 'A': no host can satisfy the combined host requirements for amount \
              'amount.worker.vcpu': jobEnvironments[0] -> hostRequirements (Environment 'E') \
              requires min 4, and steps[1] -> hostRequirements requires max 2. Template Schemas \
@@ -1627,13 +1620,14 @@ steps:
     )
 }
 
-const C_MISSING_Q: &str = "steps[1]:\n\tmust supply, in an 'environment:' dependency, every \
-                           parameter without a default of each Environment that applies to it \
-                           (every jobEnvironments entry with activation ALWAYS, each one with \
-                           activation BY_DEFAULT that the Step does not decline, and each one \
-                           with activation ON_REQUEST that the Step requests; Template Schemas \
-                           §3.2 constraint 7), whatever that Environment's own enableIf is; \
-                           missing: 'Q' of Environment 'H'.";
+/// The constraint 7 error of the abort template's Step 'C', which does not
+/// supply Environment 'H''s 'Q'.
+fn c_missing_q() -> String {
+    format!(
+        "steps[1]:\n\t{}",
+        missing_parameters_message("C", "'Q' of Environment 'H'")
+    )
+}
 
 #[test]
 fn an_abort_is_reported_with_every_error_found_before_it_but_not_its_own_selection() {
@@ -1646,7 +1640,7 @@ fn an_abort_is_reported_with_every_error_found_before_it_but_not_its_own_selecti
         "JobTemplate",
         &[
             "steps[0] -> let[0]:\n\tInvalid expression in let binding 'x': Division by zero",
-            C_MISSING_Q,
+            &c_missing_q(),
             "steps[2] -> enableIf:\n\tcould not be evaluated: Division by zero",
         ],
     );
@@ -1672,7 +1666,7 @@ environment:
         &[
             "JobTemplate -> steps[0] -> let[0]:\n\tInvalid expression in let binding 'x': \
              Division by zero",
-            &format!("JobTemplate -> {C_MISSING_Q}"),
+            &format!("JobTemplate -> {}", c_missing_q()),
             "JobTemplate -> steps[2] -> enableIf:\n\tcould not be evaluated: Division by zero",
         ],
     );
@@ -2240,11 +2234,12 @@ steps:
     assert_errors(
         rest,
         "Submission",
-        &[
-            "JobTemplate -> steps[1] -> dependencies[1] -> parameters:\n\tEnvironment 'X' \
-           (EnvironmentTemplate[0]) declares no parameters, so this entry must not supply \
-           any; it supplies K.",
-        ],
+        &[&none_declared(
+            "JobTemplate -> steps[1] -> dependencies[1]",
+            "A",
+            "'X' (EnvironmentTemplate[0])",
+            "K",
+        )],
     );
     let skipped = advance(
         &jt,
@@ -2998,13 +2993,13 @@ steps:
         err.to_string(),
         format!(
             "Model validation error: 3 validation errors for Submission\n{}\n{}\nJobTemplate -> \
-             steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a \
-             default of each Environment that applies to it (every attached Environment with \
-             activation ALWAYS, each one with activation BY_DEFAULT that the Step does not \
-             decline, and each one with activation ON_REQUEST that the Step requests; Template \
-             Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'W' of \
-             Environment 'Y' (EnvironmentTemplate[2]).",
-            errors[0], errors[1]
+             steps[0]:\n\t{}",
+            errors[0],
+            errors[1],
+            missing_attached_parameters_message(
+                "S",
+                "'W' of Environment 'Y' (EnvironmentTemplate[2])"
+            )
         )
     );
 }
