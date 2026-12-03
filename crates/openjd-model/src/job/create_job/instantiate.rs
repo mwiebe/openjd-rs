@@ -234,7 +234,7 @@ pub(super) fn instantiate_step<'a>(
         resolved_symtab: None,
         // Set once the Environments are decided.
         environment_parameters: None,
-        environments: None,
+        entered_job_environments: None,
     };
     let state = super::env_params::StepState::new(
         sub,
@@ -253,7 +253,7 @@ pub(super) fn instantiate_step<'a>(
 /// keeps the symbols of its template scope that its script, `let` bindings
 /// and remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
-    let enabled = &state.step_environments;
+    let enabled = &state.step_environments_enabled;
     if enabled.contains(&Some(false)) {
         step.step_environments = step.step_environments.take().and_then(|envs| {
             let kept: Vec<_> = envs
@@ -428,7 +428,12 @@ pub(super) fn build_env_check_symtab(
     // Session enters the Environment, so they stay unresolved here.
     {
         use crate::template::validate_v2023_09::format_strings as tvfs;
-        tvfs::add_params(&mut symtab, "Env.", tvfs::env_params(env), true);
+        tvfs::add_params(
+            &mut symtab,
+            "Env.",
+            tvfs::env_param_names_and_types(env),
+            true,
+        );
     }
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {

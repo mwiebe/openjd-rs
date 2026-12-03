@@ -24,11 +24,11 @@ use crate::template::{EnvironmentTemplate, JobTemplate};
 use crate::types::{ModelExtension, ValidationContext};
 
 use super::env_params::{DeclaringEnvironment, ResolvePolicy, StepState};
-use super::staged::{Stage, StagedErrors, ANY};
+use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 use crate::template::validate_v2023_09::env_params::{EntryNames, EntryTarget};
 use crate::template::validate_v2023_09::helpers::capped_name_list;
 use crate::template::validate_v2023_09::wrap_actions::report_wrap_layers;
-use crate::template::{EnvironmentActivation, Known, KnownEntry};
+use crate::template::{EnvironmentActivation, KnownApplicability, KnownEntry};
 
 /// One Environment Template attached to a submission, with an optional
 /// label naming the document in messages.
@@ -101,7 +101,7 @@ pub struct CreatedJob {
     /// Environments, in attachment order, followed by the Job Template's
     /// own, which is the Job's Environment order, the order a Session enters
     /// them (Template Schemas §1.1 item 7). Each Step's
-    /// `environment_parameters` and `environments` cover both.
+    /// `environment_parameters` and `entered_job_environments` cover both.
     pub job: job::Job,
     /// The document of each entry of `job.job_environments`, index for
     /// index: [`job::Document::EnvironmentTemplate`] for the attached ones,
@@ -120,7 +120,7 @@ pub struct CreatedJob {
     /// Sessions enter it or which decision left it out (declined,
     /// disabled, superseded), and the Step's `required: false` entries that
     /// named no Environment. `job` leaves the `Disabled` and `Superseded`
-    /// ones out of the Step's [`environments`](job::Step::environments) and
+    /// ones out of the Step's [`entered_job_environments`](job::Step::entered_job_environments) and
     /// [`step_environments`](job::Step::step_environments).
     pub environment_statuses: Vec<StepEnvironmentStatuses>,
     /// For each Step of `job`, index for index, the host requirements that
@@ -194,7 +194,7 @@ pub enum EnvironmentStatus {
     /// `enableIf` that is not known before then (§4, after item 10; §7.6
     /// rule 5), or the Step has an error from §7.4.1 steps 2–4, so it has
     /// no fixed set.
-    Undetermined,
+    NotKnown,
 }
 
 /// Where an Environment of a Job comes from, the three parts of the Job's
@@ -380,7 +380,7 @@ impl<'a> Attachments<'a> {
         // since no entry can decline it.
         let entered = |env: &crate::template::Environment| match env.activation() {
             EnvironmentActivation::ByDefault
-                if env.enable_if.is_some() || env.group().is_some() =>
+                if env.enable_if.is_some() || env.effective_exclusive_group().is_some() =>
             {
                 "Its activation is BY_DEFAULT, so it applies to every Step whatever its enableIf \
                  and exclusiveGroup (§3.2 constraint 7)"
@@ -412,7 +412,8 @@ impl<'a> Attachments<'a> {
                 // since no entry can request it.
                 let required = required_names(env);
                 if !required.is_empty()
-                    && env.applies(!pre_extension, KnownEntry::Absent) == Known::Entered
+                    && env.applies(!pre_extension, KnownEntry::Absent)
+                        == KnownApplicability::Applies
                 {
                     unreachable_required.push((
                         doc,
@@ -474,7 +475,9 @@ impl<'a> Attachments<'a> {
                 continue;
             }
             let required = required_names(env);
-            if required.is_empty() || declaring[doc].applies(KnownEntry::Absent) != Known::Entered {
+            if required.is_empty()
+                || declaring[doc].applies(KnownEntry::Absent) != KnownApplicability::Applies
+            {
                 continue;
             }
             unreachable_required.push((
@@ -493,7 +496,8 @@ impl<'a> Attachments<'a> {
                     // this error is reported only where some Step does not.
                     match env.activation() {
                         EnvironmentActivation::ByDefault
-                            if env.enable_if.is_some() || env.group().is_some() =>
+                            if env.enable_if.is_some()
+                                || env.effective_exclusive_group().is_some() =>
                         {
                             "Its activation is BY_DEFAULT, so it applies to every Step that does \
                              not decline it with a disabled entry, whatever its enableIf and \
@@ -626,7 +630,7 @@ impl<'a> Attachments<'a> {
     /// `missing` for the Step's constraint 7 error about its attached
     /// Environments.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sort_missing<'n>(
+    pub(crate) fn report_or_collect_missing_parameters<'n>(
         &self,
         doc: usize,
         names: Vec<&'n str>,
@@ -671,7 +675,7 @@ fn required_names(env: &crate::template::Environment) -> Vec<&str> {
 
 /// The constraint 7 reason for attached Environments, which completes
 /// [`missing_parameters_message`](crate::template::validate_v2023_09::env_params::missing_parameters_message).
-pub(crate) const EVERY_ATTACHED: &str =
+pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
     "every attached Environment with activation ALWAYS, each one with \
      activation BY_DEFAULT that the Step does not decline, and each one \
      with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1";
@@ -721,7 +725,7 @@ pub(crate) fn created_job(
                 .enumerate()
                 .filter(|(c, _)| state.enters(*c))
         };
-        step.environments = (entered().count() < sub.candidates.len()).then(|| {
+        step.entered_job_environments = (entered().count() < sub.candidates.len()).then(|| {
             entered()
                 .map(|(_, c)| job::EnvironmentRef {
                     document: c.document.clone(),
@@ -737,7 +741,7 @@ pub(crate) fn created_job(
         &mut states,
         &mut staged,
     );
-    staged.finish(sub.model())?;
+    staged.finish(sub.model_name())?;
     limits?;
 
     job.job_environments = (!environments.is_empty()).then_some(environments);
@@ -800,7 +804,7 @@ fn step_statuses(
         .step_environments
         .iter()
         .flatten()
-        .zip(&state.step_environments)
+        .zip(&state.step_environments_enabled)
         .map(|(env, enabled)| StepEnvironmentStatus {
             name: env.name.clone(),
             document: job::Document::JobTemplate,
@@ -808,7 +812,7 @@ fn step_statuses(
             status: match enabled {
                 Some(true) => EnvironmentStatus::Entered,
                 Some(false) => EnvironmentStatus::Disabled,
-                None => EnvironmentStatus::Undetermined,
+                None => EnvironmentStatus::NotKnown,
             },
             // Template validation rejects `exclusiveGroup` on a
             // `stepEnvironments` entry, so none is superseded.
@@ -851,7 +855,7 @@ fn check_wrap_layers(
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        // By `(document, name)`, as a Step's `environments` names them.
+        // By `(document, name)`, as a Step's `entered_job_environments` names them.
         let enters = |cand: &super::Candidate<'_>| {
             sub.candidates.iter().enumerate().any(|(d, other)| {
                 state.enters(d)
@@ -874,7 +878,7 @@ fn check_wrap_layers(
                 .step_environments
                 .iter()
                 .flatten()
-                .zip(&state.step_environments)
+                .zip(&state.step_environments_enabled)
                 .filter(|(env, enabled)| **enabled == Some(true) && env.defines_wrap_hooks())
                 .map(|(env, _)| format!("'{}' (stepEnvironments)", env.name)),
         );
@@ -884,7 +888,7 @@ fn check_wrap_layers(
     // layer is shared by all of them.
     report_wrap_layers(&[], steps, |i, message| {
         staged
-            .at(Stage::Step7, i, ANY)
+            .at(Stage::Step7, i, NO_SINGLE_INDEX)
             .add(&states[i].path, message);
     });
 }
@@ -915,7 +919,7 @@ pub fn check_environment_templates(
 /// value is, of each Step's Environments for a Job of `job_template` with
 /// exactly `attached`: for each Step, index for index, every Environment it
 /// may consider, with its status where that is certain and
-/// [`EnvironmentStatus::Undetermined`] where it is decided only when the
+/// [`EnvironmentStatus::NotKnown`] where it is decided only when the
 /// Job is created, and for every Environment of a Step with an error from
 /// §7.4.1 steps 2–4, which has no fixed set. An `ON_REQUEST` Environment is listed only for a Step
 /// that may request it. It reports nothing: call
@@ -946,7 +950,7 @@ fn known_steps(
         .default_validation_context()
         .with_caller_limits(ctx.caller_limits.clone());
     let none = crate::types::JobParameterValues::new();
-    let sub = super::Submission::known(job_template, attached, &none, &job_ctx);
+    let sub = super::Submission::before_job_creation(job_template, attached, &none, &job_ctx);
     let mut staged = StagedErrors::default();
     let mut warnings = Vec::new();
     let envs = super::env_params::Environments {
@@ -955,7 +959,7 @@ fn known_steps(
             &sub.candidates,
             sub.lists_env_params,
             &sub.default_symtab,
-            staged.at(Stage::Validation, ANY, 0),
+            staged.at(Stage::Validation, NO_SINGLE_INDEX, 0),
             &mut warnings,
         ),
         job: super::env_params::job_environments(&sub, staged.at(Stage::Validation, 0, 0)),
@@ -967,7 +971,7 @@ fn known_steps(
         .map(|(i, st)| {
             let mut state =
                 StepState::new(&sub, i, st, openjd_expr::SymbolTable::new(), Vec::new());
-            super::take_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
+            super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
             state
         })
         .collect();
@@ -982,21 +986,22 @@ fn known_steps(
     let declares = |c: usize| envs.get(c).declares_parameters();
     let skipped = |s: usize, c: usize| {
         let state = &states[s];
-        let first = envs.reached_as(c);
-        let has_values =
-            first == c || state.enters(first) && declares(first) && !state.not_evaluated(first);
-        state.not_evaluated(c) || declares(c) && (state.named_ambiguously(c) || !has_values)
+        let first = envs.reached_environment(c);
+        let has_values = first == c
+            || state.enters(first) && declares(first) && !state.enable_if_not_evaluated(first);
+        state.enable_if_not_evaluated(c)
+            || declares(c) && (state.named_ambiguously(c) || !has_values)
     };
-    super::host_requirements::check_literal_combinations(
+    super::host_requirements::check_literal_combined_host_requirements(
         job_template,
         &sub.candidates,
         |s, c| states[s].enters(c) && !skipped(s, c),
         &sub.job_path,
         &job_ctx,
         sub.budgets,
-        staged.at(Stage::Step8, ANY, 0),
+        staged.at(Stage::Step8, NO_SINGLE_INDEX, 0),
     );
-    let result = staged.finish(sub.model());
+    let result = staged.finish(sub.model_name());
     let statuses = states
         .into_iter()
         .map(|mut state| {
@@ -1005,10 +1010,10 @@ fn known_steps(
             if state.stopped {
                 for env in &mut state.envs {
                     if env.status.is_some() {
-                        env.status = Some(EnvironmentStatus::Undetermined);
+                        env.status = Some(EnvironmentStatus::NotKnown);
                     }
                 }
-                state.step_environments.fill(None);
+                state.step_environments_enabled.fill(None);
             }
             step_statuses(&sub, state).0
         })

@@ -54,7 +54,7 @@ pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
             let env_templates =
                 crate::common::read_environment_templates(&args.environments, &supported)?;
             let labels = crate::common::environment_labels(&args.environments);
-            let attached = crate::common::attach(&env_templates, &labels);
+            let attached = crate::common::attach_environment_templates(&env_templates, &labels);
             let ctx = crate::common::submission_context(&job_template);
             if !attached.is_empty() {
                 check_with_environments(&job_template, &env_templates, &attached, &ctx)?;

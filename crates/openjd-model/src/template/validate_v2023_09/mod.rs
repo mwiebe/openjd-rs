@@ -213,7 +213,7 @@ pub(crate) fn validate_job_template(
     // check below that depends on one reads.
     let known = format_strings::known_enable_ifs(jt, ctx);
     // The Job Environments that entries name, for passes 8 and 11.
-    let job_envs = env_params::job_env_index(jt, ctx, &known);
+    let job_envs = env_params::index_job_environments(jt, ctx, &known);
 
     // Pass 8: Format strings (base or EXPR profile)
     format_strings::validate_format_strings(jt, ctx, &known, &job_envs, &mut errors);
@@ -278,7 +278,8 @@ pub fn validate_environment_template(
                     crate::error::PathElement::Field("parameterDefinitions".into()),
                     crate::error::PathElement::Index(i),
                 ];
-                for e in crate::job::create_job::parameters::path_default_errors_in_every_format(p)
+                for e in
+                    crate::job::create_job::parameters::path_default_errors_in_both_path_formats(p)
                 {
                     errors.add(&p_path, e);
                 }

@@ -280,7 +280,7 @@ pub fn environment_labels(paths: &[std::path::PathBuf]) -> Vec<String> {
 
 /// The Environment Templates as attached to a submission, in order, each
 /// labeled with its path.
-pub fn attach<'a>(
+pub fn attach_environment_templates<'a>(
     templates: &'a [openjd_model::template::EnvironmentTemplate],
     labels: &'a [String],
 ) -> Vec<openjd_model::AttachedEnvironmentTemplate<'a>> {

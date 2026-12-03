@@ -25,11 +25,12 @@ use openjd_model::job::{AttributeRequirement, HostRequirements};
 use openjd_model::{CallerLimits, ValidationContext};
 
 use crate::env_params_common::{
-    ambiguous, assert_errors, assert_message, at, below_minimum, c7, c7_attached, check,
-    check_err_same_as_create, check_ok, create, create_err, create_ok, entered, env, env_err,
-    env_ok, failing, job_err, job_ok, left_out, model, not_allowed, rendered_values, submission,
-    table, template_ctx, two_wrap_layers, undeclared, unreachable_ambiguous, unreachable_by_name,
-    EVERY_SESSION, FAILING, HEAD, STEP, UNDECLINED, WHATEVER, WRAP,
+    ambiguous, assert_errors, assert_message, at, below_minimum, check, check_err_same_as_create,
+    check_ok, create, create_err, create_ok, entered, env, env_err, env_ok, failing, job_err,
+    job_ok, left_out, missing_attached_parameters_message, missing_parameters_message, model,
+    not_allowed, rendered_values, submission, table, template_ctx, two_wrap_layers, undeclared,
+    unreachable_ambiguous, unreachable_by_name, EVERY_SESSION, FAILING, HEAD, STEP, UNDECLINED,
+    WHATEVER, WRAP,
 };
 
 /// The constraint 7 error at `path` for Step 0 missing `P` of `label`,
@@ -44,9 +45,9 @@ fn missing_named(path: &str, job: bool, label: &str, name: &str) -> String {
     at(
         path,
         &if job {
-            c7(&missing)
+            missing_parameters_message(&missing)
         } else {
-            c7_attached(&missing)
+            missing_attached_parameters_message(&missing)
         },
     )
 }
@@ -151,7 +152,7 @@ enum Doc {
 /// §4 item 7 and §7.1: where `exclusiveGroup` may be, and what it may be.
 /// A row with no expected errors is accepted.
 #[test]
-fn the_field() {
+fn exclusive_group_placement_and_form() {
     use Doc::{Env, Job};
     let gate = "exclusiveGroup on an Environment requires the ENV_PARAMS extension.";
     // JT-188, §7.1: `[A-Za-z_][A-Za-z0-9_]*`, at most 64 characters

@@ -21,9 +21,9 @@
 use openjd_model::job::{Document, EnvironmentRef};
 
 use crate::env_params_common::{
-    always_false, amount_conflict, at, c7, c7_attached, check_err, check_ok, jt, table,
-    two_wrap_layers, unreachable_by_name, Expect, Stages, ENV_HEAD, RUN, WHATEVER, WRAP_ENV_HEAD,
-    WRAP_HEAD,
+    always_false, amount_conflict, at, check_err, check_ok, jt,
+    missing_attached_parameters_message, missing_parameters_message, table, two_wrap_layers,
+    unreachable_by_name, Expect, Stages, ENV_HEAD, RUN, WHATEVER, WRAP_ENV_HEAD, WRAP_HEAD,
 };
 
 /// A Job Template with one Job Environment `Lic` of `activation`, with
@@ -179,7 +179,10 @@ fn template_validation_treats_an_always_environment_as_entered() {
          envParameterDefinitions: [{{name: P, type: STRING}}]\n  variables: {{V: x}}\n\
          steps:\n- name: A\n  {RUN}\n"
     ));
-    let missing_p = at("steps[0]", &c7("'P' of Environment 'Lic'"));
+    let missing_p = at(
+        "steps[0]",
+        &missing_parameters_message("'P' of Environment 'Lic'"),
+    );
     let typed = |activation: &str| {
         jt(&format!(
             "jobEnvironments:\n- name: Lic\n  activation: {activation}\n  \
@@ -290,12 +293,17 @@ fn a_missing_parameter_an_enable_if_reads_is_reported_alike_for_always_and_by_de
             "jobEnvironments:\n- {}steps:\n- name: A\n  {RUN}\n",
             reads_missing(activation)
         )))
-        .rejects(&[&at("steps[0]", &c7("'Product' of Environment 'Lic'"))])
+        .rejects(&[&at(
+            "steps[0]",
+            &missing_parameters_message("'Product' of Environment 'Lic'"),
+        )])
     };
     // An attachment, in check_environment_templates and at job creation.
     let attached_missing_error = at(
         "JobTemplate -> steps[0]",
-        &c7_attached("'Product' of Environment 'Lic' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message(
+            "'Product' of Environment 'Lic' (EnvironmentTemplate[0])",
+        ),
     );
     let attached_missing = |activation: &str| {
         Stages::of(jt(&format!("steps:\n- name: A\n  {RUN}\n")))

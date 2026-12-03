@@ -13,8 +13,8 @@ use openjd_model::template::JobTemplate;
 use openjd_model::{create_job, JobParameterValues};
 
 use crate::env_params_common::{
-    assert_errors, c7, create_err, create_ok, env, job_ok, job_params, jt, not_allowed,
-    rendered_values, table, template_ctx, undeclared, STEP,
+    assert_errors, create_err, create_ok, env, job_ok, job_params, jt, missing_parameters_message,
+    not_allowed, rendered_values, table, template_ctx, undeclared, STEP,
 };
 
 /// A Job created from `src` with Job Parameter values `params`, and the
@@ -253,15 +253,15 @@ enum Cmp {
 /// Check that `a` and `b` compare as `cmp` says.
 fn assert_compares(a: &Step, b: &Step, cmp: &Cmp) {
     match cmp {
-        Cmp::Equal => assert!(a.environment_values_equal(b)),
+        Cmp::Equal => assert!(a.environment_parameters_equal(b)),
         Cmp::EqualSameForm => {
-            assert!(a.environment_values_equal(b));
+            assert!(a.environment_parameters_equal(b));
             assert_eq!(a.environment_parameters, b.environment_parameters);
         }
-        Cmp::Unequal => assert!(!a.environment_values_equal(b)),
+        Cmp::Unequal => assert!(!a.environment_parameters_equal(b)),
         Cmp::UnequalBothWays => {
-            assert!(!a.environment_values_equal(b));
-            assert!(!b.environment_values_equal(a));
+            assert!(!a.environment_parameters_equal(b));
+            assert!(!b.environment_parameters_equal(a));
         }
     }
 }
@@ -431,11 +431,11 @@ steps:
     )
     .job;
     assert_eq!(job.steps[0].environment_parameters, None);
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
     let json = serde_json::to_value(&job).unwrap();
     let step = json["steps"][0].as_object().unwrap();
     assert!(!step.contains_key("environmentParameters"));
-    assert!(!step.contains_key("environments"));
+    assert!(!step.contains_key("enteredJobEnvironments"));
 }
 
 #[test]
@@ -1279,13 +1279,13 @@ steps:
     )
     .job;
     let s = &job.steps;
-    assert!(!s[0].environment_values_equal(&s[1]), "separators");
-    assert!(!s[0].environment_values_equal(&s[2]), "letter case");
+    assert!(!s[0].environment_parameters_equal(&s[1]), "separators");
+    assert!(!s[0].environment_parameters_equal(&s[2]), "letter case");
     assert!(
-        !s[3].environment_values_equal(&s[5]),
+        !s[3].environment_parameters_equal(&s[5]),
         "list element separators"
     );
-    assert!(s[0].environment_values_equal(&s[4]), "the same text");
+    assert!(s[0].environment_parameters_equal(&s[4]), "the same text");
 }
 
 #[test]
@@ -1471,13 +1471,13 @@ fn an_int_value_compares_as_resolved() {
     let job = create_ok(&src, &[], &[]).job;
     let [a, b] = [0, 1].map(|n| &job.steps[n]);
     assert_eq!(rendered_values(a), ["JobTemplate/E: I=int:1"]);
-    assert!(a.environment_values_equal(b));
+    assert!(a.environment_parameters_equal(b));
 }
 
 #[test]
 fn a_deserialized_job_compares_values_by_their_stored_text() {
     // The comparison assumes values in the form `create_job` writes them
-    // (`Step::environment_values_equal`). A deserialized Step whose INT or
+    // (`Step::environment_parameters_equal`). A deserialized Step whose INT or
     // BOOL is spelled another way compares by that text, although a Session
     // renders it alike; a FLOAT respelled renders differently too
     // (RANGE_EXPR, which compares by canonical form, is
@@ -1493,10 +1493,10 @@ fn a_deserialized_job_compares_values_by_their_stored_text() {
         serde_json::from_value::<Step>(json).unwrap()
     };
     let a = &job.steps[0];
-    assert!(a.environment_values_equal(&respell("N", "0")));
+    assert!(a.environment_parameters_equal(&respell("N", "0")));
     for (name, text) in [("N", "000"), ("B", "no"), ("F", "0.00")] {
         assert!(
-            !a.environment_values_equal(&respell(name, text)),
+            !a.environment_parameters_equal(&respell(name, text)),
             "{name}={text}"
         );
     }
@@ -1507,16 +1507,16 @@ fn equality_matches_environments_by_document_and_name() {
     let job = pair("{N: 1}", "{N: 1}");
     let a = &job.steps[0];
     let mut b = job.steps[1].clone();
-    assert!(a.environment_values_equal(&b));
+    assert!(a.environment_parameters_equal(&b));
     // The same values under another document are another Environment.
     b.environment_parameters.as_mut().unwrap()[0].document =
         Document::environment_template(0, None);
-    assert!(!a.environment_values_equal(&b));
+    assert!(!a.environment_parameters_equal(&b));
     // A Step with no values differs from one with values, both ways.
     b.environment_parameters = None;
-    assert!(!a.environment_values_equal(&b));
-    assert!(!b.environment_values_equal(a));
-    assert!(b.environment_values_equal(&b.clone()));
+    assert!(!a.environment_parameters_equal(&b));
+    assert!(!b.environment_parameters_equal(a));
+    assert!(b.environment_parameters_equal(&b.clone()));
 }
 
 #[test]
@@ -1542,11 +1542,11 @@ steps:
         &[],
     )
     .job;
-    assert!(job.steps[0].environment_values_equal(&job.steps[1]));
+    assert!(job.steps[0].environment_parameters_equal(&job.steps[1]));
     let mut b = job.steps[1].clone();
     b.environment_parameters.as_mut().unwrap().swap(0, 1);
-    assert!(job.steps[0].environment_values_equal(&b));
-    assert!(!job.steps[0].environment_values_equal(&job.steps[2]));
+    assert!(job.steps[0].environment_parameters_equal(&b));
+    assert!(!job.steps[0].environment_parameters_equal(&job.steps[2]));
 }
 
 #[test]
@@ -1561,9 +1561,9 @@ fn equality_is_symmetric_when_a_list_repeats_an_environment() {
     let mut f = e;
     f.environment = "F".to_string();
     b2.environment_parameters.as_mut().unwrap().push(f);
-    assert!(!a.environment_values_equal(&b2));
-    assert!(!b2.environment_values_equal(&a));
-    assert!(!a.environment_values_equal(&a.clone()));
+    assert!(!a.environment_parameters_equal(&b2));
+    assert!(!b2.environment_parameters_equal(&a));
+    assert!(!a.environment_parameters_equal(&a.clone()));
 }
 
 #[test]
@@ -1621,7 +1621,10 @@ fn a_job_environments_enable_if_resolves_in_the_template_scope() {
 
 #[test]
 fn create_job_checks_the_entries_of_an_edited_template() {
-    let need = format!("steps[0]:\n\t{}", c7("'Need' of Environment 'E'"));
+    let need = format!(
+        "steps[0]:\n\t{}",
+        missing_parameters_message("'Need' of Environment 'E'")
+    );
     let other = undeclared("steps[0] -> dependencies[0]", "Other", "'E'", "Need");
     type Row<'a> = (&'a str, fn(&mut JobTemplate), Vec<&'a str>);
     let rows: [(&str, Row<'_>); 2] = [

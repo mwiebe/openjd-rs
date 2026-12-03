@@ -57,7 +57,7 @@ pub use env_parameters::{
 // expr_field (Template Schemas §7.6)
 pub use expr_field::ExprField;
 // environment
-pub(crate) use environment::{DisabledEntryEffect, Known, KnownEntry};
+pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
 pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
 // actions
 pub(crate) use actions::impl_environment_actions_helpers;

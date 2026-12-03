@@ -11,11 +11,11 @@ use openjd_model::job::{Document, Job};
 use openjd_model::{AttachedEnvironmentTemplate, CreatedJob, ModelError};
 
 use crate::env_params_common::{
-    ambiguous, assert_errors, at, attached_env, below_minimum, c7_attached,
-    check_err_and_create_err, check_err_same_as_create, create_err, create_ok, env, env_ok,
-    ext_attachment, ext_missing, job_env_ref, jt, left_out_refs, missing_entry, none_declared,
-    rendered_values, requests_ext, submission, table, template_ctx, undeclared, warnings,
-    Submission, CONDA, ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
+    ambiguous, assert_errors, at, attached_env, below_minimum, check_err_and_create_err,
+    check_err_same_as_create, create_err, create_ok, env, env_ok, ext_attachment, ext_missing,
+    job_env_ref, jt, left_out_refs, missing_attached_parameters_message, missing_entry,
+    none_declared, rendered_values, requests_ext, submission, table, template_ctx, undeclared,
+    warnings, Submission, CONDA, ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
 };
 
 /// The created Job and its warnings' text, which must succeed.
@@ -184,7 +184,7 @@ fn an_entry_resolves_to_the_attached_environment_of_its_name() {
     // and with the empty default Packages the sample's enableIf disables
     // the Environment for it (§4 item 6), so it has no values for it.
     assert_eq!(rendered_values(&job.steps[1]), Vec::<String>::new());
-    assert!(!job.steps[1].enters_environment(&Document::environment_template(0, None), "Conda"));
+    assert!(!job.steps[1].enters_job_environment(&Document::environment_template(0, None), "Conda"));
     assert_eq!(
         left_out_refs(&applied, 1),
         [openjd_model::job::EnvironmentRef {
@@ -212,14 +212,17 @@ fn an_attached_on_request_environment_is_entered_by_requesting_steps() {
             Document::JobTemplate
         ]
     );
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
     assert_eq!(
         rendered_values(&job.steps[0]),
         ["EnvironmentTemplate[0]/Ext: Product=string:maya"]
     );
     // The non-requesting Step neither enters it nor has to supply its
     // parameter without a default (§3.2.1, last paragraph).
-    assert_eq!(job.steps[1].environments, Some(vec![job_env_ref("Own")]));
+    assert_eq!(
+        job.steps[1].entered_job_environments,
+        Some(vec![job_env_ref("Own")])
+    );
     assert_eq!(job.steps[1].environment_parameters, None);
 }
 
@@ -441,7 +444,7 @@ environment:
                     hidden_at(0),
                     at(
                         "JobTemplate -> steps[1]",
-                        &c7_attached("'S' of Environment 'X' (EnvironmentTemplate[0])"),
+                        &missing_attached_parameters_message("'S' of Environment 'X' (EnvironmentTemplate[0])"),
                     ),
                     hidden_at(2),
                 ],
@@ -533,10 +536,10 @@ steps:
     // Equality keys values on (document, environment), so the two
     // same-named Environments stay apart.
     let step = &job.steps[0];
-    assert!(step.environment_values_equal(&step.clone()));
+    assert!(step.environment_parameters_equal(&step.clone()));
     let mut other = step.clone();
     other.environment_parameters.as_mut().unwrap().swap(0, 1);
-    assert!(step.environment_values_equal(&other));
+    assert!(step.environment_parameters_equal(&other));
 }
 
 #[test]
@@ -560,7 +563,7 @@ fn an_unreachable_on_request_attachment_is_not_an_error() {
         ["EnvironmentTemplate[0] -> environment -> name: Environment 'Own' has the same name as a jobEnvironments entry of the Job Template, so no 'environment:' dependency of the Job Template can reach it (Template Schemas §3.2.1 item 4)."]
     );
     assert_eq!(
-        created.job.steps[0].environments,
+        created.job.steps[0].entered_job_environments,
         Some(vec![job_env_ref("Own")])
     );
 }
@@ -589,7 +592,7 @@ fn constraints_5_to_7_over_the_combined_job() {
     let fifty = |more: usize| {
         at(
             "JobTemplate -> steps[0]",
-            &c7_attached(&format!(
+            &missing_attached_parameters_message(&format!(
                 "{} of Environment 'A' (EnvironmentTemplate[0]); {} of Environment 'B' \
                  (EnvironmentTemplate[1]); and {more} more",
                 quoted(&an),
@@ -615,11 +618,11 @@ fn constraints_5_to_7_over_the_combined_job() {
                 vec![
                     at(
                         "JobTemplate -> steps[1]",
-                        &c7_attached("'Server' of Environment 'License' (EnvironmentTemplate[0])"),
+                        &missing_attached_parameters_message("'Server' of Environment 'License' (EnvironmentTemplate[0])"),
                     ),
                     at(
                         "JobTemplate -> steps[2]",
-                        &c7_attached(
+                        &missing_attached_parameters_message(
                             "'Seats', 'Server' of Environment 'License' (EnvironmentTemplate[0])",
                         ),
                     ),
@@ -677,7 +680,7 @@ steps:
                     ),
                     at(
                         "JobTemplate -> steps[0]",
-                        &c7_attached(&format!(
+                        &missing_attached_parameters_message(&format!(
                             "'{}' of Environment {label}; and 49 more",
                             names[0]
                         )),
@@ -740,7 +743,9 @@ fn an_attached_environment_applies_whatever_its_enable_if() {
     let jt = &jt("steps:\n- name: A\n  script: {actions: {onRun: {command: x}}}\n");
     let missing = at(
         "JobTemplate -> steps[0]",
-        &c7_attached("'Product' of Environment 'Lic' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message(
+            "'Product' of Environment 'Lic' (EnvironmentTemplate[0])",
+        ),
     );
     check_err_and_create_err(jt, &[&env], &[&missing], &[&missing]);
 }
@@ -1138,7 +1143,7 @@ fn with_nothing_to_combine_the_job_is_unchanged() {
     let job = applied.job;
     assert_eq!(job.job_environments, None);
     assert_eq!(job.steps[0].environment_parameters, None);
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
     assert_eq!(
         job,
         openjd_model::create_job(&s.jt, &s.params, &template_ctx(&s.jt)).unwrap()

@@ -793,7 +793,10 @@ fn null_default_means_no_default() {
     assert!(defs[0].default.is_none());
     job_err(
         &jt_step(env),
-        &[&format!("steps[0]:\n\t{}", c7("'A' of Environment 'E'"))],
+        &[&format!(
+            "steps[0]:\n\t{}",
+            missing_parameters_message("'A' of Environment 'E'")
+        )],
     );
 }
 
@@ -1400,7 +1403,7 @@ steps:
                 ),
                 &[
                     "jobEnvironments[1]:\n\tduplicate environment name: 'E'",
-                    &format!("steps[0]:\n\t{}", c7("'X' of Environment 'E'")),
+                    &format!("steps[0]:\n\t{}", missing_parameters_message("'X' of Environment 'E'")),
                 ],
             ),
         ),

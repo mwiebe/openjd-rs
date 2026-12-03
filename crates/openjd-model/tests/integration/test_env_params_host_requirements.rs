@@ -12,10 +12,10 @@ use openjd_model::job::{AttributeRequirement, HostRequirements, Job};
 use openjd_model::HostRequirementKind;
 
 use crate::env_params_common::{
-    all_of, amount, amount_conflict, any_of, assert_errors, at, attribute_conflict, c7_attached,
-    create_err, create_ok, decode_table, decoding, decoding_with, discarded, gate, jt, jt_with,
-    reqs, submission, table, template_ctx, Submission, DOCKER, ENV_HEAD, PLAIN_HEAD, RUN, VARS,
-    VIDEO,
+    all_of, amount, amount_conflict, any_of, assert_errors, at, attribute_conflict, create_err,
+    create_ok, decode_table, decoding, decoding_with, discarded, gate, jt, jt_with,
+    missing_attached_parameters_message, reqs, submission, table, template_ctx, Submission, DOCKER,
+    ENV_HEAD, PLAIN_HEAD, RUN, VARS, VIDEO,
 };
 
 /// Create the Job from `s`, and check that `check_environment_templates`,
@@ -1350,7 +1350,7 @@ fn resolved_requirements_are_checked() {
                 &[],
                 &[&at(
                     "JobTemplate -> steps[0]",
-                    &c7_attached("'N' of Environment 'Gpu' (EnvironmentTemplate[0])"),
+                    &missing_attached_parameters_message("'N' of Environment 'Gpu' (EnvironmentTemplate[0])"),
                 )],
             ),
         ),

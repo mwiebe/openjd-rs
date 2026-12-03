@@ -104,7 +104,7 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
     // with (`ENV_PARAMS`, Template Schemas §3.2.2). The environment
     // listings stay those of the Job Template.
     let labels = crate::common::environment_labels(&args.environments);
-    let attached = crate::common::attach(&env_templates, &labels);
+    let attached = crate::common::attach_environment_templates(&env_templates, &labels);
     let created = openjd_model::create_job_with_environment_templates(
         &job_template,
         &attached,
@@ -751,7 +751,7 @@ impl EnvParamsDetails<'_> {
             let status = match s.status {
                 S::Disabled => "disabled",
                 S::Superseded => "superseded",
-                S::Entered | S::Declined | S::Undetermined => return None,
+                S::Entered | S::Declined | S::NotKnown => return None,
             };
             let (mut json, mut line) = named(&s.name, status_source(s));
             json["status"] = status.into();

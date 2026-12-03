@@ -170,7 +170,7 @@ pub struct Step {
     /// is not entered, so it has no entry.
     /// `None` when there is none, so a Job without Environment parameters
     /// serializes exactly as before. Compare two Steps' values with
-    /// [`Step::environment_values_equal`], not with `==`.
+    /// [`Step::environment_parameters_equal`], not with `==`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// The Job Environments this Step's Sessions enter (`ENV_PARAMS`,
@@ -192,21 +192,21 @@ pub struct Step {
     /// `enableIf` or `exclusiveGroup`, and no disabled `environment:` entry,
     /// so such a Job serializes exactly as before. A Job from
     /// [`create_job`](crate::create_job()) never holds `Some` of the full
-    /// list, so [`Step::same_environments`] can compare the field directly.
+    /// list, so [`Step::enters_same_job_environments`] can compare the field directly.
     /// The Step's own `step_environments` are also in its Environment set,
     /// entered after these, and are not listed here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environments: Option<Vec<EnvironmentRef>>,
+    pub entered_job_environments: Option<Vec<EnvironmentRef>>,
 }
 
 impl Step {
     /// Whether this Step's Sessions enter the Job Environment `name`
     /// declared by `document` (Template Schemas §4 item 4): true for every
-    /// Job Environment when [`environments`](Self::environments) is `None`,
+    /// Job Environment when [`entered_job_environments`](Self::entered_job_environments) is `None`,
     /// else when it lists `(document, name)`.
     #[must_use]
-    pub fn enters_environment(&self, document: &Document, name: &str) -> bool {
-        self.environments.as_ref().is_none_or(|refs| {
+    pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
+        self.entered_job_environments.as_ref().is_none_or(|refs| {
             refs.iter()
                 .any(|r| &r.document == document && r.environment == name)
         })
@@ -233,13 +233,13 @@ impl Step {
     /// `other`'s (How Jobs Are Run, Environment Parameters): one Session
     /// may run Tasks of both Steps without exiting and entering Job
     /// Environments between them only when this holds and
-    /// [`environment_values_equal`](Self::environment_values_equal) does.
+    /// [`environment_parameters_equal`](Self::environment_parameters_equal) does.
     /// (Each Step's own `step_environments` are entered and exited around
     /// its Tasks.) Compares
-    /// [`environments`](Self::environments), whose `None` is the full list.
+    /// [`entered_job_environments`](Self::entered_job_environments), whose `None` is the full list.
     #[must_use]
-    pub fn same_environments(&self, other: &Step) -> bool {
-        self.environments == other.environments
+    pub fn enters_same_job_environments(&self, other: &Step) -> bool {
+        self.entered_job_environments == other.entered_job_environments
     }
 
     /// Whether this Step's effective Environment parameter values equal
@@ -279,7 +279,7 @@ impl Step {
     /// that was not needed, but never shares an Environment between values
     /// it can tell apart.
     #[must_use]
-    pub fn environment_values_equal(&self, other: &Step) -> bool {
+    pub fn environment_parameters_equal(&self, other: &Step) -> bool {
         fn index(
             values: &[EnvironmentParameterValues],
         ) -> Option<HashMap<(&Document, &str), &EnvironmentParameterValues>> {
@@ -396,7 +396,7 @@ pub struct EnvironmentParameterValues {
 impl EnvironmentParameterValues {
     /// Whether `self` and `other` hold equal values (Template Schemas
     /// §3.2.2), ignoring `document` and `environment`. See
-    /// [`Step::environment_values_equal`] for the rule.
+    /// [`Step::environment_parameters_equal`] for the rule.
     #[must_use]
     pub fn values_equal(&self, other: &EnvironmentParameterValues) -> bool {
         self.equality_key() == other.equality_key()
@@ -418,7 +418,7 @@ impl EnvironmentParameterValues {
 /// is known. Any other value is bound unchanged under both names. A symbol
 /// that cannot be set is reported through `error`, with the message
 /// `cannot bind '<key>': ...`.
-pub fn bind_env_param<E>(
+pub fn bind_environment_parameter<E>(
     symtab: &mut openjd_expr::SymbolTable,
     name: &str,
     value: &ExprValue,
@@ -456,7 +456,7 @@ pub fn bind_env_param<E>(
     set("Param", typed(mapped, ExprType::PATH))
 }
 
-/// The path mapping [`bind_env_param`] applies to each path of a value.
+/// The path mapping [`bind_environment_parameter`] applies to each path of a value.
 pub type MapPath<'a, E> = &'a mut dyn FnMut(&str) -> Result<ExprValue, E>;
 
 /// The §3.2.2 equality key of a symbol table in transport form: two tables
@@ -506,7 +506,7 @@ fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
 }
 
 /// One Job Environment of a Job, named by the document that declares it
-/// and its `name` (`ENV_PARAMS`): the key of [`Step::environments`], as of
+/// and its `name` (`ENV_PARAMS`): the key of [`Step::entered_job_environments`], as of
 /// [`EnvironmentParameterValues`]. Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1049,7 +1049,7 @@ pub struct StepDependency {
 
 #[cfg(test)]
 mod tests {
-    use super::{bind_env_param, equality_key};
+    use super::{bind_environment_parameter, equality_key};
     fn transport_tables_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         equality_key(a) == equality_key(b)
     }
@@ -1060,7 +1060,7 @@ mod tests {
 
     fn bind(value: &ExprValue, map: NoMap<'_>) -> SymbolTable {
         let mut st = SymbolTable::new();
-        bind_env_param(&mut st, "P", value, map, |e| e).unwrap();
+        bind_environment_parameter(&mut st, "P", value, map, |e| e).unwrap();
         st
     }
 
@@ -1078,7 +1078,7 @@ mod tests {
     /// A value that is not a path, a string included, is bound unchanged
     /// under both names.
     #[test]
-    fn bind_env_param_binds_other_values_under_both_names() {
+    fn bind_environment_parameter_binds_other_values_under_both_names() {
         let mut map = |s: &str| Ok(ExprValue::new_path(format!("/m{s}"), PathFormat::Posix));
         for v in [ExprValue::Int(3), ExprValue::String("s".into())] {
             let st = bind(&v, Some(&mut map));
@@ -1090,7 +1090,7 @@ mod tests {
     /// A path's raw value is its string; with no host it has no
     /// `Env.Param`, and with one each path is mapped.
     #[test]
-    fn bind_env_param_maps_paths_only_on_a_host() {
+    fn bind_environment_parameter_maps_paths_only_on_a_host() {
         let path = ExprValue::new_path("/a\\b", PathFormat::Posix);
         let list = strings(&["/a", "/b"], ExprType::PATH);
         let raw_list = strings(&["/a", "/b"], ExprType::STRING);
@@ -1115,17 +1115,17 @@ mod tests {
 
     /// A failed mapping and a symbol that cannot be set are reported.
     #[test]
-    fn bind_env_param_reports_its_failures() {
+    fn bind_environment_parameter_reports_its_failures() {
         let mut fail = |s: &str| Err::<ExprValue, _>(format!("no rule for {s}"));
         let path = ExprValue::new_path("/a", PathFormat::Posix);
         for v in [&path, &strings(&["/a"], ExprType::PATH)] {
             let mut st = SymbolTable::new();
-            let e = bind_env_param(&mut st, "P", v, Some(&mut fail), |e| e);
+            let e = bind_environment_parameter(&mut st, "P", v, Some(&mut fail), |e| e);
             assert_eq!(e.unwrap_err(), "no rule for /a");
         }
         let mut st = SymbolTable::new();
         st.set("Env.RawParam", ExprValue::Int(1)).unwrap();
-        let e = bind_env_param::<String>(&mut st, "P", &ExprValue::Int(1), None, |e| {
+        let e = bind_environment_parameter::<String>(&mut st, "P", &ExprValue::Int(1), None, |e| {
             format!("E: {e}")
         });
         let e = e.unwrap_err();
