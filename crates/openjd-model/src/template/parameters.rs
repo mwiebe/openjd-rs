@@ -667,10 +667,21 @@ impl JobParameterDefinition {
         &self,
         value: &openjd_expr::ExprValue,
     ) -> Result<(), String> {
-        self.check_constraints(value)?;
-        match self {
-            Self::RANGE_EXPR(p) => p.check_canonical_length(value),
-            _ => Ok(()),
+        match (self, value) {
+            (Self::RANGE_EXPR(p), openjd_expr::ExprValue::String(s)) => {
+                match s.parse::<openjd_expr::RangeExpr>() {
+                    Ok(r) => super::check_range_expr_lengths(
+                        p.name.as_str(),
+                        Some(s),
+                        &r,
+                        p.min_length,
+                        p.max_length,
+                    ),
+                    // Reported as not a range expression.
+                    Err(_) => self.check_constraints(value),
+                }
+            }
+            _ => self.check_constraints(value),
         }
     }
 

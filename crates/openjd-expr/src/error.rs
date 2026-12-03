@@ -231,13 +231,14 @@ impl ExpressionError {
     /// Whether this error does not depend on the values a run has, so
     /// static type checking reports it even when it comes from a part of an
     /// expression that a run may skip, such as a branch of a conditional
-    /// whose condition is unresolved (Expression Language, "Names that
-    /// Resolve Nowhere"). It is true for an exceeded budget, for a type
-    /// deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH), and for a name
-    /// that resolves nowhere (an undefined symbol, an unknown function, or a
-    /// method or property that no type has), directly or in a compound
-    /// error's sub-errors: the budget was spent in this evaluation, the part
-    /// has no type, and every run that evaluates the part fails on the name.
+    /// whose condition is unresolved. It is true for a name that resolves
+    /// nowhere (an undefined symbol, an unknown function, or a method or
+    /// property that no type has; Expression Language, "Names that Resolve
+    /// Nowhere"), and for the evaluator's own limits: an exceeded budget and
+    /// a type deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH), directly
+    /// or in a compound error's sub-errors: the budget was spent in this
+    /// evaluation, the part has no type, and every run that evaluates the
+    /// part fails on the name.
     /// Any other error there is absorbed, since a run that skips the part
     /// succeeds.
     #[must_use]

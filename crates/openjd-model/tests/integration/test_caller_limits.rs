@@ -1013,21 +1013,19 @@ fn max_step_environment_entries() {
             ),
         ),
         (
-            // An entry whose `environment` is null, and one with no form
-            // at all, name no Environment and do not count; §3.2
-            // constraint 1 rejects both.
-            "a null or formless entry does not count",
+            // An entry with no form names no Environment and does not
+            // count; §3.2 constraint 1 rejects it. (A present `null` is a
+            // decode error, so it never reaches the count.)
+            "a formless entry does not count",
             (
                 template_with_dependencies(&[
                     r#"{"environment": "E0", "required": false}"#,
-                    r#"{"environment": null}"#,
                     r#"{"required": false}"#,
                 ]),
                 Some(ENV_PARAMS),
                 Some(1),
                 Contains(&[
                     "steps[1] -> dependencies[1]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
-                    "steps[1] -> dependencies[2]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
                 ], &["exceeds caller limit"]),
             ),
         ),

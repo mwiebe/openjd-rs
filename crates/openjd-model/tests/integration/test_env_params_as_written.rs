@@ -169,6 +169,7 @@ fn an_attachments_enable_if_reads_a_backslash_literal_as_written() {
             &[&at(
                 "JobTemplate -> steps[0]",
                 &missing_attached_parameters_message(
+                    "S",
                     "'Q' of Environment 'E' (EnvironmentTemplate[0])",
                 ),
             )],

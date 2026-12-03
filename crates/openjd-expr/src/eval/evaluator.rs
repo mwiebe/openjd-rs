@@ -1377,10 +1377,13 @@ impl<'a> Evaluator<'a> {
                 // Both branches give the same known value, which is then
                 // the result whichever branch a run takes (2026-02
                 // "Conditional Expressions with Unknown Conditions"):
-                // `c if U else c` is `c`. The value is kept, so the other
-                // branch's is released.
+                // `c if U else c` is `c` for an `unresolved[bool]` `U`. The
+                // value is kept, so the other branch's is released.
                 (Speculative::Value(b), Speculative::Value(o))
-                    if !b.is_unresolved() && !o.is_unresolved() && identical(&b, &o) =>
+                    if test_is_bool
+                        && !b.is_unresolved()
+                        && !o.is_unresolved()
+                        && identical(&b, &o) =>
                 {
                     self.release(&o);
                     Ok(b)

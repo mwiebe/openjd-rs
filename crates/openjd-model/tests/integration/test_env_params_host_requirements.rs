@@ -839,8 +839,9 @@ fn which_environments_contribute() {
 #[test]
 fn the_sample_docker_requirements_combine_per_step() {
     // The spec sample's Docker Environment requires Linux, and a GPU only
-    // for Steps whose Gpus value is non-empty (SolveSfM, which also has its
-    // own `min: 1`); every Step of the video sample requests it.
+    // for Steps whose Gpus value is non-empty; every Step of the video
+    // sample requests it, and none sets Gpus (SolveSfM runs COLMAP on the
+    // CPU).
     let created = create_ok(VIDEO, &[DOCKER], &[]);
     // For a Step with no Gpus value the GPU amount's min resolves to None,
     // so the amount is discarded (Template Schemas §3.3).
@@ -854,21 +855,23 @@ fn the_sample_docker_requirements_combine_per_step() {
         assert_eq!(amounts[0].name, "amount.worker.gpu", "{step}");
         amounts[0].min
     };
-    assert_eq!(gpu_min("DecodeFrames"), None);
-    assert_eq!(gpu_min("SolveSfM"), Some(1.0));
-    let decode = created
-        .job
-        .steps
-        .iter()
-        .position(|s| s.name == "DecodeFrames")
-        .unwrap();
-    assert_eq!(
-        created.discarded_host_requirements[decode]
+    for step in ["DecodeFrames", "SolveSfM"] {
+        assert_eq!(gpu_min(step), None, "{step}");
+        let i = created
+            .job
+            .steps
             .iter()
-            .map(|d| (d.kind, d.name.as_str()))
-            .collect::<Vec<_>>(),
-        [(HostRequirementKind::Amount, "amount.worker.gpu")]
-    );
+            .position(|s| s.name == step)
+            .unwrap();
+        assert_eq!(
+            created.discarded_host_requirements[i]
+                .iter()
+                .map(|d| (d.kind, d.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(HostRequirementKind::Amount, "amount.worker.gpu")],
+            "{step}"
+        );
+    }
 }
 
 // ── §3.3.3: conflicts ────────────────────────────────────────────────
@@ -1350,7 +1353,7 @@ fn resolved_requirements_are_checked() {
                 &[],
                 &[&at(
                     "JobTemplate -> steps[0]",
-                    &missing_attached_parameters_message("'N' of Environment 'Gpu' (EnvironmentTemplate[0])"),
+                    &missing_attached_parameters_message("A", "'N' of Environment 'Gpu' (EnvironmentTemplate[0])"),
                 )],
             ),
         ),
@@ -1529,3 +1532,5 @@ fn an_environments_host_requirements_resolve_under_the_caller_limits() {
         )],
     );
 }
+
+// ── §3.3.3: conflicts ────────────────────────────────────────────────

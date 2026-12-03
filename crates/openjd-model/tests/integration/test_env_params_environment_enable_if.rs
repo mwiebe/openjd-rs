@@ -477,7 +477,7 @@ fn an_enable_if_reads_its_scope() {
             (
                 "a string: missing values",
                 Stages::of(upper("", ""))
-                    .rejects(&[&at("steps[0]", &missing_parameters_message("'D', 'Q' of Environment 'E'"))]),
+                    .rejects(&[&at("steps[0]", &missing_parameters_message("S", "'D', 'Q' of Environment 'E'"))]),
             ),
             (
                 "Env.RawParam of a PATH in an enabled attachment",
@@ -572,12 +572,15 @@ fn constraint_7_holds_whatever_the_enable_if() {
     };
     let missing = at(
         "steps[0]",
-        &missing_parameters_message("'Product' of Environment 'Lic'"),
+        &missing_parameters_message("S", "'Product' of Environment 'Lic'"),
     );
     let rejected = |enable_if: &str| Stages::of(src(enable_if, "")).rejects(&[&missing]);
     let attached_missing = at(
         "JobTemplate -> steps[0]",
-        &missing_attached_parameters_message("'P' of Environment 'Att' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message(
+            "S",
+            "'P' of Environment 'Att' (EnvironmentTemplate[0])",
+        ),
     );
     let attached = |enable_if: &str| {
         Stages::of(jt(STEP))

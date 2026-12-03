@@ -157,7 +157,8 @@ const LICENSES_MISSING: &str = "JobTemplate -> steps[0] -> dependencies[0] -> en
     2).";
 
 const BOGUS_KEY: &str = "JobTemplate -> steps[0] -> dependencies[1] -> parameters -> Bogus:\n\t\
-    Environment 'Conda' ({conda}) declares no parameter 'Bogus'. Declared: Packages, Channels.";
+    Step 'Render' supplies parameter 'Bogus' to Environment 'Conda' ({conda}), which declares no \
+    such parameter. Declared: Packages, Channels.";
 
 fn expected_submission_errors(conda: &str, errors: &[&str]) -> String {
     let n = errors.len();
@@ -1335,13 +1336,13 @@ fn a_disabled_environment_is_held_to_constraint_7_but_its_values_are_not_checked
              script: {{actions: {{onRun: {{command: echo, args: [TASK]}}}}}}\n"
         ))
     };
-    let missing = "steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter \
-                   without a default of each Environment that applies to it (every \
+    let missing = "steps[0]:\n\tStep 'S' does not supply required parameter 'Product' of \
+                   Environment 'Lic'. In an 'environment:' dependency, a Step must supply every \
+                   parameter without a default of each Environment that applies to it (every \
                    jobEnvironments entry with activation ALWAYS, each one with activation \
                    BY_DEFAULT that the Step does not decline, and each one with activation \
                    ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), \
-                   whatever that Environment's own enableIf is; missing: 'Product' of \
-                   Environment 'Lic'.\n";
+                   whatever that Environment's own enableIf is.\n";
     // Without Product: rejected by check, though Lic is disabled for S.
     let unsupplied = write_file(&dir, "unsupplied.yaml", &template("{Seats: 0}"));
     let (_, stderr) = run_fails(&["check", &unsupplied]);

@@ -122,7 +122,7 @@ fn value_checks_follow_what_is_known() {
     );
     let lic_missing = at(
         "steps[0]",
-        &missing_parameters_message("'Product' of Environment 'Lic'"),
+        &missing_parameters_message("S", "'Product' of Environment 'Lic'"),
     );
     let typed = "{N: \"{{ 'x' }}\", L: \"a{{Param.Use}}\"}";
     let use_expr = "  enableIf: \"Param.Use == 'yes'\"\n";
@@ -178,6 +178,7 @@ fn value_checks_follow_what_is_known() {
     .concat();
     let att_undeclared = undeclared(
         "JobTemplate -> steps[0] -> dependencies[0]",
+        "S",
         "X",
         "'Lic' (EnvironmentTemplate[0])",
         "Mode, P",
@@ -189,7 +190,10 @@ fn value_checks_follow_what_is_known() {
     );
     let att_missing = at(
         "JobTemplate -> steps[0]",
-        &missing_attached_parameters_message("'P' of Environment 'Lic' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message(
+            "S",
+            "'P' of Environment 'Lic' (EnvironmentTemplate[0])",
+        ),
     );
     let all_checks = [
         att_undeclared.as_str(),
@@ -277,7 +281,7 @@ fn value_checks_follow_what_is_known() {
                 .rejects(&[
                     "steps[0] -> dependencies[0] -> parameters -> Mode:\n\tmust not be null: \
                          no parameter type has a null value.",
-                    &undeclared("steps[0] -> dependencies[0]", "Other", "'E'", "Mode, N, L"),
+                    &undeclared("steps[0] -> dependencies[0]", "S", "Other", "'E'", "Mode, N, L"),
                 ]),
             ),
             // 0 > 0 is false, so E is disabled and the value not checked;
@@ -389,7 +393,7 @@ fn value_checks_follow_what_is_known() {
             (
                 "raw param: missing value",
                 Stages::of(ranged("Env.RawParam.Seats > 1", ""))
-                    .rejects(&[&at("steps[0]", &missing_parameters_message("'Seats' of Environment 'Lic'"))]),
+                    .rejects(&[&at("steps[0]", &missing_parameters_message("S", "'Seats' of Environment 'Lic'"))]),
             ),
             (
                 "raw param: unconvertible literal read",
@@ -603,16 +607,19 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
     };
     let plain_a = [HEAD, "steps:\n- name: A\n  ", RUN, "\n"].concat();
     let plain_s = [HEAD, STEP].concat();
-    let missing = at(
-        "steps[0]",
-        &missing_parameters_message("'N' of Environment 'E'"),
-    );
-    let attached_missing = |name: &str| {
+    let missing = |step: &str| {
+        at(
+            "steps[0]",
+            &missing_parameters_message(step, "'N' of Environment 'E'"),
+        )
+    };
+    let attached_missing = |step: &str, name: &str| {
         at(
             "JobTemplate -> steps[0]",
-            &missing_attached_parameters_message(&format!(
-                "'N' of Environment '{name}' (EnvironmentTemplate[0])"
-            )),
+            &missing_attached_parameters_message(
+                step,
+                &format!("'N' of Environment '{name}' (EnvironmentTemplate[0])"),
+            ),
         )
     };
     let optional = "None if Env.Param.N > 0 else true";
@@ -620,29 +627,29 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
     let unresolved = "Env.Param.N + 1 > 3";
     let missing_y = at(
         "steps[0]",
-        &missing_parameters_message("'Y' of Environment 'E'"),
+        &missing_parameters_message("S", "'Y' of Environment 'E'"),
     );
     table(
         &[
             (
                 "optional type: job environment",
-                ValidationThenCreation::of(job_env(optional)).rejects(&[&missing]),
+                ValidationThenCreation::of(job_env(optional)).rejects(&[&missing("A")]),
             ),
             (
                 "optional type: attachment",
                 ValidationThenCreation::of(plain_a.clone())
                     .attach(&[&attached("E", optional)])
-                    .creates(&[], Created::Err(&[&attached_missing("E")])),
+                    .creates(&[], Created::Err(&[&attached_missing("A", "E")])),
             ),
             (
                 "optional type, reading Job.Name: job environment",
-                ValidationThenCreation::of(job_env(optional_job)).rejects(&[&missing]),
+                ValidationThenCreation::of(job_env(optional_job)).rejects(&[&missing("A")]),
             ),
             (
                 "optional type, reading Job.Name: attachment",
                 ValidationThenCreation::of(plain_a.clone())
                     .attach(&[&attached("E", optional_job)])
-                    .creates(&[], Created::Err(&[&attached_missing("E")])),
+                    .creates(&[], Created::Err(&[&attached_missing("A", "E")])),
             ),
             // `Env.Param.N + 1` is an unresolved INT at template
             // validation, not an error.
@@ -657,13 +664,13 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
                     ]
                     .concat(),
                 )
-                .rejects(&[&missing]),
+                .rejects(&[&missing("S")]),
             ),
             (
                 "unresolved INT: attachment",
                 ValidationThenCreation::of(plain_s)
                     .attach(&[&attached("A", unresolved)])
-                    .creates(&[], Created::Err(&[&attached_missing("A")])),
+                    .creates(&[], Created::Err(&[&attached_missing("S", "A")])),
             ),
             (
                 "a missing PATH parameter read as Env.RawParam",
@@ -679,7 +686,7 @@ fn an_enable_if_that_reads_a_missing_value_is_not_evaluated() {
                 )
                 .rejects(&[&at(
                     "steps[0]",
-                    &missing_parameters_message("'P', 'Q' of Environment 'E'"),
+                    &missing_parameters_message("S", "'P', 'Q' of Environment 'E'"),
                 )]),
             ),
             (
@@ -755,7 +762,7 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
     let once_missing = |step: usize| {
         at(
             &format!("steps[{step}]"),
-            &missing_parameters_message("'P' of Environment 'E'"),
+            &missing_parameters_message(["A", "B"][step], "'P' of Environment 'E'"),
         )
     };
     let q_low = |step: usize| {
@@ -917,6 +924,7 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
                             &at(
                                 "JobTemplate -> steps[0]",
                                 &missing_attached_parameters_message(
+                                    "S",
                                     "'P' of Environment 'A' (EnvironmentTemplate[0])",
                                 ),
                             ),
