@@ -3984,8 +3984,10 @@ impl Session {
 }
 
 /// The `CHUNK[INT]` values of the chunk `task_parameter_values` runs, or
-/// `None` when the Step has no `CHUNK[INT]` parameter. The value is a
-/// `RangeExpr` or a string that parses as one, such as `"10-12"`.
+/// `None` when the Step has no `CHUNK[INT]` parameter. The value is read as
+/// [`Session::chunk_param_value`] reads it for the symbol table, which
+/// `run_task` builds first, so a value that is not a range expression has
+/// already failed the action there.
 fn chunk_values(
     task_parameter_values: &openjd_model::types::TaskParameterSet,
 ) -> Result<Option<Vec<i64>>, SessionError> {
@@ -3996,19 +3998,12 @@ fn chunk_values(
     else {
         return Ok(None);
     };
-    match &tv.value {
+    match Session::chunk_param_value(&tv.value, &format!("Task.RawParam.{name}"))? {
         openjd_expr::ExprValue::RangeExpr(r) => Ok(Some(r.to_vec())),
-        openjd_expr::ExprValue::String(text) => text
-            .parse::<openjd_expr::range_expr::RangeExpr>()
-            .map(|r| Some(r.to_vec()))
-            .map_err(|e| {
-                SessionError::Runtime(format!(
-                    "CHUNK[INT] parameter '{name}' value '{text}' is not a range expression: {e}"
-                ))
-            }),
+        // `chunk_param_value` returns a `range_expr` or an error.
         other => Err(SessionError::Runtime(format!(
-            "CHUNK[INT] parameter '{name}' value '{}' is not a range expression",
-            other.to_display_string()
+            "internal error: CHUNK[INT] parameter '{name}' read as {}",
+            other.expr_type()
         ))),
     }
 }

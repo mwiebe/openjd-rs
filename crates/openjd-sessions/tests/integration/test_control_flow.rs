@@ -940,17 +940,16 @@ async fn unparsable_chunk_fails_the_action() {
     for (text, message) in [
         (
             "1-x",
-            "CHUNK[INT] parameter 'F' value '1-x' is not a range expression: Expected integer \
-             in '1-x'",
+            "Failed to coerce parameter 'Task.RawParam.F': Expected integer in '1-x'",
         ),
         (
             "1,1",
-            "CHUNK[INT] parameter 'F' value '1,1' is not a range expression: Range expression \
-             has overlapping ranges: 1 and 1",
+            "Failed to coerce parameter 'Task.RawParam.F': Range expression has overlapping \
+             ranges: 1 and 1",
         ),
         (
             "",
-            "CHUNK[INT] parameter 'F' value '3' is not a range expression",
+            "Failed to coerce parameter 'Task.RawParam.F': Cannot coerce int to range_expr",
         ),
     ] {
         // An empty text stands for an integer value, which is not a range.
