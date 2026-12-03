@@ -423,7 +423,7 @@ fn control_flow_job(
             }),
         })
         .collect();
-    env_params::evaluate_for_job_with_control_flow(sub, envs, &for_job, &mut staged);
+    env_params::evaluate_enable_ifs_for_job_with_control_flow(sub, envs, &for_job, &mut staged);
     for (e, resolved_for) in requirements_resolved_for.iter().enumerate() {
         if !resolved_for.iter().any(|&s| applied_at_creation[s]) {
             host_requirements::requirements_once_for_job(
@@ -807,7 +807,7 @@ fn take_job_creation_steps<'a>(
     if state.stopped {
         // With CONTROL_FLOW, job creation makes this evaluation for every
         // Step whose remaining group it does not evaluate
-        // (`env_params::evaluate_for_job_with_control_flow`).
+        // (`env_params::evaluate_enable_ifs_for_job_with_control_flow`).
         if !sub.control_flow {
             env_params::evaluate_step_environment_enable_ifs_for_job(sub, envs, state, staged);
         }
