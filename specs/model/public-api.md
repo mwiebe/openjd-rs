@@ -1031,13 +1031,22 @@ pub mod parse {
     /// Document format.
     pub enum DocumentType { Json, Yaml }
 
-    /// Maximum structural nesting depth for template documents.
-    /// Matches serde_json's hardcoded recursion limit so YAML and JSON
-    /// behave identically on deeply nested input.
+    /// Maximum structural nesting depth for YAML documents: a YAML
+    /// document may nest 128 levels, and serde_json's recursion limit lets
+    /// a JSON document nest 127.
     pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
-    /// Parse a document string into a generic JSON value, enforcing the
-    /// caller-configured maximum document size (if any) before parsing.
+    /// Parse a JSON or YAML document of any shape into a generic JSON
+    /// value, enforcing the caller-configured maximum document size (if
+    /// any) before parsing.
+    pub fn document_string_to_value(
+        document: &str,
+        doc_type: DocumentType,
+        caller_limits: &CallerLimits,
+    ) -> Result<serde_json::Value, ModelError>;
+
+    /// Parse a JSON or YAML document whose top level is a mapping, as
+    /// `document_string_to_value` does, and refuse any other shape.
     pub fn document_string_to_object(
         document: &str,
         doc_type: DocumentType,
@@ -1053,6 +1062,27 @@ pub mod parse {
     }
 }
 ```
+
+Every OpenJD document read from text goes through one parser:
+`document_string_to_object` for templates and job parameter files, and
+`document_string_to_value` for a document whose top level may be a list,
+such as the CLI's `--tasks` file. Both enforce the same limits:
+
+- `max_template_size`, when set, is checked before parsing:
+  `ModelError::ModelValidation` with `"Template document size (<N> bytes)
+  exceeds caller limit of <M> bytes."`.
+- YAML is parsed under fixed budgets on the document with its aliases
+  expanded: nesting depth `MAX_DOCUMENT_DEPTH`, 250,000 nodes, 1,000,000
+  events, 64 MiB of scalar text, 50,000 aliases, 50,000 anchors and
+  1,000,000 replayed alias events. An anchor may be aliased any number of
+  times within them. See [parsing.md](parsing.md#pass-1-raw-parsing).
+- A document that does not parse, or breaches a budget, is a
+  `ModelError::DecodeValidation`: `"The document is not a valid YAML
+  document. <error>"` (or `JSON`) from `document_string_to_value`, and the
+  same with `" consisting of key-value pairs"` after `document` from
+  `document_string_to_object`. `document_string_to_object` reports a
+  document that parses to anything but a mapping as `"The document is not a
+  valid Yaml document consisting of key-value pairs."` (or `Json`).
 
 ## Error Types
 
