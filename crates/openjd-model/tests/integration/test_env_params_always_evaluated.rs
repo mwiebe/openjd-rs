@@ -716,23 +716,30 @@ fn a_superseded_environments_failed_enable_if_still_resolves_its_requirements() 
     );
 }
 
-/// A list-form `anyOf` or `allOf` whose items resolve to no values, or to
-/// more than 50, whatever the unresolved values are, is an error where it
-/// is checked with a value unresolved or for the Job, as when it is
-/// resolved for a Step; one that depends on an unresolved value is not.
+/// A list-form `anyOf` or `allOf` whose items resolve to no values, to
+/// more than 50, or, for an `allOf` of a single-valued attribute, to more
+/// than one, whatever the unresolved values are, is an error where it is
+/// checked with a value unresolved or for the Job, as when it is resolved
+/// for a Step, and the error names the attribute by its resolved name; one
+/// that depends on an unresolved value is not.
 #[test]
 fn an_attribute_list_that_resolves_empty_or_too_long_is_checked_everywhere() {
-    let job = |activation: &str, field: &str, value: &str| {
+    let job_named = |name: &str, activation: &str, field: &str, value: &str| {
         format!(
             "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[STRING]', default: []}}, \
-             {{name: Many, type: STRING, default: many}}]\njobEnvironments:\n\
+             {{name: Many, type: STRING, default: many}}, {{name: A, type: STRING, default: f}}]\n\
+             jobEnvironments:\n\
              - {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
-             - {{name: E, {activation}hostRequirements: {{attributes: [{{name: custom:attr.f, \
+             - {{name: E, {activation}hostRequirements: {{attributes: [{{name: \"{name}\", \
              {field}: [\"{value}\"]}}]}}, envParameterDefinitions: [{{name: N, type: INT}}], \
              variables: {{V: e}}}}\n\
              steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{N: \
              \"{{{{Param.Many}}}}\"}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
         )
+    };
+    // The name resolves, so the errors name the attribute 'custom:attr.f'.
+    let job = |activation: &str, field: &str, value: &str| {
+        job_named("custom:attr.{{Param.A}}", activation, field, value)
     };
     let empty = |field: &str, note: &str| {
         format!(
@@ -773,6 +780,28 @@ fn an_attribute_list_that_resolves_empty_or_too_long_is_checked_everywhere() {
                  'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
                  resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
             )],
+        );
+        let os = "attr.worker.os.family";
+        create_err(
+            &job_named(os, activation, "allOf", "{{Param.L}}"),
+            &[],
+            &[("L", r#"["linux", "windows"]"#)],
+            "JobTemplate",
+            &[&format!(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> allOf:\n\t\
+                 single-valued attribute cannot have more than 1 element after resolution. \
+                 {note}"
+            )],
+        );
+        create_ok(
+            &job_named(
+                os,
+                activation,
+                "allOf",
+                "{{ ['linux', 'windows'] if Env.Param.N > 0 else ['linux'] }}",
+            ),
+            &[],
+            &[],
         );
     }
 }
