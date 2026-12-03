@@ -1614,7 +1614,7 @@ fn a_job_environments_enable_if_resolves_in_the_template_scope() {
         "JobTemplate",
         &[
             "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Undefined variable: \
-           'Job.Name'. Resolved for Step 'S'.",
+           'Job.Name'. Evaluated for Step 'S'.",
         ],
     );
 }

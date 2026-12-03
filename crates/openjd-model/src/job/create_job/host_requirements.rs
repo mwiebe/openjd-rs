@@ -951,9 +951,35 @@ fn check_partially_resolved(
         }
     }
     errors.errors.extend(found.errors.into_iter().map(|mut e| {
-        e.message = with_note(&e.message, note);
+        let message = resolution_wording(&e.path[hr_path.len().min(e.path.len())..], &e.message);
+        e.message = with_note(message.as_deref().unwrap_or(&e.message), note);
         e
     }));
+}
+
+/// Pass 8's message `message` for an evaluation error of the format string
+/// at `tail` (its path below the `hostRequirements` object), in the
+/// wording a full resolution reports it with
+/// ([`resolve_host_requirements`]): `Format string error: ` and, for an
+/// amount's bound or a capability name, the field (`hostRequirements
+/// amount min: `), then the evaluation error. Job creation reports only a
+/// template that decoded, so every such error pass 8 reports here is an
+/// evaluation error, not a parse failure. `None` for another message.
+fn resolution_wording(tail: &[PathElement], message: &str) -> Option<String> {
+    let rest = message.strip_prefix("Failed to parse interpolation expression at [")?;
+    let (_, reason) = rest.split_once("]. ")?;
+    let field = |i: usize| match tail.get(i) {
+        Some(PathElement::Field(f)) => Some(f.as_str()),
+        _ => None,
+    };
+    let label = match (field(0)?, field(2)?) {
+        ("amounts", bound @ ("min" | "max")) => format!("hostRequirements amount {bound}: "),
+        ("amounts", "name") => "hostRequirements amount name: ".to_string(),
+        ("attributes", "name") => "hostRequirements attribute name: ".to_string(),
+        ("attributes", "anyOf" | "allOf") => String::new(),
+        _ => return None,
+    };
+    Some(format!("Format string error: {label}{reason}"))
 }
 
 /// How many values the list-form `anyOf` or `allOf` elements `items`
@@ -1216,6 +1242,14 @@ fn environment_symtab(
 /// Step 'A'.` or `Resolved for Steps 'A' and 'B'.`.
 pub(super) fn steps_note<S: AsRef<str>>(names: &[S]) -> String {
     format!("Resolved for {}.", steps_phrase(names))
+}
+
+/// The note an `enableIf` error evaluated for the Steps `names` carries:
+/// `Evaluated for Step 'A'.` or `Evaluated for Steps 'A' and 'B'.`. An
+/// expression field is evaluated where a format string is resolved
+/// ([`steps_note`]).
+pub(super) fn evaluated_for_steps_note<S: AsRef<str>>(names: &[S]) -> String {
+    format!("Evaluated for {}.", steps_phrase(names))
 }
 
 /// Every source's requirements on one capability, each with its source's

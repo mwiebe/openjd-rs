@@ -861,7 +861,7 @@ so constraint 7 holds for it (step 5), and so does constraint 5 for the Step's e
   does not read is not bound and need not convert. Steps with equal values (§3.2.2) of the
   parameters it reads share one evaluation, a RANGE_EXPR compared by its canonical form. A
   failure (or a `null`, or a value that does not fit `bool`) is reported once for those Steps, at
-  `<environment path> -> enableIf` with "Resolved for Step 'A'." (or "Steps 'A' and 'B'")
+  `<environment path> -> enableIf` with "Evaluated for Step 'A'." (or "Steps 'A' and 'B'")
   appended, and filed under the first Step it names. Job creation fails either way; openjd-rs
   then checks the Environment for those Steps as if it is not disabled, so their other mistakes
   for it (a value that breaks a constraint, a `default` that does not convert, a second wrapping
@@ -946,7 +946,11 @@ ones are handled alike.
   value), and a multi-segment element as one value, so a rule is reported only where it holds
   whatever the unknown values are, in its wording and naming the attribute by its resolved name where that
   resolves, those errors after pass 8's (so more errors may be reported
-  than a full resolution, which stops at the first). The result is not combined, and the requirements it discards are not recorded.
+  than a full resolution, which stops at the first). Pass 8 words an evaluation error "Failed
+  to parse interpolation expression at [s, e]. ..."; here it reads as a full resolution words
+  it, "Format string error: " and, for an amount's bound or a capability name, the field
+  ("hostRequirements amount min: "), then the error, at pass 8's path (a list element's, such as
+  `anyOf[0]`). The result is not combined, and the requirements it discards are not recorded.
 - **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
   none of whose entered Environments has requirements left keeps its own unchanged (`None` when
   it has none).
@@ -977,8 +981,8 @@ evaluated for the Job the same way.
 A stopped Step's Step Environments (which read no `Env.*` values) have their `enableIf`s
 evaluated once for the Job the same way, in the Step's template scope with `Step.Name` concrete
 and each of the Step's `let` bindings as `unresolved[T]` of the type of its value, each error at
-`steps[i] -> stepEnvironments[j] -> enableIf`, filed after every Step's step 6 errors (by `j`,
-then by Step, so several stopped Steps' errors interleave), with
+`steps[i] -> stepEnvironments[j] -> enableIf`, filed after every Step's step 6 errors and the
+Environments evaluated for the Job, by Step, then by `j`, with
 "Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
 unresolved." appended. `check_environment_templates` evaluates nothing for the Job.
 
