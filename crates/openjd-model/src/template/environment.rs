@@ -125,7 +125,7 @@ impl Environment {
     /// always for `ALWAYS`, which cannot be disabled or declined (§3.2.2
     /// item 6); for `BY_DEFAULT` when its `enableIf` is known to be `true`
     /// and the Step has no entry for it or one known to be enabled (a
-    /// disabled entry declines it, and an undetermined one may, §3.2 item
+    /// disabled entry declines it, and one not known may, §3.2 item
     /// 3.2); and for `ON_REQUEST` when its `enableIf` is known to be `true`
     /// and an entry known to be enabled requests it.
     ///
@@ -133,7 +133,7 @@ impl Environment {
     /// constraint 7 reads: whether an Environment applies to a Step does not
     /// depend on its `enableIf` or its group (§3.2 constraint 7).
     pub(crate) fn certainly_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
-        self.applies(true, entry) == Known::Entered
+        self.applies(true, entry) == KnownApplicability::Applies
             && (!self.activation().can_be_disabled() || enabled == Some(true))
     }
 
@@ -154,7 +154,7 @@ impl Environment {
     /// before its own `enableIf` and its `exclusiveGroup`; see
     /// [`EnvironmentActivation::applies`]. One from a document that does not
     /// list `ENV_PARAMS` applies to every Step.
-    pub(crate) fn applies(&self, lists_env_params: bool, entry: KnownEntry) -> Known {
+    pub(crate) fn applies(&self, lists_env_params: bool, entry: KnownEntry) -> KnownApplicability {
         self.effective_activation(lists_env_params).applies(entry)
     }
 
@@ -182,23 +182,25 @@ impl Environment {
     /// with: none for an Environment whose `activation` does not
     /// [allow one](EnvironmentActivation::allows_group) (constraint 1,
     /// reported by template validation).
-    pub(crate) fn group(&self) -> Option<&str> {
+    pub(crate) fn effective_exclusive_group(&self) -> Option<&str> {
         self.exclusive_group
             .as_deref()
             .filter(|_| self.activation().allows_group())
     }
 }
 
-/// What is known before the Job is created about whether a Step's Sessions
-/// enter one Environment (§4, after item 10; §7.6 rule 5).
+/// What is known before the Job is created about whether an Environment
+/// applies to a Step (§4, after item 10; §7.6 rule 5): decided from its
+/// `activation` and the Step's entry, before its own `enableIf` and its
+/// `exclusiveGroup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Known {
-    /// Known to be entered.
-    Entered,
-    /// Known not to be entered.
-    NotEntered,
-    /// Decided only when the Job is created.
-    Undetermined,
+pub(crate) enum KnownApplicability {
+    /// Known to apply.
+    Applies,
+    /// Known not to apply.
+    DoesNotApply,
+    /// Not known before the Job is created; decided then.
+    NotKnown,
 }
 
 /// What a Step's `environment:` entry for one Environment is known to be
@@ -217,19 +219,19 @@ pub(crate) enum KnownEntry {
     Disabled,
     /// An entry whose `enableIf` is not known before the Job is created
     /// (§7.6 rule 5), decided then.
-    Undetermined,
+    NotKnown,
 }
 
 impl KnownEntry {
     /// The state of a Step's entry for an Environment from what is known of
-    /// it: disabled, else enabled, else undetermined, else absent.
-    pub(crate) fn of(disabled: bool, enabled: bool, undetermined: bool) -> Self {
+    /// it: disabled, else enabled, else not known, else absent.
+    pub(crate) fn from_entry_flags(disabled: bool, enabled: bool, not_known: bool) -> Self {
         if disabled {
             Self::Disabled
         } else if enabled {
             Self::Enabled
-        } else if undetermined {
-            Self::Undetermined
+        } else if not_known {
+            Self::NotKnown
         } else {
             Self::Absent
         }
@@ -237,12 +239,12 @@ impl KnownEntry {
 
     /// The state of an entry whose `enableIf` is known to be `known`
     /// (§7.6 rule 5): `Some(true)` enabled, `Some(false)` disabled, `None`
-    /// undetermined.
-    pub(crate) fn from_known(known: Option<bool>) -> Self {
+    /// not known.
+    pub(crate) fn from_known_enable_if(known: Option<bool>) -> Self {
         match known {
             Some(true) => Self::Enabled,
             Some(false) => Self::Disabled,
-            None => Self::Undetermined,
+            None => Self::NotKnown,
         }
     }
 }
@@ -292,18 +294,20 @@ impl EnvironmentActivation {
     /// it is `entry`, before its own `enableIf` and its `exclusiveGroup`
     /// (§4 item 4, §3.2 item 3.2): `ALWAYS` applies to every Step;
     /// `BY_DEFAULT` to every Step but one whose disabled entry declines it;
-    /// `ON_REQUEST` to a Step whose enabled entry requests it. An entry
-    /// whose `enableIf` is not known leaves a `BY_DEFAULT` or `ON_REQUEST`
-    /// one undetermined. Constraint 7 holds for each Environment that
-    /// applies (§3.2 constraint 7).
-    pub(crate) fn applies(self, entry: KnownEntry) -> Known {
-        use KnownEntry::{Absent, Disabled, Enabled, Undetermined};
+    /// `ON_REQUEST` to a Step whose enabled entry requests it. Whether a
+    /// `BY_DEFAULT` or `ON_REQUEST` one applies is not known when the
+    /// entry's `enableIf` is not known. Constraint 7 holds for each
+    /// Environment that applies (§3.2 constraint 7).
+    pub(crate) fn applies(self, entry: KnownEntry) -> KnownApplicability {
+        use KnownEntry::{Absent, Disabled, Enabled, NotKnown};
         match (self, entry) {
-            (Self::Always, Absent | Enabled | Disabled | Undetermined)
+            (Self::Always, Absent | Enabled | Disabled | NotKnown)
             | (Self::ByDefault, Absent | Enabled)
-            | (Self::OnRequest, Enabled) => Known::Entered,
-            (Self::ByDefault | Self::OnRequest, Undetermined) => Known::Undetermined,
-            (Self::ByDefault, Disabled) | (Self::OnRequest, Absent | Disabled) => Known::NotEntered,
+            | (Self::OnRequest, Enabled) => KnownApplicability::Applies,
+            (Self::ByDefault | Self::OnRequest, NotKnown) => KnownApplicability::NotKnown,
+            (Self::ByDefault, Disabled) | (Self::OnRequest, Absent | Disabled) => {
+                KnownApplicability::DoesNotApply
+            }
         }
     }
 
@@ -403,7 +407,7 @@ pub struct EmbeddedFile {
 mod tests {
     use super::*;
     use EnvironmentActivation::{Always, ByDefault, OnRequest};
-    use KnownEntry::{Absent, Disabled, Enabled, Undetermined};
+    use KnownEntry::{Absent, Disabled, Enabled, NotKnown};
 
     fn env(activation: EnvironmentActivation) -> Environment {
         Environment {
@@ -422,21 +426,18 @@ mod tests {
     /// The §4 item 4 / §3.2 item 3.2 table, for every activation and entry.
     #[test]
     fn applies_follows_the_activation_and_entry_table() {
-        use Known::{Entered as E, NotEntered as N, Undetermined as U};
+        use KnownApplicability::{Applies as A, DoesNotApply as D, NotKnown as N};
         let table = [
-            (Always, [E, E, E, E]),
-            (ByDefault, [E, E, N, U]),
-            (OnRequest, [N, E, N, U]),
+            (Always, [A, A, A, A]),
+            (ByDefault, [A, A, D, N]),
+            (OnRequest, [D, A, D, N]),
         ];
         for (activation, row) in table {
-            for (entry, want) in [Absent, Enabled, Disabled, Undetermined]
-                .into_iter()
-                .zip(row)
-            {
+            for (entry, want) in [Absent, Enabled, Disabled, NotKnown].into_iter().zip(row) {
                 assert_eq!(activation.applies(entry), want, "{activation:?} {entry:?}");
                 assert_eq!(env(activation).applies(true, entry), want);
                 // Without ENV_PARAMS every Environment behaves as ALWAYS.
-                assert_eq!(env(activation).applies(false, entry), E);
+                assert_eq!(env(activation).applies(false, entry), A);
             }
         }
     }
@@ -466,9 +467,9 @@ mod tests {
         }
         let mut grouped = env(Always);
         grouped.exclusive_group = Some("G".into());
-        assert_eq!(grouped.group(), None);
+        assert_eq!(grouped.effective_exclusive_group(), None);
         grouped.activation = Some(ByDefault);
-        assert_eq!(grouped.group(), Some("G"));
+        assert_eq!(grouped.effective_exclusive_group(), Some("G"));
     }
 
     /// `certainly_entered` is `applies`, and for an Environment that is not
@@ -480,7 +481,7 @@ mod tests {
             let known_true = enabled == Some(true);
             assert_eq!(by_default.certainly_entered(enabled, Absent), known_true);
             assert_eq!(by_default.certainly_entered(enabled, Enabled), known_true);
-            assert!(!by_default.certainly_entered(enabled, Undetermined));
+            assert!(!by_default.certainly_entered(enabled, NotKnown));
             assert!(!by_default.certainly_entered(enabled, Disabled));
             assert!(!env(OnRequest).certainly_entered(enabled, Absent));
             assert!(env(Always).certainly_entered(enabled, Disabled));

@@ -251,7 +251,7 @@ pub fn requests_ext() -> String {
 }
 
 /// Job Environment `E` with `X` without a default, and a Step with no entry.
-pub fn repro(enable_if: &str) -> String {
+pub fn job_environment_without_default_and_plain_step(enable_if: &str) -> String {
     format!(
         "{HEAD}parameterDefinitions:\n  - {{name: F, type: BOOL, default: true}}\n\
          jobEnvironments:\n  - name: E\n    enableIf: \"{enable_if}\"\n    \
@@ -303,7 +303,8 @@ pub const EVERY_JOB_ENVIRONMENT: &str = "every jobEnvironments entry with activa
      ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7";
 
 /// The constraint 7 reason for attached Environments (§3.2.1).
-pub const EVERY_ATTACHED: &str = "every attached Environment with activation ALWAYS, each one \
+pub const EVERY_ATTACHED_ENVIRONMENT: &str =
+    "every attached Environment with activation ALWAYS, each one \
      with activation BY_DEFAULT that the Step does not decline, and each one with activation \
      ON_REQUEST that the Step requests; Template Schemas §3.2.1";
 
@@ -317,20 +318,22 @@ pub fn must_supply(why: &str, missing: &str) -> String {
 }
 
 /// [`must_supply`] for the Job Template's own Environments.
-pub fn c7(missing: &str) -> String {
+pub fn missing_parameters_message(missing: &str) -> String {
     must_supply(EVERY_JOB_ENVIRONMENT, missing)
 }
 
 /// [`must_supply`] for attached Environments.
-pub fn c7_attached(missing: &str) -> String {
-    must_supply(EVERY_ATTACHED, missing)
+pub fn missing_attached_parameters_message(missing: &str) -> String {
+    must_supply(EVERY_ATTACHED_ENVIRONMENT, missing)
 }
 
 /// The constraint 7 error at `steps[step]` for the attached `Ext`'s missing `Product`.
 pub fn ext_missing(step: usize) -> String {
     format!(
         "JobTemplate -> steps[{step}]:\n\t{}",
-        c7_attached("'Product' of Environment 'Ext' (EnvironmentTemplate[0])")
+        missing_attached_parameters_message(
+            "'Product' of Environment 'Ext' (EnvironmentTemplate[0])"
+        )
     )
 }
 
@@ -692,30 +695,30 @@ pub fn warnings(created: &CreatedJob) -> Vec<String> {
     created.warnings.iter().map(ToString::to_string).collect()
 }
 
-/// What one job creation of a [`Known`] gives.
+/// What one job creation of a [`ValidationThenCreation`] gives.
 pub enum Created<'a> {
     /// It succeeds.
     Ok,
-    /// It succeeds, and Step 0's `environments` is `None`.
+    /// It succeeds, and Step 0's `entered_job_environments` is `None`.
     Entered,
-    /// It succeeds, and Step 0's `environments` is empty.
+    /// It succeeds, and Step 0's `entered_job_environments` is empty.
     Disabled,
     /// It fails with exactly these errors, for the [`model`] of its attachments.
     Err(&'a [&'a str]),
 }
 
 /// A Job Template's template validation, then its job creations with `envs` attached.
-pub struct Known<'a> {
+pub struct ValidationThenCreation<'a> {
     jt: String,
     envs: &'a [&'a str],
     validation: Option<&'a [&'a str]>,
     created: Vec<(&'a [(&'a str, &'a str)], Created<'a>)>,
 }
 
-impl<'a> Known<'a> {
+impl<'a> ValidationThenCreation<'a> {
     /// `jt`, with nothing attached and nothing to check yet.
     pub fn of(jt: impl Into<String>) -> Self {
-        Known {
+        ValidationThenCreation {
             jt: jt.into(),
             envs: &[],
             validation: None,
@@ -769,8 +772,10 @@ impl<'a> Known<'a> {
             }
             let created = create_ok(&self.jt, self.envs, params);
             match outcome {
-                Created::Entered => assert_eq!(created.job.steps[0].environments, None),
-                Created::Disabled => assert_eq!(created.job.steps[0].environments, Some(vec![])),
+                Created::Entered => assert_eq!(created.job.steps[0].entered_job_environments, None),
+                Created::Disabled => {
+                    assert_eq!(created.job.steps[0].entered_job_environments, Some(vec![]))
+                }
                 _ => {}
             }
         }
@@ -826,7 +831,7 @@ pub fn entered(created: &CreatedJob, step: usize) -> Vec<String> {
         .iter()
         .flatten()
         .zip(&created.environment_documents)
-        .filter(|(e, d)| job.steps[step].enters_environment(d, &e.name))
+        .filter(|(e, d)| job.steps[step].enters_job_environment(d, &e.name))
         .map(|(e, d)| label(d, &e.name))
         .collect()
 }
@@ -836,7 +841,7 @@ pub fn entered_own(job: &Job, step: usize) -> Vec<String> {
     job.job_environments
         .iter()
         .flatten()
-        .filter(|e| job.steps[step].enters_environment(&Document::JobTemplate, &e.name))
+        .filter(|e| job.steps[step].enters_job_environment(&Document::JobTemplate, &e.name))
         .map(|e| e.name.clone())
         .collect()
 }
@@ -1018,7 +1023,7 @@ pub enum Expect {
     Enters(usize, Document, &'static str, bool),
     /// [`entered_own`] of the Step is exactly these names.
     EnteredOwn(usize, &'static [&'static str]),
-    /// The Step's `environments` is exactly this.
+    /// The Step's `entered_job_environments` is exactly this.
     Environments(usize, Option<Vec<EnvironmentRef>>),
     /// [`left_out_refs`] of the Step is exactly this.
     LeftOut(usize, Vec<EnvironmentRef>),
@@ -1059,13 +1064,13 @@ impl Expect {
         };
         match self {
             Expect::Enters(s, document, name, true) => {
-                assert!(steps[*s].enters_environment(document, name))
+                assert!(steps[*s].enters_job_environment(document, name))
             }
             Expect::Enters(s, document, name, false) => {
-                assert!(!steps[*s].enters_environment(document, name))
+                assert!(!steps[*s].enters_job_environment(document, name))
             }
             Expect::EnteredOwn(s, names) => assert_eq!(entered_own(&created.job, *s), *names),
-            Expect::Environments(s, refs) => assert_eq!(steps[*s].environments, *refs),
+            Expect::Environments(s, refs) => assert_eq!(steps[*s].entered_job_environments, *refs),
             Expect::LeftOut(s, refs) => assert_eq!(left_out_refs(created, *s), *refs),
             Expect::NothingLeftOut(s) => {
                 assert!(left_out_refs(created, *s).is_empty());

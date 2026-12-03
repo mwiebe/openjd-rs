@@ -348,7 +348,7 @@ Step's, entered with equal values (§3.2.2, How Jobs Are Run). Before each selec
 the order they run, `openjd run` moves its Session:
 
 1. It lists the combined Job's Environments that the Step enters
-   (`job::Step::enters_environment`), in Job order, each with the Step's values for it
+   (`job::Step::enters_job_environment`), in Job order, each with the Step's values for it
    (`job::Step::environment_parameters_for`). Both look an Environment up by document and
    name, since an attached Environment may share its name with a Job Environment (§3.2.1
    item 4).

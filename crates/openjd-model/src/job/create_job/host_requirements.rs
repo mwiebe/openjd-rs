@@ -27,8 +27,8 @@ use crate::error::{
 use crate::job;
 use crate::template;
 use crate::template::validate_v2023_09::helpers::{
-    certain_element_count, check_capability_name, is_single_valued_attribute as is_single_valued,
-    name_list, steps_phrase, ByValues, CapabilityKind,
+    check_capability_name, is_single_valued_attribute as is_single_valued, name_list,
+    single_value_element_count, steps_phrase, ByValues, CapabilityKind,
 };
 use crate::types::ValidationContext;
 
@@ -719,7 +719,7 @@ pub(super) fn combine_step_host_requirements(
     states: &mut [super::env_params::StepState<'_>],
     staged: &mut super::staged::StagedErrors,
 ) {
-    use super::staged::{Stage, ANY};
+    use super::staged::{Stage, NO_SINGLE_INDEX};
     let environments = &sub.candidates;
     // resolved[s][e]: Environment e's requirements for Step s, when Step s
     // enters it, it has requirements, and they resolved.
@@ -807,7 +807,7 @@ pub(super) fn combine_step_host_requirements(
                 sv.values.as_ref(),
                 &sv.unresolved,
                 &hr_path,
-                &steps_note(&names),
+                &resolved_for_steps_note(&names),
                 staged.at(Stage::Step8, steps[0], e),
             );
         }
@@ -815,8 +815,10 @@ pub(super) fn combine_step_host_requirements(
         // once for the Job, after every Step's errors.
         if groups.groups().is_empty() && partial.groups().is_empty() {
             let every: Vec<_> =
-                crate::template::validate_v2023_09::format_strings::env_params(source.environment)
-                    .collect();
+                crate::template::validate_v2023_09::format_strings::env_param_names_and_types(
+                    source.environment,
+                )
+                .collect();
             check_partially_resolved(
                 sub,
                 source,
@@ -825,7 +827,7 @@ pub(super) fn combine_step_host_requirements(
                 &every,
                 &hr_path,
                 REQUIREMENTS_FOR_THE_JOB_NOTE,
-                staged.at(Stage::Step8, ANY, e),
+                staged.at(Stage::Step8, NO_SINGLE_INDEX, e),
             );
         }
     }
@@ -848,7 +850,7 @@ pub(super) fn combine_step_host_requirements(
             &step.name,
             &step_path,
             &sources,
-            staged.at(Stage::Step8, s, ANY),
+            staged.at(Stage::Step8, s, NO_SINGLE_INDEX),
         ));
     }
 }
@@ -942,7 +944,7 @@ fn check_partially_resolved(
             };
             let single_valued = field == "allOf"
                 && resolved_name.as_deref().is_some_and(is_single_valued)
-                && certain_element_count(items) <= 1;
+                && single_value_element_count(items) <= 1;
             if let Some(message) =
                 attribute_count_violation(name, &owner, field, count, vals, true, single_valued)
             {
@@ -1043,7 +1045,7 @@ fn resolve_for_group(
     let site = Site::environment(
         path_field(&source.path, "hostRequirements"),
         &source.environment.name,
-        steps_note(steps),
+        resolved_for_steps_note(steps),
     );
     let resolved = environment_symtab(sub, source, values)
         .map_err(|e| site.err(&site.path, Failure::Resolution(e)))
@@ -1140,7 +1142,7 @@ fn literal_part(hr: &template::HostRequirements) -> Option<template::HostRequire
 /// which job creation then skips. A conflict that needs a non-literal
 /// requirement is found only at job creation. See
 /// `specs/model/job-creation.md`, "check_environment_templates".
-pub(super) fn check_literal_combinations(
+pub(super) fn check_literal_combined_host_requirements(
     job_template: &template::JobTemplate,
     environments: &[super::Candidate<'_>],
     entered: impl Fn(usize, usize) -> bool,
@@ -1227,7 +1229,7 @@ fn environment_symtab(
     {
         if let Some(value) = table.get_value(def.name()) {
             // Before a host is known: a path type has no `Env.Param.*`.
-            job::bind_env_param(
+            job::bind_environment_parameter(
                 &mut symtab,
                 def.name(),
                 value,
@@ -1241,14 +1243,14 @@ fn environment_symtab(
 
 /// The note an error resolved for the Steps `names` carries: `Resolved for
 /// Step 'A'.` or `Resolved for Steps 'A' and 'B'.`.
-pub(super) fn steps_note<S: AsRef<str>>(names: &[S]) -> String {
+pub(super) fn resolved_for_steps_note<S: AsRef<str>>(names: &[S]) -> String {
     format!("Resolved for {}.", steps_phrase(names))
 }
 
 /// The note an `enableIf` error evaluated for the Steps `names` carries:
 /// `Evaluated for Step 'A'.` or `Evaluated for Steps 'A' and 'B'.`. An
 /// expression field is evaluated where a format string is resolved
-/// ([`steps_note`]).
+/// ([`resolved_for_steps_note`]).
 pub(super) fn evaluated_for_steps_note<S: AsRef<str>>(names: &[S]) -> String {
     format!("Evaluated for {}.", steps_phrase(names))
 }
@@ -1451,14 +1453,17 @@ fn combine(
 
 #[cfg(test)]
 mod tests {
-    use super::{steps_note, steps_phrase};
+    use super::{resolved_for_steps_note, steps_phrase};
 
     #[test]
-    fn steps_note_names_one_two_or_many_steps() {
-        assert_eq!(steps_note(&["A"]), "Resolved for Step 'A'.");
-        assert_eq!(steps_note(&["A", "B"]), "Resolved for Steps 'A' and 'B'.");
+    fn resolved_for_steps_note_names_one_two_or_many_steps() {
+        assert_eq!(resolved_for_steps_note(&["A"]), "Resolved for Step 'A'.");
         assert_eq!(
-            steps_note(&["A", "B", "C"]),
+            resolved_for_steps_note(&["A", "B"]),
+            "Resolved for Steps 'A' and 'B'."
+        );
+        assert_eq!(
+            resolved_for_steps_note(&["A", "B", "C"]),
             "Resolved for Steps 'A', 'B', 'C'."
         );
         assert_eq!(steps_phrase(&["A".to_string()]), "Step 'A'");

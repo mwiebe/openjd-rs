@@ -23,7 +23,7 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
 2. `Session::with_config(config)?` to create the session.
 3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …).await?`.
    With `ENV_PARAMS`, enter only the Job Environments the Step enters
-   (`job::Step::enters_environment`), pass each one's own `resolved_symtab`, which carries
+   (`job::Step::enters_job_environment`), pass each one's own `resolved_symtab`, which carries
    `Job.Name` and `Job.EnvNames` with `EXPR`, and enter one that declares parameters with
    `session.enter_environment_with_parameters(env, resolved_symtab, step_values, …).await?`,
    where `step_values` is `job::Step::environment_parameters_for` for it.

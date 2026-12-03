@@ -268,7 +268,7 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   `values` is the transport symbol table, one entry per parameter. As for `resolvedSymTab`, each
   `values` entry reaches JS as a `Map` with keys `name`, `type` and `value`, since
   serde-wasm-bindgen delivers a JSON object held as `serde_json::Value` as a `Map`.
-- `environments`, present only for a Step whose Sessions do not enter every Job Environment: a list
+- `enteredJobEnvironments`, present only for a Step whose Sessions do not enter every Job Environment: a list
   of `{document, environment}`, the Job Environments it enters.
 - `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
 - `hostRequirements` is the Step's combined host requirements (Template Schemas §3.3.3), in the
@@ -288,7 +288,7 @@ must be ...`).
 
 `createJob` takes no Environment Templates and returns only the Job (see Job Creation), so the
 Environments an `enableIf` disables or a group supersedes are visible only as the ones missing from
-a Step's `environments` and `stepEnvironments`.
+a Step's `enteredJobEnvironments` and `stepEnvironments`.
 
 #### `Step`
 
@@ -299,7 +299,7 @@ a Step's `environments` and `stepEnvironments`.
 | `taskCount` | `number` |
 | `dependencies` | `string[]` |
 | `stepEnvironments` | `Environment[]` |
-| `environments` | `{document, environment}[] \| undefined` (see above) |
+| `enteredJobEnvironments` | `{document, environment}[] \| undefined` (see above) |
 | `hostRequirements` | `{amounts, attributes} \| undefined` (see above) |
 
 #### `Environment`

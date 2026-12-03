@@ -791,7 +791,7 @@ no value from it.
   `<IntRangeExpr>` (`{{ Param.R[1:] }}` with `R` `5` is an error at the value).
 - **RANGE_EXPR** values are stored as their `range_expr`, whose transport form is its canonical
   form, so two values that denote the same integers are equal (§3.2.2): `1-3` and `1,2,3` are one
-  value for `Step::environment_values_equal`, for `openjd run`'s choice of Environments to
+  value for `Step::environment_parameters_equal`, for `openjd run`'s choice of Environments to
   re-enter, and for the shared resolutions of step 6 and step 8.
 - **Constraint 5:** a key that the Environment does not declare, including any key of an entry
   for an Environment that declares no parameters, is an error at the entry, whatever the entry's
@@ -841,7 +841,7 @@ Template validation rejects an `ALWAYS` Environment with a group (§4 item 7). W
 is disabled or superseded for a Step, that Step's Sessions do not enter it: it is not entered or
 exited, sets no `variables`, gets no values, and adds no host requirements; its values for the
 Step are not checked (§3.2.2 item 3), the single-layer rule does not count it, and
-`job::Step::environments` and `environment_parameters` leave it out. It still applies to the Step,
+`job::Step::entered_job_environments` and `environment_parameters` leave it out. It still applies to the Step,
 so constraint 7 holds for it (step 5), and so does constraint 5 for the Step's entry for it.
 `Job.EnvNames` lists every Environment of the Job whatever its `enableIf` (§7.3.1).
 
@@ -998,7 +998,7 @@ discarded_host_requirements }`:
   Environment Template lists `EXPR`, `Job.EnvNames`; its `resolved_symtab` keeps the symbols it
   references. Job creation does not run the carried-forward resolved-value checks on the
   attachments' own format strings. Each Step's `environment_parameters` are its values in that
-  order, its `environments` lists the Environments of the Job it enters after step 6, or is
+  order, its `entered_job_environments` lists the Environments of the Job it enters after step 6, or is
   `None` when it enters every one (see [job-types.md](job-types.md#step)), and its
   `host_requirements` are step 8's. The Job's `extensions` are the Job Template's.
 - `environment_documents` gives the document of each of `job.job_environments`, index for index.
@@ -1019,7 +1019,7 @@ discarded_host_requirements }`:
   | its own `enableIf` is `false` (step 6) | `Disabled` |
 
   It also lists in `not_found` each enabled `required: false` entry that named no Environment
-  (step 3), the case that records a warning. The entered list on `job::Step::environments` and
+  (step 3), the case that records a warning. The entered list on `job::Step::entered_job_environments` and
   the entered Environments step 7 and step 8 read come from the same statuses, so the three
   cannot disagree. A Step that is stopped fails job creation, so no status of it is returned.
 - `discarded_host_requirements` gives, per Step, the requirements that resolved to nothing and
@@ -1153,7 +1153,7 @@ knows it. Each Step's states are computed once, and every later check reads them
   at step 3;
 - step 2: an entry is enabled, disabled, or not known;
 - step 4: an Environment that an entry not known to be enabled or disabled may name is
-  `Undetermined`, unless it is `ALWAYS`. An enabled entry whose name two or more attachments
+  `NotKnown`, unless it is `ALWAYS`. An enabled entry whose name two or more attachments
   define requests none of them. A disabled entry for an `ALWAYS` Environment is reported;
 - step 5: a literal value is converted and checked, a format string only against the
   single-expression rule, and no `default` is resolved. An Environment whose values are not
@@ -1164,7 +1164,7 @@ knows it. Each Step's states are computed once, and every later check reads them
   item 2); otherwise it is what is known, except that one that reads a format-string value, which
   may fail to resolve, is known only to be `true`. The group fold is job creation's, in Job
   order, with one more state: an Environment is `Entered`, `Disabled` or `Superseded` only when
-  that is certain, and `Undetermined` otherwise. One is superseded when an earlier member of its
+  that is certain, and `NotKnown` otherwise. One is superseded when an earlier member of its
   group is entered by its own state (it certainly applies to the Step and its `enableIf` is
   certainly not `false`), whatever precedes that member; `superseded_by` names the winner
   only when the group's first member that may take it certainly does. One is `Disabled` or
@@ -1180,7 +1180,7 @@ knows it. Each Step's states are computed once, and every later check reads them
   with parameters and its `enableIf` evaluated).
 
 A Step with an error from steps 2–4 is stopped, as at job creation, and the errors are
-reported in job creation's order. Every Environment a stopped Step considers is `Undetermined`
+reported in job creation's order. Every Environment a stopped Step considers is `NotKnown`
 in its statuses, since the Step has no fixed set. A single-layer or host-requirement error names
 only what is certain, so job creation can count or name more (and group the Steps of a
 single-layer error differently, at another Step's path), and a constraint 7 error leaves out the

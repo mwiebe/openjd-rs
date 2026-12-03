@@ -227,7 +227,7 @@ steps:
 
 /// §4.5 item 1, §7.3.2: a `default` reads `RawParam.*`, non-PATH
 /// `Param.*`, and `Job.Name` (typed `unresolved[string]`) of its own
-/// document; `Job.EnvNames` is not in it (see test_env_params_selection).
+/// document; `Job.EnvNames` is not in it (see test_env_params_selection_at_validation).
 /// Also what a `default` may not read, and the form and target type of a
 /// single-expression `default` that a Step takes.
 #[test]
@@ -519,7 +519,8 @@ fn constraints_5_to_7() {
         "steps[0] -> dependencies[0] -> parameters -> Q:\n\tEnvironment 'E' declares no parameter 'Q'. Declared: {}, and 1 more.",
         first_50.join(", ")
     );
-    let missing = |step: usize, what: &str| format!("steps[{step}]:\n\t{}", c7(what));
+    let missing =
+        |step: usize, what: &str| format!("steps[{step}]:\n\t{}", missing_parameters_message(what));
     let twenty_each: Vec<String> = (0..3)
         .map(|e| {
             let defs: Vec<String> = (0..20)
@@ -746,7 +747,7 @@ steps:
                 &[
                     "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'P'",
                     &undeclared("steps[0] -> dependencies[0]", "Q", "'E'", "P"),
-                    &format!("steps[0]:\n\t{}", c7("'P' of Environment 'E'")),
+                    &format!("steps[0]:\n\t{}", missing_parameters_message("'P' of Environment 'E'")),
                 ],
             ),
         ),
@@ -928,7 +929,7 @@ fn spec_samples_and_rfc_examples() {
                 false,
                 vec![format!(
                     "steps[0]:\n\t{}",
-                    c7("'Product' of Environment 'RenderLicense'")
+                    missing_parameters_message("'Product' of Environment 'RenderLicense'")
                 )],
             ),
         ),

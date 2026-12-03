@@ -699,7 +699,7 @@ describe("createJob", () => {
     const job = mod.createJob(template, {}, opts);
     const step = job.toJSON().steps[0];
     expect("environmentParameters" in step).toBe(false);
-    expect("environments" in step).toBe(false);
+    expect("enteredJobEnvironments" in step).toBe(false);
     job.free();
     opts.free();
     template.free();
@@ -753,8 +753,8 @@ describe("createJob", () => {
       ],
     });
     const [declines, plain] = steps;
-    expect(declines.environments).toEqual([]);
-    expect("environments" in plain).toBe(false);
+    expect(declines.enteredJobEnvironments).toEqual([]);
+    expect("enteredJobEnvironments" in plain).toBe(false);
   });
 
   it("a Step enters only the first Job Environment of an exclusiveGroup", () => {
@@ -781,7 +781,7 @@ describe("createJob", () => {
       ],
     });
     const [step] = steps;
-    expect(step.environments.map((e) => e.environment)).toEqual(["A"]);
+    expect(step.enteredJobEnvironments.map((e) => e.environment)).toEqual(["A"]);
     expect("environmentParameters" in step).toBe(false);
   });
 
@@ -818,7 +818,7 @@ describe("createJob", () => {
     // createJob resolves against no Environment Templates, so the
     // optional external entry is dropped, and the Step enters every Job
     // Environment, so it lists none.
-    expect("environments" in step).toBe(false);
+    expect("enteredJobEnvironments" in step).toBe(false);
   });
 
   it("uses ENV_PARAMS PATH values as given, with POSIX path operations", () => {
@@ -966,7 +966,7 @@ describe("createJob", () => {
       const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
       const requester = mod.createJob(template, {}, opts).toJSON().steps[0];
       // A Step that enters every Job Environment lists none.
-      expect("environments" in requester).toBe(!entersGpu);
+      expect("enteredJobEnvironments" in requester).toBe(!entersGpu);
       opts.free();
       template.free();
     }
@@ -1016,8 +1016,8 @@ describe("createJob", () => {
     // Requester supplies Count 2 and enters both, so it lists none; Other
     // takes the default, for which Gpu is disabled: it enters Always only,
     // has no values for Gpu, and none of its host requirements.
-    expect("environments" in requester).toBe(false);
-    expect(other.environments.map((r) => r.environment)).toEqual(["Always"]);
+    expect("enteredJobEnvironments" in requester).toBe(false);
+    expect(other.enteredJobEnvironments.map((r) => r.environment)).toEqual(["Always"]);
     expect("environmentParameters" in other).toBe(false);
     expect(other.hostRequirements.amounts).toEqual([
       { name: "amount.worker.gpu", max: 4 },
@@ -1041,8 +1041,8 @@ describe("createJob", () => {
     const [requester, other] = json.steps;
     // Requester enters both Job Environments, so it lists none; Other does
     // not request the ON_REQUEST one.
-    expect("environments" in requester).toBe(false);
-    expect(other.environments).toEqual([
+    expect("enteredJobEnvironments" in requester).toBe(false);
+    expect(other.enteredJobEnvironments).toEqual([
       { document: { kind: "JobTemplate" }, environment: "Always" },
     ]);
     // Combined host requirements (Template Schemas §3.3.3): the Step's own

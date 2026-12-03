@@ -87,7 +87,7 @@ pub struct Step {
     pub dependencies: Option<Vec<StepDependency>>,
     pub resolved_symtab: Option<SerializedSymbolTable>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>, // ENV_PARAMS
-    pub environments: Option<Vec<EnvironmentRef>>,                        // ENV_PARAMS
+    pub entered_job_environments: Option<Vec<EnvironmentRef>>,            // ENV_PARAMS
 }
 ```
 
@@ -144,14 +144,14 @@ expression type in `type` (`path` for PATH, `list[path]` for LIST[PATH], `int`, 
 Session knows which values to path-map. A PATH value is the unmapped string, of any form, as
 resolved (§4.5 item 3); a RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was
 written with. A Session binds each value as `Env.Param.<name>` (path-mapped) and
-`Env.RawParam.<name>` (unmapped), with `bind_env_param`.
+`Env.RawParam.<name>` (unmapped), with `bind_environment_parameter`.
 
-`Step::environments` lists the Job Environments the Step's Sessions enter, in
+`Step::entered_job_environments` lists the Job Environments the Step's Sessions enter, in
 `Job::job_environments` order: those that apply to the Step by their `activation` and the Step's
 entries (§4 item 4, §3.2 item 3.2), less any whose own `enableIf` is `false` for the Step and any
 that an earlier member of its `exclusiveGroup` supersedes (§4 items 6 and 7). `None` means every
 Job Environment; a Job from `create_job` never holds `Some` of the full list, so the field can be
-compared directly (`Step::same_environments`). `Step::enters_environment(document, name)` answers
+compared directly (`Step::enters_same_job_environments`). `Step::enters_job_environment(document, name)` answers
 for one Environment, and `Step::environment_parameters_for(document, name)` gives its values. The
 Step's own `step_environments` are entered after these and are not listed; one whose `enableIf` is
 `false` for the Step is left out of `step_environments` (`None` when none remain). Neither
@@ -168,9 +168,9 @@ returns that beside the Job, in `CreatedJob::environment_statuses` (see
 decisions and no Session needs it.
 
 **Equality.** A Session may run Tasks of two Steps without exiting and entering Job Environments
-between them only when they enter the same Job Environments (`Step::same_environments`) and their
+between them only when they enter the same Job Environments (`Step::enters_same_job_environments`) and their
 effective values are equal (§3.2.2; How Jobs Are Run, Environment Parameters).
-`Step::environment_values_equal` implements the §3.2.2 equality: both Steps have values for the
+`Step::environment_parameters_equal` implements the §3.2.2 equality: both Steps have values for the
 same `(document, environment)` keys, and for each key the same parameter names, each with the same
 type and transport form. The transport form is the §3.2.2 string form, as job creation writes it,
 except that a RANGE_EXPR compares by the integers it denotes even in a deserialized Job that holds
@@ -430,7 +430,7 @@ pub struct StepDependency {
 | Template Type | Job Type | Key Differences |
 |--------------|----------|----------------|
 | `template::JobTemplate` | `job::Job` | `name` is `String` not `FormatString`; parameters carry resolved values; `parameters` is `IndexMap` |
-| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved and combined with the entered Environments' (§3.3.3); carries `resolved_symtab: Option<SerializedSymbolTable>`; `environment:` dependency entries become `environment_parameters` / `environments`; a Step Environment whose `enableIf` is `false` is dropped |
+| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved and combined with the entered Environments' (§3.3.3); carries `resolved_symtab: Option<SerializedSymbolTable>`; `environment:` dependency entries become `environment_parameters` / `entered_job_environments`; a Step Environment whose `enableIf` is `false` is dropped |
 | `template::StepScript` | `job::StepScript` | Structurally identical; action fields remain `FormatString` |
 | `template::Environment` | `job::Environment` | `variables` values remain `FormatString` (session-scope); adds `resolved_symtab` |
 | `template::HostRequirements` | `job::HostRequirements` | `min`/`max` are `f64`; `any_of`/`all_of` are `Vec<String>`, from either `template::AttributeValues` form; with ENV_PARAMS a requirement that resolves to nothing is discarded (see above) |

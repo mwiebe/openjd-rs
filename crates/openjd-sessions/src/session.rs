@@ -3064,7 +3064,7 @@ impl Session {
             environment: environment.to_string(),
             reason,
         };
-        use openjd_expr::TransportError as E;
+        use openjd_expr::SerializedSymbolTableError as E;
         let reason = |e: E| match e {
             E::NotAnArray => "the values table is not a JSON array of entries.".to_string(),
             E::NoName(index) => format!("entry {index} has no string 'name'."),
@@ -3133,7 +3133,13 @@ impl Session {
                 self.apply_path_mapping_to_string(&key, raw)
                     .map(|m| ExprValue::new_path(m, host))
             };
-            openjd_model::job::bind_env_param(&mut layer, name, &value, Some(&mut map), invalid)?;
+            openjd_model::job::bind_environment_parameter(
+                &mut layer,
+                name,
+                &value,
+                Some(&mut map),
+                invalid,
+            )?;
         }
         Ok(layer)
     }

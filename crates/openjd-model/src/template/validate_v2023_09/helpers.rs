@@ -115,7 +115,7 @@ pub fn check_single_valued_all_of(
     let Some(vals) = all_of else {
         return;
     };
-    if certain_element_count(vals) > 1 {
+    if single_value_element_count(vals) > 1 {
         errors.add(
             &crate::error::path_field(attr_path, "allOf"),
             "single-valued attribute cannot have more than 1 element.",
@@ -127,14 +127,14 @@ pub fn check_single_valued_all_of(
 /// contribute exactly one resolved element: literals, and multi-segment
 /// format strings, which always concatenate to a single string (Expression
 /// Language §1.3.2). [`check_single_valued_all_of`] counts with it.
-pub fn certain_element_count(vals: &[openjd_expr::FormatString]) -> usize {
-    vals.iter().filter(|v| is_certain_element(v)).count()
+pub fn single_value_element_count(vals: &[openjd_expr::FormatString]) -> usize {
+    vals.iter().filter(|v| is_single_value_element(v)).count()
 }
 
 /// Whether an `anyOf`/`allOf` list element certainly contributes exactly
 /// one resolved element: a literal, or a multi-segment format string
-/// ([`certain_element_count`]).
-pub fn is_certain_element(v: &openjd_expr::FormatString) -> bool {
+/// ([`single_value_element_count`]).
+pub fn is_single_value_element(v: &openjd_expr::FormatString) -> bool {
     v.is_literal() || v.segment_count() > 1
 }
 

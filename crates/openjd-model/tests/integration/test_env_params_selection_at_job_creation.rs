@@ -12,9 +12,10 @@ use openjd_model::job::{Document, EnvironmentRef, Job};
 use openjd_model::{create_job, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
-    always_disabled, assert_errors, attached_env, c7, check_ok, create_err, create_ok, entered_own,
-    ext_attachment, job_env_ref, job_ok, job_params, missing_entry, rendered_values, table,
-    template_ctx, two_wrap_layers, yaml, Created, Known, ALLOW, HEAD, PLAIN_HEAD, RUN, STEP, WRAP,
+    always_disabled, assert_errors, attached_env, check_ok, create_err, create_ok, entered_own,
+    ext_attachment, job_env_ref, job_ok, job_params, missing_entry, missing_parameters_message,
+    rendered_values, table, template_ctx, two_wrap_layers, yaml, Created, ValidationThenCreation,
+    ALLOW, HEAD, PLAIN_HEAD, RUN, STEP, WRAP,
 };
 
 const VARS: &str = "  variables: {V: v}\n";
@@ -73,7 +74,10 @@ fn conda_disabled() -> String {
 /// The constraint 7 error for Step `S` missing the Job Environment
 /// `Conda`'s `Packages`.
 fn conda_missing() -> String {
-    format!("steps[0]:\n\t{}", c7("'Packages' of Environment 'Conda'"))
+    format!(
+        "steps[0]:\n\t{}",
+        missing_parameters_message("'Packages' of Environment 'Conda'")
+    )
 }
 
 /// A Job Template whose Step `S` has an entry for the `ON_REQUEST` Job
@@ -131,32 +135,32 @@ fn wrap(name: &str) -> String {
 fn a_step_enters_its_always_and_by_default_environments_and_the_on_request_ones_it_requests() {
     let job = create_ok(&scopes(), &[], &[]).job;
     // `None`: every Job Environment.
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
     assert_eq!(entered_own(&job, 0), ["All", "Only", "Last"]);
     // The others keep their Job order.
     assert_eq!(
-        job.steps[1].environments,
+        job.steps[1].entered_job_environments,
         Some(vec![job_env_ref("All"), job_env_ref("Last")])
     );
-    assert!(job.steps[1].enters_environment(&Document::JobTemplate, "All"));
-    assert!(!job.steps[1].enters_environment(&Document::JobTemplate, "Only"));
-    assert!(job.steps[0].enters_environment(&Document::JobTemplate, "Only"));
+    assert!(job.steps[1].enters_job_environment(&Document::JobTemplate, "All"));
+    assert!(!job.steps[1].enters_job_environment(&Document::JobTemplate, "Only"));
+    assert!(job.steps[0].enters_job_environment(&Document::JobTemplate, "Only"));
     // An attached Environment of the same name is another Environment.
-    assert!(!job.steps[1].enters_environment(&Document::environment_template(0, None), "All"));
+    assert!(!job.steps[1].enters_job_environment(&Document::environment_template(0, None), "All"));
     // Equal Job Environment sets (§3.2.2; How Jobs Are Run, Environment
     // Parameters): a Session can go from one Step to the other without exiting
     // or entering a Job Environment.
-    assert!(job.steps[0].same_environments(&job.steps[2]));
-    assert!(!job.steps[0].same_environments(&job.steps[1]));
+    assert!(job.steps[0].enters_same_job_environments(&job.steps[2]));
+    assert!(!job.steps[0].enters_same_job_environments(&job.steps[1]));
 }
 
 #[test]
 fn the_steps_environments_serialize_only_when_they_are_not_every_one() {
     let job = create_ok(&scopes(), &[], &[]).job;
     let json = serde_json::to_value(&job).unwrap();
-    assert!(json["steps"][0].get("environments").is_none());
+    assert!(json["steps"][0].get("enteredJobEnvironments").is_none());
     assert_eq!(
-        json["steps"][1]["environments"],
+        json["steps"][1]["enteredJobEnvironments"],
         serde_json::json!([
             {"document": {"kind": "JobTemplate"}, "environment": "All"},
             {"document": {"kind": "JobTemplate"}, "environment": "Last"}
@@ -190,7 +194,7 @@ steps:
         ["JobTemplate/Lic: Product=string:maya"]
     );
     assert_eq!(job.steps[1].environment_parameters, None);
-    assert_eq!(job.steps[1].environments, Some(vec![]));
+    assert_eq!(job.steps[1].entered_job_environments, Some(vec![]));
 }
 
 // ── §3.2.1: attached Environments ────────────────────────────────────
@@ -205,7 +209,7 @@ fn a_job_template_without_env_params_never_enters_an_on_request_attachment() {
         &[],
     )
     .job;
-    assert_eq!(job.steps[0].environments, Some(vec![]));
+    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
     assert_eq!(job.steps[0].environment_parameters, None);
 }
 
@@ -219,7 +223,7 @@ fn ambiguous_on_request_attachments_no_entry_names_are_not_an_error() {
         "  envParameterDefinitions: [{name: P, type: STRING}]\n  variables: {V: v}\n",
     );
     let job = create_ok(&jt_src, &[&dup, &dup], &[]).job;
-    assert_eq!(job.steps[0].environments, Some(vec![]));
+    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
     assert_eq!(check_ok(&jt_src, &[&dup, &dup]), Vec::<String>::new());
 }
 
@@ -240,7 +244,7 @@ fn what_a_step_enters_and_gets_from_its_entry() {
     struct Case {
         src: String,
         params: &'static [(&'static str, &'static str)],
-        environments: Option<Vec<EnvironmentRef>>,
+        entered_job_environments: Option<Vec<EnvironmentRef>>,
         /// Also check that the Step does not enter `Conda`.
         not_entered: bool,
         gets: Gets,
@@ -253,7 +257,7 @@ fn what_a_step_enters_and_gets_from_its_entry() {
                 Case {
                     src: scope("ON_REQUEST"),
                     params: &[],
-                    environments: None,
+                    entered_job_environments: None,
                     not_entered: false,
                     gets: Gets::Values(&["JobTemplate/Conda: Packages=string:ffmpeg"]),
                 },
@@ -263,7 +267,7 @@ fn what_a_step_enters_and_gets_from_its_entry() {
                 Case {
                     src: scope("ON_REQUEST"),
                     params: &[("Mode", "off")],
-                    environments: Some(vec![]),
+                    entered_job_environments: Some(vec![]),
                     not_entered: false,
                     gets: Gets::Nothing,
                 },
@@ -273,7 +277,7 @@ fn what_a_step_enters_and_gets_from_its_entry() {
                 Case {
                     src: scope("BY_DEFAULT"),
                     params: &[("Mode", "off")],
-                    environments: Some(vec![]),
+                    entered_job_environments: Some(vec![]),
                     not_entered: false,
                     gets: Gets::Nothing,
                 },
@@ -283,7 +287,7 @@ fn what_a_step_enters_and_gets_from_its_entry() {
                 Case {
                     src: scope("ON_REQUEST").replace("enableIf: \"on\"\n", "enableIf: false\n"),
                     params: &[],
-                    environments: Some(vec![]),
+                    entered_job_environments: Some(vec![]),
                     not_entered: true,
                     gets: Gets::Nothing,
                 },
@@ -291,9 +295,12 @@ fn what_a_step_enters_and_gets_from_its_entry() {
         ],
         |case| {
             let job = create_ok(&case.src, &[], case.params).job;
-            assert_eq!(job.steps[0].environments, case.environments);
+            assert_eq!(
+                job.steps[0].entered_job_environments,
+                case.entered_job_environments
+            );
             if case.not_entered {
-                assert!(!job.steps[0].enters_environment(&Document::JobTemplate, "Conda"));
+                assert!(!job.steps[0].enters_job_environment(&Document::JobTemplate, "Conda"));
             }
             match case.gets {
                 Gets::Nothing => assert_eq!(job.steps[0].environment_parameters, None),
@@ -355,13 +362,13 @@ fn an_entrys_enable_if_at_template_validation_and_job_creation() {
         &[
             (
                 "disabled: always is an error",
-                Known::of(enable_if_src().replace("SCOPE", "ALWAYS"))
+                ValidationThenCreation::of(enable_if_src().replace("SCOPE", "ALWAYS"))
                     .valid()
                     .creates(&[("Mode", "off")], Created::Err(&[&disabled])),
             ),
             (
                 "null result",
-                Known::of(
+                ValidationThenCreation::of(
                     enable_if_src()
                         .replace("SCOPE", "ALWAYS")
                         .replace("enableIf: \"on\"\n", "enableIf: \"null if on else true\"\n"),
@@ -377,7 +384,7 @@ fn an_entrys_enable_if_at_template_validation_and_job_creation() {
             ),
             (
                 "a failing enableIf is reported once",
-                Known::of(
+                ValidationThenCreation::of(
                     enable_if_src()
                         .replace("SCOPE", "ALWAYS")
                         .replace("default: numpy", "minLength: 1")
@@ -397,25 +404,26 @@ fn an_entrys_enable_if_at_template_validation_and_job_creation() {
             ),
             (
                 "unsupplied: on request",
-                Known::of(on_request.clone())
+                ValidationThenCreation::of(on_request.clone())
                     .creates(&[], Created::Err(&[&missing]))
                     .creates(&[("Mode", "off")], Created::Ok),
             ),
             (
                 "unsupplied: by default, disabled",
-                Known::of(unsupplied.replace("SCOPE", "BY_DEFAULT"))
+                ValidationThenCreation::of(unsupplied.replace("SCOPE", "BY_DEFAULT"))
                     .creates(&[("Mode", "off")], Created::Ok),
             ),
             (
                 "unsupplied: always",
-                Known::of(unsupplied.replace("SCOPE", "ALWAYS")).rejects(&[&missing]),
+                ValidationThenCreation::of(unsupplied.replace("SCOPE", "ALWAYS"))
+                    .rejects(&[&missing]),
             ),
             // With Packages supplied, the disabled entry is an error, of
             // §7.4.1 step 4, which stops the Step, so its constraint 7 is
             // not checked.
             (
                 "supplied: always, disabled",
-                Known::of(
+                ValidationThenCreation::of(
                     enable_if_src()
                         .replace("default: numpy", "minLength: 1")
                         .replace("SCOPE", "ALWAYS"),
@@ -425,26 +433,26 @@ fn an_entrys_enable_if_at_template_validation_and_job_creation() {
             ),
             (
                 "constant true",
-                Known::of(enable_if("enableIf: \"true\"\n")).rejects(&[&missing]),
+                ValidationThenCreation::of(enable_if("enableIf: \"true\"\n")).rejects(&[&missing]),
             ),
             (
                 "an expression reading a job parameter",
-                Known::of(on_request.clone())
+                ValidationThenCreation::of(on_request.clone())
                     .valid()
                     .creates(&[], Created::Err(&[&missing])),
             ),
             (
                 "boolean scalar true",
-                Known::of(enable_if("enableIf: true\n")).rejects(&[&missing]),
+                ValidationThenCreation::of(enable_if("enableIf: true\n")).rejects(&[&missing]),
             ),
             (
                 "constant false",
-                Known::of(enable_if("enableIf: \"false\"\n"))
+                ValidationThenCreation::of(enable_if("enableIf: \"false\"\n"))
                     .valid()
                     .creates(&[], Created::Disabled),
             ),
         ],
-        Known::run,
+        ValidationThenCreation::run,
     );
 }
 
@@ -473,12 +481,12 @@ fn enable_if_is_evaluated_with_posix_paths() {
     // §1.2.1).
     let jt = job_ok(&enable_if_context().replace("ENABLE", r#""path(Param.P).name == 'b.txt'""#));
     let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
-    assert_eq!(job.steps[0].environments, Some(vec![]));
+    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
     let jt = job_ok(&enable_if_context().replace("ENABLE", r#""path(Param.P).name == Param.P""#));
     let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
     // Enabled, the entry requests E, so the Step enters every Job
     // Environment.
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
 }
 
 /// CallerLimits bound an enableIf's evaluation at template validation and
@@ -584,11 +592,11 @@ fn job_env_names_is_concrete_before_step_let_and_enable_if() {
         rendered_values(&job.steps[0]),
         ["EnvironmentTemplate[0]/Conda: Note=string:Conda"]
     );
-    assert_eq!(job.steps[0].environments, None);
+    assert_eq!(job.steps[0].entered_job_environments, None);
     let job = create_ok(&src, &[&conda, &docker], &[]).job;
     assert_eq!(job.steps[0].environment_parameters, None);
     assert_eq!(
-        job.steps[0].environments,
+        job.steps[0].entered_job_environments,
         Some(vec![EnvironmentRef {
             document: Document::environment_template(1, None),
             environment: "Docker".to_string(),

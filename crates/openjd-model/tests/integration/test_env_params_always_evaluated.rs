@@ -21,14 +21,17 @@
 use openjd_model::job::HostRequirements;
 
 use crate::env_params_common::{
-    assert_errors, assert_message, at, c7, check, create, create_err, create_ok, env, job_err,
-    job_ok, Submission, HEAD, STEP,
+    assert_errors, assert_message, at, check, create, create_err, create_ok, env, job_err, job_ok,
+    missing_parameters_message, Submission, HEAD, STEP,
 };
 
 /// The constraint 7 error at `steps[0]` for Job Environment `label`'s
 /// parameter `name`.
 fn missing_named(label: &str, name: &str) -> String {
-    at("steps[0]", &c7(&format!("'{name}' of Environment {label}")))
+    at(
+        "steps[0]",
+        &missing_parameters_message(&format!("'{name}' of Environment {label}")),
+    )
 }
 
 /// The note on an error of an Environment's `enableIf` evaluated for the Job.

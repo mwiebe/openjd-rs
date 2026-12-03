@@ -7,16 +7,16 @@
 //! Environment's own `enableIf` (a Job Environment's and an attachment's,
 //! and the decision cache keyed by the values), constraints at template
 //! validation and in `check_environment_templates`,
-//! `reads_unconvertible`, `hostRequirements` reading
+//! `reads_unconvertible_literal`, `hostRequirements` reading
 //! `Env.RawParam`, and §3.2.2 equality (Template Schemas §4.5 item 3;
 //! Expression Language §1.2.1). A conversion between path formats, or a
 //! re-added form check, at any of these sites changes a result these
 //! tests pin. An attached `default` is a row of
-//! `test_env_params_check::path_values_of_any_form_are_used_as_given`.
+//! `test_env_params_check_environment_templates::path_values_of_any_form_are_used_as_given`.
 
 use crate::env_params_common::{
-    at, c7_attached, check, check_err, check_ok, create_ok, entered_own, env_ok, rendered_values,
-    ENV_HEAD, HEAD, RUN,
+    at, check, check_err, check_ok, create_ok, entered_own, env_ok,
+    missing_attached_parameters_message, rendered_values, ENV_HEAD, HEAD, RUN,
 };
 
 /// One Step `S` with an entry for `E` and nothing else.
@@ -168,7 +168,9 @@ fn an_attachments_enable_if_reads_a_backslash_literal_as_written() {
             "Submission",
             &[&at(
                 "JobTemplate -> steps[0]",
-                &c7_attached("'Q' of Environment 'E' (EnvironmentTemplate[0])"),
+                &missing_attached_parameters_message(
+                    "'Q' of Environment 'E' (EnvironmentTemplate[0])",
+                ),
             )],
         );
         // Q supplied: the enableIf is evaluated with P as written, equal to
@@ -180,7 +182,7 @@ fn an_attachments_enable_if_reads_a_backslash_literal_as_written() {
         );
         check_ok(&jt, &[&env]);
         let job = create_ok(&jt, &[&env], &[]).job;
-        assert_eq!(job.steps[0].environments, Some(vec![]));
+        assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
         // With a second backslash, P differs, the enableIf is true, and E
         // is entered (`None`: every Environment of the Job).
         let jt = format!(
@@ -189,7 +191,7 @@ fn an_attachments_enable_if_reads_a_backslash_literal_as_written() {
             supplied_q.replace(r"C:\x", r"C:\\x")
         );
         let job = create_ok(&jt, &[&env], &[]).job;
-        assert_eq!(job.steps[0].environments, None);
+        assert_eq!(job.steps[0].entered_job_environments, None);
     }
 }
 
@@ -261,6 +263,9 @@ fn a_trailing_separator_and_an_empty_path_make_different_values() {
     )
     .job;
     let s = &job.steps;
-    assert!(!s[0].environment_values_equal(&s[1]), "trailing separator");
-    assert!(!s[2].environment_values_equal(&s[3]), "empty and root");
+    assert!(
+        !s[0].environment_parameters_equal(&s[1]),
+        "trailing separator"
+    );
+    assert!(!s[2].environment_parameters_equal(&s[3]), "empty and root");
 }
