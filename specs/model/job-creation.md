@@ -1504,10 +1504,10 @@ An error that holds for several Steps, such as an Environment's `enableIf` that 
 `false` for an `ALWAYS` Environment, its `hostRequirements` failing to resolve, or a
 non-literal parameter `default` that fails its definition, is filed once per Step, naming
 only that Step ("Evaluated for Step 'A'." on an `enableIf`, "Resolved for Step 'A'." on
-`hostRequirements`, "for Step 'T', which does not supply this parameter"), since each Step's selection is applied or never made on its own. Without
-`CONTROL_FLOW` it is filed once, naming every Step it holds for (a failed `default`, the
-first). A Step's selection errors keep the paths and order `create_job` reports
-them in (`JobTemplate ->` first when Environment Templates are attached).
+`hostRequirements`, "for Step 'T', which does not supply this parameter"), since each Step's
+selection is applied or never made on its own. Without `CONTROL_FLOW` it is filed once,
+naming every Step it holds for (a failed `default`, the first). A Step's selection errors keep
+the paths and order `create_job` reports them in (`JobTemplate ->` first when Environment Templates are attached).
 
 The Steps are then bound (see [Step input binding](#step-input-binding-control_flow)) with
 their selections. A selection is applied when its Step's `enableIf` is decided `true`, at
