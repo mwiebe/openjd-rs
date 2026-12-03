@@ -28,18 +28,24 @@ pub struct Environment {
     /// §4 item 3 `envParameterDefinitions` (`ENV_PARAMS` extension): the
     /// parameters a Step may supply through an `environment:` entry of its
     /// `dependencies`. Template validation rejects the field without
-    /// `ENV_PARAMS` and on a `stepEnvironments` entry.
+    /// `ENV_PARAMS` and on a `stepEnvironments` entry, and checks the
+    /// number of definitions, their names and each definition's own
+    /// constraints (§4.5).
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub env_parameter_definitions: Option<Vec<EnvironmentParameterDefinition>>,
     /// §4 item 4 `activation` (`ENV_PARAMS` extension): which Sessions enter
     /// this Environment. Absent means [`EnvironmentActivation::ByDefault`] in
     /// a document that lists `ENV_PARAMS`; see [`activation`](Self::activation).
     /// Template validation rejects the field without `ENV_PARAMS` and on a
     /// `stepEnvironments` entry.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub activation: Option<EnvironmentActivation>,
     /// §4 item 5 `hostRequirements` (`ENV_PARAMS` extension): requirements
     /// on the Worker Host that every Session entering this Environment must
-    /// satisfy, in addition to the Step's. The Step's type and constraints.
-    /// Its format strings are resolved at job creation once for each Step
+    /// satisfy, in addition to the Step's, with the Step's type and
+    /// constraints (§3.3), each object checked on its own, with the §3.3
+    /// rules that `ENV_PARAMS` relaxes (an empty object means no
+    /// requirements). Its format strings are resolved at job creation once for each Step
     /// whose Sessions enter the Environment, with that Step's effective
     /// values, and combined with the Step's own (§3.3.3); see
     /// [`job::Step::host_requirements`](crate::job::Step::host_requirements).
@@ -50,7 +56,9 @@ pub struct Environment {
     /// unresolved, when no Step resolves them (§4 items 5 and 7, §7.4.1
     /// step 8).
     /// Template validation rejects the field without `ENV_PARAMS` and on a
-    /// `stepEnvironments` entry.
+    /// `stepEnvironments` entry, and pass 8 checks its format strings in
+    /// the Environment's §7.3.2 scope.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub host_requirements: Option<HostRequirements>,
     /// §4 item 6 `enableIf` (`ENV_PARAMS`): an expression field
     /// of type `bool` (§7.6) deciding whether a Step's Sessions enter this
@@ -93,6 +101,7 @@ pub struct Environment {
     /// rejects the field without `ENV_PARAMS`, on a `stepEnvironments`
     /// entry, and on an Environment with `activation: ALWAYS` (constraint
     /// 1).
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
@@ -530,5 +539,26 @@ mod tests {
             assert!(!env(OnRequest).certainly_entered(enabled, Absent));
             assert!(env(Always).certainly_entered(enabled, Disabled));
         }
+    }
+
+    #[test]
+    fn activation_decodes_case_sensitively_with_by_default_as_default() {
+        for (written, want) in [
+            ("ALWAYS", EnvironmentActivation::Always),
+            ("BY_DEFAULT", EnvironmentActivation::ByDefault),
+            ("ON_REQUEST", EnvironmentActivation::OnRequest),
+        ] {
+            let got: EnvironmentActivation =
+                serde_json::from_value(serde_json::json!(written)).unwrap();
+            assert_eq!(got, want);
+            assert_eq!(got.as_str(), written);
+        }
+        assert!(
+            serde_json::from_value::<EnvironmentActivation>(serde_json::json!("always")).is_err()
+        );
+        assert_eq!(
+            EnvironmentActivation::default(),
+            EnvironmentActivation::ByDefault
+        );
     }
 }

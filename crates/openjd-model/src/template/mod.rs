@@ -34,8 +34,22 @@ pub use parameters::{
     JobStringParameterDefinition, PathUserInterface, StringUserInterface,
 };
 pub use parameters::{FlexFloat, FlexInt};
+/// `deserialize_with` for an optional key whose value may not be `null`:
+/// a present key decodes as `Some`, and a present `null` is a decode error
+/// at the key ("invalid type: null, expected ..."), where a plain `Option`
+/// would read it as absent. Pair it with `#[serde(default)]`, which gives
+/// `None` when the key is absent. The `ENV_PARAMS` keys use it, so that a
+/// `null` value cannot hide a key that template validation rejects.
+pub(crate) fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 // expr_parameters (EXPR-extension job parameter types)
-pub(crate) use expr_parameters::{check_range_expr_length, RangeExprLengthCheck};
+pub(crate) use expr_parameters::{check_range_expr_lengths, RangeExprLengthCheck};
 pub use expr_parameters::{
     BoolUserInterface, HiddenOnlyUserInterface, JobBoolParameterDefinition,
     JobListBoolParameterDefinition, JobListFloatParameterDefinition, JobListIntParameterDefinition,
@@ -50,15 +64,15 @@ pub use expr_parameters::{
 };
 // step
 pub use step::{SimpleAction, SimpleActionKind, StepDependency, StepScript, StepTemplate};
+// environment
+pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
+pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
 // env_parameters (ENV_PARAMS extension)
 pub use env_parameters::{
     EnvironmentParameterDefinition, EnvironmentParameterValue, EnvironmentParameterValueMap,
 };
 // expr_field (Template Schemas §7.6)
 pub use expr_field::ExprField;
-// environment
-pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
-pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
 // actions
 pub(crate) use actions::impl_environment_actions_helpers;
 pub use actions::{Action, CancelationMode, EnvironmentActions, StepActions, WrapHookScope};

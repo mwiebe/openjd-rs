@@ -80,6 +80,7 @@ environment:
 fn none_declared_error(keys: &str) -> String {
     none_declared(
         "JobTemplate -> steps[0] -> dependencies[0]",
+        "Solve",
         "'Conda' (EnvironmentTemplate[0])",
         keys,
     )
@@ -444,7 +445,7 @@ environment:
                     hidden_at(0),
                     at(
                         "JobTemplate -> steps[1]",
-                        &missing_attached_parameters_message("'S' of Environment 'X' (EnvironmentTemplate[0])"),
+                        &missing_attached_parameters_message("B", "'S' of Environment 'X' (EnvironmentTemplate[0])"),
                     ),
                     hidden_at(2),
                 ],
@@ -592,12 +593,15 @@ fn constraints_5_to_7_over_the_combined_job() {
     let fifty = |more: usize| {
         at(
             "JobTemplate -> steps[0]",
-            &missing_attached_parameters_message(&format!(
-                "{} of Environment 'A' (EnvironmentTemplate[0]); {} of Environment 'B' \
+            &missing_attached_parameters_message(
+                "S",
+                &format!(
+                    "{} of Environment 'A' (EnvironmentTemplate[0]); {} of Environment 'B' \
                  (EnvironmentTemplate[1]); and {more} more",
-                quoted(&an),
-                quoted(&bn[..20])
-            )),
+                    quoted(&an),
+                    quoted(&bn[..20])
+                ),
+            ),
         )
     };
     let rows = [
@@ -618,11 +622,11 @@ fn constraints_5_to_7_over_the_combined_job() {
                 vec![
                     at(
                         "JobTemplate -> steps[1]",
-                        &missing_attached_parameters_message("'Server' of Environment 'License' (EnvironmentTemplate[0])"),
+                        &missing_attached_parameters_message("B", "'Server' of Environment 'License' (EnvironmentTemplate[0])"),
                     ),
                     at(
                         "JobTemplate -> steps[2]",
-                        &missing_attached_parameters_message(
+                        &missing_attached_parameters_message("C", 
                             "'Seats', 'Server' of Environment 'License' (EnvironmentTemplate[0])",
                         ),
                     ),
@@ -634,7 +638,7 @@ fn constraints_5_to_7_over_the_combined_job() {
             (
                 requests_ext(),
                 vec![ext_attachment("ALWAYS")],
-                vec![ext_missing(1)],
+                vec![ext_missing(1, "Plain")],
             ),
         ),
         (
@@ -669,18 +673,19 @@ steps:
                 vec![long],
                 vec![
                     undeclared(
-                        "JobTemplate -> steps[0] -> dependencies[0]",
+                        "JobTemplate -> steps[0] -> dependencies[0]", "S",
                         "Zbad1",
                         label,
                         &format!("{}, and 49 more", names[0]),
                     ),
                     format!(
                         "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> \
-                         Zbad2:\n\tEnvironment {label} declares no parameter 'Zbad2'."
+                         Zbad2:\n\tStep 'S' supplies parameter 'Zbad2' to Environment {label}, which \
+                         declares no such parameter."
                     ),
                     at(
                         "JobTemplate -> steps[0]",
-                        &missing_attached_parameters_message(&format!(
+                        &missing_attached_parameters_message("S", &format!(
                             "'{}' of Environment {label}; and 49 more",
                             names[0]
                         )),
@@ -744,6 +749,7 @@ fn an_attached_environment_applies_whatever_its_enable_if() {
     let missing = at(
         "JobTemplate -> steps[0]",
         &missing_attached_parameters_message(
+            "A",
             "'Product' of Environment 'Lic' (EnvironmentTemplate[0])",
         ),
     );
@@ -1162,6 +1168,7 @@ fn an_attachments_label_names_its_document_everywhere() {
         "Submission",
         &[&undeclared(
             "JobTemplate -> steps[0] -> dependencies[0]",
+            "Solve",
             "Nope",
             "'Conda' (q.yaml)",
             "Packages, Channels",

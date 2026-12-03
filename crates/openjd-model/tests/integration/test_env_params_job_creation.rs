@@ -1623,9 +1623,9 @@ fn a_job_environments_enable_if_resolves_in_the_template_scope() {
 fn create_job_checks_the_entries_of_an_edited_template() {
     let need = format!(
         "steps[0]:\n\t{}",
-        missing_parameters_message("'Need' of Environment 'E'")
+        missing_parameters_message("S", "'Need' of Environment 'E'")
     );
-    let other = undeclared("steps[0] -> dependencies[0]", "Other", "'E'", "Need");
+    let other = undeclared("steps[0] -> dependencies[0]", "S", "Other", "'E'", "Need");
     type Row<'a> = (&'a str, fn(&mut JobTemplate), Vec<&'a str>);
     let rows: [(&str, Row<'_>); 2] = [
         (
@@ -1665,7 +1665,7 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#,
                 |jt| jt.job_environments.as_mut().unwrap()[0].env_parameter_definitions = None,
-                vec!["steps[0] -> dependencies[0] -> parameters:\n\tEnvironment 'E' declares no parameters, so this entry must not supply any; it supplies N."],
+                vec!["steps[0] -> dependencies[0] -> parameters:\n\tStep 'S' supplies parameter N to Environment 'E', which declares no parameters, so this entry must not supply any."],
             ),
         ),
     ];

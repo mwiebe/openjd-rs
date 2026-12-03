@@ -195,6 +195,8 @@ steps:
 
 // ── §3.2 item 3.2: a disabled entry declines a BY_DEFAULT Environment ───
 
+// ── §3.2 item 3.2: a disabled entry declines a BY_DEFAULT Environment ───
+
 #[test]
 fn a_declined_environments_parameters_are_not_listed_as_missing() {
     // A declines Lic and enters Other, whose parameter it does not supply.
@@ -213,11 +215,10 @@ fn a_declined_environments_parameters_are_not_listed_as_missing() {
         &src,
         &[&at(
             "steps[0]",
-            &missing_parameters_message("'Seat' of Environment 'Other'"),
+            &missing_parameters_message("A", "'Seat' of Environment 'Other'"),
         )],
     );
 }
-
 /// §3.2 item 3.2 and §7.6 rule 5: a disabled entry's parameters are not
 /// checked, so each row's undeclared key, literal or format-string value
 /// outside `allowedValues`, or mistyped format string is no error at
@@ -258,7 +259,13 @@ fn a_disabled_entrys_values_are_checked_only_if_enabled() {
                 .creates(
                     &[("Mode", "on")],
                     Created::Err(&[
-                        &undeclared("steps[0] -> dependencies[0]", "Bogus", "'Lic'", "Product"),
+                        &undeclared(
+                            "steps[0] -> dependencies[0]",
+                            "A",
+                            "Bogus",
+                            "'Lic'",
+                            "Product",
+                        ),
                         &houdini,
                     ]),
                 ),

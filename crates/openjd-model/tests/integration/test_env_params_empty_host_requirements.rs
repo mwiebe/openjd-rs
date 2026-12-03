@@ -274,9 +274,9 @@ fn the_one_expression_form_at_template_validation() {
     ]);
 }
 
-// ── Template validation: duplicates after discarding (§3.3, §7.6 rule 5) ──
+// ── Template validation: duplicates after discarding (§3.3, §7.6 rule 6) ──
 
-/// §3.3 and §7.6 rule 5: at template validation, a duplicate name is an
+/// §3.3 and §7.6 rule 6: at template validation, a duplicate name is an
 /// error only when both requirements are kept whatever the values, and is
 /// reported once; without `ENV_PARAMS` every duplicate is an error.
 #[test]
@@ -321,7 +321,7 @@ fn duplicates_at_template_validation() {
             ),
         ),
         (
-            // §7.6 rule 5: a bound or expression whose static type has no
+            // §7.6 rule 6: a bound or expression whose static type has no
             // `null` keeps its requirement whatever the values are, so the
             // duplicate holds for every value and is reported at once.
             "bounds that cannot be null",
@@ -863,6 +863,212 @@ fn an_attached_environments_requirements_are_discarded_and_checked() {
 
 // ── Decode errors ─────────────────────────────────────────────────────
 
+fn list_param_hr(extensions: &str, hr: &str) -> String {
+    jt_with(
+        extensions,
+        &format!(
+            "parameterDefinitions:\n- {{name: L, type: 'LIST[STRING]', default: [a, b]}}\n\
+             - {{name: LI, type: 'LIST[INT]', default: [1]}}\n\
+             steps:\n- name: S\n  hostRequirements: {hr}\n  {RUN}\n"
+        ),
+    )
+}
+
+/// The error at `path` for the format string `{{ expr }}`, a list of lists
+/// that cannot be coerced to `target`: job creation's message, with its
+/// expression and caret lines, in the form of a failed format string.
+fn list_of_lists(path: &str, expr: &str, own: &str, target: &str) -> String {
+    format!(
+        "{path}:\n\tFailed to parse interpolation expression at [0, {}]. Cannot coerce {own} to \
+         {target}\n  {expr}\n  ^{}",
+        expr.len() + 6,
+        "~".repeat(expr.len() - 1)
+    )
+}
+
+/// An attribute's `anyOf` or `allOf` written as one expression whose
+/// static type is a list of lists of scalars, or a choice of such lists and
+/// the empty list, cannot be coerced to `list[string]?`, so job creation
+/// fails on it whenever it resolves the field: with the coercion error, or,
+/// for an empty list, as an empty `anyOf` or `allOf`. Job creation resolves
+/// a Step's `hostRequirements` for every Job, so with `ENV_PARAMS`, template
+/// validation reports such a Step requirement with job creation's coercion
+/// message (§7.6 rule 6). An Environment's is not, since the specification
+/// resolves it only for the Steps that enter it (§3.3.3). The
+/// type-level coercion lets any list convert to any list type, since the
+/// empty list does, so the check with the target alone passes it. A list
+/// item is not checked this way: one that resolves to an empty list
+/// flattens to no values, which job creation accepts beside other items.
+#[test]
+fn a_list_of_lists_is_rejected_with_job_creations_coercion_error() {
+    let ep = "ENV_PARAMS, EXPR";
+    let attr = |field: &str| format!("steps[0] -> hostRequirements -> attributes[0] -> {field}");
+    let flat = "list[string]?";
+    let nested = "list[list[string]]";
+    decode_table(&[
+        (
+            "an anyOf expression",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L] }}\"}]}"),
+                &[&list_of_lists(&attr("anyOf"), "[Param.L]", nested, flat)],
+            ),
+        ),
+        (
+            "an allOf expression",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, allOf: \"{{ [Param.L] }}\"}]}"),
+                &[&list_of_lists(&attr("allOf"), "[Param.L]", nested, flat)],
+            ),
+        ),
+        (
+            "an empty list of lists",
+            decoding(
+                &list_param_hr(
+                    ep,
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L][0:0] }}\"}]}",
+                ),
+                &[&list_of_lists(&attr("anyOf"), "[Param.L][0:0]", nested, flat)],
+            ),
+        ),
+        (
+            "every branch a list of lists",
+            decoding(
+                &list_param_hr(
+                    ep,
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L] if Param.L == [] else \
+                     [Param.L, Param.L] }}\"}]}",
+                ),
+                &[&list_of_lists(
+                    &attr("anyOf"),
+                    "[Param.L] if Param.L == [] else [Param.L, Param.L]",
+                    nested,
+                    flat,
+                )],
+            ),
+        ),
+        (
+            "a choice of lists of lists",
+            decoding(
+                &list_param_hr(
+                    ep,
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L] if Param.L == [] else \
+                     [Param.LI] }}\"}]}",
+                ),
+                &[&list_of_lists(
+                    &attr("anyOf"),
+                    "[Param.L] if Param.L == [] else [Param.LI]",
+                    "list[list[int]] | list[list[string]]",
+                    flat,
+                )],
+            ),
+        ),
+        (
+            "a list of lists that may be empty",
+            decoding(
+                &list_param_hr(
+                    ep,
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L] if Param.L == [] else [] \
+                     }}\"}]}",
+                ),
+                &[&list_of_lists(
+                    &attr("anyOf"),
+                    "[Param.L] if Param.L == [] else []",
+                    "list[list[string]] | list[nulltype]",
+                    flat,
+                )],
+            ),
+        ),
+        (
+            "a static list of lists, with one error",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, anyOf: \"{{ [['a']] }}\"}]}"),
+                &[&list_of_lists(&attr("anyOf"), "[['a']]", nested, flat)],
+            ),
+        ),
+        // An Environment's requirement is not rejected, since the
+        // specification resolves it only when a Step's Sessions enter the
+        // Environment (§3.3.3).
+        (
+            "a Job Environment's requirement",
+            decoding(
+                &jt_with(
+                    ep,
+                    "jobEnvironments:\n- name: E\n  activation: ALWAYS\n  variables: {V: x}\n  \
+                     envParameterDefinitions: [{name: P, type: 'LIST[STRING]', default: [a]}]\n  \
+                     hostRequirements: {attributes: [{name: attr.a, allOf: \"{{ [Env.Param.P] }}\"}]}\n\
+                     steps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n",
+                ),
+                &[],
+            ),
+        ),
+        (
+            "an Environment Template's requirement",
+            decoding(
+                &format!(
+                    "{ENV_HEAD}environment:\n  name: E\n  {VARS}\n  envParameterDefinitions: \
+                     [{{name: P, type: 'LIST[STRING]', default: [a]}}]\n  hostRequirements: \
+                     {{attributes: [{{name: attr.a, anyOf: \"{{{{ [Env.Param.P] }}}}\"}}]}}\n"
+                ),
+                &[],
+            ),
+        ),
+        // Valid: a flat list, a list that may be null, and list items.
+        (
+            "a flat list",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, anyOf: \"{{ Param.L }}\"}]}"),
+                &[],
+            ),
+        ),
+        (
+            "a list of lists or null",
+            decoding(
+                &list_param_hr(
+                    ep,
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L] if Param.L == [] else None \
+                     }}\"}]}",
+                ),
+                &[],
+            ),
+        ),
+        (
+            "a choice of a list of lists and a list of strings",
+            decoding(
+                &list_param_hr(
+                    ep,
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Param.L] if Param.L == [] else \
+                     Param.L }}\"}]}",
+                ),
+                &[],
+            ),
+        ),
+        (
+            "a list item that is a list of lists",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, anyOf: [x, \"{{ [Param.L][0:0] }}\"]}]}"),
+                &[],
+            ),
+        ),
+        (
+            "an element of a list of lists",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, anyOf: [\"{{ [Param.L][0] }}\"]}]}"),
+                &[],
+            ),
+        ),
+        // A deeper list is left to job creation, which stops on its depth.
+        (
+            "a list nested three deep",
+            decoding(
+                &list_param_hr(ep, "{attributes: [{name: attr.a, anyOf: \"{{ [[Param.L]] }}\"}]}"),
+                &[],
+            ),
+        ),
+    ]);
+}
+
+// ── Decode errors ─────────────────────────────────────────────────────
+
 #[test]
 fn an_any_of_that_is_neither_a_list_nor_a_string_is_a_decode_error() {
     for (value, kind) in [
@@ -887,5 +1093,159 @@ fn an_any_of_that_is_neither_a_list_nor_a_string_is_a_decode_error() {
                  expression"
             )
         );
+    }
+}
+
+// ── Job creation of the expression form (§3.3.2) ─────────────────────
+
+/// Create the Job from `src`, with its defaults, and return its first
+/// Step's attribute requirements or the error's text.
+fn created_attributes(src: &str) -> Result<String, String> {
+    let jt = job_ok(src);
+    let opts = openjd_model::PathParameterOptions::new("/t", "/t");
+    let params =
+        openjd_model::preprocess_job_parameters(&jt, &Default::default(), &[], &opts).unwrap();
+    let ctx = jt
+        .default_validation_context()
+        .with_caller_limits(crate::env_params_common::limits());
+    openjd_model::create_job(&jt, &params, &ctx)
+        .map(|job| format!("{:?}", job.steps[0].host_requirements))
+        .map_err(|e| e.to_string())
+}
+
+/// A Job Template whose Step has the attribute `attr` (YAML flow style),
+/// a LIST[STRING] Job Parameter `L` of 51 values, and a STRING `N`.
+fn expression_job(attr: &str) -> String {
+    let many: Vec<String> = (0..51).map(|i| format!("v{i}")).collect();
+    jt_with(
+        "ENV_PARAMS, EXPR",
+        &format!(
+            "parameterDefinitions:\n- {{name: L, type: 'LIST[STRING]', default: [{}]}}\n\
+             - {{name: N, type: STRING, default: x}}\n\
+             steps:\n- name: S\n  hostRequirements:\n    attributes: [{attr}]\n  {RUN}\n",
+            many.join(", ")
+        ),
+    )
+}
+
+/// A Job Template and what creating its Job gives: text in the first
+/// Step's requirements, or the whole error.
+type Creation<'a> = (String, Result<&'a str, String>);
+
+/// The expression form at job creation: the 50-value maximum, a `null`
+/// that omits its field (and an attribute left with neither field is
+/// discarded, §3.3 item 2), an element reported at the field, an evaluation
+/// error at its path, and the single-valued rule on a name in any case.
+#[test]
+fn the_expression_form_at_job_creation() {
+    let path = "steps[0] -> hostRequirements -> attributes[0]";
+    let rows: Vec<(&str, Creation)> = vec![
+        (
+            "more than 50 values",
+            (
+                expression_job("{name: attr.custom, anyOf: \"{{ Param.L }}\"}"),
+                Err(format!(
+                    "Validation error: {path} -> anyOf: attribute 'attr.custom' of Step 'S' has 51 \
+                     anyOf values after resolution, exceeding the maximum of 50 (Template Schemas \
+                     §3.3.2)"
+                )),
+            ),
+        ),
+        (
+            "50 values",
+            (
+                expression_job("{name: attr.custom, anyOf: \"{{ Param.L[0:50] }}\"}"),
+                Ok("\"v49\"]), all_of: None"),
+            ),
+        ),
+        (
+            "an empty list",
+            (
+                expression_job("{name: attr.custom, anyOf: \"{{ [] if Param.N == 'x' else ['a'] }}\"}"),
+                Err(format!(
+                    "Validation error: {path} -> anyOf: attribute 'attr.custom' of Step 'S' has no \
+                     anyOf values after resolution. An empty list is not allowed (Template Schemas \
+                     §3.3.2); an expression that resolves to null omits the field instead"
+                )),
+            ),
+        ),
+        (
+            "null omits its field",
+            (
+                expression_job(
+                    "{name: attr.custom, anyOf: \"{{ None if Param.N == 'x' else ['a'] }}\", allOf: [b]}",
+                ),
+                Ok("Some(HostRequirements { amounts: None, attributes: Some([AttributeRequirement { name: \"attr.custom\", any_of: None, all_of: Some([\"b\"]) }]) })"),
+            ),
+        ),
+        (
+            "null leaves no field, so the attribute is discarded",
+            (
+                expression_job("{name: attr.custom, anyOf: \"{{ None if Param.N == 'x' else ['a'] }}\"}"),
+                Ok("None"),
+            ),
+        ),
+        (
+            "a bad element",
+            (
+                expression_job("{name: attr.custom, anyOf: \"{{ [Param.N + '!'] }}\"}"),
+                Err(format!(
+                    "Model validation error: 1 validation error for JobTemplate\n{path} -> anyOf:\n\tlist element 0: value 'x!' contains invalid characters."
+                )),
+            ),
+        ),
+        (
+            "an evaluation error",
+            (
+                expression_job(
+                    "{name: attr.custom, anyOf: \"{{ [Param.L] if Param.N == 'x' else ['a'] }}\"}",
+                ),
+                Err(format!(
+                    "Format string error: {path} -> anyOf: Cannot coerce list[list[string]] to list[string]?\n  [Param.L] if Param.N == 'x' else ['a']\n  ^~~~~~~~~"
+                )),
+            ),
+        ),
+        (
+            "a single-valued name in another case",
+            (
+                expression_job(
+                    "{name: \"{{ 'Attr.Worker.OS.Family' if Param.N == 'x' else 'attr.worker.os.family' }}\", allOf: [linux, windows]}",
+                ),
+                Err(format!(
+                    "Validation error: {path} -> allOf: single-valued attribute cannot have more than 1 element after resolution"
+                )),
+            ),
+        ),
+    ];
+    crate::env_params_common::table(&rows, |(doc, want)| {
+        let got = created_attributes(doc);
+        match (want, &got) {
+            (Ok(w), Ok(g)) => assert!(g.contains(w), "{g}"),
+            (Err(w), Err(g)) => assert_eq!(g, w),
+            _ => panic!("{got:?}"),
+        }
+    });
+}
+
+/// The expression form's evaluation error at job creation carries the
+/// expression as written and no position, since the caret in its message
+/// marks the failing part.
+#[test]
+fn the_expression_forms_evaluation_error_carries_the_expression() {
+    let raw = "{{ [Param.L] if Param.N == 'x' else ['a'] }}";
+    let jt = job_ok(&expression_job(&format!(
+        "{{name: attr.custom, anyOf: \"{raw}\"}}"
+    )));
+    let opts = openjd_model::PathParameterOptions::new("/t", "/t");
+    let params =
+        openjd_model::preprocess_job_parameters(&jt, &Default::default(), &[], &opts).unwrap();
+    let ctx = jt
+        .default_validation_context()
+        .with_caller_limits(crate::env_params_common::limits());
+    match openjd_model::create_job(&jt, &params, &ctx) {
+        Err(openjd_model::ModelError::FormatStringError {
+            input, start, end, ..
+        }) => assert_eq!((input.as_deref(), start, end), (Some(raw), None, None)),
+        other => panic!("{other:?}"),
     }
 }
