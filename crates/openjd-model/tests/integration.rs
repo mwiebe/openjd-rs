@@ -29,6 +29,8 @@ mod test_combination_expr;
 mod test_control_flow_binding;
 #[path = "integration/test_control_flow_environments.rs"]
 mod test_control_flow_environments;
+#[path = "integration/test_control_flow_evaluated_for_the_job.rs"]
+mod test_control_flow_evaluated_for_the_job;
 #[path = "integration/test_control_flow_job_outputs.rs"]
 mod test_control_flow_job_outputs;
 #[path = "integration/test_control_flow_job_types.rs"]

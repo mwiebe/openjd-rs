@@ -648,6 +648,14 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   the errors ENV_PARAMS's Template Schemas §7.4.2 lists. A Step known to be enabled is known to enter an `ALWAYS` Job
   Environment, and to take its `default`s, whatever its `enableIf`, and a `default` that such a Step certainly uses for
   the Environment's own `enableIf` (`defaults_read_for_enable_if`) is never deferred.
+* Restacked onto `env-params-full` at `14c647fc` (on `main` `da74c336`), whose job creation always evaluates an
+  Environment's own `enableIf` and `hostRequirements`, once for the Job where no Step does, for spec `28ea13ce`:
+  job creation makes that evaluation once for the Job after the selections and groups it makes, for each Job or
+  attached Environment that no Step whose selection is applied at creation evaluates or resolves, and for the Step
+  Environments of each Step whose remaining group is not evaluated then, with `Steps.*`, `Loop.*` and `RawLoop.*`
+  unresolved (`evaluate_for_job_with_control_flow`, Template Schemas §4 `CONTROL_FLOW` rules 1 and 3). An
+  Environment's `hostRequirements` are no longer a value that Job creation may not evaluate, so template validation
+  checks them as `ENV_PARAMS` does, and only a non-literal `default` is deferred.
 
 ### Model specs to update
 

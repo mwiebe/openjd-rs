@@ -33,6 +33,7 @@ use crate::template::validate_v2023_09::env_params::{
     self as tv, always_entry_disabled_message, EntryTarget, EVERY_JOB_ENVIRONMENT,
 };
 use crate::template::validate_v2023_09::format_strings as tvfs;
+use crate::template::validate_v2023_09::steps_scope;
 use crate::template::{
     self, DisabledEntryEffect, EnvironmentParameterDefinition, EnvironmentParameterValue,
     KnownApplicability, KnownEntry,
@@ -41,7 +42,8 @@ use crate::types::{JobParameterType, ValidationContext};
 
 use super::external::{Attachments, SubmissionWarning, EVERY_ATTACHED_ENVIRONMENT};
 use super::host_requirements::{
-    evaluated_for_steps_note, with_note, ENABLE_IF_FOR_THE_JOB_NOTE,
+    evaluated_for_steps_note, with_note, CONTROL_FLOW_ENABLE_IF_FOR_THE_JOB_NOTE,
+    CONTROL_FLOW_STEP_ENABLE_IF_FOR_THE_JOB_NOTE, ENABLE_IF_FOR_THE_JOB_NOTE,
     STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
 };
 use super::parameters::coerce_from_str;
@@ -699,10 +701,31 @@ impl<'a> DeclaringEnvironment<'a> {
         policy: ResolvePolicy<'_>,
         errors: &mut ValidationErrors,
     ) {
+        self.evaluate_for_job_unless(|_| true, base, policy, ENABLE_IF_FOR_THE_JOB_NOTE, errors);
+    }
+
+    /// [`evaluate_enable_if_for_job`](Self::evaluate_enable_if_for_job), unless a Step named
+    /// in `counts` evaluated the `enableIf`, with `note` on its error. With
+    /// `CONTROL_FLOW`, `counts` names the Steps whose Environment selection
+    /// job creation applies (Template Schemas §4 `CONTROL_FLOW` rule 3).
+    pub(crate) fn evaluate_for_job_unless(
+        &self,
+        counts: impl Fn(&str) -> bool,
+        base: &SymbolTable,
+        policy: ResolvePolicy<'_>,
+        note: &str,
+        errors: &mut ValidationErrors,
+    ) {
         let Some(field @ ExprField::Expression(_)) = self.env.enable_if.as_ref() else {
             return;
         };
-        if !self.decisions.borrow().groups().is_empty() {
+        if self
+            .decisions
+            .borrow()
+            .groups()
+            .iter()
+            .any(|(_, steps)| steps.iter().any(|s| counts(s)))
+        {
             return;
         }
         let mut symtab = base.clone();
@@ -716,7 +739,7 @@ impl<'a> DeclaringEnvironment<'a> {
         if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev) {
             errors.add(
                 &path_field(&self.env_path, "enableIf"),
-                with_note(&msg, ENABLE_IF_FOR_THE_JOB_NOTE),
+                with_note(&msg, note),
             );
         }
     }
@@ -1254,14 +1277,6 @@ impl<'a> StepState<'a> {
         !self.stopped && self.envs[c].status == Some(EnvironmentStatus::Entered)
     }
 
-    /// Whether Environment `c` certainly applies to the Step, whatever its
-    /// own `enableIf` or group ([`EnvState`]'s step 4 decision): by its
-    /// `activation` and the Step's entry for it. Step 4 is taken for every
-    /// Step, so this holds for a Step with an error from steps 2 and 3 too.
-    pub(crate) fn certainly_applies(&self, c: usize) -> bool {
-        self.envs[c].applies
-    }
-
     /// Whether an entry that is not known to be disabled names Environment
     /// `c` ambiguously (§3.2.1 item 3): job creation computes no values
     /// for it then, since such an enabled entry stops the Step.
@@ -1639,10 +1654,7 @@ pub(crate) fn step6_enable_ifs_and_groups<'a>(
         };
     }
     // Per group: the first Environment that may take it, whether that one
-    // certainly does, and whether one certainly has. With CONTROL_FLOW,
-    // template validation reads the same supersession for Job Environments
-    // (`format_strings::step_may_enter_job_environment`), pinned to this by
-    // `template_validation_supersession_agrees_with_known_environment_statuses`.
+    // certainly does, and whether one certainly has.
     let mut groups: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     for c in 0..envs.len() {
         // A Job Environment whose name an earlier one has gets no decision
@@ -1827,7 +1839,10 @@ pub(crate) fn report_shared_errors(
         // is evaluated once for the Job, after every Step's; so is a
         // duplicate-named Job Environment's (a template-validation error),
         // which no Step reaches, as its `hostRequirements` are (step 8).
-        if sub.known.is_none() {
+        // With CONTROL_FLOW, job creation makes this evaluation once it
+        // knows which Steps' selections it applies
+        // ([`evaluate_for_job_with_control_flow`]).
+        if sub.known.is_none() && !sub.control_flow {
             let (policy, base) = sub.scope(c);
             envs.get(c).evaluate_enable_if_for_job(
                 base,
@@ -1882,52 +1897,181 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
     if sub.known.is_some() {
         return;
     }
+    step_environments_once_for_job(
+        sub,
+        envs,
+        state.template,
+        state.index,
+        &state.path,
+        || lets_unresolved(state.symtab.clone(), state.template),
+        STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
+        staged,
+    );
+}
+
+/// The Step Environments' `enableIf`s of the Step `step` at `step_path`,
+/// each an expression, evaluated once for the Job in the scope `scope`
+/// gives, which is built only if there is one: an error is reported, with
+/// `note`, only where it holds whatever the unresolved values in that
+/// scope are, filed after every Step's errors of step 6 and the
+/// Environments evaluated for the Job, by the Step's index `step_index`
+/// and then entry, and the result is discarded. [`evaluate_step_environment_enable_ifs_for_job`] and, with `CONTROL_FLOW`,
+/// [`evaluate_for_job_with_control_flow`] make this evaluation.
+fn step_environments_once_for_job(
+    sub: &Submission<'_>,
+    envs: &Environments<'_>,
+    step: &template::StepTemplate,
+    step_index: usize,
+    step_path: &[PathElement],
+    scope: impl FnOnce() -> SymbolTable,
+    note: &str,
+    staged: &mut StagedErrors,
+) {
+    let mut scope = Some(scope);
     let mut symtab: Option<SymbolTable> = None;
-    let policy = ResolvePolicy::new(sub.ctx);
-    let ev = ExprFieldEval::for_template_scope(policy.ctx);
-    for (j, env) in state
-        .template
-        .step_environments
-        .iter()
-        .flatten()
-        .enumerate()
-    {
+    let ev = ExprFieldEval::for_template_scope(sub.ctx);
+    for (j, env) in step.step_environments.iter().flatten().enumerate() {
         let Some(field @ ExprField::Expression(_)) = env.enable_if.as_ref() else {
             continue;
         };
-        let symtab = symtab.get_or_insert_with(|| {
-            let mut symtab = state.symtab.clone();
-            for name in state
-                .template
-                .let_bindings
-                .iter()
-                .flatten()
-                .filter_map(|b| b.split_once('=').map(|(name, _)| name.trim()))
-            {
-                if let Some(v) = symtab.get_value(name) {
-                    let t = v.expr_type();
-                    // The name is already bound, so `set` cannot fail.
-                    let _ = symtab.set(name, ExprValue::unresolved(t));
-                }
-            }
-            symtab
-        });
+        // `scope` is taken only here, the first time.
+        let symtab = symtab.get_or_insert_with(|| scope.take().map(|f| f()).unwrap_or_default());
         if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, symtab, &ev) {
-            let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
+            let path = path_index(&path_field(step_path, "stepEnvironments"), j);
             // One position per Step, after the Environments', so two
-            // stopped Steps' errors follow the template's order.
+            // Steps' errors follow the template's order.
             staged
                 .at(
                     Stage::Step6,
                     NO_SINGLE_INDEX,
-                    envs.len().saturating_add(state.index),
+                    envs.len().saturating_add(step_index),
                 )
-                .add(
-                    &path_field(&path, "enableIf"),
-                    with_note(&msg, STEP_ENABLE_IF_FOR_THE_JOB_NOTE),
-                );
+                .add(&path_field(&path, "enableIf"), with_note(&msg, note));
         }
     }
+}
+
+/// One Step, top-level or of a loop's body, as the evaluation once for the
+/// Job with `CONTROL_FLOW` sees it ([`evaluate_for_job_with_control_flow`]).
+pub(crate) struct ForJobStep<'a> {
+    /// The Step as written.
+    pub(crate) template: &'a template::StepTemplate,
+    /// Its index among the Job's Steps, top-level and of loops' bodies, in
+    /// template order ([`StepState::index`]).
+    pub(crate) index: usize,
+    /// Where it is in the Job Template.
+    pub(crate) location: steps_scope::StepLocation,
+    /// Its path, starting with its document.
+    pub(crate) path: &'a [PathElement],
+    /// Whether job creation applies its Environment selection.
+    pub(crate) applied: bool,
+    /// Whether job creation evaluates its group of `stepEnvironments` and
+    /// `script` fields.
+    pub(crate) remaining_evaluated: bool,
+}
+
+/// With `CONTROL_FLOW` (Template Schemas §4 `CONTROL_FLOW` rule 3, RFC 0011
+/// `<Environment>` item 3): ENV_PARAMS's evaluation once for the Job of an
+/// Environment's `enableIf` (§4 item 6), made at job creation after the
+/// Environment selections and groups that job creation makes, whatever any
+/// Step's `enableIf`. It is made for each Job Environment and attached
+/// Environment whose `enableIf` no Step whose selection job creation
+/// applies evaluated ([`DeclaringEnvironment::evaluate_for_job_unless`]),
+/// and for the Step Environments of each Step whose group of
+/// `stepEnvironments` and `script` fields job creation does not evaluate,
+/// which includes every Step of a loop's body. A Step Environment's
+/// `enableIf` is evaluated in its Step's template scope, with `Step.Name`
+/// concrete, every `let` binding as `unresolved[T]` of the type of its
+/// value, and every `Steps.*`, `Loop.*` and `RawLoop.*` value the Step may
+/// read as `unresolved[T]` of its type. Each evaluation decides nothing for
+/// any Step: a Step whose selection or group comes later evaluates these
+/// fields with its own values.
+pub(crate) fn evaluate_for_job_with_control_flow(
+    sub: &Submission<'_>,
+    envs: &Environments<'_>,
+    steps: &[ForJobStep<'_>],
+    staged: &mut StagedErrors,
+) {
+    let applied: HashSet<&str> = steps
+        .iter()
+        .filter(|s| s.applied)
+        .map(|s| s.template.name.as_str())
+        .collect();
+    for c in 0..envs.len() {
+        let (policy, base) = sub.scope(c);
+        envs.get(c).evaluate_for_job_unless(
+            |name| applied.contains(name),
+            base,
+            policy,
+            CONTROL_FLOW_ENABLE_IF_FOR_THE_JOB_NOTE,
+            staged.at(Stage::Step6, NO_SINGLE_INDEX, c),
+        );
+    }
+    for step in steps.iter().filter(|s| !s.remaining_evaluated) {
+        step_environments_once_for_job(
+            sub,
+            envs,
+            step.template,
+            step.index,
+            step.path,
+            || control_flow_step_scope(sub, step),
+            CONTROL_FLOW_STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
+            staged,
+        );
+    }
+}
+
+/// The scope of `step`'s Step Environments' `enableIf` in the evaluation
+/// once for the Job with `CONTROL_FLOW`: the Job's template scope,
+/// `Step.Name`, the `Steps.*`, `Loop.*` and `RawLoop.*` values the Step may
+/// read as `unresolved[T]` of their types, and the Step's `let` bindings,
+/// evaluated there and then made `unresolved[T]` of the types of their
+/// values. A binding's error is not reported here: the binding is
+/// `unresolved[any]`, and the group that evaluates it reports it.
+fn control_flow_step_scope(sub: &Submission<'_>, step: &ForJobStep<'_>) -> SymbolTable {
+    let mut symtab = sub.symtab.clone();
+    // A Step name is an `<Identifier>`, and `Step` is not a scope root
+    // the template scope holds, so `set` cannot fail.
+    let _ = symtab.set("Step.Name", ExprValue::String(step.template.name.clone()));
+    // The template's own Steps, so the names are distinct roots; seeding
+    // fails only on a symbol-table collision template validation rejects.
+    let _ = steps_scope::add_control_flow_scope(
+        &mut symtab,
+        sub.job_template,
+        steps_scope::StepsReader::Step(step.location),
+        steps_scope::StepsFieldScope::Template,
+    );
+    if let Some(bindings) = &step.template.let_bindings {
+        let mut scratch = ValidationErrors::default();
+        tvfs::check_carried_forward_let_bindings_where(
+            bindings,
+            &[],
+            &mut symtab,
+            sub.ctx,
+            openjd_expr::HostContext::None,
+            &mut scratch,
+            |_| true,
+        );
+    }
+    lets_unresolved(symtab, step.template)
+}
+
+/// `symtab` with each of `step`'s `let` bindings that it holds as
+/// `unresolved[T]` of the type of its value.
+fn lets_unresolved(mut symtab: SymbolTable, step: &template::StepTemplate) -> SymbolTable {
+    for name in step
+        .let_bindings
+        .iter()
+        .flatten()
+        .filter_map(|b| b.split_once('=').map(|(name, _)| name.trim()))
+    {
+        if let Some(v) = symtab.get_value(name) {
+            let t = v.expr_type();
+            // The name is already bound, so `set` cannot fail.
+            let _ = symtab.set(name, ExprValue::unresolved(t));
+        }
+    }
+    symtab
 }
 
 #[cfg(test)]

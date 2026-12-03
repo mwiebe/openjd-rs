@@ -344,7 +344,6 @@ impl<'a> FsCtx<'a> {
                 amounts,
                 attribute_names: attributes.iter().map(|(name, _)| *name).collect(),
                 attributes,
-                values_checked: true,
             },
         }
     }
@@ -1336,14 +1335,6 @@ enum ResolvedConstraint<'a> {
     /// fully static multi-segment string must convert to `ty`, as for
     /// [`Self::JobOutputValue`].
     LoopValue { ty: &'a ExprType },
-    /// The wrapped constraint's target type, for a field whose resolved
-    /// values are checked at a later stage (a Job Environment's
-    /// `hostRequirements` with `CONTROL_FLOW`, see
-    /// [`HostRequirementsStandards::values_checked`]): the field is
-    /// evaluated with the target, and an error is reported only when it
-    /// holds whatever the values not yet known are, as for a value job
-    /// creation may not evaluate ([`validate_env_param_value_fs`]).
-    Deferred(&'a ResolvedConstraint<'a>),
 }
 
 impl ResolvedConstraint<'_> {
@@ -1398,7 +1389,6 @@ impl ResolvedConstraint<'_> {
                 ExprType::NULLTYPE,
             ]))),
             Self::LoopValue { ty } => Some((*ty).clone()),
-            Self::Deferred(c) => c.target_type(),
         }
     }
 
@@ -1436,7 +1426,6 @@ impl ResolvedConstraint<'_> {
             | Self::CapabilityName { .. }
             | Self::JobOutputValue { .. }
             | Self::LoopValue { .. } => WholeFieldNull::NotDiscarded,
-            Self::Deferred(c) => c.whole_field_null(),
         }
     }
 }
@@ -1512,8 +1501,6 @@ impl ResolvedConstraint<'_> {
             Self::JobOutputValue { ty } | Self::LoopValue { ty } => {
                 check_converts_value(sr, ty, path, errors)
             }
-            // The value is checked by the Steps that take the field.
-            Self::Deferred(_) => {}
         }
     }
 }
@@ -2307,7 +2294,6 @@ fn validate_fs_at(
     }
     check_null_discard(fs, symtab, ev, path, whole, errors);
     let target = constraint.and_then(ResolvedConstraint::target_type);
-    let deferred = matches!(constraint, Some(ResolvedConstraint::Deferred(_)));
     match fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
         Ok(sr) => {
             if let Some(c) = constraint {
@@ -2316,13 +2302,7 @@ fn validate_fs_at(
             Some(sr)
         }
         Err(e) => {
-            if !deferred
-                || e.expression_error
-                    .as_deref()
-                    .is_none_or(openjd_expr::ExpressionError::is_independent_of_values)
-            {
-                add_fs_validation_error(&e, path, errors);
-            }
+            add_fs_validation_error(&e, path, errors);
             None
         }
     }
@@ -2735,27 +2715,6 @@ struct HostRequirementsStandards {
     amounts: &'static [&'static str],
     attribute_names: Vec<&'static str>,
     attributes: &'static [(&'static str, &'static [&'static str])],
-    /// The values the format strings resolve to here are checked: always,
-    /// except for a Job Environment's in a Job Template that lists
-    /// `CONTROL_FLOW` when a Step not known to be enabled may enter it and no
-    /// Step known to be enabled certainly enters it
-    /// ([`job_environment_value_deferred`]). RFC 0011 `<Environment>` item 3
-    /// ("Before Job creation") resolves an Environment's `hostRequirements`
-    /// per Step, so such values are checked here only as values job
-    /// creation may not evaluate ([`ResolvedConstraint::Deferred`]).
-    values_checked: bool,
-}
-
-impl HostRequirementsStandards {
-    /// `c`, or [`ResolvedConstraint::Deferred`] of it when the values are
-    /// not checked here.
-    fn constraint<'c>(&self, c: &'c ResolvedConstraint<'c>) -> ResolvedConstraint<'c> {
-        if self.values_checked {
-            c.clone()
-        } else {
-            ResolvedConstraint::Deferred(c)
-        }
-    }
 }
 
 /// Whether a list item of an attribute's `anyOf` or `allOf` is known to
@@ -3060,9 +3019,6 @@ struct HostRequirementsRules {
 /// against `hr_symtab`, the scope its format strings resolve in: a Step's
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
 /// `let`), or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
-///
-/// With [`HostRequirementsStandards::values_checked`] false, nothing that
-/// depends on the resolved values is reported.
 fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,
@@ -3076,13 +3032,11 @@ fn validate_host_requirements_fs(
         known_value_checks,
     } = rules;
     let template_ev = &f.template;
-    let standards = &f.standards;
     let standard_amounts = f.standards.amounts;
     let standard_attr_names = &f.standards.attribute_names;
     let standard_attrs = f.standards.attributes;
-    // The whole-requirement checks of known values, made with ENV_PARAMS,
-    // and only where the resolved values are checked.
-    let known_value_checks = env_params && known_value_checks && standards.values_checked;
+    // The whole-requirement checks of known values, made with ENV_PARAMS.
+    let known_value_checks = env_params && known_value_checks;
     // §3.3.1.1 / §3.3.2.1: a capability name is `@fmtstring`, and its
     // constraints apply to the resolved name. The name's
     // expressions are checked against the symbols available when it
@@ -3104,7 +3058,7 @@ fn validate_host_requirements_fs(
                 hr_symtab,
                 template_ev,
                 &path_field(&amt_path, "name"),
-                Some(&standards.constraint(&name_constraint)),
+                Some(&name_constraint),
                 errors,
             );
             let mut present = false;
@@ -3124,7 +3078,7 @@ fn validate_host_requirements_fs(
                         hr_symtab,
                         template_ev,
                         &path_field(&amt_path, field),
-                        Some(&standards.constraint(&ResolvedConstraint::Float { positive, msg })),
+                        Some(&ResolvedConstraint::Float { positive, msg }),
                         errors,
                     );
                     present |= certainly_present(bound, bound_sr.as_ref());
@@ -3148,14 +3102,12 @@ fn validate_host_requirements_fs(
                 env_params && amt.is_nullable(),
             ));
         }
-        if standards.values_checked {
-            check_known_names_unique(
-                &known_names,
-                helpers::CapabilityKind::Amount,
-                &amounts_path,
-                errors,
-            );
-        }
+        check_known_names_unique(
+            &known_names,
+            helpers::CapabilityKind::Amount,
+            &amounts_path,
+            errors,
+        );
     }
     if let Some(attrs) = &hr.attributes {
         let attrs_path = path_field(hr_path, "attributes");
@@ -3171,21 +3123,16 @@ fn validate_host_requirements_fs(
                 hr_symtab,
                 template_ev,
                 &path_field(&attr_path, "name"),
-                Some(&standards.constraint(&name_constraint)),
+                Some(&name_constraint),
                 errors,
             );
             let known = known_capability_name(&attr.name, sr.as_ref());
             // The values are checked against the name when it is
             // known here, and against the resolved name at job
             // creation otherwise.
-            let capability_name = known
-                .as_ref()
-                .filter(|_| standards.values_checked)
-                .map_or("", |k| k.name.as_str());
+            let capability_name = known.as_ref().map_or("", |k| k.name.as_str());
             if let Some(k) = known.as_ref().filter(|k| !k.literal) {
-                if standards.values_checked {
-                    check_values_for_static_name(&k.name, attr, standard_attrs, &attr_path, errors);
-                }
+                check_values_for_static_name(&k.name, attr, standard_attrs, &attr_path, errors);
             }
             let attr_constraint = ResolvedConstraint::AttributeValue {
                 capability_name,
@@ -3215,7 +3162,7 @@ fn validate_host_requirements_fs(
                                 hr_symtab,
                                 template_ev,
                                 &path_index(&field_path, k),
-                                Some(&standards.constraint(&attr_constraint)),
+                                Some(&attr_constraint),
                                 errors,
                             );
                             may_have_values |=
@@ -3286,7 +3233,7 @@ fn validate_host_requirements_fs(
                             hr_symtab,
                             template_ev,
                             &field_path,
-                            &standards.constraint(&constraint),
+                            &constraint,
                             errors,
                         );
                         present |= certainly_present(fs, sr.as_ref());
@@ -3298,14 +3245,12 @@ fn validate_host_requirements_fs(
             let kept = !env_params || present;
             known_names.push(compared_name(known, kept, env_params && attr.is_nullable()));
         }
-        if standards.values_checked {
-            check_known_names_unique(
-                &known_names,
-                helpers::CapabilityKind::Attribute,
-                &attrs_path,
-                errors,
-            );
-        }
+        check_known_names_unique(
+            &known_names,
+            helpers::CapabilityKind::Attribute,
+            &attrs_path,
+            errors,
+        );
     }
 }
 
@@ -3734,34 +3679,15 @@ fn validate_loop_value(
     }
 }
 
-/// Whether Step `i` of `jt` is known to enter `jobEnvironments[k]` by the
-/// bullets after Template Schemas §4 item 10 other than the
-/// `exclusiveGroup` one: by its `activation` and the Step's entry for it,
-/// with the Environment's own `enableIf` absent or known to be `true`, as the
-/// paragraph after the bullets asks of an `ALWAYS` one too. The Step's own
-/// `enableIf` does not count.
-pub(crate) fn known_to_enter_before_groups(
-    jt: &JobTemplate,
-    known: &KnownEnableIfs,
-    k: usize,
-    i: usize,
-    step: &StepTemplate,
-) -> bool {
-    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
-        return false;
-    };
-    known.job_environment(k) == Some(true)
-        && env.certainly_entered(Some(true), known.entry_in_step(i, step, &env.name))
-}
-
 /// Whether a Step known to be enabled certainly enters `jobEnvironments[k]`
 /// of `jt` (RFC 0011 `<Environment>` item 3, Template Schemas §4
-/// `CONTROL_FLOW` rule 3), and, when `parameter` is given, takes that
-/// parameter's `default`: none of its entries for the Environment gives a
-/// value for it. Entered is [`Environment::certainly_entered`]: by the
-/// bullets after §4 item 10 other than the `exclusiveGroup` one, as
-/// [`known_to_enter_before_groups`] reads them, except that an `ALWAYS`
-/// Environment counts whatever its own `enableIf` is known to be. Rule 3
+/// `CONTROL_FLOW` rule 3) and takes the `default` of its parameter
+/// `parameter`: none of its entries for the Environment gives a value for
+/// it. Entered is [`Environment::certainly_entered`]: by the
+/// bullets after §4 item 10 other than the `exclusiveGroup` one, with the
+/// Environment's own `enableIf` absent or known to be `true`, except that
+/// an `ALWAYS` Environment counts whatever its own `enableIf` is known to
+/// be. Rule 3
 /// counts it as known to be entered, as §7.4.2 case 4 does, since the
 /// Step's values for it are resolved before that `enableIf` is evaluated
 /// and a `false` result rejects the Job. A Job Environment with an `exclusiveGroup` is never
@@ -3771,7 +3697,7 @@ fn job_environment_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
     k: usize,
-    parameter: Option<&str>,
+    parameter: &str,
 ) -> bool {
     let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
         return false;
@@ -3781,11 +3707,11 @@ fn job_environment_taken(
     }
     jt.step_templates().enumerate().any(|(i, st)| {
         let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
-        let supplied = parameter.is_some_and(|name| {
-            deps.iter().any(|d| {
-                d.environment() == Some(env.name.as_str())
-                    && d.parameters.as_ref().is_some_and(|p| p.get(name).is_some())
-            })
+        let supplied = deps.iter().any(|d| {
+            d.environment() == Some(env.name.as_str())
+                && d.parameters
+                    .as_ref()
+                    .is_some_and(|p| p.get(parameter).is_some())
         });
         known.step_known_enabled(i)
             && !supplied
@@ -3798,58 +3724,42 @@ fn job_environment_taken(
 
 /// Whether Step `i` of `jt` may enter `jobEnvironments[k]`, by the bullets
 /// after Template Schemas §4 item 10 and what the Job Template alone tells:
-/// unless its Sessions are known not to, by [`Environment::may_be_entered`],
-/// or, for one with an `exclusiveGroup`, because an earlier Job Environment
-/// of its group is one the Step is known to enter by the other bullets
-/// ([`known_to_enter_before_groups`]). The Step's own `enableIf` does not
-/// count. An attachment of the group may also supersede it, which only a
-/// validator given the Environment Templates knows
-/// (`check_grouped_job_environments`). Job creation decides the same
-/// supersession with concrete values in ENV_PARAMS's step 6
-/// (`job::create_job::env_params`), whose statuses before the Job is created
-/// [`crate::known_environment_statuses`] reports;
-/// `template_validation_supersession_agrees_with_known_environment_statuses`
-/// pins the two together where step 6 decides it.
-pub(crate) fn step_may_enter_job_environment(
+/// unless its Sessions are known not to, by [`Environment::may_be_entered`].
+/// The Step's own `enableIf` does not count. The `exclusiveGroup` bullet is
+/// not read: a Job Environment with an `exclusiveGroup` never has a
+/// `default` that a Step known to be enabled is known to take
+/// ([`job_environment_taken`]), so whether a Step may enter it decides
+/// nothing.
+fn step_may_enter_job_environment(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
     k: usize,
     i: usize,
     step: &StepTemplate,
 ) -> bool {
-    let envs = jt.job_environments.as_deref().unwrap_or(&[]);
-    let Some(env) = envs.get(k) else {
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
         return false;
     };
-    if !env.may_be_entered(
+    env.may_be_entered(
         known.job_environment(k),
         known.entry_in_step(i, step, &env.name),
-    ) {
-        return false;
-    }
-    !env.effective_exclusive_group().is_some_and(|g| {
-        envs[..k].iter().enumerate().any(|(e, earlier)| {
-            earlier.effective_exclusive_group() == Some(g)
-                && known_to_enter_before_groups(jt, known, e, i, step)
-        })
-    })
+    )
 }
 
 /// Whether a Step that is not known to be enabled may enter
 /// `jobEnvironments[k]` of `jt` ([`step_may_enter_job_environment`]; RFC
 /// 0011 `<Environment>` item 3, Template Schemas §4 `CONTROL_FLOW` rule 3),
-/// and, when `parameter` is given, may take that parameter's `default`: none
-/// of its entries for the Environment both gives the parameter a value and
-/// has an `enableIf` that is absent or known to be `true`. A body Step's
-/// loop's `enableIf` and `while` do not count. This and
-/// [`job_environment_taken`] decide which values of a Job Environment are
-/// checked before Job creation only as values that Job creation may not
-/// evaluate.
+/// and may take the `default` of its parameter `parameter`: none of its
+/// entries for the Environment both gives the parameter a value and has an
+/// `enableIf` that is absent or known to be `true`. A body Step's loop's
+/// `enableIf` and `while` do not count. This and [`job_environment_taken`]
+/// decide which `default`s of a Job Environment are checked before Job
+/// creation only as values that Job creation may not evaluate.
 fn job_environment_may_be_taken(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
     k: usize,
-    parameter: Option<&str>,
+    parameter: &str,
 ) -> bool {
     let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
         return false;
@@ -3860,25 +3770,26 @@ fn job_environment_may_be_taken(
             return false;
         }
         let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
-        let supplied = parameter.is_some_and(|name| {
-            deps.iter().enumerate().any(|(j, d)| {
-                d.environment() == Some(env.name.as_str())
-                    && known.entry(i, j) == Some(true)
-                    && d.parameters.as_ref().is_some_and(|p| p.get(name).is_some())
-            })
+        let supplied = deps.iter().enumerate().any(|(j, d)| {
+            d.environment() == Some(env.name.as_str())
+                && known.entry(i, j) == Some(true)
+                && d.parameters
+                    .as_ref()
+                    .is_some_and(|p| p.get(parameter).is_some())
         });
         !supplied
     })
 }
 
-/// Whether the values of `jobEnvironments[k]` of `jt` that `parameter`
-/// names (its `default` when given, else its `hostRequirements`) are, with
-/// `CONTROL_FLOW`, checked before Job creation only as values that Job
-/// creation may not evaluate: a Step that is not known to be enabled may
-/// take or enter them ([`job_environment_may_be_taken`]) and no Step known
-/// to be enabled is known to ([`job_environment_taken`]). Otherwise they
-/// are checked as `ENV_PARAMS` checks them (Template Schemas §4
-/// `CONTROL_FLOW` rule 3). Rule 3 also never defers a `default` that a Step
+/// Whether the non-literal `default` of `jobEnvironments[k]`'s parameter
+/// `parameter` of `jt` is, with `CONTROL_FLOW`, checked before Job creation
+/// only as a value that Job creation may not evaluate: a Step that is not
+/// known to be enabled may take it ([`job_environment_may_be_taken`]) and
+/// no Step known to be enabled is known to ([`job_environment_taken`]).
+/// Otherwise it is checked as `ENV_PARAMS` checks it (Template Schemas §4
+/// `CONTROL_FLOW` rule 3). The Environment's `hostRequirements` are never
+/// such a value, since Job creation resolves them whatever any Step's
+/// `enableIf`. Rule 3 also never defers a `default` that a Step
 /// known to be enabled certainly uses for the Environment's own `enableIf`;
 /// pass 8 applies that with
 /// [`defaults_read_for_enable_if`](super::env_params::defaults_read_for_enable_if),
@@ -3887,49 +3798,10 @@ pub(crate) fn job_environment_value_deferred(
     jt: &JobTemplate,
     known: &KnownEnableIfs,
     k: usize,
-    parameter: Option<&str>,
+    parameter: &str,
 ) -> bool {
     job_environment_may_be_taken(jt, known, k, parameter)
         && !job_environment_taken(jt, known, k, parameter)
-}
-
-/// The full check of `jobEnvironments[k]`'s `hostRequirements` values,
-/// which pass 8 leaves to Job creation for a Job Environment that a Step not
-/// known to be enabled may enter ([`job_environment_value_deferred`]). A
-/// validator given the Environment Templates (`check_environment_templates`)
-/// makes it, with `CONTROL_FLOW`, for a grouped one that the attachments show
-/// a Step known to be enabled enters, or that no Step not known to be
-/// enabled may enter (RFC 0011 `<Environment>` item 3, "Before Job
-/// creation"). `jt` has passed template validation, so only errors in the
-/// values are new. Paths are relative to the Job Template.
-pub(crate) fn check_job_environment_host_requirements(
-    jt: &JobTemplate,
-    ctx: &ValidationContext,
-    k: usize,
-) -> ValidationErrors {
-    let mut errors = ValidationErrors::default();
-    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
-        return errors;
-    };
-    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
-    let f = f.for_reader(StepsReader::None, None);
-    let env_path = path_index(&path_field(&[], "jobEnvironments"), k);
-    if let Some(hr) = &env.host_requirements {
-        let hr_scope = f.env_host_requirements_scope(env);
-        let hr_path = path_field(&env_path, "hostRequirements");
-        validate_host_requirements_fs(
-            &f,
-            hr,
-            &hr_scope,
-            &hr_path,
-            HostRequirementsRules {
-                env_params: true,
-                known_value_checks: true,
-            },
-            &mut errors,
-        );
-    }
-    errors
 }
 
 /// Pass 8 for a Job Template: its `name`; each Step's `let` bindings and
@@ -4048,25 +3920,24 @@ pub fn validate_format_strings(
     };
     for (i, env) in jt.job_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, i);
-        // With CONTROL_FLOW a value of a Job Environment that a Step not
-        // known to be enabled may take, and no Step known to be enabled is
-        // known to take, is checked before Job creation only as a value Job
-        // creation may not evaluate; any other is checked as ENV_PARAMS
-        // checks it (RFC 0011 `<Environment>` item 3). A `default` that a
-        // Step known to be enabled certainly uses for the Environment's own
-        // `enableIf` is never such a value (Template Schemas §4
-        // `CONTROL_FLOW` rule 3).
+        // With CONTROL_FLOW a non-literal `default` of a Job Environment
+        // that a Step not known to be enabled may take, and no Step known
+        // to be enabled is known to take, is checked before Job creation
+        // only as a value Job creation may not evaluate; any other is
+        // checked as ENV_PARAMS checks it, and so are the Environment's
+        // `enableIf` and `hostRequirements`, which Job creation evaluates
+        // whatever any Step's `enableIf` (RFC 0011 `<Environment>` item 3).
+        // A `default` that a Step known to be enabled certainly uses for the
+        // Environment's own `enableIf` is never such a value (Template
+        // Schemas §4 `CONTROL_FLOW` rule 3).
         let cf = f.cf.is_some();
-        let deferred =
-            |parameter: Option<&str>| cf && job_environment_value_deferred(jt, known, i, parameter);
+        let deferred = |name: &str| cf && job_environment_value_deferred(jt, known, i, name);
         let taken = |name: &str| {
             defaults_taken.get(i).is_some_and(|t| t.contains(name))
-                && (defaults_read.get(i).is_some_and(|r| r.contains(name)) || !deferred(Some(name)))
+                && (defaults_read.get(i).is_some_and(|r| r.contains(name)) || !deferred(name))
         };
-        let mut fe = f_none.clone();
-        fe.standards.values_checked = !deferred(None);
         validate_environment(
-            &fe,
+            &f_none,
             env,
             &taken,
             &job_scope,
