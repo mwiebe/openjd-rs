@@ -190,7 +190,9 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   amount `min`/`max`
   that is a format string skips the non-negative, positive and `min <= max` bound checks
   here, and job creation re-applies all three on the resolved value
-  (`check_resolved_amount_bounds`). The same holds for `chunks.defaultTaskCount` and
+  (`check_resolved_amount_bounds`). With ENV_PARAMS, pass 8 makes the count rules and the
+  `min <= max` check earlier where the values they need are known (see "Host requirement
+  checks over values known in pass 8" below). The same holds for `chunks.defaultTaskCount` and
   `chunks.targetRuntimeSeconds`: decode reads `as_i64()`, which is `None` for a format
   string, and job creation rejects a resolved value below the §3.4.1.5 minimum rather than
   clamping it.
@@ -749,6 +751,33 @@ Consequences of the target types worth naming:
   checks the elements at job creation; §7.6 rule 5 allows reporting it earlier. A type that
   may be `null` (`list[int]?`) is accepted, since `null` omits the field, and so is a list of
   `bool`, whose string forms are identifiers. A static `[]` gets the empty-list message.
+- **Host requirement checks over values known in pass 8.** Template Schemas §7.4 makes a
+  check at template validation when everything it depends on is known there, and §7.6 rule 6
+  says an implementation should report an error before the Job is created once it can show
+  that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8 (`validate_host_requirements_fs`)
+  adds four checks that job creation also makes, on a Step's and on an Environment's
+  `hostRequirements`, each when the values it needs are known (a literal, or a static value)
+  and at least one of them is not literal, since structure checks literals:
+  - `min` greater than `max`: "min (5) > max (2)." at the amount (`known_amount_bound`);
+  - an `allOf` of a single-valued attribute (`attr.worker.os.family`,
+    `attr.worker.cpu.arch`) written as a list whose items add more than one value
+    (`known_value_count`; a literal or text with interpolations adds one, `null` none,
+    and a list its length): "single-valued attribute cannot have more than 1 element.";
+  - an `anyOf` or `allOf` written as a list of at most 50 items whose items add more
+    than 50 values, counted the same way: "resolves to at least 61 values, exceeding the
+    maximum of 50 (Template Schemas §3.3.2).";
+  - an `anyOf` or `allOf` written as a non-empty list whose items are each known to
+    resolve to `null` or an empty list (`resolves_to_no_values`): "resolves to no values:
+    every item resolves to null or an empty list. An empty list is not allowed (Template
+    Schemas §3.3.2); to have no requirement, write the field as one expression that
+    resolves to null." (Template Schemas §3.3 item 3). A list written as `[]` is reported
+    by structure ("must not be empty.").
+
+  An item or bound that may resolve to something else, such as one that reads an
+  Environment parameter, leaves the check to job creation. Job creation's check of an
+  Environment's partially resolved requirements (`check_partially_resolved_host_requirements`)
+  runs pass 8 without these four checks and makes them itself (see job-creation.md
+  "Superseded"). Without `ENV_PARAMS` job creation alone makes them.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,
