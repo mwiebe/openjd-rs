@@ -1949,9 +1949,10 @@ fn check_and_summary_agree_that_a_declined_environment_is_not_disabled() {
 }
 
 /// An Environment that an earlier one of its `exclusiveGroup` supersedes
-/// for a Step (Template Schemas §4 item 7) has its own `enableIf` not
-/// evaluated, so `check` says it is superseded, naming the winner, as
-/// `summary` does, and not that its `enableIf: false` disables it.
+/// for a Step (Template Schemas §4 item 7) has its own `enableIf` evaluated
+/// only for its errors, so its result does not change the Step's set:
+/// `check` says it is superseded, naming the winner, as `summary` does, and
+/// not that its `enableIf: false` disables it.
 #[test]
 fn check_says_an_environment_its_exclusive_group_supersedes_is_superseded() {
     let dir = tempfile::tempdir().unwrap();
