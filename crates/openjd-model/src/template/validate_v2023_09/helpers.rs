@@ -115,13 +115,22 @@ pub fn check_single_valued_all_of(
     let Some(vals) = all_of else {
         return;
     };
-    let certain = |v: &openjd_expr::FormatString| v.is_literal() || v.segment_count() > 1;
-    if vals.iter().filter(|v| certain(v)).count() > 1 {
+    if certain_element_count(vals) > 1 {
         errors.add(
             &crate::error::path_field(attr_path, "allOf"),
             "single-valued attribute cannot have more than 1 element.",
         );
     }
+}
+
+/// How many of an attribute's `anyOf` or `allOf` elements `vals` certainly
+/// contribute exactly one resolved element: literals, and multi-segment
+/// format strings, which always concatenate to a single string (Expression
+/// Language §1.3.2). [`check_single_valued_all_of`] counts with it.
+pub fn certain_element_count(vals: &[openjd_expr::FormatString]) -> usize {
+    vals.iter()
+        .filter(|v| v.is_literal() || v.segment_count() > 1)
+        .count()
 }
 
 /// Check if a capability name uses a reserved scope without being a standard capability.
