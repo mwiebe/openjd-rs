@@ -6,22 +6,26 @@
 //! rustdoc compiles as shown, so a reader can paste it into `src/main.rs`.
 //!
 //! `ReadmeDoctests` in `src/lib.rs` makes `cargo test --doc` compile and run
-//! the README's Rust blocks, but rustdoc first rewrites a block: it drops
-//! lines starting with `# `, turns `##` into `#`, and wraps the block in a
-//! `fn main` unless the block parses as items that include one. A block that
-//! relies on any of that passes its doctest while the text on GitHub and
-//! crates.io does not compile.
+//! the README's Rust blocks, but rustdoc first rewrites a block: it hides
+//! lines starting with `# ` from the rendered page but still compiles them,
+//! turns `##` into `#`, and wraps the block in a `fn main` unless the block
+//! parses as items that include one. A block that relies on any of that
+//! passes its doctest while the text on GitHub and crates.io does not
+//! compile.
 //!
 //! The blocks come from `pulldown-cmark`, the Markdown parser rustdoc uses,
-//! with the extensions rustdoc enables for doc text. rustdoc links its own version of the
-//! crate (0.11 in Rust 1.99), so on unusual Markdown, such as a block quote
-//! indented by a tab, the two can disagree about where a code block is; the
-//! disagreements an audit found all make this test reject Markdown that
-//! rustdoc does not run. Every code block must have the info string exactly
-//! `rust` or a language from [`OTHER_LANGUAGES`]: an indented block, an empty
-//! info string, or rustdoc attributes such as `ignore` or `no_run` would make
-//! rustdoc skip the block, only compile it, or decide by rules this test does
-//! not repeat. Each `rust` block must have no line rustdoc hides or rewrites,
+//! with the extensions rustdoc enables for doc text. rustdoc links its own
+//! version of the crate (0.11 in Rust 1.99), so on malformed Markdown, such
+//! as a block quote indented by a tab, or a task-list marker or link
+//! reference definition followed by a whitespace-only line and an HTML line,
+//! the two can disagree about where a code block is. Then this test may
+//! reject a block rustdoc does not run, or miss one rustdoc runs; in the
+//! cases found, GitHub shows no code block there either.
+//!
+//! Every code block must have the info string exactly `rust` or a language
+//! from [`OTHER_LANGUAGES`]: an indented block, an empty info string, or
+//! rustdoc attributes such as `ignore` or `no_run` would make rustdoc skip
+//! the block, only compile it, or decide by rules this test does not repeat. Each `rust` block must have no line rustdoc hides or rewrites,
 //! and must parse with `syn` as a file whose items include `fn main`, so
 //! rustdoc compiles it without a wrapper. The remaining rewrites (lint
 //! `allow` attributes and an `extern crate openjd_model;`) don't change
@@ -176,40 +180,31 @@ fn rust_blocks_returns_rust_fences_and_skips_other_languages() {
 
 #[test]
 fn rust_blocks_rejects_blocks_rustdoc_does_not_run_as_shown() {
+    let info = |info: &str| {
+        format!(
+            "a code block with the info string {info:?}; give Rust the info string exactly \
+             `rust`, or use a language from OTHER_LANGUAGES"
+        )
+    };
+    let indented =
+        "an indented code block, which rustdoc runs as Rust; fence it as ```rust".to_string();
     for (markdown, line, message) in [
-        (
-            "```\nfn main() {}\n```\n",
-            1,
-            "a code block with the info string \"\"",
-        ),
-        (
-            "```rust,no_run\nx\n```\n",
-            1,
-            "a code block with the info string \"rust,no_run\"",
-        ),
-        (
-            "```rust ignore\nx\n```\n",
-            1,
-            "a code block with the info string \"rust ignore\"",
-        ),
-        (
-            "```ignore,foo\nx\n```\n",
-            1,
-            "a code block with the info string",
-        ),
-        (
-            "~~~edition2021\nx\n~~~\n",
-            1,
-            "a code block with the info string",
-        ),
-        ("Text.\n\n    fn main() {}\n", 3, "an indented code block"),
-        ("# Heading\n    fn main() {}\n", 2, "an indented code block"),
-        ("-     let x = 1;\n", 1, "an indented code block"),
-        (">     let x = 1;\n", 1, "an indented code block"),
+        ("```\nfn main() {}\n```\n", 1, info("")),
+        ("```rust,no_run\nx\n```\n", 1, info("rust,no_run")),
+        ("```rust ignore\nx\n```\n", 1, info("rust ignore")),
+        ("```ignore,foo\nx\n```\n", 1, info("ignore,foo")),
+        ("~~~edition2021\nx\n~~~\n", 1, info("edition2021")),
+        ("Text.\n\n    fn main() {}\n", 3, indented.clone()),
+        ("# Heading\n    fn main() {}\n", 2, indented.clone()),
+        ("-     let x = 1;\n", 1, indented.clone()),
+        (">     let x = 1;\n", 1, indented.clone()),
     ] {
         let err = rust_blocks(markdown).unwrap_err();
-        let prefix = format!("README.md line {line}: {message}");
-        assert!(err.starts_with(&prefix), "{markdown:?}: {err}");
+        assert_eq!(
+            err,
+            format!("README.md line {line}: {message}"),
+            "{markdown:?}"
+        );
     }
 }
 
@@ -250,10 +245,10 @@ fn block_problem_requires_items_with_fn_main_and_no_rewritten_lines() {
     ] {
         assert_eq!(block_problem(&block(ok)), None, "{ok:?}");
     }
-    let problem = block_problem(&block("fn main() {\n# let x = 1;\n}\n")).unwrap();
-    assert!(
-        problem.starts_with("README.md line 3: rustdoc hides"),
-        "{problem}"
+    assert_eq!(
+        block_problem(&block("fn main() {\n# let x = 1;\n}\n")).unwrap(),
+        "README.md line 3: rustdoc hides or rewrites this line, so the block shown differs \
+         from the doctest: \"# let x = 1;\""
     );
     for wrapped in [
         "",
@@ -265,13 +260,11 @@ fn block_problem_requires_items_with_fn_main_and_no_rewritten_lines() {
         "fn run() {\n    fn main() {}\n}\n",
         "fn not_main() {}\n",
     ] {
-        let problem = block_problem(&block(wrapped)).unwrap();
-        assert!(
-            problem.starts_with(
-                "README.md line 1: the block does not parse as items that include `fn main`, \
-                 so rustdoc wraps it in one and the block shown is not a complete program"
-            ),
-            "{wrapped:?}: {problem}"
+        assert_eq!(
+            block_problem(&block(wrapped)).unwrap(),
+            "README.md line 1: the block does not parse as items that include `fn main`, so \
+             rustdoc wraps it in one and the block shown is not a complete program",
+            "{wrapped:?}"
         );
     }
 }
