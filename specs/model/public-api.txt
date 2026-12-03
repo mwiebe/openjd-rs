@@ -1016,8 +1016,8 @@ pub fn openjd_model::job::EnvironmentScript::serialize<__S>(&self, __S) -> core:
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentScript
 pub fn openjd_model::job::EnvironmentScript::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::EnvironmentSelection
+pub openjd_model::job::EnvironmentSelection::entered_job_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
 pub openjd_model::job::EnvironmentSelection::environment_parameters: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentParameterValues>>
-pub openjd_model::job::EnvironmentSelection::environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
 pub openjd_model::job::EnvironmentSelection::errors: alloc::vec::Vec<openjd_model::job::SelectionError>
 pub openjd_model::job::EnvironmentSelection::host_requirements: alloc::vec::Vec<openjd_model::job::EnvironmentHostRequirements>
 pub openjd_model::job::EnvironmentSelection::model: alloc::string::String
