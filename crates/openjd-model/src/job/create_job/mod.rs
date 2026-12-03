@@ -408,11 +408,7 @@ fn control_flow_job(
             path: &state.path,
             applied: applied_at_creation[i],
             remaining_evaluated: top.is_some_and(|e| match &built[e] {
-                Some(binding::Built::Step(step)) => match &step.binding {
-                    job::StepBinding::Bound => true,
-                    job::StepBinding::PendingInputs(p) => p.remaining.is_known(),
-                    job::StepBinding::Skipped => false,
-                },
+                Some(binding::Built::Step(step)) => remaining_decided(step),
                 Some(binding::Built::Loop(_)) => false,
                 None => remaining_failed[e],
             }),
@@ -484,11 +480,7 @@ fn control_flow_job(
         // was not, the Step Environments are not decided, so they are left
         // out.
         if let Some(binding::Built::Step(step)) = &built[*entry] {
-            let decided = match &step.binding {
-                job::StepBinding::Bound => true,
-                job::StepBinding::PendingInputs(p) => p.remaining.is_known(),
-                job::StepBinding::Skipped => false,
-            };
+            let decided = remaining_decided(step);
             let entered: Vec<&str> = step
                 .step_environments
                 .iter()
@@ -763,6 +755,17 @@ fn instantiate_steps_with_binding(
         check_errors.errors.extend(errors.errors);
     }
     Ok((built, None))
+}
+
+/// Whether job creation evaluated `step`'s remaining group (its
+/// `stepEnvironments` and `script` fields): it is bound, or pending with
+/// that group known.
+fn remaining_decided(step: &job::Step) -> bool {
+    match &step.binding {
+        job::StepBinding::Bound => true,
+        job::StepBinding::PendingInputs(p) => p.remaining.is_known(),
+        job::StepBinding::Skipped => false,
+    }
 }
 
 /// A Job creation that a Step's or a loop's failed group stopped: the
