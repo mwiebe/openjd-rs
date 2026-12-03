@@ -751,8 +751,7 @@ Consequences of the target types worth naming:
   checks the elements at job creation; §7.6 rule 5 allows reporting it earlier. A type that
   may be `null` (`list[int]?`) is accepted, since `null` omits the field, and so is a list of
   `bool`, whose string forms are identifiers. A static `[]` gets the empty-list message.
-- **Host requirement checks over values known in pass 8.** Template Schemas §7.4 makes a
-  check at template validation when everything it depends on is known there, and §7.6 rule 6
+- **Host requirement checks over values known in pass 8.** Template Schemas §7.6 rule 6
   says an implementation should report an error before the Job is created once it can show
   that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8 (`validate_host_requirements_fs`)
   adds four checks that job creation also makes, on a Step's and on an Environment's
@@ -765,8 +764,9 @@ Consequences of the target types worth naming:
     `attr.worker.cpu.arch`) written as a list whose items add more than one value
     (`known_value_count`; a literal or text with interpolations adds one, `null` none,
     and a list its length), unless two or more items are literals or text with
-    interpolations, which structure reports: "single-valued attribute cannot have more
-    than 1 element.";
+    interpolations, which structure reports for a literal name and pass 8's
+    `check_values_for_static_name` for a static one: "single-valued attribute cannot have
+    more than 1 element.";
   - an `anyOf` or `allOf` written as a list of at most 50 items whose items add more
     than 50 values, counted the same way: "resolves to at least 61 values, exceeding the
     maximum of 50 (Template Schemas §3.3.2)." Structure reports a list of more than 50
