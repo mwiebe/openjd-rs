@@ -537,7 +537,7 @@ mod tests {
     fn may_be_entered_unless_known_not_to_be() {
         for activation in [Always, ByDefault, OnRequest] {
             let e = env(activation);
-            for entry in [Absent, Enabled, Disabled, Undetermined] {
+            for entry in [Absent, Enabled, Disabled, NotKnown] {
                 // An `enableIf` known to be `false` leaves every Step out.
                 assert!(
                     !e.may_be_entered(Some(false), entry),
@@ -558,7 +558,7 @@ mod tests {
         assert!(!env(OnRequest).may_be_entered(None, Disabled));
         assert!(!env(ByDefault).may_be_entered(Some(true), Disabled));
         assert!(env(ByDefault).may_be_entered(None, Absent));
-        assert!(env(OnRequest).may_be_entered(None, Undetermined));
+        assert!(env(OnRequest).may_be_entered(None, NotKnown));
         assert!(env(Always).may_be_entered(None, Disabled));
     }
 }

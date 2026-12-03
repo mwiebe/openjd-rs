@@ -605,7 +605,7 @@ fn a_pending_step_gets_its_environments_and_values_when_its_selection_is_applied
     .unwrap();
     assert_eq!(c.binding, StepBinding::Bound);
     assert_eq!(rendered_values(&c), ["JobTemplate/E: V=int:2"]);
-    // It enters E, the only Job Environment, so `environments` is `None`
+    // It enters E, the only Job Environment, so `entered_job_environments` is `None`
     // ("every one").
     assert!(c.enters_job_environment(&openjd_model::job::Document::JobTemplate, "E"));
     assert!(c.entered_job_environments.is_none());
@@ -3620,6 +3620,18 @@ fn a_steps_own_host_requirement_values_known_at_validation_are_checked_whatever_
                 "{amounts: [{name: amount.worker.vcpu, min: '{{5}}', max: 2}]}",
                 "steps[0] -> hostRequirements -> amounts[0]",
                 "min (5) > max (2).",
+            ),
+            // A bound that is text with interpolations is read as a number,
+            // as Job creation reads it.
+            (
+                "{amounts: [{name: amount.worker.vcpu, min: '{{5}}.5', max: 2}]}",
+                "steps[0] -> hostRequirements -> amounts[0]",
+                "min (5.5) > max (2).",
+            ),
+            (
+                "{amounts: [{name: amount.worker.vcpu, min: ' {{3}}{{0}} ', max: '{{2}}'}]}",
+                "steps[0] -> hostRequirements -> amounts[0]",
+                "min (30) > max (2).",
             ),
             (
                 "{attributes: [{name: attr.worker.os.family, allOf: [\"{{'linux'}}\", \"{{'windows'}}\"]}]}",

@@ -1670,7 +1670,7 @@ pub struct job::PendingBinding {
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::EnvironmentSelection {
-    pub environments: Option<Vec<EnvironmentRef>>,              // as Step::environments
+    pub entered_job_environments: Option<Vec<EnvironmentRef>>,  // as Step::entered_job_environments
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     pub host_requirements: Vec<EnvironmentHostRequirements>,
     pub wrap_layers: Vec<String>,

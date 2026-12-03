@@ -297,7 +297,7 @@ fn control_flow_job(
         .zip(kept)
         .zip(&states)
         .map(|((step, host), state)| job::EnvironmentSelection {
-            environments: step.entered_job_environments.clone(),
+            entered_job_environments: step.entered_job_environments.clone(),
             environment_parameters: step.environment_parameters.clone(),
             host_requirements: host,
             wrap_layers: if state.stopped {
