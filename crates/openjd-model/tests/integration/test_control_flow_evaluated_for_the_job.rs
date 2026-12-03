@@ -203,6 +203,53 @@ fn host_requirements_no_step_requests_are_resolved_for_the_job_once() {
     );
 }
 
+/// With `CONTROL_FLOW`, an Environment's list-form `anyOf` is held to the
+/// count rules of a full resolution where it is resolved once for the Job
+/// (only a pending Step requests it) and where it is superseded for a Step
+/// with a value unresolved: fifty values and one that is a string whatever
+/// `N` is make more than fifty, and fifty and one that may be null do not,
+/// so Job creation succeeds.
+#[test]
+fn an_attribute_list_count_is_checked_for_the_job_and_when_superseded() {
+    let values: Vec<String> = (0..50).map(|i| format!("'v{i}'")).collect();
+    let fifty = format!("\"{{{{ [{}] }}}}\"", values.join(", "));
+    let env = |name: &str, extra: &str, last: &str| {
+        format!(
+            "- name: {name}\n{extra}  envParameterDefinitions: [{{name: N, type: INT}}]\n  hostRequirements:\n    attributes: [{{name: custom:attr.f, anyOf: [{fifty}, {last}]}}]\n  variables: {{V: v}}\n"
+        )
+    };
+    let body = |last: &str| {
+        format!(
+            "jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n{}{}steps:\n{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic, parameters: {{N: 1}}}}]\n{SCRIPT}- name: S\n  dependencies: [{{environment: E, parameters: {{N: '{{{{Param.X // Param.Y}}}}'}}}}]\n{SCRIPT}",
+            env("E", "  activation: ON_REQUEST\n  exclusiveGroup: G\n", last),
+            env("Lic", "  activation: ON_REQUEST\n", last),
+        )
+    };
+    let more = |i: usize, note: &str| {
+        format!(
+            "jobEnvironments[{i}] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+             'custom:attr.f' of Environment '{}' has more than 50 anyOf values after resolution, \
+             exceeding the maximum of 50 (Template Schemas §3.3.2). {note}",
+            if i == 1 { "E" } else { "Lic" }
+        )
+    };
+    // Y of 0 makes S's value of N fail to resolve, so E's are checked with
+    // N unresolved.
+    let jt = jt_ok(&body("\"{{ 'x' if Env.Param.N > 0 else 'y' }}\""));
+    assert_errors(
+        &create_with(&jt, &[], &[("Y", "0")])
+            .unwrap_err()
+            .to_string(),
+        "JobTemplate",
+        &[
+            &more(1, "Resolved for Step 'S'."),
+            &more(2, REQUIREMENTS_NOTE),
+        ],
+    );
+    let jt = jt_ok(&body("\"{{ None if Env.Param.N > 0 else 'z' }}\""));
+    create_with(&jt, &[], &[("Y", "0")]).unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
+}
+
 /// A Step whose selection job creation applies evaluates the Environment's
 /// `enableIf` with its own values, so it is not also evaluated for the
 /// Job, and an error that depends on the unresolved values is not reported.
