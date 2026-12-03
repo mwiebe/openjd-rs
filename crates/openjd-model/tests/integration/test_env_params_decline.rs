@@ -321,7 +321,7 @@ fn a_declined_environments_enable_if_is_not_evaluated() {
                         ),
                         &[
                             "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 5 \
-                           out of bounds for list of length 1. Resolved for Step 'A'.",
+                           out of bounds for list of length 1. Evaluated for Step 'A'.",
                         ],
                     )),
                 },
