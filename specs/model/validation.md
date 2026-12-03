@@ -1659,9 +1659,8 @@ with `Loop.*` unknown) if it has one: an `until` loop runs its first iteration. 
   is a [value that may not be evaluated](#environment-parameter-scopes-env_params), since
   resolving and converting it is part of the Step's selection (RFC 0011 `<Environment>` item
   3, "Before Job creation");
-- pass 8: whether a Job Environment's `hostRequirements` and non-literal `default`s are
-  deferred ("A Job Environment's host requirement values (CONTROL_FLOW)" above), and
-  `check_environment_templates`'s check of a grouped one;
+- pass 8: whether a Job Environment's non-literal `default`s are deferred ("A Job
+  Environment's values that may not be evaluated (CONTROL_FLOW)" above);
 - pass 10: the single-wrap-layer rule;
 - `check_environment_templates`: an entry that names nothing, a missing `required`
   Environment or an ambiguous name, the values, constraint 7, and the `ALWAYS` error;
