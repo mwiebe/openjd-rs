@@ -128,9 +128,14 @@ pub fn check_single_valued_all_of(
 /// format strings, which always concatenate to a single string (Expression
 /// Language §1.3.2). [`check_single_valued_all_of`] counts with it.
 pub fn certain_element_count(vals: &[openjd_expr::FormatString]) -> usize {
-    vals.iter()
-        .filter(|v| v.is_literal() || v.segment_count() > 1)
-        .count()
+    vals.iter().filter(|v| is_certain_element(v)).count()
+}
+
+/// Whether an `anyOf`/`allOf` list element certainly contributes exactly
+/// one resolved element: a literal, or a multi-segment format string
+/// ([`certain_element_count`]).
+pub fn is_certain_element(v: &openjd_expr::FormatString) -> bool {
+    v.is_literal() || v.segment_count() > 1
 }
 
 /// Check if a capability name uses a reserved scope without being a standard capability.

@@ -858,7 +858,7 @@ pub(super) fn combine_step_host_requirements(
 /// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,
 /// as template validation checks them
 /// ([`check_partially_resolved_host_requirements`](crate::template::validate_v2023_09::format_strings::check_partially_resolved_host_requirements)),
-/// less its checks of known values that span fields, and with those checks
+/// less its whole-requirement checks of known values, and with those checks
 /// as a full resolution makes them in their place: an amount's `min` and
 /// `max` compared where both resolve, and the count rules
 /// ([`attribute_count_violation`]) on a list-form `anyOf` or `allOf` whose
