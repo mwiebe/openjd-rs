@@ -1128,7 +1128,7 @@ steps:
     assert_eq!(
         err.to_string(),
         "Model validation error: 1 validation error for JobTemplate\n\
-         jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Division by zero. Resolved \
+         jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Division by zero. Evaluated \
          for Step 'S0'.\n  1 // Param.Z > 0\n  ~~^~~~~~~~~~"
     );
 }
