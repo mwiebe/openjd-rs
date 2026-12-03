@@ -43,7 +43,8 @@ use super::external::{
     Attachments, EnvironmentStatus, OptionalEntryNotFound, SubmissionWarning, EVERY_ATTACHED,
 };
 use super::host_requirements::{
-    steps_note, with_note, ENABLE_IF_FOR_THE_JOB_NOTE, STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
+    evaluated_for_steps_note, with_note, ENABLE_IF_FOR_THE_JOB_NOTE,
+    STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
 };
 use super::parameters::coerce_from_str;
 use super::staged::{Stage, StagedErrors, ANY};
@@ -129,7 +130,7 @@ pub(crate) struct DeclaringEnvironment<'a> {
     /// first use.
     declared_list: OnceCell<String>,
     /// The `enableIf` results so far, one per distinct set of the values
-    /// it reads (§3.2.2), with the Steps they were resolved for, in Step
+    /// it reads (§3.2.2), with the Steps they were evaluated for, in Step
     /// order.
     decisions: RefCell<EnableIfDecisions>,
     /// The names of the parameters the `enableIf` reads, found on first
@@ -703,7 +704,7 @@ impl<'a> DeclaringEnvironment<'a> {
 
     /// Report each failed `enableIf` evaluation of [`decide`](Self::decide)
     /// at `<environment> -> enableIf`, once per set of known values, naming
-    /// the Steps it was resolved for; then, for an Environment with
+    /// the Steps it was evaluated for; then, for an Environment with
     /// `activation: ALWAYS`, one error naming every Step its `enableIf` is
     /// `false` for (§4 item 4, §3.2.2 item 6). Each goes to `add` with the
     /// name of the first Step it names, its path and its message.
@@ -721,7 +722,7 @@ impl<'a> DeclaringEnvironment<'a> {
             add(
                 &steps[0],
                 path_field(&self.env_path, "enableIf"),
-                with_note(msg, &steps_note(steps)),
+                with_note(msg, &evaluated_for_steps_note(steps)),
             );
         }
         let disabled = self.always_disabled.borrow();
@@ -1743,7 +1744,8 @@ pub(crate) fn report_shared_errors(
 /// template scope with `Step.Name` concrete and every `let` binding as
 /// `unresolved[T]` of the type of its value. An error is reported only
 /// where it holds whatever those values are, filed after every Step's
-/// errors of step 6, and the result is discarded.
+/// errors of step 6 and the Environments evaluated for the Job, by Step and
+/// then entry, and the result is discarded.
 pub(crate) fn step_environments_for_job(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
@@ -1785,10 +1787,14 @@ pub(crate) fn step_environments_for_job(
         });
         if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, symtab, &ev) {
             let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
-            staged.at(Stage::Step6, ANY, envs.len() + j).add(
-                &path_field(&path, "enableIf"),
-                with_note(&msg, STEP_ENABLE_IF_FOR_THE_JOB_NOTE),
-            );
+            // One position per Step, after the Environments', so two
+            // stopped Steps' errors follow the template's order.
+            staged
+                .at(Stage::Step6, ANY, envs.len().saturating_add(state.index))
+                .add(
+                    &path_field(&path, "enableIf"),
+                    with_note(&msg, STEP_ENABLE_IF_FOR_THE_JOB_NOTE),
+                );
         }
     }
 }
