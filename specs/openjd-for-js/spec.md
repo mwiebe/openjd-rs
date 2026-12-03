@@ -295,10 +295,10 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or
   `ATTRIBUTE`.
 - `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
-- With `CONTROL_FLOW`, a Step pending its `enableIf` has neither `environments` nor
+- With `CONTROL_FLOW`, a Step pending its `enableIf` has neither `enteredJobEnvironments` nor
   `environmentParameters` yet: its Environment selection, made at Job creation, is in
-  `binding.environmentSelection` and is applied once the `enableIf` is `true`, which the bindings
-  do not expose.
+  `binding.environmentSelection` (with the same two keys) and is applied once the `enableIf` is
+  `true`, which the bindings do not expose.
 - `hostRequirements` is the Step's combined host requirements (Template Schemas §3.3.3), in the
   same `{amounts, attributes}` shape, `undefined` when none are left once the requirements that
   resolve to nothing are discarded (§3.3). A conflict makes `createJob` throw.
