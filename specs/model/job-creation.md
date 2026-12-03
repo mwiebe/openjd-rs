@@ -1578,11 +1578,11 @@ After the selections and groups it makes, job creation makes ENV_PARAMS's evalua
 the Job (see [Evaluated for the Job](#evaluated-for-the-job)) whatever any Step's `enableIf`
 (Template Schemas §4 `CONTROL_FLOW` rule 3, RFC 0011 `<Environment>` item 3). The
 selections it works out for Steps whose selection it does not apply do not count, so
-`env_params::evaluate_for_job_with_control_flow` and
+`env_params::evaluate_enable_ifs_for_job_with_control_flow` and
 `host_requirements::requirements_once_for_job` make it:
 
 - for each Job Environment and attached Environment whose `enableIf` no Step whose selection is
-  applied at creation evaluated (`DeclaringEnvironment::evaluate_for_job_unless`), with
+  applied at creation evaluated (`DeclaringEnvironment::evaluate_enable_if_for_job_unless`), with
   "Evaluated once for the Job, since no Step whose Environment selection is made at Job
   creation evaluated it, with every Env.Param.* and Env.RawParam.* unresolved." appended to
   an error;
