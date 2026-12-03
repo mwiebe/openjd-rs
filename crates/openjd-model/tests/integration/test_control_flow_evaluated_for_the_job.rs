@@ -169,7 +169,7 @@ fn the_evaluation_for_the_job_is_filed_after_the_steps_errors() {
                 "jobEnvironments[1] -> enableIf",
                 "Param.X // Param.Y > 1",
                 "~~~~~~~~^~~~~~~~~~",
-                "Resolved for Step 'S'.",
+                "Evaluated for Step 'S'.",
             ),
             &division_error(
                 "jobEnvironments[0] -> enableIf",
@@ -198,7 +198,7 @@ fn host_requirements_no_step_requests_are_resolved_for_the_job_once() {
         &[],
         &[("Y", "0")],
         &[&format!(
-            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFailed to parse interpolation expression at [0, 22]. Division by zero. {REQUIREMENTS_NOTE}\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~"
+            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Division by zero. {REQUIREMENTS_NOTE}\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~"
         )],
     );
 }
@@ -219,7 +219,7 @@ fn an_enable_if_an_applied_step_evaluates_is_not_evaluated_for_the_job_again() {
             "jobEnvironments[0] -> enableIf",
             "Param.X // Param.Y > 0",
             "~~~~~~~~^~~~~~~~~~",
-            "Resolved for Step 'S'.",
+            "Evaluated for Step 'S'.",
         )],
     );
     // 10 // N fails only for an N of 0, which no Step supplies.
@@ -266,7 +266,7 @@ fn host_requirements_only_a_pending_step_resolves_are_resolved_for_the_job() {
     );
     let error = |note: &str| {
         format!(
-            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFailed to parse interpolation expression at [0, 22]. Division by zero. {note}\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~"
+            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Division by zero. {note}\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~"
         )
     };
     creation_fails(
@@ -359,6 +359,35 @@ fn a_skipped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
         &create_with(&jt, &[], &[("Y", "0")]).unwrap_err().to_string(),
         "JobTemplate",
         &["steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Division by zero\n  Param.X // Param.Y > 0\n  ~~~~~~~~^~~~~~~~~~"],
+    );
+}
+
+/// Two skipped Steps' Step Environment errors evaluated once for the Job
+/// are filed by Step, in template order, and then by entry: S's second
+/// entry's before T's first.
+#[test]
+fn two_skipped_steps_step_environment_errors_follow_the_template_order() {
+    let body = format!(
+        "steps:\n- name: S\n  enableIf: Param.Run\n  stepEnvironments:\n  - name: SEnv0\n    variables: {{V: v}}\n  - name: SEnv1\n    enableIf: Param.X // Param.Y > 0\n    variables: {{V: v}}\n{SCRIPT}- name: T\n  enableIf: Param.Run\n  stepEnvironments:\n  - name: TEnv0\n    enableIf: Param.X // Param.Y > 1\n    variables: {{V: v}}\n{SCRIPT}"
+    );
+    creation_fails(
+        &body,
+        &[],
+        &[("Run", "false"), ("Y", "0")],
+        &[
+            &division_error(
+                "steps[0] -> stepEnvironments[1] -> enableIf",
+                "Param.X // Param.Y > 0",
+                "~~~~~~~~^~~~~~~~~~",
+                STEP_NOTE,
+            ),
+            &division_error(
+                "steps[1] -> stepEnvironments[0] -> enableIf",
+                "Param.X // Param.Y > 1",
+                "~~~~~~~~^~~~~~~~~~",
+                STEP_NOTE,
+            ),
+        ],
     );
 }
 

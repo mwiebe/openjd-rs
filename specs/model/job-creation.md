@@ -1534,8 +1534,8 @@ the selection of every Step, top-level and loop body, whatever its `enableIf`:
 An error that holds for several Steps, such as an Environment's `enableIf` that fails, or is
 `false` for an `ALWAYS` Environment, its `hostRequirements` failing to resolve, or a
 non-literal parameter `default` that fails its definition, is filed once per Step, naming
-only that Step ("Resolved for Step 'A'.", "for Step 'T', which does not supply this
-parameter"), since each Step's selection is applied or never made on its own. Without
+only that Step ("Evaluated for Step 'A'." on an `enableIf`, "Resolved for Step 'A'." on
+`hostRequirements`, "for Step 'T', which does not supply this parameter"), since each Step's selection is applied or never made on its own. Without
 `CONTROL_FLOW` it is filed once, naming every Step it holds for (a failed `default`, the
 first). A Step's selection errors keep the paths and order `create_job` reports
 them in (`JobTemplate ->` first when Environment Templates are attached).
@@ -1606,7 +1606,8 @@ selections it works out for Steps whose selection it does not apply do not count
   Step of [Evaluated for the Job](#evaluated-for-the-job), which a stopped Step gets as a Step
   whose remaining group is not evaluated.
 
-Each is filed as without `CONTROL_FLOW`, after every Step's step 6 or step 8 errors, and is not
+Each is filed as without `CONTROL_FLOW`, after every Step's step 6 or step 8 errors (a Step
+Environment's by Step, in template order, then by entry), and is not
 dropped with a skipped Step's errors. It decides nothing for any Step: a Step whose selection or
 remaining group comes later evaluates these fields with its own values.
 
