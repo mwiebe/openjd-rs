@@ -159,7 +159,7 @@ This mirrors the PyO3 pattern used in the Python bindings where `PyJobTemplate` 
 
 Callers who want non-throwing validation use `try { decodeJobTemplate(...) } catch (e) { ... }` — matching how the Python bindings handle validation errors. There is no separate `validateTemplate` function.
 
-`DocumentType` is a top-level enum with variants `Yaml` and `Json`. Mirrors `openjd_model::parse::DocumentType` and the Python `openjd._openjd_rs.DocumentType`.
+`DocumentType` is a top-level enum with variants `Yaml` and `Json`. Mirrors `openjd_model::DocumentType` and the Python `openjd._openjd_rs.DocumentType`.
 
 `CallerLimits` is a structural type (plain JS object) with optional camelCase keys mirroring `openjd_model::CallerLimits`. Omit or pass `undefined` for spec-only limits. Passing an empty object (`{}`) is equivalent to `undefined`. All fields are optional:
 

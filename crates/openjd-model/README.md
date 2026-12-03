@@ -40,7 +40,8 @@ Rust **1.97.0**. Enforced in CI.
 ## Quick example
 
 ```rust
-use openjd_model::{parse, CallerLimits, DocumentType};
+use openjd_model::template::parse;
+use openjd_model::{CallerLimits, DocumentType};
 
 let yaml = r#"
 specificationVersion: jobtemplate-2023-09
@@ -62,6 +63,8 @@ let value = parse::document_string_to_object(yaml, DocumentType::Yaml, &caller_l
 let template = parse::decode_job_template(value, None, &caller_limits)?;
 
 assert_eq!(template.name.raw(), "DemoJob");
+assert_eq!(template.steps.len(), 1);
+assert_eq!(template.steps[0].name, "DemoStep");
 # Ok::<(), openjd_model::ModelError>(())
 ```
 

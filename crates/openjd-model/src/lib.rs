@@ -50,3 +50,11 @@ pub use types::{
 mod test_expr_param_constraints;
 #[cfg(test)]
 mod test_instantiate_and_display;
+
+/// Runs the Rust code blocks in `README.md` as doctests, so the README's
+/// examples compile and pass under `cargo test --doc`. The item exists only
+/// while rustdoc collects doctests, so it is not part of the public API or
+/// the rendered documentation.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
