@@ -348,14 +348,15 @@ fn the_sample_job_is_rejected_with_a_conda_environment_that_declares_none() {
     // (§3.2 constraint 5): one error per entry.
     let label = "'Conda' (EnvironmentTemplate[0])";
     let expected = [
-        (0, 0, "Packages"),
-        (1, 1, "Packages"),
-        (2, 1, "Channels, Packages"),
-        (3, 1, "Packages"),
+        (0, 0, "DecodeFrames", "Packages"),
+        (1, 1, "SolveSfM", "Packages"),
+        (2, 1, "Composite", "Channels, Packages"),
+        (3, 1, "EncodeVideo", "Packages"),
     ]
-    .map(|(step, dep, keys)| {
+    .map(|(step, dep, name, keys)| {
         none_declared(
             &format!("JobTemplate -> steps[{step}] -> dependencies[{dep}]"),
+            name,
             label,
             keys,
         )
@@ -499,6 +500,7 @@ fn labels_name_the_attachments() {
         "Submission",
         &[&undeclared(
             "JobTemplate -> steps[0] -> dependencies[0]",
+            "S",
             "Bogus",
             "'Conda' (conda.yaml)",
             "Packages, Channels",
@@ -530,8 +532,8 @@ fn bare_conda(activation: &str) -> String {
 fn an_entrys_parameters_to_an_environment_that_declares_none() {
     let entry = "JobTemplate -> steps[0] -> dependencies[0]";
     let label = "'Conda' (EnvironmentTemplate[0])";
-    let packages = none_declared(entry, label, "Packages");
-    let both = none_declared(entry, label, "Channels, Packages");
+    let packages = none_declared(entry, "S", label, "Packages");
+    let both = none_declared(entry, "S", label, "Channels, Packages");
     let optional = steps_naming("Conda", false, "{Packages: [a, b], Channels: x}");
     let required_jt = steps_naming("Conda", true, "{Packages: x}");
     let bare = bare_conda("");
@@ -617,6 +619,7 @@ fn an_environment_that_declares_none_rejects_an_optional_entrys_parameters_whate
     let jt = steps_naming("Conda", false, "{Packages: [a, b]}");
     let expected = none_declared(
         "JobTemplate -> steps[0] -> dependencies[0]",
+        "S",
         "'Conda' (EnvironmentTemplate[0])",
         "Packages",
     );
@@ -652,7 +655,7 @@ fn a_job_environment_that_declares_none_rejects_an_entrys_parameters() {
              Plain{required}{enable_if}, parameters: {{A: x, B: y}}}}\n  {RUN}\n"
         )
     };
-    let expected = none_declared("steps[0] -> dependencies[0]", "'Plain'", "A, B");
+    let expected = none_declared("steps[0] -> dependencies[0]", "S", "'Plain'", "A, B");
     for required in ["", ", required: true"] {
         job_err(&jt(required, ""), &[&expected]);
     }
@@ -731,11 +734,13 @@ fn every_optional_entry_of_any_step_gets_its_own_error_with_the_documents_label(
     let expected = [
         none_declared(
             "JobTemplate -> steps[1] -> dependencies[0]",
+            "T",
             "'Conda' (queue/conda.yaml)",
             "P",
         ),
         none_declared(
             "JobTemplate -> steps[1] -> dependencies[1]",
+            "T",
             "'Other' (EnvironmentTemplate[1])",
             "Q",
         ),
@@ -834,7 +839,10 @@ fn constraints_5_to_7_at_check() {
     .concat();
     let missing_q = at(
         "JobTemplate -> steps[0]",
-        &missing_attached_parameters_message("'Q' of Environment 'E' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message(
+            "S",
+            "'Q' of Environment 'E' (EnvironmentTemplate[0])",
+        ),
     );
     table(
         &[
@@ -845,8 +853,9 @@ fn constraints_5_to_7_at_check() {
                     &[CONDA],
                     &[
                         "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> \
-                       Bogus:\n\tEnvironment 'Conda' (EnvironmentTemplate[0]) declares no \
-                       parameter 'Bogus'. Declared: Packages, Channels.",
+                       Bogus:\n\tStep 'S' supplies parameter 'Bogus' to Environment 'Conda' \
+                       (EnvironmentTemplate[0]), which declares no such parameter. Declared: \
+                       Packages, Channels.",
                     ],
                 ),
             ),
@@ -886,6 +895,7 @@ fn constraints_5_to_7_at_check() {
                     &[&format!(
                         "JobTemplate -> steps[1]:\n\t{}",
                         missing_attached_parameters_message(
+                            "Omits",
                             "'Need' of Environment 'E' (EnvironmentTemplate[0])"
                         )
                     )],
@@ -916,7 +926,7 @@ fn constraints_5_to_7_at_check() {
                 case(
                     &requests_ext().replace(", parameters: {Product: maya}", ""),
                     &[&ext_attachment("ON_REQUEST")],
-                    Gives::Checked(vec![ext_missing(0)]),
+                    Gives::Checked(vec![ext_missing(0, "Requests")]),
                 ),
             ),
             (
@@ -932,7 +942,7 @@ fn constraints_5_to_7_at_check() {
                 case(
                     &early,
                     &[&ext_attachment("ALWAYS")],
-                    Gives::Checked(vec![ext_missing(1), ext_missing(2)]),
+                    Gives::Checked(vec![ext_missing(1, "Plain"), ext_missing(2, "Disabled")]),
                 ),
             ),
             (
@@ -1065,7 +1075,10 @@ fn what_check_counts_as_entered() {
     let os = "attributes: [{name: attr.worker.os.family, anyOf: [";
     let missing_n = at(
         "JobTemplate -> steps[0]",
-        &missing_attached_parameters_message("'N' of Environment 'A' (EnvironmentTemplate[0])"),
+        &missing_attached_parameters_message(
+            "S",
+            "'N' of Environment 'A' (EnvironmentTemplate[0])",
+        ),
     );
     let always_linux = format!(
         "{ENV_HEAD}environment:\n  name: C\n  activation: ALWAYS\n  envParameterDefinitions: \

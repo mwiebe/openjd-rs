@@ -33,6 +33,11 @@ pub const ALLOW: &[&str] = &[
     "TASK_CHUNKING",
 ];
 
+/// The caller limits the tests decode with: the defaults.
+pub fn limits() -> CallerLimits {
+    CallerLimits::default()
+}
+
 /// Parse YAML as `openjd check` does (strict booleans, so a key such as `N` stays a string).
 pub fn yaml(s: &str) -> serde_json::Value {
     document_string_to_object(s, DocumentType::Yaml, &CallerLimits::default()).unwrap()
@@ -145,6 +150,10 @@ pub fn doc_expect(doc: &str, expected: &[String]) {
         (false, false) => job_err(doc, &expected),
     }
 }
+
+// ---------------------------------------------------------------------
+// Template text
+// ---------------------------------------------------------------------
 
 // ---------------------------------------------------------------------
 // Template text
@@ -292,6 +301,10 @@ pub fn assert_message<T: std::fmt::Debug>(result: Result<T, ModelError>, expecte
     assert_eq!(err.to_string(), expected);
 }
 
+// ---------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------
+
 /// One error as reported: `message` at `path`.
 pub fn at(path: &str, message: &str) -> String {
     format!("{path}:\n\t{message}")
@@ -308,30 +321,38 @@ pub const EVERY_ATTACHED_ENVIRONMENT: &str =
      with activation BY_DEFAULT that the Step does not decline, and each one with activation \
      ON_REQUEST that the Step requests; Template Schemas §3.2.1";
 
-/// The constraint 7 message for the reason `why`, listing `missing` (for example `'P' of Environment 'E'`).
-pub fn must_supply(why: &str, missing: &str) -> String {
+/// The constraint 7 message for Step `step` and the reason `why`, listing
+/// `missing` (for example `'P' of Environment 'E'`): "parameter" when it
+/// names one parameter (no ", " or "; " outside [`DISABLED_NOTE`]), else
+/// "parameters".
+pub fn must_supply(step: &str, why: &str, missing: &str) -> String {
+    let names = missing.replace(DISABLED_NOTE, "");
+    let one = !names.contains(", ") && !names.contains("; ");
+    let parameters = if one { "parameter" } else { "parameters" };
     format!(
-        "must supply, in an 'environment:' dependency, every parameter without a default of each \
-         Environment that applies to it ({why}), whatever that Environment's own enableIf is; \
-         missing: {missing}."
+        "Step '{step}' does not supply required {parameters} {missing}. In an 'environment:' \
+         dependency, a Step must supply every parameter without a default of each Environment \
+         that applies to it ({why}), whatever that Environment's own enableIf is."
     )
 }
 
 /// [`must_supply`] for the Job Template's own Environments.
-pub fn missing_parameters_message(missing: &str) -> String {
-    must_supply(EVERY_JOB_ENVIRONMENT, missing)
+pub fn missing_parameters_message(step: &str, missing: &str) -> String {
+    must_supply(step, EVERY_JOB_ENVIRONMENT, missing)
 }
 
 /// [`must_supply`] for attached Environments.
-pub fn missing_attached_parameters_message(missing: &str) -> String {
-    must_supply(EVERY_ATTACHED_ENVIRONMENT, missing)
+pub fn missing_attached_parameters_message(step: &str, missing: &str) -> String {
+    must_supply(step, EVERY_ATTACHED_ENVIRONMENT, missing)
 }
 
-/// The constraint 7 error at `steps[step]` for the attached `Ext`'s missing `Product`.
-pub fn ext_missing(step: usize) -> String {
+/// The constraint 7 error at `steps[step]`, the Step `name`, for the attached `Ext`'s missing
+/// `Product`.
+pub fn ext_missing(step: usize, name: &str) -> String {
     format!(
         "JobTemplate -> steps[{step}]:\n\t{}",
         missing_attached_parameters_message(
+            name,
             "'Product' of Environment 'Ext' (EnvironmentTemplate[0])"
         )
     )
@@ -433,21 +454,26 @@ pub const UNDECLINED: &str = "Its activation is BY_DEFAULT, so it applies to eve
                               and exclusiveGroup (§3.2 constraint 7), and at least one Step does \
                               not decline it";
 
-/// The error at `entry` for its `key`, which the Environment `label` (declaring `declared`) lacks.
-pub fn undeclared(entry: &str, key: &str, label: &str, declared: &str) -> String {
+/// The error at Step `step`'s `entry` for its `key`, which the Environment `label` (declaring `declared`) lacks.
+pub fn undeclared(entry: &str, step: &str, key: &str, label: &str, declared: &str) -> String {
     format!(
-        "{entry} -> parameters -> {key}:\n\tEnvironment {label} declares no parameter '{key}'. \
-         Declared: {declared}."
+        "{entry} -> parameters -> {key}:\n\tStep '{step}' supplies parameter '{key}' to \
+         Environment {label}, which declares no such parameter. Declared: {declared}."
     )
 }
 
-/// The constraint 5 error at `entry` for its `keys` (a sorted, comma-separated list), which the
+/// The constraint 5 error at `entry`, the Step `step`'s, for its `keys` (a sorted, comma-separated list), which the
 /// Environment `label` takes none of, since it declares no parameters, whatever the entry's
 /// `required` says.
-pub fn none_declared(entry: &str, label: &str, keys: &str) -> String {
+pub fn none_declared(entry: &str, step: &str, label: &str, keys: &str) -> String {
+    let parameters = if keys.contains(", ") {
+        "parameters"
+    } else {
+        "parameter"
+    };
     format!(
-        "{entry} -> parameters:\n\tEnvironment {label} declares no parameters, so this entry must \
-         not supply any; it supplies {keys}."
+        "{entry} -> parameters:\n\tStep '{step}' supplies {parameters} {keys} to Environment \
+         {label}, which declares no parameters, so this entry must not supply any."
     )
 }
 
@@ -943,6 +969,10 @@ pub fn discarded(
         name: name.to_string(),
     }
 }
+
+// ---------------------------------------------------------------------
+// Tables
+// ---------------------------------------------------------------------
 
 // ---------------------------------------------------------------------
 // Tables

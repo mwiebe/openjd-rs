@@ -8,8 +8,9 @@
 //! without `{{ }}`, or a boolean, integer, or float scalar used as written.
 //! [`ExprField`] is the value as a template writes it. The crate-private
 //! functions below check it against the field's **target type**: at
-//! template validation ([`validate`]) and when it is evaluated ([`resolve`]).
-//! Each field that uses the type supplies its own target type, scope, and
+//! template validation ([`validate`]), before its stage, where it may be
+//! known ([`known_value`]), and when it is evaluated ([`resolve`]). Each
+//! field that uses the type supplies its own target type, scope, and
 //! stage, so later fields reuse the checker unchanged.
 
 use openjd_expr::{
@@ -309,6 +310,13 @@ pub(crate) fn validate(
     let value = ev
         .evaluate(&parsed, symtab)
         .map_err(|e| format!("Invalid expression: {e}"))?;
+    // A static type of `any` gives no type to check: a `let` binding
+    // that failed, which pass 8 reports itself, is bound so.
+    if let Err(TypeFitError::Mismatch(t)) = value.expr_type().fit_with_int_widening(target) {
+        if t.code() == openjd_expr::TypeCode::Any {
+            return Ok(());
+        }
+    }
     fit_type(&value, target)
 }
 
@@ -819,5 +827,15 @@ mod tests {
         assert_ne!(expr("ab"), expr("ba"));
         assert_eq!(ExprField::Bool(true), ExprField::Bool(true));
         assert_ne!(ExprField::Bool(true), ExprField::Bool(false));
+    }
+
+    #[test]
+    fn as_bool_reads_only_a_boolean_scalar() {
+        assert_eq!(ExprField::Bool(true).as_bool(), Some(true));
+        assert_eq!(ExprField::Bool(false).as_bool(), Some(false));
+        // A constant expression is evaluated like any other, not read.
+        assert_eq!(expr("true").as_bool(), None);
+        assert_eq!(ExprField::Int(1).as_bool(), None);
+        assert_eq!(ExprField::Null.as_bool(), None);
     }
 }

@@ -251,7 +251,7 @@ fn the_template_validation_style_checks_come_first() {
                 let x = below_minimum_default("X");
                     Submission::of(jt, vec![x], &[])
                 },
-                "Model validation error: 3 validation errors for Submission\nJobTemplate -> jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tParameter 'N': value 1 is less than minimum 5\nEnvironmentTemplate[0] -> environment -> envParameterDefinitions[0] -> default:\n\tParameter 'N': value 1 is less than minimum 5\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'J'.",
+                "Model validation error: 3 validation errors for Submission\nJobTemplate -> jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tParameter 'N': value 1 is less than minimum 5\nEnvironmentTemplate[0] -> environment -> envParameterDefinitions[0] -> default:\n\tParameter 'N': value 1 is less than minimum 5\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.",
             ),
         ),
         (
@@ -356,7 +356,7 @@ fn errors_are_reported_by_step_then_by_step() {
                     missing_entry("steps[1] -> dependencies[0] -> environment", "Missing", &[]),
                     at(
                         "steps[0]",
-                        &missing_parameters_message("'Seats' of Environment 'Lic'")
+                        &missing_parameters_message("A", "'Seats' of Environment 'Lic'")
                     )
                 ),
             ),
@@ -402,12 +402,13 @@ fn errors_are_reported_by_step_then_by_step() {
             at(
                 "JobTemplate -> steps[0]",
                 &missing_attached_parameters_message(
+                    "A",
                     "'P' of Environment 'Y' (EnvironmentTemplate[1])",
                 ),
             ),
             at(
                 "JobTemplate -> steps[0]",
-                &missing_parameters_message("'Q' of Environment 'K'"),
+                &missing_parameters_message("A", "'Q' of Environment 'K'"),
             ),
             failing("EnvironmentTemplate[0] -> environment", "Step 'A'"),
             failing("JobTemplate -> jobEnvironments[0]", "Step 'A'"),
@@ -469,7 +470,7 @@ fn errors_are_reported_by_step_then_by_step() {
              {{Z: 1}}}}]\n  script: {{actions: {{onRun: {{command: x, args: \
              ['{{{{Param.L[4]}}}}']}}}}}}\n"
     );
-        rows.push(("stages within one Step", case(&jt, &[], "Model validation error: 4 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tEnvironment 'J' declares no parameter 'Z'. Declared: P.\nsteps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'J'.\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1. Evaluated for Step 'S'.\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+        rows.push(("stages within one Step", case(&jt, &[], "Model validation error: 4 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J', which declares no such parameter. Declared: P.\nsteps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1. Evaluated for Step 'S'.\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     {
         // In S: Y's missing P (step 5, at the second place) and the Job
@@ -487,7 +488,7 @@ fn errors_are_reported_by_step_then_by_step() {
     );
         let x = env(&format!("name: X, {FAILING}"));
         let y = env("name: Y, envParameterDefinitions: [{name: P, type: STRING}]");
-        rows.push(("step 5 before an earlier Environment's step 6", case(&jt, &[&x, &y], "Model validation error: 4 validation errors for Submission\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'P' of Environment 'Y' (EnvironmentTemplate[1]).\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> Q:\n\tEnvironment 'J' declares no parameter 'Q'. Declared: P.\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+        rows.push(("step 5 before an earlier Environment's step 6", case(&jt, &[&x, &y], "Model validation error: 4 validation errors for Submission\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'Y' (EnvironmentTemplate[1]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' to Environment 'J', which declares no such parameter. Declared: P.\nEnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be evaluated: Cannot convert 'abc' to int. Evaluated for Step 'S'.\n  int(Env.Param.S) > 0\n  ^~~~~~~~~~~~~~~~\nJobTemplate -> steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     {
         // X (first attached) has a value below its minimum (§7.4.1 step 7); Y
@@ -501,15 +502,7 @@ fn errors_are_reported_by_step_then_by_step() {
              minValue: 5}]",
         );
         let y = env("name: Y, envParameterDefinitions: [{name: P, type: STRING}]");
-        rows.push(("a later attachment's missing value before an earlier one's value", case(&jt, &[&x, &y], "Model validation error: 2 validation errors for Submission\n\
-             JobTemplate -> steps[0]:\n\tmust supply, in an \
-             'environment:' dependency, every parameter without a default of each Environment that applies to \
-             it (every attached Environment with activation ALWAYS, each one with \
-             activation BY_DEFAULT that the Step does not decline, and each one with activation \
-             ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'P' of \
-             Environment 'Y' (EnvironmentTemplate[1]).\n\
-             JobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value \
-             1 is less than minimum 5")));
+        rows.push(("a later attachment's missing value before an earlier one's value", case(&jt, &[&x, &y], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'Y' (EnvironmentTemplate[1]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5")));
     }
     {
         // A, X1 and X are attached. X is named like S's Step Environment and
@@ -542,7 +535,7 @@ fn errors_are_reported_by_step_then_by_step() {
             ),
         );
         let u = env("name: U, envParameterDefinitions: [{name: P, type: STRING}]");
-        rows.push(("without ENV_PARAMS, an unreachable attachment after the Steps' constraint 7 errors", case(&jt, &[&u, &missing_q("Y")], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'Q' of Environment 'Y' (EnvironmentTemplate[1]).\nEnvironmentTemplate[0] -> environment -> envParameterDefinitions:\n\tEnvironment 'U' has the same name as a jobEnvironments entry of the Job Template, so no 'environment:' dependency can reach it (Template Schemas §3.2.1 item 4), and it has parameters without a default that no Step can supply: P. Its activation is BY_DEFAULT, so every Session enters it, and the submission is rejected (§3.2.1).")));
+        rows.push(("without ENV_PARAMS, an unreachable attachment after the Steps' constraint 7 errors", case(&jt, &[&u, &missing_q("Y")], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'Q' of Environment 'Y' (EnvironmentTemplate[1]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is.\nEnvironmentTemplate[0] -> environment -> envParameterDefinitions:\n\tEnvironment 'U' has the same name as a jobEnvironments entry of the Job Template, so no 'environment:' dependency can reach it (Template Schemas §3.2.1 item 4), and it has parameters without a default that no Step can supply: P. Its activation is BY_DEFAULT, so every Session enters it, and the submission is rejected (§3.2.1).")));
     }
     {
         // No ENV_PARAMS in the Job Template. S1's timeout is a
@@ -566,13 +559,12 @@ fn errors_are_reported_by_step_then_by_step() {
                  amount.worker.vcpu, min: \"{{Env.Param.L[4]}}\"}]}, variables: {V: b}}\n";
         let missing_parameters_message = |step: usize| {
             format!(
-            "JobTemplate -> steps[{step}]:\n\tmust supply, in an 'environment:' dependency, \
-                 every parameter without a default of each Environment that applies to it (every \
-                 attached Environment with activation ALWAYS, each one with activation BY_DEFAULT \
-                 that the Step does not decline, and each one with activation ON_REQUEST that the \
-                 Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'Y' of Environment 'A' \
-                 (EnvironmentTemplate[0])."
-        )
+                "JobTemplate -> steps[{step}]:\n\t{}",
+                missing_attached_parameters_message(
+                    &format!("S{step}"),
+                    "'Y' of Environment 'A' (EnvironmentTemplate[0])"
+                )
+            )
         };
         let enable_if = "EnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be \
                          evaluated: Division by zero. Evaluated for Steps 'S0' and 'S1'.\n  \
@@ -625,7 +617,7 @@ fn errors_are_reported_by_step_then_by_step() {
                   - name: S1\n  dependencies: [{environment: Q, enableIf: \"Param.B\"}, \
                   {environment: E1}]\n  hostRequirements: {amounts: [{name: amount.custom, max: \
                   9}]}\n  script: {actions: {onRun: {command: x}}}\n";
-        rows.push(("the single-layer and conflict errors under their Step", case(jt, &[], "Model validation error: 4 validation errors for JobTemplate\nsteps[1]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'Q'.\nsteps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W1' (stepEnvironments), 'W2' (stepEnvironments). A Session may have at most one Environment defining wrap hooks (RFC 0008).\nsteps[0]:\n\tStep 'S0': no host can satisfy the combined host requirements for amount 'amount.custom': jobEnvironments[0] -> hostRequirements (Environment 'E') requires min 4, and steps[0] -> hostRequirements requires max 2. Template Schemas §3.3.3.\njobEnvironments[2] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S1'.\n  Param.L[4]\n  ~~~~~~~^~~")));
+        rows.push(("the single-layer and conflict errors under their Step", case(jt, &[], "Model validation error: 4 validation errors for JobTemplate\nsteps[1]:\n\tStep 'S1' does not supply required parameter 'P' of Environment 'Q'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\nsteps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W1' (stepEnvironments), 'W2' (stepEnvironments). A Session may have at most one Environment defining wrap hooks (RFC 0008).\nsteps[0]:\n\tStep 'S0': no host can satisfy the combined host requirements for amount 'amount.custom': jobEnvironments[0] -> hostRequirements (Environment 'E') requires min 4, and steps[0] -> hostRequirements requires max 2. Template Schemas §3.3.3.\njobEnvironments[2] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S1'.\n  Param.L[4]\n  ~~~~~~~^~~")));
     }
     {
         // In Step S: J's value below its minimum (step 7, at J's place), the
@@ -683,7 +675,7 @@ fn errors_are_reported_by_step_then_by_step() {
             "specificationVersion: environment-2023-09\nextensions: [WRAP_ACTIONS, EXPR]\n\
              environment: {{name: W2, {WRAP}}}\n"
         );
-        rows.push(("without ENV_PARAMS, the single-layer rule after the Step's Environments", case(&jt, &[&w2, &missing_q("Y")], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'Q' of Environment 'Y' (EnvironmentTemplate[1]).\nJobTemplate -> steps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W2' (EnvironmentTemplate[0]), 'W1'. A Session may have at most one Environment defining wrap hooks (RFC 0008).")));
+        rows.push(("without ENV_PARAMS, the single-layer rule after the Step's Environments", case(&jt, &[&w2, &missing_q("Y")], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'Q' of Environment 'Y' (EnvironmentTemplate[1]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is.\nJobTemplate -> steps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W2' (EnvironmentTemplate[0]), 'W1'. A Session may have at most one Environment defining wrap hooks (RFC 0008).")));
     }
     {
         // Inner's enableIf fails (step 6), so it is checked as if enabled: with
@@ -722,6 +714,7 @@ fn an_unreachable_attachments_error_follows_the_steps_values() {
             &at(
                 "JobTemplate -> steps[0]",
                 &missing_attached_parameters_message(
+                    "S",
                     "'R' of Environment 'Other' (EnvironmentTemplate[1])",
                 ),
             ),
@@ -774,14 +767,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
             "name: Y, activation: ON_REQUEST, envParameterDefinitions: [{name: N, type: INT, \
              minValue: 5}]",
         );
-        rows.push(("the Environment order, not the order found", case(&jt, &[&x, &y], "Model validation error: 2 validation errors for Submission\n\
-             JobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every \
-             parameter without a default of each Environment that applies to it (every attached \
-             Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step \
-             does not decline, and each one with activation ON_REQUEST that the Step requests; \
-             Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'P' of Environment 'X' (EnvironmentTemplate[0]).\n\
-             JobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value \
-             1 is less than minimum 5")));
+        rows.push(("the Environment order, not the order found", case(&jt, &[&x, &y], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'X' (EnvironmentTemplate[0]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5")));
     }
     {
         // Entry 0 names the Job Environment J (an expression enableIf, so
@@ -798,7 +784,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
             "name: X, activation: ON_REQUEST, envParameterDefinitions: [{name: P, type: \
                      STRING, default: p}]",
         );
-        rows.push(("step 5 by Environment order", case(&jt, &[&x], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0] -> dependencies[1] -> parameters -> Q:\n\tEnvironment 'X' (EnvironmentTemplate[0]) declares no parameter 'Q'. Declared: P.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> Q:\n\tEnvironment 'J' declares no parameter 'Q'. Declared: P.")));
+        rows.push(("step 5 by Environment order", case(&jt, &[&x], "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0] -> dependencies[1] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' to Environment 'X' (EnvironmentTemplate[0]), which declares no such parameter. Declared: P.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' to Environment 'J', which declares no such parameter. Declared: P.")));
     }
     {
         // The attachment X, named like S's Step Environment, has a parameter
@@ -819,7 +805,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
              variables: {{V: s}}}}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
         );
         let x = env("name: X, envParameterDefinitions: [{name: Q, type: STRING}]");
-        rows.push(("step 5 by Environment order, before step 7", case(&jt, &[&x], "Model validation error: 3 validation errors for Submission\nJobTemplate -> steps[0]:\n\tcannot supply the parameters without a default of Environment 'X' (EnvironmentTemplate[0]): Q. It has the same name as a stepEnvironments entry of this Step, so no 'environment:' dependency of this Step can reach it (Template Schemas §3.2.1 item 5), and its activation is BY_DEFAULT, so it applies to this Step (§3.2 constraint 7).\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'J1'.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5")));
+        rows.push(("step 5 by Environment order, before step 7", case(&jt, &[&x], "Model validation error: 3 validation errors for Submission\nJobTemplate -> steps[0]:\n\tcannot supply the parameters without a default of Environment 'X' (EnvironmentTemplate[0]): Q. It has the same name as a stepEnvironments entry of this Step, so no 'environment:' dependency of this Step can reach it (Template Schemas §3.2.1 item 5), and its activation is BY_DEFAULT, so it applies to this Step (§3.2 constraint 7).\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J1'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\nJobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5")));
     }
     {
         // X0 needs nothing; X1 has an undeclared key (step 5, at X1's place)
@@ -840,16 +826,13 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
         let x0p = env("name: X0, envParameterDefinitions: [{name: P, type: STRING}]");
         let missing_parameters_message = |missing: &str| {
             format!(
-                "JobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every \
-                 parameter without a default of each Environment that applies to it (every attached \
-                 Environment with activation ALWAYS, each one with activation BY_DEFAULT that the \
-                 Step does not decline, and each one with activation ON_REQUEST that the Step \
-                 requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; \
-                 missing: {missing}."
+                "JobTemplate -> steps[0]:\n\t{}",
+                missing_attached_parameters_message("S", missing)
             )
         };
-        let key = "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> Z:\n\tEnvironment \
-                   'X1' (EnvironmentTemplate[1]) declares no parameter 'Z'. Declared: N.";
+        let key = "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' \
+                   supplies parameter 'Z' to Environment 'X1' (EnvironmentTemplate[1]), which \
+                   declares no such parameter. Declared: N.";
         let value = "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tParameter \
                      'N': value 1 is less than minimum 5";
         rows.push((
@@ -895,7 +878,7 @@ fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
              {{environment: J0, enableIf: \"Param.B\"}}]\n  \
              script: {{actions: {{onRun: {{command: x}}}}}}\n"
         );
-        rows.push(("the Job Environments' constraint 7 at its first Environment", case(&jt, &[], "Model validation error: 3 validation errors for JobTemplate\nsteps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'P' of Environment 'J0'; 'Q' of Environment 'J1'.\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tEnvironment 'J1' declares no parameter 'Z'. Declared: Q, R.\nsteps[0] -> dependencies[0] -> parameters -> R:\n\tParameter 'R': value 1 is less than minimum 5")));
+        rows.push(("the Job Environments' constraint 7 at its first Environment", case(&jt, &[], "Model validation error: 3 validation errors for JobTemplate\nsteps[0]:\n\tStep 'S' does not supply required parameters 'P' of Environment 'J0'; 'Q' of Environment 'J1'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J1', which declares no such parameter. Declared: Q, R.\nsteps[0] -> dependencies[0] -> parameters -> R:\n\tParameter 'R': value 1 is less than minimum 5")));
     }
     {
         // For Step S, the attachment X1, the Job Environment J, and the Step
@@ -1255,7 +1238,7 @@ fn an_error_of_steps_2_to_4_stops_its_step() {
         );
         rows.push(("the spec's example: the step 3 error alone", case(&jt, &[], "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> dependencies[1] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and no Environment Template is attached. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).")));
         let fixed = jt.replace(", {environment: Missing}", "");
-        rows.push(("the spec's example without the step 3 error", case(&fixed, &[], "Model validation error: 1 validation error for JobTemplate\nsteps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: 'Seats' of Environment 'Lic'.")));
+        rows.push(("the spec's example without the step 3 error", case(&fixed, &[], "Model validation error: 1 validation error for JobTemplate\nsteps[0]:\n\tStep 'S' does not supply required parameter 'Seats' of Environment 'Lic'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.")));
     }
     {
         // Step S enters the wrapping W1 and W2 (W2's enableIf is an expression,
@@ -1396,7 +1379,7 @@ fn an_error_of_steps_2_to_4_stops_its_step() {
              minValue: 5}]",
         );
         let y = env("name: Y, envParameterDefinitions: [{name: P, type: STRING}]");
-        rows.push(("a later Step's step 5 and 7 errors are kept", case(&jt, &[&x, &y], "Model validation error: 6 validation errors for Submission\nJobTemplate -> steps[0] -> dependencies[0] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and none of the attached Environment Templates (EnvironmentTemplate[0], EnvironmentTemplate[1]) defines it. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).\nJobTemplate -> steps[1] -> dependencies[0] -> parameters -> Z:\n\tEnvironment 'X' (EnvironmentTemplate[0]) declares no parameter 'Z'. Declared: N.\nJobTemplate -> steps[1]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'P' of Environment 'Y' (EnvironmentTemplate[1]).\nJobTemplate -> steps[1] -> dependencies[2] -> parameters -> Z:\n\tEnvironment 'F' declares no parameter 'Z'. Declared: Q.\nJobTemplate -> steps[1] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5\nJobTemplate -> steps[1] -> dependencies[1] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5")));
+        rows.push(("a later Step's step 5 and 7 errors are kept", case(&jt, &[&x, &y], "Model validation error: 6 validation errors for Submission\nJobTemplate -> steps[0] -> dependencies[0] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and none of the attached Environment Templates (EnvironmentTemplate[0], EnvironmentTemplate[1]) defines it. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).\nJobTemplate -> steps[1] -> dependencies[0] -> parameters -> Z:\n\tStep 'S1' supplies parameter 'Z' to Environment 'X' (EnvironmentTemplate[0]), which declares no such parameter. Declared: N.\nJobTemplate -> steps[1]:\n\tStep 'S1' does not supply required parameter 'P' of Environment 'Y' (EnvironmentTemplate[1]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is.\nJobTemplate -> steps[1] -> dependencies[2] -> parameters -> Z:\n\tStep 'S1' supplies parameter 'Z' to Environment 'F', which declares no such parameter. Declared: Q.\nJobTemplate -> steps[1] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5\nJobTemplate -> steps[1] -> dependencies[1] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5")));
     }
     create_errs(&rows);
 }
@@ -1621,7 +1604,7 @@ fn the_caller_limits_are_checked_only_when_there_is_no_other_error() {
             ),
             (
                 "without ENV_PARAMS, an attachment's missing value, not the task count",
-                row(three_tasks, Some(&[&a("{name: Y, type: STRING}")]), tasks(2), "Model validation error: 1 validation error for Submission\nJobTemplate -> steps[0]:\n\tmust supply, in an 'environment:' dependency, every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is; missing: 'Y' of Environment 'A' (EnvironmentTemplate[0])."),
+                row(three_tasks, Some(&[&a("{name: Y, type: STRING}")]), tasks(2), "Model validation error: 1 validation error for Submission\nJobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter 'Y' of Environment 'A' (EnvironmentTemplate[0]). In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every attached Environment with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), whatever that Environment's own enableIf is."),
             ),
             (
                 "without ENV_PARAMS, the task count with an attachment",

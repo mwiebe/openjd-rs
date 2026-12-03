@@ -10,6 +10,7 @@
 //! - `hostRequirements` on an `<Environment>` (§4 item 5);
 //! - `enableIf` on an `<Environment>` (§4 item 6), on every position,
 //!   whose value pass 8 checks;
+//! - `exclusiveGroup` on an `<Environment>` (§4 item 7);
 //! - the `step:` form of a `<StepDependency>`, a synonym of `dependsOn:`
 //!   whose Step rules are pass 6's (§3.2 item 2);
 //! - the `environment:` form of a `<StepDependency>` (§3.2).
@@ -25,7 +26,7 @@
 //! - §4 item 3 constraints 1–3: 1–50 definitions with unique names; §4,
 //!   after item 10: no `envParameterDefinitions`, `activation`, or
 //!   `hostRequirements` on a `stepEnvironments` entry; §4 item 4: no
-//!   literal `enableIf: false` on an Environment with `activation: ALWAYS`,
+//!   `enableIf` known to be `false` on an Environment with `activation: ALWAYS`,
 //!   which cannot be disabled (§3.2.2 item 6);
 //! - §4.5 and its item 2: each type's definition checks (every Job
 //!   Parameter type is available, since `EXPR` is listed), which include
@@ -61,6 +62,9 @@
 //! values, `default`s, and `enableIf` expressions are checked against their
 //! scopes in pass 8.
 
+use super::helpers::{
+    validate_environment_name, validate_identifier, validate_parameter_definitions, EnvPlacement,
+};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -76,8 +80,6 @@ use crate::template::{
 use crate::types::{JobParameterType, ModelExtension, ValidationContext};
 
 use super::format_strings::KnownEnableIfs;
-use super::helpers::capped_name_list;
-use crate::template::is_identifier;
 
 /// §4 item 3 constraint 2 and §3.2 constraint 4: at most 50 definitions
 /// on an Environment and at most 50 entries in a `parameters` map. Fixed
@@ -86,16 +88,6 @@ const MAX_ENV_PARAMS: usize = 50;
 
 /// The longest list of declared names a constraint 5 message carries.
 const MAX_DECLARED_LIST_CHARS: usize = 512;
-
-/// Where an Environment sits, which decides whether it may declare
-/// parameters (§4, after item 10).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EnvPlacement {
-    /// A `jobEnvironments` entry or an Environment Template's `environment`.
-    Declaring,
-    /// A `stepEnvironments` entry.
-    Step,
-}
 
 /// One `jobEnvironments` entry, indexed for the checks of the entries that
 /// name it in passes 8 and 11. Built once per template, so each lookup is
@@ -362,8 +354,10 @@ pub(crate) fn defaults_taken<'a>(
     taken
 }
 
-/// The §3.2 constraint 7 message for one Step: `missing` holds each
-/// Environment's label and its missing parameter names, in order. `why`
+/// The §3.2 constraint 7 message for the Step named `step`: `missing` holds each
+/// Environment's label and its missing parameter names, in order. It
+/// opens with what is wrong (the Step and the parameters it does not
+/// supply), then gives the rule. `why`
 /// says which Environments apply to the Step, and cites the rule. A label
 /// in `disabled` names an Environment the Step has an `environment:` entry
 /// for whose `enableIf` disabled it (§3.2 item 3.2), which its group says,
@@ -381,6 +375,7 @@ pub(crate) fn defaults_taken<'a>(
 /// [`MAX_DECLARED_LIST_CHARS`] characters (the first name is always
 /// listed, however long), then "and N more".
 pub(crate) fn missing_parameters_message<L: AsRef<str>>(
+    step: &str,
     missing: &[(L, Vec<&str>)],
     why: &str,
     disabled: &HashSet<&str>,
@@ -424,10 +419,15 @@ pub(crate) fn missing_parameters_message<L: AsRef<str>>(
     if total > listed {
         list.push_str(&format!("; and {} more", total - listed));
     }
+    let parameters = if total == 1 {
+        "parameter"
+    } else {
+        "parameters"
+    };
     format!(
-        "must supply, in an 'environment:' dependency, every parameter without a default of each \
-         Environment that applies to it ({why}), whatever that Environment's own enableIf is; \
-         missing: {list}."
+        "Step '{step}' does not supply required {parameters} {list}. In an 'environment:' \
+         dependency, a Step must supply every parameter without a default of each Environment \
+         that applies to it ({why}), whatever that Environment's own enableIf is."
     )
 }
 
@@ -451,6 +451,9 @@ pub(crate) const EVERY_JOB_ENVIRONMENT: &str =
 /// Only the first undeclared key of an entry lists the declared names, so
 /// an entry with many does not repeat the list.
 pub(crate) struct SuppliedKeys<'a> {
+    /// The name of the Step whose entry supplies the keys, which every
+    /// message names first.
+    step: &'a str,
     /// How messages name the Environment: `'Name'`, plus the document for
     /// an attached one.
     label: &'a str,
@@ -464,16 +467,18 @@ pub(crate) struct SuppliedKeys<'a> {
 }
 
 impl<'a> SuppliedKeys<'a> {
-    /// The check of the entry whose `parameters` are at `params_path`,
-    /// for an Environment labelled `label` that declares `names`; `list`
-    /// caches their capped list across entries.
+    /// The check of Step `step`'s entry whose `parameters` are at
+    /// `params_path`, for an Environment labelled `label` that declares
+    /// `names`; `list` caches their capped list across entries.
     pub(crate) fn new(
+        step: &'a str,
         label: &'a str,
         names: &'a [&'a str],
         list: &'a OnceCell<String>,
         params_path: Vec<PathElement>,
     ) -> Self {
         Self {
+            step,
             label,
             names,
             list,
@@ -498,10 +503,16 @@ impl<'a> SuppliedKeys<'a> {
         errors.add(
             &self.params_path,
             format!(
-                "Environment {} declares no parameters, so this entry must not supply any; it \
-                 supplies {}.",
+                "Step '{}' supplies {} {} to Environment {}, which declares no parameters, so \
+                 this entry must not supply any.",
+                self.step,
+                if total == 1 {
+                    "parameter"
+                } else {
+                    "parameters"
+                },
+                capped_name_list(keys, total),
                 self.label,
-                capped_name_list(keys, total)
             ),
         );
         true
@@ -509,17 +520,19 @@ impl<'a> SuppliedKeys<'a> {
 
     /// Report `key`, which names no declared parameter.
     pub(crate) fn report_undeclared(&mut self, key: &str, errors: &mut ValidationErrors) {
+        let problem = format!(
+            "Step '{}' supplies parameter '{key}' to Environment {}, which declares no such \
+             parameter.",
+            self.step, self.label
+        );
         let msg = if self.listed {
-            format!("Environment {} declares no parameter '{key}'.", self.label)
+            problem
         } else {
             self.listed = true;
             let list = self
                 .list
                 .get_or_init(|| capped_name_list(self.names.iter().copied(), self.names.len()));
-            format!(
-                "Environment {} declares no parameter '{key}'. Declared: {list}.",
-                self.label
-            )
+            format!("{problem} Declared: {list}.")
         };
         errors.add(&path_field(&self.params_path, key), msg);
     }
@@ -645,7 +658,7 @@ pub fn validate_env_params_job_template(
             }
             // §4.1 `<EnvironmentName>`: the name is checked whatever the
             // entry's form, since an invalid name can never resolve.
-            check_environment_name(name, &path_field(&dep_path, "environment"), &limits, errors);
+            validate_environment_name(name, &path_field(&dep_path, "environment"), &limits, errors);
             // A malformed entry (`environment` with `dependsOn` or `step`)
             // is reported by pass 6; its environment half is not checked.
             if let Some(env_name) = dep.environment() {
@@ -762,17 +775,7 @@ fn check_environment(
     // Environment (constraint 1).
     if let Some(group) = &env.exclusive_group {
         let path = path_field(env_path, "exclusiveGroup");
-        if !is_identifier(group) || group.chars().count() > limits.max_identifier_len {
-            errors.add(
-                &path,
-                format!(
-                    "'{group}' is not a valid exclusiveGroup: it must match \
-                     [A-Za-z_][A-Za-z0-9_]* and be at most {} characters (Template Schemas \
-                     §7.1).",
-                    limits.max_identifier_len
-                ),
-            );
-        }
+        validate_identifier(group, "exclusiveGroup", &path, limits, errors);
         if !env.activation().allows_group() {
             errors.add(
                 &path,
@@ -862,8 +865,8 @@ struct StepCtx<'a> {
 /// rules for entries as written ([`check_entry_as_written`], and the form
 /// of each key and literal value), then constraints 5 and 6 for an entry
 /// known to be enabled. A disabled entry's parameters are not checked (§3.2 item 3.2),
-/// and one whose `enableIf` is not known may be disabled, so job creation
-/// checks it (§7.6 rule 5). An external Environment's definitions are
+/// and one whose `enableIf` is not known may be disabled, so it is checked
+/// when the Job is created (§7.6 rule 6). An external Environment's definitions are
 /// known only when the Job is created.
 fn check_environment_entry<'a>(
     dep: &'a StepDependency,
@@ -884,8 +887,15 @@ fn check_environment_entry<'a>(
         .is_some_and(|e| e.checks_values(KnownEntry::from_known_enable_if(known), Some(&params.0)));
     // Constraint 5.
     let label = format!("'{env_name}'");
-    let mut keys =
-        job_env.map(|e| SuppliedKeys::new(&label, &e.names, &e.declared, params_path.clone()));
+    let mut keys = job_env.map(|e| {
+        SuppliedKeys::new(
+            step.name,
+            &label,
+            &e.names,
+            &e.declared,
+            params_path.clone(),
+        )
+    });
     if keys
         .as_ref()
         .is_some_and(|k| k.report_if_none_declared(params.0.keys().map(String::as_str), errors))
@@ -1001,340 +1011,6 @@ fn check_key_as_written(
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) -> bool {
-    if !is_identifier(key) || key.chars().count() > limits.max_identifier_len {
-        errors.add(
-            path,
-            format!(
-                "'{key}' is not a valid parameter name: it must match \
-                 [A-Za-z_][A-Za-z0-9_]* and be at most {} characters.",
-                limits.max_identifier_len
-            ),
-        );
-        return false;
-    }
-    match value {
-        EnvironmentParameterValue::Literal(lit) => check_literal_form(lit, path, errors),
-        EnvironmentParameterValue::FormatString(_) => true,
-    }
-}
-
-/// §3.2 constraint 7, for Job Environments: every Step supplies every
-/// parameter without a `default` of every `jobEnvironments` entry that
-/// [applies](crate::template::EnvironmentActivation::applies) to it by its `activation` and
-/// the Step's entry for it, as far as that entry is known (§7.6 rule 5;
-/// [`KnownEnableIfs::entry`]). Its own `enableIf` (§4 item 6) and
-/// `exclusiveGroup` (§4 item 7) do not matter, so a Step that would leave
-/// it out by either is still held to the constraint. An entry known to be
-/// enabled supplies its values; one known to be disabled supplies nothing,
-/// and for an `ALWAYS` Environment is an error of its own (reported by
-/// [`check_entry_as_written`]), so its names are listed with the
-/// disabled-entry note. An entry whose `enableIf` is not known leaves a
-/// `BY_DEFAULT` or `ON_REQUEST` Environment to job creation, since a
-/// violation need not hold whatever it resolves to.
-///
-/// A Step costs O(its entries plus the required parameters). An
-/// Environment name or a parameter name that is duplicated (reported
-/// elsewhere) is checked once, against the first entry that names the
-/// Environment.
-fn check_required_parameters_supplied(
-    jt: &JobTemplate,
-    job_envs: &IndexedJobEnvironments<'_>,
-    known: &KnownEnableIfs,
-    errors: &mut ValidationErrors,
-) {
-    // Distinct Job Environments in written order, with their label and
-    // the names of their parameters without a `default`.
-    let mut required: Vec<(&IndexedJobEnvironment<'_>, String, Vec<&str>)> = Vec::new();
-    let mut seen = HashSet::new();
-    for env in jt.job_environments.iter().flatten() {
-        let Some(index) = job_envs
-            .get(env.name.as_str())
-            .filter(|_| seen.insert(&env.name))
-        else {
-            continue;
-        };
-        let names: Vec<&str> = index
-            .names
-            .iter()
-            .copied()
-            .filter(|n| index.defs[n].default.is_none())
-            .collect();
-        if !names.is_empty() {
-            required.push((index, format!("'{}'", env.name), names));
-        }
-    }
-    if required.is_empty() {
-        return;
-    }
-    for (i, step) in jt.steps.iter().enumerate() {
-        // The first entry naming each Environment, matched on the
-        // `environment` key as written, so an entry that also has
-        // `dependsOn` (reported by pass 6) does not add a second,
-        // cascading error here.
-        let mut entries: HashMap<&str, (&StepDependency, Option<bool>)> = HashMap::new();
-        for (j, d) in step.dependencies.iter().flatten().enumerate() {
-            if let Some(env) = d.environment.as_deref() {
-                entries.entry(env).or_insert((d, known.entry(i, j)));
-            }
-        }
-        let mut missing: Vec<(&str, Vec<&str>)> = Vec::new();
-        let mut disabled: HashSet<&str> = HashSet::new();
-        for (index, label, names) in &required {
-            let entry = entries.get(index.env.name.as_str());
-            let state = entry.map_or(KnownEntry::Absent, |(_, k)| {
-                KnownEntry::from_known_enable_if(*k)
-            });
-            if index.env.applies(true, state) != KnownApplicability::Applies {
-                continue;
-            }
-            if state == KnownEntry::Disabled {
-                disabled.insert(label.as_str());
-            }
-            let supplied = entry
-                .filter(|_| state != KnownEntry::Disabled)
-                .and_then(|(d, _)| d.parameters.as_ref());
-            let names: Vec<&str> = names
-                .iter()
-                .copied()
-                .filter(|n| !supplied.is_some_and(|p| p.get(n).is_some()))
-                .collect();
-            if !names.is_empty() {
-                missing.push((label.as_str(), names));
-            }
-        }
-        if !missing.is_empty() {
-            errors.add(
-                &path_index(&path_field(&[], "steps"), i),
-                missing_parameters_message(&missing, EVERY_JOB_ENVIRONMENT, &disabled),
-            );
-        }
-    }
-}
-
-/// The definitions of `env`'s parameters that its own `enableIf` (§4 item
-/// 6) reads, through `Env.Param.*` or `Env.RawParam.*`; none
-/// for an `enableIf` that is absent, a scalar, or does not parse.
-pub(crate) fn enable_if_reads<'a>(
-    env: &'a Environment,
-    ctx: &ValidationContext,
-) -> Vec<&'a EnvironmentParameterDefinition> {
-    use crate::template::expr_field::{self, ExprField, ExprFieldEval};
-    let Some(field @ ExprField::Expression(_)) = &env.enable_if else {
-        return Vec::new();
-    };
-    let Some(symbols) =
-        expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
-    else {
-        return Vec::new();
-    };
-    let defs = env.env_parameter_definitions.as_deref().unwrap_or(&[]);
-    let mut out: Vec<&EnvironmentParameterDefinition> = Vec::new();
-    for symbol in &symbols {
-        let Some(rest) = symbol
-            .strip_prefix("Env.Param.")
-            .or_else(|| symbol.strip_prefix("Env.RawParam."))
-        else {
-            continue;
-        };
-        let name = rest.split('.').next().unwrap_or(rest);
-        out.extend(defs.iter().find(|d| d.name() == name));
-    }
-    out
-}
-
-/// Whether an `enableIf` that reads `reads` ([`enable_if_reads`]) is not
-/// evaluated for a Step that supplies `supplied` (its enabled
-/// `environment:` entry's `parameters`, if any), so that the Environment is
-/// certainly not disabled for it (§3.2.2 item 2): one of them has a value
-/// for the Step, supplied or the `default`, that is a literal that does not
-/// convert to its type. Job creation does not evaluate such an `enableIf`,
-/// whatever the Job Parameters are.
-///
-/// A missing value is not counted: it is a constraint 7 error already. A
-/// format-string value or `default` is not known here, so it is not
-/// counted either.
-pub(crate) fn reads_unconvertible_literal(
-    reads: &[&EnvironmentParameterDefinition],
-    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
-) -> bool {
-    reads.iter().any(|def| {
-        match supplied
-            .and_then(|p| p.get(def.name()))
-            .or(def.default.as_ref())
-        {
-            Some(EnvironmentParameterValue::Literal(lit)) => {
-                convert_and_check_literal_value(def, lit, &[], &mut ValidationErrors::default())
-                    .0
-                    .is_none()
-            }
-            _ => false,
-        }
-    })
-}
-
-/// What the checks of one Step's `environment:` entries share.
-struct StepCtx<'a> {
-    /// The Step's name.
-    name: &'a str,
-    /// The names of its `stepEnvironments` entries (constraint 2).
-    env_names: HashSet<&'a str>,
-    /// The Environments its earlier entries name (constraint 3).
-    seen: HashSet<&'a str>,
-    limits: &'a EffectiveLimits,
-}
-
-/// §3.2 for one well-formed `environment:` entry of a Step, naming
-/// `env_name`, whose `enableIf` is known to be `known` (§7.6 rule 5);
-/// `job_env` is that Environment when it is a Job Environment. Checks the
-/// rules for entries as written ([`check_entry_as_written`], and the form
-/// of each key and literal value), then constraints 5 and 6 for an entry
-/// known to be enabled. A disabled entry's parameters are not checked (§3.2 item 3.2),
-/// and one whose `enableIf` is not known may be disabled, so it is not
-/// checked (§7.6 rule 6). An external Environment's definitions are known
-/// only when the Job is created.
-fn check_environment_entry<'a>(
-    dep: &'a StepDependency,
-    env_name: &'a str,
-    known: Option<bool>,
-    dep_path: &[PathElement],
-    step: &mut StepCtx<'a>,
-    job_env: Option<&IndexedJobEnvironment<'_>>,
-    errors: &mut ValidationErrors,
-) {
-    check_entry_as_written(dep, env_name, known, dep_path, step, job_env, errors);
-    let Some(params) = &dep.parameters else {
-        return;
-    };
-    let params_path = path_field(dep_path, "parameters");
-    let job_env = job_env.filter(|_| known == Some(true));
-    let resolved = job_env.map(|e| e.certainly_resolved(KnownEntry::from_known_enable_if(known)));
-    // Constraint 5.
-    let label = format!("'{env_name}'");
-    let mut keys = job_env.map(|e| {
-        SuppliedKeys::new(
-            step.name,
-            &label,
-            &e.names,
-            &e.declared,
-            params_path.clone(),
-        )
-    });
-    if keys
-        .as_ref()
-        .is_some_and(|k| k.report_if_none_declared(params.0.keys().map(String::as_str), errors))
-    {
-        return;
-    }
-    for (key, value) in params.iter() {
-        let value_path = path_field(&params_path, key);
-        if !check_key_as_written(key, value, &value_path, step.limits, errors) {
-            continue;
-        }
-        let (Some(job_env), Some(keys)) = (job_env, keys.as_mut()) else {
-            continue;
-        };
-        let Some(def) = job_env.defs.get(key.as_str()) else {
-            keys.report_undeclared(key, errors);
-            continue;
-        };
-        // Constraint 6, against literal values, and the single-expression
-        // rule for a list-typed parameter (a list type has no string form,
-        // so another format string cannot convert to it), for a value job
-        // creation certainly resolves.
-        if !resolved.as_ref().is_some_and(|r| r(key)) {
-            continue;
-        }
-        match value {
-            EnvironmentParameterValue::Literal(lit) => {
-                convert_and_check_literal_value(def, lit, &value_path, errors);
-            }
-            EnvironmentParameterValue::FormatString(fs) => {
-                check_list_format_string(def.job_param_type(), fs, &value_path, errors);
-            }
-        }
-    }
-}
-
-/// The §3.2 rules that apply to an `environment:` entry as written:
-/// constraints 2, 3, 4 and 8, and item 3.2 for an entry known to be
-/// disabled that names a Job Environment with `activation: ALWAYS`.
-fn check_entry_as_written<'a>(
-    dep: &StepDependency,
-    env_name: &'a str,
-    known: Option<bool>,
-    dep_path: &[PathElement],
-    step: &mut StepCtx<'a>,
-    job_env: Option<&IndexedJobEnvironment<'_>>,
-    errors: &mut ValidationErrors,
-) {
-    let env_path = path_field(dep_path, "environment");
-    // Constraint 2.
-    if step.env_names.contains(env_name) {
-        errors.add(
-            &env_path,
-            format!(
-                "must not name '{env_name}', a stepEnvironments entry of the same Step. \
-                 A Step Environment cannot declare parameters."
-            ),
-        );
-    }
-    // Constraint 3.
-    if !step.seen.insert(env_name) {
-        errors.add(
-            &env_path,
-            format!("duplicate environment dependency '{env_name}'."),
-        );
-    }
-    // §3.2 item 3.2: a disabled entry for an `ALWAYS` Environment is an
-    // error, known here for an entry known to be disabled that names a Job
-    // Environment (§7.6 rule 5); the others are not reported here.
-    if known == Some(false)
-        && job_env.is_some_and(|e| e.env.disabled_entry_effect(true) == DisabledEntryEffect::Error)
-    {
-        errors.add(
-            &path_field(dep_path, "enableIf"),
-            always_entry_disabled_message(step.name, &format!("'{env_name}'")),
-        );
-    }
-    // Constraint 8.
-    if job_env.is_some() && dep.required == Some(false) {
-        errors.add(
-            &path_field(dep_path, "required"),
-            format!(
-                "must not be false: '{env_name}' is a jobEnvironments entry, which is always \
-                 present."
-            ),
-        );
-    }
-    // Constraint 4.
-    let Some(params) = &dep.parameters else {
-        return;
-    };
-    let params_path = path_field(dep_path, "parameters");
-    if params.is_empty() {
-        errors.add(
-            &params_path,
-            "if provided, must contain at least one entry.",
-        );
-    }
-    if params.len() > MAX_ENV_PARAMS {
-        errors.add(
-            &params_path,
-            format!("must not contain more than {MAX_ENV_PARAMS} entries."),
-        );
-    }
-}
-
-/// The forms of one `parameters` key and value as written: the key is an
-/// `<Identifier>`, and a literal value has a form some parameter type
-/// accepts. `false` when it reported an error.
-fn check_key_as_written(
-    key: &str,
-    value: &EnvironmentParameterValue,
-    path: &[PathElement],
-    limits: &EffectiveLimits,
-    errors: &mut ValidationErrors,
-) -> bool {
     if !validate_identifier(key, "parameter name", path, limits, errors) {
         return false;
     }
@@ -1355,8 +1031,8 @@ fn check_key_as_written(
 /// and for an `ALWAYS` Environment is an error of its own (reported by
 /// [`check_entry_as_written`]), so its names are listed with the
 /// disabled-entry note. An entry whose `enableIf` is not known leaves a
-/// `BY_DEFAULT` or `ON_REQUEST` Environment unchecked, since a violation
-/// need not hold whatever it resolves to (§7.6 rule 6).
+/// `BY_DEFAULT` or `ON_REQUEST` Environment to job creation, since a
+/// violation need not hold whatever it resolves to (§7.6 rule 6).
 ///
 /// A Step costs O(its entries plus the required parameters). An
 /// Environment name or a parameter name that is duplicated (reported
@@ -1466,6 +1142,36 @@ pub(crate) fn enable_if_reads<'a>(
         out.extend(defs.iter().find(|d| d.name() == name));
     }
     out
+}
+
+/// Whether an `enableIf` that reads `reads` ([`enable_if_reads`]) is not
+/// evaluated for a Step that supplies `supplied` (its enabled
+/// `environment:` entry's `parameters`, if any), so that the Environment is
+/// certainly not disabled for it (§3.2.2 item 2): one of them has a value
+/// for the Step, supplied or the `default`, that is a literal that does not
+/// convert to its type. Job creation does not evaluate such an `enableIf`,
+/// whatever the Job Parameters are.
+///
+/// A missing value is not counted: it is a constraint 7 error already. A
+/// format-string value or `default` is not known here, so it is not
+/// counted either.
+pub(crate) fn reads_unconvertible_literal(
+    reads: &[&EnvironmentParameterDefinition],
+    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
+) -> bool {
+    reads.iter().any(|def| {
+        match supplied
+            .and_then(|p| p.get(def.name()))
+            .or(def.default.as_ref())
+        {
+            Some(EnvironmentParameterValue::Literal(lit)) => {
+                convert_and_check_literal_value(def, lit, &[], &mut ValidationErrors::default())
+                    .0
+                    .is_none()
+            }
+            _ => false,
+        }
+    })
 }
 
 /// §3.2 `<EnvironmentParameterValue>`, last sentence, and §4.5 item 1: a
@@ -1919,396 +1625,6 @@ mod tests {
             msg(&pairs),
             format!(
                 "{prefix}{} of Environment 'A'; {} of Environment 'B'; and 10 more.{rule}",
-                quoted(0..30),
-                quoted(30..50)
-            )
-        );
-    }
-}
-
-/// §3.2 `<EnvironmentParameterValue>`, last sentence, and §4.5 item 1: a
-/// list-typed parameter has no string form, so a format-string value for
-/// it must be a single `{{ }}` expression.
-pub(crate) fn check_list_format_string(
-    pt: JobParameterType,
-    fs: &crate::format_string::FormatString,
-    path: &[PathElement],
-    errors: &mut ValidationErrors,
-) {
-    if crate::job::create_job::parameters::list_element_type(pt).is_some()
-        && fs.segment_count() != 1
-    {
-        errors.add(
-            path,
-            format!(
-                "a {} parameter has no string form, so a format-string value for it must be a \
-                 single '{{{{ }}}}' expression.",
-                pt.as_spec_str()
-            ),
-        );
-    }
-}
-
-/// The literal forms of an entry value that no parameter type accepts:
-/// an object or `null` anywhere, and a list nested more than one level,
-/// since `LIST[LIST[INT]]` is the only nested type. Returns `false` when
-/// it reported an error.
-fn check_literal_form(
-    lit: &serde_json::Value,
-    path: &[PathElement],
-    errors: &mut ValidationErrors,
-) -> bool {
-    let before = errors.len();
-    check_no_object_or_null(lit, path, errors);
-    if errors.len() > before {
-        return false;
-    }
-    if let serde_json::Value::Array(items) = lit {
-        // A list either holds lists (LIST[LIST[INT]], the only nested
-        // type) or holds none: no type accepts a mix.
-        let nested = items.iter().filter(|i| i.is_array()).count();
-        if nested != 0 && nested != items.len() {
-            errors.add(
-                path,
-                "must not mix lists and other values: LIST[LIST[INT]] is the only nested type.",
-            );
-            return false;
-        }
-        for (k, item) in items.iter().enumerate() {
-            if let serde_json::Value::Array(inner) = item {
-                for (m, v) in inner.iter().enumerate() {
-                    // An inner element is an INT literal, decoded as the
-                    // LIST[LIST[INT]] `default` decodes it.
-                    if serde_json::from_value::<FlexInt>(v.clone()).is_err() {
-                        errors.add(
-                            &path_index(&path_index(path, k), m),
-                            "a nested list may hold only integers or integer strings \
-                             (LIST[LIST[INT]] is the only nested type).",
-                        );
-                    }
-                }
-            }
-        }
-    }
-    errors.len() == before
-}
-
-/// Report an object or `null`, at any depth of `lit`.
-fn check_no_object_or_null(
-    lit: &serde_json::Value,
-    path: &[PathElement],
-    errors: &mut ValidationErrors,
-) {
-    match lit {
-        serde_json::Value::Null => errors.add(
-            path,
-            "must not be null: no parameter type has a null value.",
-        ),
-        serde_json::Value::Object(_) => errors.add(
-            path,
-            "must not be an object: no parameter type has an object value.",
-        ),
-        serde_json::Value::Array(items) => {
-            for (k, item) in items.iter().enumerate() {
-                check_no_object_or_null(item, &path_index(path, k), errors);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Check a literal `default` or entry value against its definition: the
-/// form a `<JobParameterDefinition>` `default` of the same type accepts,
-/// and then the definition's constraints (§4.5 item 2; §3.2 constraint 6).
-///
-/// The form check decodes the literal with exactly the decoder the Job
-/// Parameter type's `default` field uses, so a STRING value must be a
-/// string, an INT value an integer or `<intstring>`, and so on. A list
-/// literal's elements are literals: an element containing `{{` is an
-/// error. Returns the value in Job Parameter form, or `None` when it does
-/// not convert (reported), and whether it also met the definition's
-/// constraints (a violation is reported). Job creation needs the converted
-/// value either way, since it is known to an Environment's `enableIf`
-/// whether or not it meets its constraints (§3.2.2).
-pub(crate) fn convert_and_check_literal_value(
-    def: &EnvironmentParameterDefinition,
-    lit: &serde_json::Value,
-    path: &[PathElement],
-    errors: &mut ValidationErrors,
-) -> (Option<openjd_expr::ExprValue>, bool) {
-    let pt = def.job_param_type();
-    let before = errors.len();
-    check_no_object_or_null(lit, path, errors);
-    if errors.len() > before {
-        return (None, false);
-    }
-    if let serde_json::Value::Array(items) = lit {
-        for (k, item) in items.iter().enumerate() {
-            if item.as_str().is_some_and(|s| s.contains("{{")) {
-                errors.add(
-                    &path_index(path, k),
-                    "the elements of a list literal are literals, not format strings. Write the \
-                     whole value as one '{{ }}' expression, for example \
-                     '{{ [RawParam.Dir] }}'.",
-                );
-            }
-        }
-        if errors.len() > before {
-            return (None, false);
-        }
-    }
-    // Decode with the Job Parameter `default` decoder, then coerce its
-    // canonical form, so a literal the Job Parameter `default` accepts
-    // (for example the `<intstring>` " 3 ", which FlexInt trims) is
-    // accepted here too.
-    let canonical = match decode_literal_form(pt, lit) {
-        Ok(v) => v,
-        Err(e) => {
-            errors.add(
-                path,
-                format!("is not a valid {} value: {e}", pt.as_spec_str()),
-            );
-            return (None, false);
-        }
-    };
-    let value =
-        match crate::job::create_job::parameters::coerce_json_to_job_parameter_type(&canonical, pt)
-        {
-            Ok(v) => v,
-            Err(e) => {
-                errors.add(
-                    path,
-                    format!("is not a valid {} value: {e}", pt.as_spec_str()),
-                );
-                return (None, false);
-            }
-        };
-    // A RANGE_EXPR literal is checked as written, which for an Environment
-    // parameter checks both its string and its canonical form (§4.5 item 4,
-    // §2.10). `check_value_constraints` also applies the length limit of
-    // §4.5 item 5.
-    let written = match (pt, lit.as_str()) {
-        (JobParameterType::RangeExpr, Some(s)) => {
-            Some(openjd_expr::ExprValue::String(s.to_string()))
-        }
-        _ => None,
-    };
-    if let Err(e) = def.check_value_constraints(written.as_ref().unwrap_or(&value)) {
-        errors.add(path, e);
-        return (Some(value), false);
-    }
-    (Some(value), true)
-}
-
-/// Decode `lit` with the decoder of the Job Parameter `default` field of
-/// type `pt`, and return the decoded value in canonical JSON form: an
-/// integer for INT, a number or the trimmed `<floatstring>` for FLOAT, a
-/// bool for BOOL, and lists of those.
-pub(crate) fn decode_literal_form(
-    pt: JobParameterType,
-    lit: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    use serde_json::Value;
-    fn decode<T: serde::de::DeserializeOwned>(lit: &Value) -> Result<T, String> {
-        serde_json::from_value::<T>(lit.clone()).map_err(|e| e.to_string())
-    }
-    fn int(v: &FlexInt) -> Value {
-        Value::from(v.0)
-    }
-    fn float(v: &FlexFloat) -> Value {
-        match &v.1 {
-            Some(text) => Value::String(text.clone()),
-            None => serde_json::Number::from_f64(v.0).map_or(Value::Null, Value::Number),
-        }
-    }
-    let list = |items: Vec<Value>| Value::Array(items);
-    Ok(match pt {
-        JobParameterType::String | JobParameterType::Path | JobParameterType::RangeExpr => {
-            Value::String(decode::<String>(lit)?)
-        }
-        JobParameterType::Int => int(&decode::<FlexInt>(lit)?),
-        JobParameterType::Float => float(&decode::<FlexFloat>(lit)?),
-        JobParameterType::Bool => Value::Bool(decode::<BoolValue>(lit)?.0),
-        JobParameterType::ListString | JobParameterType::ListPath => list(
-            decode::<Vec<String>>(lit)?
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        ),
-        JobParameterType::ListInt => list(decode::<Vec<FlexInt>>(lit)?.iter().map(int).collect()),
-        JobParameterType::ListFloat => {
-            list(decode::<Vec<FlexFloat>>(lit)?.iter().map(float).collect())
-        }
-        JobParameterType::ListBool => list(
-            decode::<Vec<BoolValue>>(lit)?
-                .into_iter()
-                .map(|b| Value::Bool(b.0))
-                .collect(),
-        ),
-        JobParameterType::ListListInt => list(
-            decode::<Vec<Vec<FlexInt>>>(lit)?
-                .iter()
-                .map(|inner| list(inner.iter().map(int).collect()))
-                .collect(),
-        ),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn messages(errors: &ValidationErrors) -> Vec<String> {
-        errors
-            .errors
-            .iter()
-            .map(|e| format!("{}: {}", crate::error::path_to_string(&e.path), e.message))
-            .collect()
-    }
-
-    /// An Environment that declares none gets one error naming the keys,
-    /// and none for an entry that supplies none.
-    #[test]
-    fn supplied_keys_to_an_environment_that_declares_none() {
-        let list = OnceCell::new();
-        let path = path_field(&[], "parameters");
-        let keys = SuppliedKeys::new("'E'", &[], &list, path);
-        let mut errors = ValidationErrors::default();
-        assert!(!keys.report_if_none_declared([].into_iter(), &mut errors));
-        assert!(errors.errors.is_empty());
-        assert!(keys.report_if_none_declared(["A", "B"].into_iter(), &mut errors));
-        assert_eq!(
-            messages(&errors),
-            [
-                "parameters: Environment 'E' declares no parameters, so this entry must not \
-              supply any; it supplies A, B."
-            ]
-        );
-    }
-
-    /// Only the first undeclared key lists the declared names; an
-    /// Environment that declares some takes any keys past `report_if_none_declared`.
-    #[test]
-    fn only_the_first_undeclared_key_lists_the_declared_names() {
-        let list = OnceCell::new();
-        let names = ["X", "Y"];
-        let mut keys = SuppliedKeys::new("'E' (t.yaml)", &names, &list, vec![]);
-        let mut errors = ValidationErrors::default();
-        assert!(!keys.report_if_none_declared(["Z"].into_iter(), &mut errors));
-        keys.report_undeclared("Z", &mut errors);
-        keys.report_undeclared("W", &mut errors);
-        assert_eq!(
-            messages(&errors),
-            [
-                "Z: Environment 'E' (t.yaml) declares no parameter 'Z'. Declared: X, Y.",
-                "W: Environment 'E' (t.yaml) declares no parameter 'W'.",
-            ]
-        );
-        // The list is built once and shared by later entries.
-        assert_eq!(list.get().map(String::as_str), Some("X, Y"));
-    }
-
-    fn names(n: usize, len: usize) -> Vec<String> {
-        (0..n).map(|i| format!("{i:0>len$}")).collect()
-    }
-
-    /// `pairs` grouped by consecutive label, as callers pass them.
-    fn groups<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, Vec<&'a str>)> {
-        let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
-        for &(label, name) in pairs {
-            match out.last_mut() {
-                Some((last, names)) if *last == label => names.push(name),
-                _ => out.push((label, vec![name])),
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn missing_parameters_list_counts_every_character_up_to_512() {
-        let msg = |pairs: &[(&str, &str)]| {
-            missing_parameters_message(&groups(pairs), "X", &HashSet::new())
-        };
-        let prefix = "must supply, in an 'environment:' dependency, every parameter without a \
-                      default of each Environment that applies to it (X), whatever that \
-                      Environment's own enableIf is; missing: ";
-        // One group: "'n1', 'n2' of Environment 'E'" is 243 + 244 + 25 = 512
-        // characters, so both names fit; one more character does not.
-        let (n1, n2) = ("p".repeat(243), "q".repeat(244));
-        let list = format!("'{n1}', '{n2}' of Environment 'E'");
-        assert_eq!(list.len(), 512);
-        assert_eq!(
-            msg(&[("'E'", &n1), ("'E'", &n2)]),
-            format!("{prefix}{list}.")
-        );
-        let n2 = "q".repeat(245);
-        assert_eq!(
-            msg(&[("'E'", &n1), ("'E'", &n2)]),
-            format!("{prefix}'{n1}' of Environment 'E'; and 1 more.")
-        );
-        // Two groups: the "; " between them counts too (234 + 234 + 44 = 512).
-        let (x, y) = ("x".repeat(234), "y".repeat(234));
-        let list = format!("'{x}' of Environment 'A'; '{y}' of Environment 'B'");
-        assert_eq!(list.len(), 512);
-        assert_eq!(msg(&[("'A'", &x), ("'B'", &y)]), format!("{prefix}{list}."));
-        let y = "y".repeat(235);
-        assert_eq!(
-            msg(&[("'A'", &x), ("'B'", &y)]),
-            format!("{prefix}'{x}' of Environment 'A'; and 1 more.")
-        );
-        // A group that fills the list ends it: no later group is listed.
-        let (a1, a2) = ("a".repeat(200), "a".repeat(300));
-        assert_eq!(
-            msg(&[("'A'", &a1), ("'A'", &a2), ("'B'", "b")]),
-            format!("{prefix}'{a1}' of Environment 'A'; and 2 more.")
-        );
-        // A disabled entry's note counts too: "'n1', 'n2' of Environment
-        // 'E'<note>" is 512 bytes, so both names fit; one more does not.
-        let disabled: HashSet<&str> = ["'E'"].into_iter().collect();
-        let noted =
-            |pairs: &[(&str, &str)]| missing_parameters_message(&groups(pairs), "X", &disabled);
-        let room = 512 - DISABLED_NOTE.len() - "'', '' of Environment 'E'".len();
-        let (n1, n2) = ("p".repeat(room / 2), "q".repeat(room - room / 2));
-        let list = format!("'{n1}', '{n2}' of Environment 'E'{DISABLED_NOTE}");
-        assert_eq!(list.len(), 512);
-        assert_eq!(
-            noted(&[("'E'", &n1), ("'E'", &n2)]),
-            format!("{prefix}{list}.")
-        );
-        let n2 = format!("{n2}q");
-        assert_eq!(
-            noted(&[("'E'", &n1), ("'E'", &n2)]),
-            format!("{prefix}'{n1}' of Environment 'E'{DISABLED_NOTE}; and 1 more.")
-        );
-        // Only the disabled Environment's group gets the note.
-        assert_eq!(
-            noted(&[("'A'", "a"), ("'E'", "e")]),
-            format!("{prefix}'a' of Environment 'A'; 'e' of Environment 'E'{DISABLED_NOTE}.")
-        );
-        // The first name is listed however long it is.
-        let long = "z".repeat(600);
-        assert_eq!(
-            msg(&[("'E'", &long)]),
-            format!("{prefix}'{long}' of Environment 'E'.")
-        );
-        // At most 50 names, across groups.
-        let many = names(60, 2);
-        let pairs: Vec<(&str, &str)> = many
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (if i < 30 { "'A'" } else { "'B'" }, n.as_str()))
-            .collect();
-        let quoted = |r: std::ops::Range<usize>| {
-            many[r]
-                .iter()
-                .map(|n| format!("'{n}'"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        assert_eq!(
-            msg(&pairs),
-            format!(
-                "{prefix}{} of Environment 'A'; {} of Environment 'B'; and 10 more.",
                 quoted(0..30),
                 quoted(30..50)
             )

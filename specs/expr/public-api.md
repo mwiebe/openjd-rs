@@ -1771,7 +1771,7 @@ impl std::error::Error for ExpressionError;   // source() returns &kind
 ```
 
 `is_independent_of_values` is true for an undefined symbol, an unknown function or member,
-and an exceeded memory or operation budget, directly or in a sub-error at any depth: the errors
+an exceeded memory or operation budget, and a type deeper than `MAX_TYPE_DEPTH`, directly or in a sub-error at any depth: the errors
 static type checking reports from a part of an expression that a run may skip (see
 [error-formatting.md](error-formatting.md#expressionerrorkind)).
 

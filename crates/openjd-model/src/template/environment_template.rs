@@ -38,8 +38,10 @@ impl EnvironmentTemplate {
     /// The template's own profile: its specification revision and the
     /// extensions it declares, as [`JobTemplate::profile`](super::JobTemplate::profile)
     /// gives a Job Template's. An extension applies to the document that
-    /// lists it (Template Schemas §1.2 item 3), so a submission evaluates
-    /// each attached Environment Template under its own profile.
+    /// lists it (Template Schemas §1.2 item 3), so the merge of Job
+    /// Parameter definitions applies each template's own RANGE_EXPR length
+    /// rule (§2.10), and a submission evaluates each attached Environment
+    /// Template under its own profile.
     pub fn profile(&self) -> crate::ModelProfile {
         use std::str::FromStr;
         let revision =
@@ -55,13 +57,6 @@ impl EnvironmentTemplate {
             }
         }
         crate::ModelProfile::new(revision).with_extensions(exts)
-    }
-
-    /// [`profile`](Self::profile) wrapped in a
-    /// [`ValidationContext`](crate::types::ValidationContext) with default
-    /// caller limits.
-    pub fn default_validation_context(&self) -> crate::types::ValidationContext {
-        crate::types::ValidationContext::from_profile(self.profile())
     }
 
     /// [`profile`](Self::profile) wrapped in a

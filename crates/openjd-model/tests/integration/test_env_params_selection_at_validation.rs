@@ -187,7 +187,9 @@ fn activation_is_rejected_where_not_permitted() {
 /// validation is not listed; and the first of duplicate entries supplies.
 #[test]
 fn constraint_7_over_each_steps_set() {
-    let missing = |step: &str, list: &str| vec![at(step, &missing_parameters_message(list))];
+    let missing = |path: &str, step: &str, list: &str| {
+        vec![at(path, &missing_parameters_message(step, list))]
+    };
     table(
         &[
             (
@@ -198,14 +200,14 @@ fn constraint_7_over_each_steps_set() {
                 "a requesting step that does not supply",
                 (
                     on_request_license().replace(", parameters: {Product: maya}", ""),
-                    missing("steps[0]", "'Product' of Environment 'Lic'"),
+                    missing("steps[0]", "Render", "'Product' of Environment 'Lic'"),
                 ),
             ),
             (
                 "every step supplies an always environment",
                 (
                     on_request_license().replace("activation: ON_REQUEST", "activation: ALWAYS"),
-                    missing("steps[1]", "'Product' of Environment 'Lic'"),
+                    missing("steps[1]", "Encode", "'Product' of Environment 'Lic'"),
                 ),
             ),
             (
@@ -220,12 +222,12 @@ steps:
   dependencies: [{environment: O}]
   script: {actions: {onRun: {command: x}}}
 "#),
-                    missing("steps[0]", "'X' of Environment 'A'; 'Y' of Environment 'O'"),
+                    missing("steps[0]", "S", "'X' of Environment 'A'; 'Y' of Environment 'O'"),
                 ),
             ),
             // The Step's entry for A has an `enableIf` that reads
-            // `Job.Name`, unknown at template validation, so A is deferred to
-            // job creation and only B's parameter is reported (§7.6 rule 5).
+            // `Job.Name`, unknown at template validation, so A is not
+            // checked and only B's parameter is reported (§7.6 rule 6).
             (
                 "a deferred environment is not listed as missing",
                 (
@@ -237,7 +239,7 @@ steps:
   dependencies: [{environment: A, enableIf: "Job.Name == 'J'"}]
   script: {actions: {onRun: {command: x}}}
 "#),
-                    missing("steps[0]", "'b' of Environment 'B'"),
+                    missing("steps[0]", "S", "'b' of Environment 'B'"),
                 ),
             ),
             // The duplicate is reported (constraint 3); the first entry
@@ -530,7 +532,7 @@ fn an_entry_as_written_and_a_literal_false_one() {
                         always_disabled(ENTRY_ENABLE_IF, "S", "'Conda'"),
                         at(
                             "steps[0]",
-                            &missing_parameters_message(&format!("'Packages' of Environment 'Conda'{DISABLED_NOTE}")),
+                            &missing_parameters_message("S", &format!("'Packages' of Environment 'Conda'{DISABLED_NOTE}")),
                         ),
                     ],
                 ),

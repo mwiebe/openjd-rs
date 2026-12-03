@@ -70,6 +70,9 @@ impl<'a> ResolvePolicy<'a> {
 
 /// The values one `environment:` entry supplies to one Environment.
 pub(crate) struct Supplied<'s> {
+    /// The name of the Step whose entry it is, which the constraint 5
+    /// messages name first.
+    pub(crate) step: &'s str,
     /// The entry's `parameters`, by name; empty for an entry without them.
     pub(crate) params: &'s BTreeMap<String, EnvironmentParameterValue>,
     /// The scope its format strings resolve in (§3.2 bullet 2).
@@ -755,6 +758,7 @@ impl<'a> DeclaringEnvironment<'a> {
     /// [`capped_name_list`]: crate::template::validate_v2023_09::helpers::capped_name_list
     fn check_supplied_keys(&self, s: &Supplied<'_>, errors: &mut ValidationErrors) {
         let mut keys = tv::SuppliedKeys::new(
+            s.step,
             &self.label,
             &self.names,
             &self.declared_list,
@@ -771,8 +775,8 @@ impl<'a> DeclaringEnvironment<'a> {
     }
 }
 
-/// Report, at `step_path`, the parameters without a `default` that a Step
-/// does not supply (constraint 7): one error for the Environments `why`
+/// Report, at `step_path`, the parameters without a `default` that the Step
+/// named `step` does not supply (constraint 7): one error for the Environments `why`
 /// names, with the list
 /// capped as template validation caps it
 /// ([`tv::missing_parameters_message`]). `missing` holds each
@@ -783,6 +787,7 @@ impl<'a> DeclaringEnvironment<'a> {
 /// stops the Step at step 4.
 pub(crate) fn report_missing_parameters(
     step_path: &[PathElement],
+    step: &str,
     missing: &[(String, Vec<&str>)],
     why: &str,
     errors: &mut ValidationErrors,
@@ -792,7 +797,7 @@ pub(crate) fn report_missing_parameters(
     }
     errors.add(
         step_path,
-        tv::missing_parameters_message(missing, why, &HashSet::new()),
+        tv::missing_parameters_message(step, missing, why, &HashSet::new()),
     );
 }
 
@@ -1286,6 +1291,7 @@ impl<'a> StepState<'a> {
             None => none,
         };
         Some(Supplied {
+            step: &self.template.name,
             params,
             symtab: &self.symtab,
             entry_path: entry.path.clone(),
@@ -1513,6 +1519,7 @@ pub(crate) fn step5_effective_values<'a>(
     {
         report_missing_parameters(
             &state.path,
+            &state.template.name,
             &list,
             why,
             staged.at(Stage::Step5, state.index, first.unwrap_or(NO_SINGLE_INDEX)),

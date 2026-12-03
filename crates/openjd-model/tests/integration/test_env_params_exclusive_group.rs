@@ -35,19 +35,19 @@ use crate::env_params_common::{
 
 /// The constraint 7 error at `path` for Step 0 missing `P` of `label`,
 /// for Job Environments (`job`) or attached ones.
-fn missing(path: &str, job: bool, label: &str) -> String {
-    missing_named(path, job, label, "P")
+fn missing(path: &str, step: &str, job: bool, label: &str) -> String {
+    missing_named(path, step, job, label, "P")
 }
 
 /// [`missing`] for parameter `name`.
-fn missing_named(path: &str, job: bool, label: &str, name: &str) -> String {
+fn missing_named(path: &str, step: &str, job: bool, label: &str, name: &str) -> String {
     let missing = format!("'{name}' of Environment {label}");
     at(
         path,
         &if job {
-            missing_parameters_message(&missing)
+            missing_parameters_message(step, &missing)
         } else {
-            missing_attached_parameters_message(&missing)
+            missing_attached_parameters_message(step, &missing)
         },
     )
 }
@@ -532,7 +532,7 @@ fn template_validation_holds_a_grouped_job_environment_to_constraint_7_but_not_i
         );
         rows.push((
             "a grouped Job Environment's missing value",
-            sub(&first, &[]).invalid(&[&missing("steps[0]", true, "'B'")]),
+            sub(&first, &[]).invalid(&[&missing("steps[0]", "S", true, "'B'")]),
         ));
         rows.push((
             "a grouped Job Environment's value of the wrong type, at job creation",
@@ -541,7 +541,7 @@ fn template_validation_holds_a_grouped_job_environment_to_constraint_7_but_not_i
         rows.push((
             "an ungrouped Job Environment's missing value",
             sub(first.replace("exclusiveGroup: G, ", ""), &[])
-                .invalid(&[&missing("steps[0]", true, "'B'")]),
+                .invalid(&[&missing("steps[0]", "S", true, "'B'")]),
         ));
     }
     {
@@ -554,7 +554,7 @@ fn template_validation_holds_a_grouped_job_environment_to_constraint_7_but_not_i
                  steps:\n- name: S\n{deps}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
             )
         };
-        let both = missing_named("steps[0]", true, "'J'", "P', 'Q");
+        let both = missing_named("steps[0]", "S", true, "'J'", "P', 'Q");
         rows.push((
             "no entry, an enableIf that reads its own parameter",
             sub(jt("\"Env.Param.P != ''\"", ""), &[]).invalid(&[&both]),
@@ -572,7 +572,7 @@ fn template_validation_holds_a_grouped_job_environment_to_constraint_7_but_not_i
                 ),
                 &[],
             )
-            .invalid(&[&missing_named("steps[0]", true, "'J'", "Q")]),
+            .invalid(&[&missing_named("steps[0]", "S", true, "'J'", "Q")]),
         ));
         // U is not entered (no entry requests it), so a wrong index into the
         // Step's states would read a state other than J's.
@@ -585,6 +585,7 @@ fn template_validation_holds_a_grouped_job_environment_to_constraint_7_but_not_i
             "an entry whose enableIf is an expression leaves it to job creation",
             sub(&deferred, &[&u]).check_ok().fails(&[&missing_named(
                 "JobTemplate -> steps[0]",
+                "S",
                 true,
                 "'J'",
                 "P', 'Q",
@@ -624,12 +625,12 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
         ));
         rows.push((
             "a superseded member's missing value",
-            sub(a_and_b("G", "G", "true"), &[]).invalid(&[&missing("steps[0]", true, "'B'")]),
+            sub(a_and_b("G", "G", "true"), &[]).invalid(&[&missing("steps[0]", "S", true, "'B'")]),
         ));
         // JB-153.
         rows.push((
             "a member of another group's missing value",
-            sub(a_and_b("G", "H", "true"), &[]).invalid(&[&missing("steps[0]", true, "'B'")]),
+            sub(a_and_b("G", "H", "true"), &[]).invalid(&[&missing("steps[0]", "S", true, "'B'")]),
         ));
     }
     {
@@ -642,7 +643,7 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
                  script: {actions: {onRun: {command: x}}}\n",
             )
         };
-        let missing_b = missing("steps[0]", true, "'B'");
+        let missing_b = missing("steps[0]", "S", true, "'B'");
         let expression = "\"Job.Name == 'other'\"";
         rows.push((
             "after a member disabled by false, the next one's missing value",
@@ -688,8 +689,8 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
         rows.push((
             "a superseded member's entry keys are checked",
             sub(jt("{Q: 1}"), &[]).invalid(&[
-                &undeclared("steps[0] -> dependencies[0]", "Q", "'B'", "N"),
-                &missing_named("steps[0]", true, "'B'", "N"),
+                &undeclared("steps[0] -> dependencies[0]", "S", "Q", "'B'", "N"),
+                &missing_named("steps[0]", "S", true, "'B'", "N"),
             ]),
         ));
     }
@@ -743,11 +744,11 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
             "an enableIf that reads a missing value supersedes",
             sub(jt(", {environment: A, enableIf: \"Job.Name == 'J'\"}"), &[])
                 .valid()
-                .fails(&[&missing_named("steps[0]", true, "'A'", "Q")]),
+                .fails(&[&missing_named("steps[0]", "S", true, "'A'", "Q")]),
         ));
         rows.push((
             "a member whose enableIf reads a missing value is held to constraint 7",
-            sub(jt(""), &[]).invalid(&[&missing_named("steps[0]", true, "'A'", "Q")]),
+            sub(jt(""), &[]).invalid(&[&missing_named("steps[0]", "S", true, "'A'", "Q")]),
         ));
     }
     {
@@ -831,7 +832,7 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
         ));
         rows.push((
             "after a failed enableIf, the superseded member's missing value",
-            sub(jt("{N: 1}"), &[]).invalid(&[&missing("steps[0]", true, "'B'")]),
+            sub(jt("{N: 1}"), &[]).invalid(&[&missing("steps[0]", "S", true, "'B'")]),
         ));
     }
     {
@@ -893,8 +894,8 @@ fn only_the_first_job_environment_of_a_group_is_entered() {
         rows.push((
             "without an entry's value, a missing value for each Step",
             sub(jt(""), &[]).invalid(&[
-                &missing_named("steps[0]", true, "'J2'", "N"),
-                &missing_named("steps[1]", true, "'J2'", "N"),
+                &missing_named("steps[0]", "S0", true, "'J2'", "N"),
+                &missing_named("steps[1]", "S1", true, "'J2'", "N"),
             ]),
         ));
     }
@@ -990,6 +991,7 @@ fn the_first_attached_environment_of_a_group_is_entered() {
             "a superseded attachment's missing value",
             sub(&jt, &[&conda, &docker]).check_same_as_create(&[&missing_named(
                 "JobTemplate -> steps[0]",
+                "S",
                 false,
                 "'Docker' (EnvironmentTemplate[1])",
                 "Image",
@@ -999,6 +1001,7 @@ fn the_first_attached_environment_of_a_group_is_entered() {
             "an entered attachment's missing value",
             sub(&jt, &[&docker, &conda]).check_same_as_create(&[&missing_named(
                 "JobTemplate -> steps[0]",
+                "S",
                 false,
                 "'Docker' (EnvironmentTemplate[0])",
                 "Image",
@@ -1031,6 +1034,7 @@ fn the_first_attached_environment_of_a_group_is_entered() {
         let jt = conda_and_docker("p").replace("Image: img", "Tag: img");
         let tag = &undeclared(
             "JobTemplate -> steps[0] -> dependencies[1]",
+            "S",
             "Tag",
             "'Docker' (EnvironmentTemplate[1])",
             "Image",
@@ -1041,6 +1045,7 @@ fn the_first_attached_environment_of_a_group_is_entered() {
                 tag,
                 &missing_named(
                     "JobTemplate -> steps[0]",
+                    "S",
                     false,
                     "'Docker' (EnvironmentTemplate[1])",
                     "Image",
@@ -1090,10 +1095,10 @@ fn the_first_attached_environment_of_a_group_is_entered() {
         // job creation, at job creation, at the Job Template's path.
         rows.push((
             "a Job Environment of an attachment's group, missing a value",
-            sub(jt(""), &[]).invalid(&[&missing("steps[0]", true, "'B'")]),
+            sub(jt(""), &[]).invalid(&[&missing("steps[0]", "S", true, "'B'")]),
         ));
         let deferred = jt("  dependencies: [{environment: B, enableIf: \"Job.Name == 'J'\"}]\n");
-        let missing_b = missing("JobTemplate -> steps[0]", true, "'B'");
+        let missing_b = missing("JobTemplate -> steps[0]", "S", true, "'B'");
         rows.push((
             "a superseded Job Environment's missing value at job creation",
             sub(&deferred, &[&x("true")]).fails(&[&missing_b]),
@@ -1233,8 +1238,8 @@ fn the_first_attached_environment_of_a_group_is_entered() {
         // for both, at job creation when the entries' enableIf leaves B to it.
         let deferred = jt("{environment: B, enableIf: \"Job.Name == 'J'\"}");
         let both = [
-            missing("JobTemplate -> steps[0]", true, "'B'"),
-            missing("JobTemplate -> steps[1]", true, "'B'"),
+            missing("JobTemplate -> steps[0]", "S0", true, "'B'"),
+            missing("JobTemplate -> steps[1]", "S1", true, "'B'"),
         ];
         rows.push((
             "a superseded Job Environment's missing value for every Step",
@@ -1325,9 +1330,12 @@ fn the_first_attached_environment_of_a_group_is_entered() {
         );
         rows.push((
             "a grouped Job Environment's missing value at the Job Template's path",
-            sub(jt, &[&x])
-                .check_ok()
-                .fails(&[&missing("JobTemplate -> steps[0]", true, "'B'")]),
+            sub(jt, &[&x]).check_ok().fails(&[&missing(
+                "JobTemplate -> steps[0]",
+                "S",
+                true,
+                "'B'",
+            )]),
         ));
     }
     table(&rows, run);
@@ -1364,7 +1372,7 @@ fn job_creation_reports_a_groups_errors_in_order() {
         rows.push((
             "constraint 7 before a grouped Job Environment's failed enableIf",
             sub(jt, &[&x]).message(two(
-                missing("JobTemplate -> steps[0]", true, "'B'"),
+                missing("JobTemplate -> steps[0]", "S", true, "'B'"),
                 failing("JobTemplate -> jobEnvironments[0]", "Step 'S'"),
             )),
         ));
@@ -1410,6 +1418,7 @@ fn job_creation_reports_a_groups_errors_in_order() {
             "an enableIf that reads a missing value takes the group across attachments",
             sub(jt, &[&ux, &y]).fails(&[&missing_named(
                 "JobTemplate -> steps[0]",
+                "S",
                 false,
                 "'X' (EnvironmentTemplate[0]); 'P' of Environment 'Y' (EnvironmentTemplate[1])",
                 "Q",
@@ -1430,6 +1439,7 @@ fn job_creation_reports_a_groups_errors_in_order() {
             "an enableIf that reads a missing value takes the group of a disabled attachment",
             sub(jt, &[&x]).fails(&[&missing_named(
                 "JobTemplate -> steps[0]",
+                "S",
                 true,
                 "'B'; 'P' of Environment 'C'",
                 "Q",
@@ -1510,10 +1520,11 @@ fn job_creation_reports_a_groups_errors_in_order() {
                 "Model validation error: 3 validation errors for Submission\n{}\n{}\n{}",
                 missing(
                     "JobTemplate -> steps[0]",
+                    "S",
                     false,
                     "'Y' (EnvironmentTemplate[0])"
                 ),
-                missing("JobTemplate -> steps[0]", true, "'B'"),
+                missing("JobTemplate -> steps[0]", "S", true, "'B'"),
                 below_minimum(
                     "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> N",
                     "N",
@@ -1547,16 +1558,16 @@ fn job_creation_reports_a_groups_errors_in_order() {
         rows.push((
             "a grouped Job Environment whose enableIf fails for S0",
             sub(job(FAILING_WITH_P, "S: '5'"), &[&x]).fails(&[
-                &missing(s0_b, true, "'B'"),
-                &missing(s1_b, true, "'B'"),
+                &missing(s0_b, "S0", true, "'B'"),
+                &missing(s1_b, "S1", true, "'B'"),
                 &failing("JobTemplate -> jobEnvironments[0]", "Step 'S0'"),
             ]),
         ));
         rows.push((
             "a grouped Job Environment whose enableIf reads the missing Q for S0",
             sub(job(unresolved_with_p, "Q: q"), &[&x]).fails(&[
-                &missing_named(s0_b, true, "'B'", "Q', 'P"),
-                &missing(s1_b, true, "'B'"),
+                &missing_named(s0_b, "S0", true, "'B'", "Q', 'P"),
+                &missing(s1_b, "S1", true, "'B'"),
             ]),
         ));
         rows.push((
@@ -1566,8 +1577,8 @@ fn job_creation_reports_a_groups_errors_in_order() {
                 &[&y(FAILING_WITH_P)],
             )
             .fails(&[
-                &missing(s0_b, false, y_label),
-                &missing(s1_b, false, y_label),
+                &missing(s0_b, "S0", false, y_label),
+                &missing(s1_b, "S1", false, y_label),
                 &failing("EnvironmentTemplate[0] -> environment", "Step 'S0'"),
             ]),
         ));
@@ -1578,8 +1589,8 @@ fn job_creation_reports_a_groups_errors_in_order() {
                 &[&y(unresolved_with_p)],
             )
             .fails(&[
-                &missing_named(s0_b, false, y_label, "Q', 'P"),
-                &missing(s1_b, false, y_label),
+                &missing_named(s0_b, "S0", false, y_label, "Q', 'P"),
+                &missing(s1_b, "S1", false, y_label),
             ]),
         ));
     }
@@ -1891,6 +1902,7 @@ fn check_decides_each_steps_groups_as_far_as_it_knows_them() {
             env("name: B, exclusiveGroup: G, envParameterDefinitions: [{name: P, type: STRING}]");
         let both = missing(
             "JobTemplate -> steps[0]",
+            "S",
             false,
             "'A' (EnvironmentTemplate[0]); 'P' of Environment 'B' (EnvironmentTemplate[1])",
         );
@@ -2027,6 +2039,7 @@ fn check_decides_each_steps_groups_as_far_as_it_knows_them() {
             "a member after one an unknown entry may request, missing a value",
             sub(&jt, &[&a, &b]).check_same_as_create(&[&missing(
                 "JobTemplate -> steps[0]",
+                "S",
                 false,
                 "'B' (EnvironmentTemplate[1])",
             )]),
@@ -2084,6 +2097,7 @@ fn check_decides_each_steps_groups_as_far_as_it_knows_them() {
             "an unknown entry in one Step leaves another Step known",
             sub(jt, &[&conda]).check_same_as_create(&[&missing(
                 "JobTemplate -> steps[1]",
+                "S1",
                 false,
                 "'Conda' (EnvironmentTemplate[0])",
             )]),
@@ -2115,6 +2129,7 @@ fn check_decides_each_steps_groups_as_far_as_it_knows_them() {
             "only the Step that requests a grouped attachment misses its value",
             sub(format!("{HEAD}{two_steps}"), &[&env(b)]).check_same_as_create(&[&missing(
                 "JobTemplate -> steps[1]",
+                "S1",
                 false,
                 "'B' (EnvironmentTemplate[0])",
             )]),
@@ -2125,7 +2140,7 @@ fn check_decides_each_steps_groups_as_far_as_it_knows_them() {
                 format!("{HEAD}jobEnvironments:\n- {{{b}, variables: {{V: b}}}}\n{two_steps}"),
                 &[],
             )
-            .invalid(&[&missing("steps[1]", true, "'B'")]),
+            .invalid(&[&missing("steps[1]", "S1", true, "'B'")]),
         ));
     }
     table(&rows, run);

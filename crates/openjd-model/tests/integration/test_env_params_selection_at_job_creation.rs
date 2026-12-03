@@ -76,7 +76,7 @@ fn conda_disabled() -> String {
 fn conda_missing() -> String {
     format!(
         "steps[0]:\n\t{}",
-        missing_parameters_message("'Packages' of Environment 'Conda'")
+        missing_parameters_message("S", "'Packages' of Environment 'Conda'")
     )
 }
 

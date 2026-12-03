@@ -181,7 +181,7 @@ fn template_validation_treats_an_always_environment_as_entered() {
     ));
     let missing_p = at(
         "steps[0]",
-        &missing_parameters_message("'P' of Environment 'Lic'"),
+        &missing_parameters_message("A", "'P' of Environment 'Lic'"),
     );
     let typed = |activation: &str| {
         jt(&format!(
@@ -295,13 +295,14 @@ fn a_missing_parameter_an_enable_if_reads_is_reported_alike_for_always_and_by_de
         )))
         .rejects(&[&at(
             "steps[0]",
-            &missing_parameters_message("'Product' of Environment 'Lic'"),
+            &missing_parameters_message("A", "'Product' of Environment 'Lic'"),
         )])
     };
     // An attachment, in check_environment_templates and at job creation.
     let attached_missing_error = at(
         "JobTemplate -> steps[0]",
         &missing_attached_parameters_message(
+            "A",
             "'Product' of Environment 'Lic' (EnvironmentTemplate[0])",
         ),
     );
