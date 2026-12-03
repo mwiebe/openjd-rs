@@ -993,8 +993,10 @@ ones are handled alike.
   requirements are checked as template validation checks them (pass 8,
   `check_partially_resolved_host_requirements`), so an error is reported only where it holds
   whatever that value is, with the same note, and an amount's `min` and `max` are compared where
-  both resolve, and a list-form `anyOf` or `allOf` whose items all resolve is held to its length
-  rules (no values, more than 50), those errors after pass 8's (so more errors may be reported
+  both resolve, and a list-form `anyOf` or `allOf` whose items all resolve is held to the
+  count rules of a full resolution (no values, more than 50, and more than one in the `allOf` of
+  a single-valued attribute whose name resolves), in its wording and naming the attribute by its
+  resolved name where that resolves, those errors after pass 8's (so more errors may be reported
   than a full resolution, which stops at the first). The result is not combined, and the requirements it discards are not recorded.
 - **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
   none of whose entered Environments has requirements left keeps its own unchanged (`None` when
@@ -1014,7 +1016,7 @@ parameter's type, the `default`s unused. The `enableIf` is evaluated as at step 
 reported at `<environment path> -> enableIf`, filed after every Step's step 6 errors, with
 "Evaluated once for the Job, since no Step evaluated it, with every Env.Param.* and
 Env.RawParam.* unresolved." appended. The `hostRequirements` are checked as template validation
-checks them (pass 8), with the amount bounds and attribute list lengths checked as for a
+checks them (pass 8), with the amount bounds and attribute list counts checked as for a
 superseded Environment above, and each error is
 reported at its field, filed after every Step's step 8
 errors, with "Resolved once for the Job, since no Step resolved them, with every Env.Param.* and

@@ -283,12 +283,10 @@ pub(super) fn resolve_host_requirements(
                         AttributeValuesResolved::Values(values) => Ok(Some(values)),
                         AttributeValuesResolved::TooMany => Err(site.err(
                             &field_path,
-                            Failure::Violation(format!(
-                                "attribute '{name}' of {} has more than \
-                                 {MAX_ATTRIBUTE_VALUES} {field} values after resolution, \
-                                 exceeding the maximum of {MAX_ATTRIBUTE_VALUES} (Template \
-                                 Schemas §3.3.2)",
-                                site.owner
+                            Failure::Violation(too_many_attribute_values(
+                                &name,
+                                &site.owner,
+                                field,
                             )),
                         )),
                     }
@@ -305,57 +303,28 @@ pub(super) fn resolve_host_requirements(
                 for (field, values, written) in
                     [("anyOf", &any_of, &a.any_of), ("allOf", &all_of, &a.all_of)]
                 {
-                    if let Some(values) = values {
+                    if let (Some(values), Some(written)) = (values, written) {
                         let field_path = path_field(&attr_path, field);
-                        let violation = |message: String| {
-                            Err(site.err(&field_path, Failure::Violation(message)))
-                        };
                         // Decode checks these counts on the template's
                         // element list, but a whole-field expression
                         // flattens a list inline (Expression Language
                         // §1.3.2), and the expression form is a list of
                         // any length, so the resolved count is unrelated
                         // to the count decode saw. Re-apply the rules on
-                        // the resolved list. The list form stops at the
-                        // 50-value maximum while resolving (above); this
-                        // check is for the expression form.
-                        if values.is_empty() {
-                            let hint = match written {
-                                Some(template::AttributeValues::Expression(_)) => {
-                                    "; an expression that resolves to null omits the field \
-                                     instead"
-                                }
-                                _ if env_params => {
-                                    "; to have no requirement, write the field as one \
-                                     expression that resolves to null"
-                                }
-                                _ => "",
-                            };
-                            return violation(format!(
-                                "attribute '{name}' of {} has no {field} values after \
-                                     resolution. An empty list is not allowed (Template \
-                                     Schemas §3.3.2){hint}",
-                                site.owner
-                            ));
-                        }
-                        if values.len() > MAX_ATTRIBUTE_VALUES {
-                            return violation(format!(
-                                "attribute '{name}' of {} has {} {field} values after \
-                                     resolution, exceeding the maximum of \
-                                     {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)",
-                                site.owner,
-                                values.len()
-                            ));
-                        }
-                        if is_single_valued && field == "allOf" && values.len() > 1 {
-                            return violation(
-                                "single-valued attribute cannot have more than 1 element \
-                                     after resolution"
-                                    .to_string(),
-                            );
+                        // the resolved list.
+                        if let Some(message) = attribute_count_violation(
+                            &name,
+                            &site.owner,
+                            field,
+                            Some(values.as_slice()),
+                            written,
+                            env_params,
+                            is_single_valued,
+                        ) {
+                            return Err(site.err(&field_path, Failure::Violation(message)));
                         }
                         let expression =
-                            matches!(written, Some(template::AttributeValues::Expression(_)));
+                            matches!(written, template::AttributeValues::Expression(_));
                         check_resolved_attribute_values(
                             &name, field, values, expression, standard, site, attr_index,
                         )?;
@@ -557,6 +526,71 @@ fn check_resolved_attribute_values(
         }
     }
     site.finish(errors)
+}
+
+/// The §3.3.2 count rules on what attribute `name`'s `field` (`anyOf` or
+/// `allOf`, written as `written`) of `owner` resolved to: `Some(values)`, or
+/// `None` when the list form stopped at more than [`MAX_ATTRIBUTE_VALUES`]
+/// values ([`AttributeValuesResolved::TooMany`]). The resolved list may not
+/// be empty or hold more than [`MAX_ATTRIBUTE_VALUES`] values, and the
+/// `allOf` of a single-valued attribute (`single_valued`) may not hold more
+/// than one. Returns the rule violated, as a sentence without its period.
+///
+/// `env_params` says the document lists `ENV_PARAMS`, which decides the
+/// hint on an empty list. [`resolve_host_requirements`] and the checks with
+/// a value unresolved ([`check_partially_resolved`]) both apply the rules
+/// through this function, so they report the same errors.
+fn attribute_count_violation(
+    name: &str,
+    owner: &str,
+    field: &str,
+    values: Option<&[String]>,
+    written: &template::AttributeValues,
+    env_params: bool,
+    single_valued: bool,
+) -> Option<String> {
+    let Some(values) = values else {
+        return Some(too_many_attribute_values(name, owner, field));
+    };
+    if values.is_empty() {
+        let hint = match written {
+            template::AttributeValues::Expression(_) => {
+                "; an expression that resolves to null omits the field instead"
+            }
+            template::AttributeValues::List(_) if env_params => {
+                "; to have no requirement, write the field as one expression that resolves to \
+                 null"
+            }
+            template::AttributeValues::List(_) => "",
+        };
+        return Some(format!(
+            "attribute '{name}' of {owner} has no {field} values after resolution. An empty \
+             list is not allowed (Template Schemas §3.3.2){hint}"
+        ));
+    }
+    if values.len() > MAX_ATTRIBUTE_VALUES {
+        return Some(format!(
+            "attribute '{name}' of {owner} has {} {field} values after resolution, exceeding \
+             the maximum of {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)",
+            values.len()
+        ));
+    }
+    if single_valued && field == "allOf" && values.len() > 1 {
+        return Some(
+            "single-valued attribute cannot have more than 1 element after resolution".to_string(),
+        );
+    }
+    None
+}
+
+/// The rule [`attribute_count_violation`] reports for a list form that
+/// stopped at more than [`MAX_ATTRIBUTE_VALUES`] values, whose count is not
+/// known.
+fn too_many_attribute_values(name: &str, owner: &str, field: &str) -> String {
+    format!(
+        "attribute '{name}' of {owner} has more than {MAX_ATTRIBUTE_VALUES} {field} values after \
+         resolution, exceeding the maximum of {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)"
+    )
 }
 
 /// What an attribute's `anyOf` or `allOf` resolved to.
@@ -806,7 +840,11 @@ pub(super) fn combine_step_host_requirements(
 /// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,
 /// as template validation checks them
 /// ([`check_partially_resolved_host_requirements`](crate::template::validate_v2023_09::format_strings::check_partially_resolved_host_requirements)),
-/// each error with `note` added. The result is discarded.
+/// and with two checks a full resolution makes that template validation
+/// does not: an amount's `min` and `max` compared where both resolve, and
+/// the count rules ([`attribute_count_violation`]) on a list-form `anyOf` or
+/// `allOf` whose items all resolve. Each error has `note` added. The result
+/// is discarded.
 #[allow(clippy::too_many_arguments)]
 fn check_partially_resolved(
     sub: &super::Submission<'_>,
@@ -850,35 +888,45 @@ fn check_partially_resolved(
         }
     }
     // Pass 8 checks a list-form `anyOf` or `allOf` item by item, so it
-    // misses a list whose items all resolve and expand to no values, or to
-    // more than the maximum (§3.3.2), which a full resolution reports. Do
-    // the same where the items resolve whatever the unresolved values are.
+    // misses the count rules on a list whose items all resolve (§3.3.2),
+    // which a full resolution applies. Apply them where the items resolve
+    // whatever the unresolved values are, naming the attribute by its
+    // resolved name where that resolves too, as a full resolution does. The
+    // single-valued rule needs the resolved name.
     let owner = format!("Environment '{}'", source.environment.name);
+    let string = openjd_expr::ExprType::STRING;
     for (i, a) in hr.attributes.iter().flatten().enumerate() {
+        let resolved_name = match a
+            .name
+            .resolve_with(&symtab, &sub.budgets.fs_options().with_target_type(&string))
+        {
+            Ok(ExprValue::String(name)) => Some(name),
+            _ => None,
+        };
+        let name = resolved_name.as_deref().unwrap_or(a.name.raw());
+        let single_valued = resolved_name.as_deref().is_some_and(is_single_valued);
         for (field, vals) in [("anyOf", &a.any_of), ("allOf", &a.all_of)] {
             let Some(vals @ template::AttributeValues::List(_)) = vals else {
                 continue;
             };
-            let path = path_field(&path_index(&path_field(hr_path, "attributes"), i), field);
-            let name = a.name.raw();
-            match resolve_attribute_values(vals, &symtab, sub.budgets) {
-                Ok(AttributeValuesResolved::Values(v)) if v.is_empty() => found.add(
-                    &path,
-                    format!(
-                        "attribute '{name}' of {owner} has no {field} values after resolution. \
-                         An empty list is not allowed (Template Schemas §3.3.2); to have no \
-                         requirement, write the field as one expression that resolves to null."
-                    ),
-                ),
-                Ok(AttributeValuesResolved::TooMany) => found.add(
-                    &path,
-                    format!(
-                        "attribute '{name}' of {owner} has more than {MAX_ATTRIBUTE_VALUES} \
-                         {field} values after resolution, exceeding the maximum of \
-                         {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)."
-                    ),
-                ),
-                _ => {}
+            let values = match resolve_attribute_values(vals, &symtab, sub.budgets) {
+                Ok(AttributeValuesResolved::Values(v)) => Some(v),
+                Ok(AttributeValuesResolved::TooMany) => None,
+                // An item depends on an unresolved value, or fails, which
+                // pass 8 reports.
+                _ => continue,
+            };
+            if let Some(message) = attribute_count_violation(
+                name,
+                &owner,
+                field,
+                values.as_deref(),
+                vals,
+                true,
+                single_valued,
+            ) {
+                let path = path_field(&path_index(&path_field(hr_path, "attributes"), i), field);
+                found.add(&path, format!("{message}."));
             }
         }
     }
