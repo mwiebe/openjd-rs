@@ -44,8 +44,8 @@ pub struct Environment {
     /// [`job::Step::host_requirements`](crate::job::Step::host_requirements).
     /// They are also resolved, only so that their errors are reported, for
     /// each Step for which an earlier Environment of its `exclusiveGroup`
-    /// supersedes it, unless its `enableIf` is `false` for the Step or reads
-    /// a missing value, and once for the Job, with every `Env.*` value
+    /// supersedes it, unless its `enableIf` is `false` for the Step or a
+    /// value is missing, and once for the Job, with every `Env.*` value
     /// unresolved, when no Step resolves them (§4 items 5 and 7, §7.4.1
     /// step 8).
     /// Template validation rejects the field without `ENV_PARAMS` and on a
@@ -67,9 +67,11 @@ pub struct Environment {
     /// Step for which it is `false` does not enter it. For a Step for which
     /// an earlier Environment supersedes it, it is evaluated only so that
     /// its errors are reported, with a value that fails to resolve or does
-    /// not convert unresolved, and not when it reads a missing value; one
+    /// not convert unresolved, and not when it reads a missing value. One
     /// that no Step evaluates is evaluated once for the Job, with every
-    /// `Env.*` value unresolved (§4 items 6 and 7, §7.4.1 step 6). It never
+    /// `Env.*` value unresolved; for a `stepEnvironments` entry that is the
+    /// entry of a Step that is stopped, with `Step.Name` concrete and the
+    /// Step's `let` bindings unresolved (§4 items 6 and 7, §7.4.1 step 6). It never
     /// decides constraint 7: such a Step must supply every parameter
     /// without a `default` whatever the field is.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
