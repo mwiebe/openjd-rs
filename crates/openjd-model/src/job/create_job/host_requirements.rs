@@ -849,6 +849,39 @@ fn check_partially_resolved(
             }
         }
     }
+    // Pass 8 checks a list-form `anyOf` or `allOf` item by item, so it
+    // misses a list whose items all resolve and expand to no values, or to
+    // more than the maximum (§3.3.2), which a full resolution reports. Do
+    // the same where the items resolve whatever the unresolved values are.
+    let owner = format!("Environment '{}'", source.environment.name);
+    for (i, a) in hr.attributes.iter().flatten().enumerate() {
+        for (field, vals) in [("anyOf", &a.any_of), ("allOf", &a.all_of)] {
+            let Some(vals @ template::AttributeValues::List(_)) = vals else {
+                continue;
+            };
+            let path = path_field(&path_index(&path_field(hr_path, "attributes"), i), field);
+            let name = a.name.raw();
+            match resolve_attribute_values(vals, &symtab, sub.budgets) {
+                Ok(AttributeValuesResolved::Values(v)) if v.is_empty() => found.add(
+                    &path,
+                    format!(
+                        "attribute '{name}' of {owner} has no {field} values after resolution. \
+                         An empty list is not allowed (Template Schemas §3.3.2); to have no \
+                         requirement, write the field as one expression that resolves to null."
+                    ),
+                ),
+                Ok(AttributeValuesResolved::TooMany) => found.add(
+                    &path,
+                    format!(
+                        "attribute '{name}' of {owner} has more than {MAX_ATTRIBUTE_VALUES} \
+                         {field} values after resolution, exceeding the maximum of \
+                         {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)."
+                    ),
+                ),
+                _ => {}
+            }
+        }
+    }
     errors.errors.extend(found.errors.into_iter().map(|mut e| {
         e.message = with_note(&e.message, note);
         e
