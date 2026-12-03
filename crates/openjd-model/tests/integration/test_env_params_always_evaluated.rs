@@ -817,8 +817,8 @@ fn an_attribute_list_that_resolves_empty_or_too_long_is_checked_everywhere() {
 
 /// The count rules on a list-form `anyOf` or `allOf` checked with a value
 /// unresolved or for the Job count an element whose value depends on the
-/// unresolved value as any number of values: such a list is reported only
-/// when the elements whose values are known already break a rule. A name
+/// unresolved value as any number of values, unless its type is `string`,
+/// so a list is reported only when a rule holds whatever that value is. A name
 /// that embeds an unresolved value is named by its template text, and the
 /// single-valued rule is reported once where pass 8 already reports it.
 #[test]
@@ -868,6 +868,40 @@ fn an_attribute_list_count_that_depends_on_an_unresolved_value_is_not_reported()
                 activation,
                 "anyOf",
                 &format!("{}, \"x{{{{Env.Param.N}}}}\"", values(50)),
+            ),
+            &[],
+            &[],
+            "JobTemplate",
+            &[&format!(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+                 'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
+                 resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
+            )],
+        );
+        // One certain value, and one string whatever N is.
+        for second in [
+            "\"{{ 'linux' if Env.Param.N > 0 else 'windows' }}\"",
+            "\"{{Env.RawParam.N}}\"",
+        ] {
+            create_err(
+                &attribute_job(os, activation, "allOf", &format!("linux, {second}")),
+                &[],
+                &[],
+                "JobTemplate",
+                &[&format!(
+                    "jobEnvironments[1] -> hostRequirements -> attributes[0] -> allOf:\n\t\
+                     single-valued attribute cannot have more than 1 element after resolution. \
+                     {note}"
+                )],
+            );
+        }
+        // Fifty values, and one INT, so one string, whatever N is.
+        create_err(
+            &attribute_job(
+                "custom:attr.f",
+                activation,
+                "anyOf",
+                &format!("{}, \"{{{{Env.Param.N}}}}\"", values(50)),
             ),
             &[],
             &[],
