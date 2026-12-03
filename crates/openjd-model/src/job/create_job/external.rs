@@ -874,116 +874,6 @@ pub fn check_environment_templates(
     result.map(|()| warnings)
 }
 
-/// With `CONTROL_FLOW` (RFC 0011 `<Environment>` item 3, "Before Job
-/// creation"; Template Schemas §4 `CONTROL_FLOW` rule 3): the
-/// `hostRequirements` of each Job Environment with an `exclusiveGroup` that
-/// template validation leaves to job creation, since a Step not known to be
-/// enabled may enter it ([`job_environment_value_deferred`]), when the
-/// attachments show that it is not such a value after all: by the bullets
-/// after Template Schemas §4 item 10, read for every Step whether or not it
-/// has an error, a Step known to be enabled (`step_runs`) is known to enter
-/// it, or no Step that is not known to be enabled may enter it, such as
-/// when an attached member of its group that each such Step is known to
-/// enter supersedes it. It is then checked as `ENV_PARAMS`
-/// checks it, which is in full. `ENV_PARAMS` checks a grouped Job
-/// Environment's non-literal `default`s before the Job is created only as
-/// values Job creation may not evaluate, which template validation has
-/// done, so this does not check them.
-/// Filed after the Steps' errors of §7.4.1 step 5.
-///
-/// [`job_environment_value_deferred`]: crate::template::validate_v2023_09::format_strings::job_environment_value_deferred
-fn check_grouped_job_environments(
-    sub: &super::Submission<'_>,
-    envs: &super::env_params::Environments<'_>,
-    states: &[StepState<'_>],
-    step_runs: &[bool],
-    staged: &mut StagedErrors,
-) {
-    use crate::template::validate_v2023_09::format_strings as tvfs;
-    let Some(known) = &sub.known else {
-        return;
-    };
-    let attached = sub.attached.len();
-    let attachment_enabled = |a: usize| known.attached.get(a).copied().flatten();
-    // The bullets after §4 item 10, for every Step, with an error or not:
-    // an attachment is known to be entered by the bullets other than the
-    // `exclusiveGroup` one when it certainly applies to the Step (step 4)
-    // and its `enableIf` is known to be `true`, and known not to be when its
-    // `enableIf` is known to be `false`, or step 4 leaves it out or declines
-    // it, or step 6 disables or supersedes it. (Step 6 is not taken for a
-    // stopped Step, and leaves an attachment whose entry is not known
-    // `Undetermined`, so its `enableIf` is read here.) A Job Environment is
-    // read as template validation reads it, by `Environment::may_be_entered`.
-    let attachment_entered = |state: &StepState<'_>, a: usize| {
-        state.certainly_applies(a) && attachment_enabled(a) == Some(true)
-    };
-    let attachment_not_entered = |state: &StepState<'_>, a: usize| {
-        attachment_enabled(a) == Some(false)
-            || !matches!(
-                state.envs[a].status,
-                Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
-            )
-    };
-    // `k` has a group: the loop below takes only those.
-    let in_group = |a: usize, k: usize| {
-        envs.get(a).env.effective_exclusive_group() == envs.job[k].env.effective_exclusive_group()
-    };
-    // Whether the Step may enter Job Environment `k`: by the Job Template,
-    // and unless an attachment of its group is known to be entered.
-    let may_enter = |state: &StepState<'_>, k: usize| {
-        tvfs::step_may_enter_job_environment(
-            sub.job_template,
-            &known.enable_ifs,
-            k,
-            state.index,
-            state.template,
-        ) && !(0..attached).any(|a| in_group(a, k) && attachment_entered(state, a))
-    };
-    // Whether the Step is known to enter Job Environment `k`: by the other
-    // bullets, and every earlier member of its group, attached or not, is
-    // known not to be entered by them. (One known not to be entered only by
-    // the `exclusiveGroup` bullet has an earlier member that is known to be
-    // entered, which already makes `k` not known to be entered.)
-    let known_to_enter = |state: &StepState<'_>, k: usize| {
-        let jt = sub.job_template;
-        let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
-        tvfs::known_to_enter_before_groups(jt, &known.enable_ifs, k, state.index, state.template)
-            && (0..attached).all(|a| !in_group(a, k) || attachment_not_entered(state, a))
-            && (0..k).all(|e| {
-                job_envs[e].effective_exclusive_group() != job_envs[k].effective_exclusive_group()
-                    || !job_envs[e].may_be_entered(
-                        known.enable_ifs.job_environment(e),
-                        known.enable_ifs.entry_in_step(
-                            state.index,
-                            state.template,
-                            &job_envs[e].name,
-                        ),
-                    )
-            })
-    };
-    for k in 0..envs.job.len() {
-        if envs.job[k].env.effective_exclusive_group().is_none()
-            || !tvfs::job_environment_value_deferred(sub.job_template, &known.enable_ifs, k, None)
-        {
-            continue;
-        }
-        let known_enters = states
-            .iter()
-            .zip(step_runs)
-            .any(|(state, runs)| *runs && known_to_enter(state, k));
-        let may = states
-            .iter()
-            .zip(step_runs)
-            .any(|(state, runs)| !runs && may_enter(state, k));
-        if known_enters || !may {
-            let found = tvfs::check_job_environment_host_requirements(sub.job_template, sub.ctx, k);
-            staged
-                .at(Stage::Step5, NO_SINGLE_INDEX, 0)
-                .extend_remapped(found, |p| [sub.job_path.as_slice(), p].concat());
-        }
-    }
-}
-
 /// What [`check_environment_templates`] knows, before any Job Parameter
 /// value is, of each Step's Environments for a Job of `job_template` with
 /// exactly `attached`: for each Step, index for index (with `CONTROL_FLOW`, in
@@ -1080,9 +970,6 @@ fn known_steps(
         })
         .collect();
     warnings.extend(kept_warnings);
-    if sub.control_flow {
-        check_grouped_job_environments(&sub, &envs, &states, &step_runs, &mut staged);
-    }
     super::env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
     // The rule is checked for a Step known to be enabled only (RFC 0011
     // `<Environment>` item 3), so a Step that is not neither joins a group

@@ -338,7 +338,6 @@ impl<'a> FsCtx<'a> {
                 amounts,
                 attribute_names: attributes.iter().map(|(name, _)| *name).collect(),
                 attributes,
-                values_checked: true,
             },
             env_names: None,
             step_name: None,

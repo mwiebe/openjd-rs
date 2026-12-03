@@ -1,0 +1,378 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `CONTROL_FLOW` with `ENV_PARAMS` (Template Schemas §4 `CONTROL_FLOW`
+//! rules 1 and 3, RFC 0011 `<Environment>` items 3 and 4): job creation
+//! makes ENV_PARAMS's evaluation once for the Job (§4 items 5 and 6) after
+//! the Environment selections and groups it makes. It covers each Job
+//! Environment and attached Environment whose `enableIf` or
+//! `hostRequirements` no Step whose selection job creation applies
+//! evaluates or resolves, and the Step Environments of each Step whose group
+//! of `stepEnvironments` and `script` fields job creation does not evaluate:
+//! a Step whose selection waits for step input binding, a skipped Step, a
+//! Step with an earlier error, and every Step of a loop's body. It reports
+//! only an error that holds whatever the unresolved values are, and decides
+//! nothing for any Step.
+//!
+//! Failure tests assert each error's full path and message.
+
+use openjd_model::template::{EnvironmentTemplate, JobTemplate};
+use openjd_model::{
+    create_job_with_environment_templates, decode_job_template, AttachedEnvironmentTemplate,
+    CallerLimits, CreatedJob, ModelError,
+};
+
+use crate::env_params_common::{assert_errors, env_ok, job_params_with, template_ctx, yaml};
+
+/// The extensions the tests decode with.
+const ALLOW: &[&str] = &["EXPR", "ENV_PARAMS", "CONTROL_FLOW", "FEATURE_BUNDLE_1"];
+
+const HEADER: &str = "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]
+name: J
+parameterDefinitions:
+- {name: Run, type: BOOL, default: true}
+- {name: X, type: INT, default: 10}
+- {name: Y, type: INT, default: 1}
+";
+
+/// The note on an error of a Job or attached Environment's `enableIf`.
+const ENABLE_IF_NOTE: &str = "Evaluated once for the Job, since no Step whose Environment \
+     selection is made at Job creation evaluated it, with every Env.Param.* and Env.RawParam.* \
+     unresolved.";
+
+/// The note on an error of a Step Environment's `enableIf`.
+const STEP_NOTE: &str = "Evaluated once for the Job, since the Step's stepEnvironments and \
+     script fields are not evaluated at Job creation, with the Step's let bindings and its \
+     Steps.*, Loop.* and RawLoop.* values unresolved.";
+
+/// The note on an error of an Environment's `hostRequirements`.
+const REQUIREMENTS_NOTE: &str = "Resolved once for the Job, since no Step whose Environment \
+     selection is made at Job creation resolved them, with every Env.Param.* and \
+     Env.RawParam.* unresolved.";
+
+/// A Step script.
+const SCRIPT: &str = "  script: {actions: {onRun: {command: x}}}\n";
+
+/// A Step `P` with a BOOL output `Go`, which the Steps below depend on.
+const PRODUCER: &str = "- name: P\n  outputVariables: [{name: Go, type: BOOL}]\n  script: \
+     {actions: {onRun: {command: x}}}\n";
+
+fn jt_ok(body: &str) -> JobTemplate {
+    let src = format!("{HEADER}{body}");
+    decode_job_template(yaml(&src), Some(ALLOW), &CallerLimits::default())
+        .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}\n\n{src}"))
+}
+
+fn create_with(
+    jt: &JobTemplate,
+    envs: &[EnvironmentTemplate],
+    params: &[(&str, &str)],
+) -> Result<CreatedJob, ModelError> {
+    let values = job_params_with(jt, params, envs);
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> =
+        envs.iter().map(AttachedEnvironmentTemplate::new).collect();
+    create_job_with_environment_templates(jt, &attached, &values, &template_ctx(jt))
+}
+
+/// Job creation of `body` with `params` fails with `expected`, and
+/// succeeds with the default `Y` of 1.
+fn creation_fails(
+    body: &str,
+    envs: &[EnvironmentTemplate],
+    params: &[(&str, &str)],
+    expected: &[&str],
+) {
+    let jt = jt_ok(body);
+    let err = create_with(&jt, envs, params).expect_err("expected job creation to fail");
+    let document = if envs.is_empty() {
+        "JobTemplate"
+    } else {
+        "Submission"
+    };
+    assert_errors(&err.to_string(), document, expected);
+    let defaults: Vec<(&str, &str)> = params.iter().copied().filter(|(k, _)| *k != "Y").collect();
+    create_with(&jt, envs, &defaults).unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
+}
+
+/// The division-by-zero error of the expression field `expr` at `path`,
+/// with `note` after its first line and `caret` under `expr`.
+fn division_error(path: &str, expr: &str, caret: &str, note: &str) -> String {
+    format!("{path}:\n\tcould not be evaluated: Division by zero. {note}\n  {expr}\n  {caret}")
+}
+
+// ── Job and attached Environments ─────────────────────────────────
+
+/// An `ON_REQUEST` Job Environment that only a Step whose selection waits
+/// for step input binding requests has its `enableIf` evaluated once for
+/// the Job at Job creation, so an error that holds whatever its values
+/// fails Job creation.
+#[test]
+fn an_enable_if_only_a_pending_step_evaluates_is_evaluated_for_the_job() {
+    let body = format!(
+        "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  enableIf: Param.X // Param.Y > 0\n  variables: {{V: v}}\nsteps:\n{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic}}]\n{SCRIPT}"
+    );
+    creation_fails(
+        &body,
+        &[],
+        &[("Y", "0")],
+        &[&division_error(
+            "jobEnvironments[0] -> enableIf",
+            "Param.X // Param.Y > 0",
+            "~~~~~~~~^~~~~~~~~~",
+            ENABLE_IF_NOTE,
+        )],
+    );
+}
+
+/// A Step whose selection job creation applies evaluates the Environment's
+/// `enableIf` with its own values, so it is not also evaluated for the
+/// Job, and an error that depends on the unresolved values is not reported.
+#[test]
+fn an_enable_if_an_applied_step_evaluates_is_not_evaluated_for_the_job_again() {
+    let body = format!(
+        "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  enableIf: Param.X // Param.Y > 0\n  variables: {{V: v}}\nsteps:\n{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic}}]\n{SCRIPT}- name: S\n  dependencies: [{{environment: Lic}}]\n{SCRIPT}"
+    );
+    creation_fails(
+        &body,
+        &[],
+        &[("Y", "0")],
+        &[&division_error(
+            "jobEnvironments[0] -> enableIf",
+            "Param.X // Param.Y > 0",
+            "~~~~~~~~^~~~~~~~~~",
+            "Resolved for Step 'S'.",
+        )],
+    );
+    // 10 // N fails only for an N of 0, which no Step supplies.
+    let jt = jt_ok(
+        &format!(
+            "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  envParameterDefinitions: [{{name: N, type: INT}}]\n  enableIf: 10 // Env.Param.N > 0\n  variables: {{V: v}}\nsteps:\n{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic, parameters: {{N: 0}}}}]\n{SCRIPT}"
+        ),
+    );
+    create_with(&jt, &[], &[]).unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
+}
+
+/// An attached Environment that only a skipped Step requests is evaluated
+/// for the Job too.
+#[test]
+fn an_attached_environments_enable_if_is_evaluated_for_the_job() {
+    let attached = env_ok(
+        "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\nenvironment:\n  name: Lic\n  activation: ON_REQUEST\n  enableIf: 1 // (Job.Name == 'J' and 0 or 1) > 0\n  variables: {V: v}\n",
+    );
+    let body = format!(
+        "steps:\n- name: S\n  enableIf: Param.Run\n  dependencies: [{{environment: Lic}}]\n{SCRIPT}"
+    );
+    let jt = jt_ok(&body);
+    let err = create_with(&jt, std::slice::from_ref(&attached), &[("Run", "false")])
+        .expect_err("expected job creation to fail");
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &[&division_error(
+            "EnvironmentTemplate[0] -> environment -> enableIf",
+            "1 // (Job.Name == 'J' and 0 or 1) > 0",
+            "~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+            ENABLE_IF_NOTE,
+        )],
+    );
+}
+
+/// An Environment's `hostRequirements` that only a pending Step's selection
+/// resolves are resolved once for the Job at Job creation.
+#[test]
+fn host_requirements_only_a_pending_step_resolves_are_resolved_for_the_job() {
+    let env = "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  hostRequirements:\n    amounts: [{name: amount.custom, min: '{{Param.X // Param.Y}}'}]\n  variables: {V: v}\n";
+    let pending = format!(
+        "- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic}}]\n{SCRIPT}"
+    );
+    let error = |note: &str| {
+        format!(
+            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFailed to parse interpolation expression at [0, 22]. Division by zero. {note}\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~"
+        )
+    };
+    creation_fails(
+        &format!("{env}steps:\n{PRODUCER}{pending}"),
+        &[],
+        &[("Y", "0")],
+        &[&error(REQUIREMENTS_NOTE)],
+    );
+    // A Step whose selection is applied resolves them, once.
+    creation_fails(
+        &format!("{env}steps:\n{PRODUCER}{pending}- name: S\n  dependencies: [{{environment: Lic}}]\n{SCRIPT}"),
+        &[],
+        &[("Y", "0")],
+        &[
+            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Division by zero. Resolved for Step 'S'.\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~",
+        ],
+    );
+}
+
+// ── Step Environments ─────────────────────────────────────────────
+
+/// A Step whose script reads a `Steps.*` value has its remaining group
+/// evaluated at step input binding, so its Step Environments' `enableIf`
+/// is evaluated once for the Job at Job creation, with `Steps.*` and the
+/// Step's `let` bindings unresolved and `Step.Name` concrete.
+#[test]
+fn a_pending_steps_step_environment_enable_if_is_evaluated_for_the_job() {
+    let step = |enable_if: &str| {
+        format!(
+            "steps:\n{PRODUCER}- name: C\n  let: ['k = Param.X']\n  dependencies: [{{dependsOn: P}}]\n  stepEnvironments:\n  - name: CEnv\n    enableIf: {enable_if}\n    variables: {{V: v}}\n  script: {{actions: {{onRun: {{command: '{{{{Steps.P.Output.Go}}}}'}}}}}}\n"
+        )
+    };
+    creation_fails(
+        &step("\"Param.X // Param.Y > 0 and Steps.P.Output.Go\""),
+        &[],
+        &[("Y", "0")],
+        &[&division_error(
+            "steps[1] -> stepEnvironments[0] -> enableIf",
+            "Param.X // Param.Y > 0 and Steps.P.Output.Go",
+            "~~~~~~~~^~~~~~~~~~",
+            STEP_NOTE,
+        )],
+    );
+    // `Step.Name` is concrete.
+    let jt = jt_ok(&step(
+        "\"1 // (0 if Step.Name == 'C' else 1) > 0 or Steps.P.Output.Go\"",
+    ));
+    assert_errors(
+        &create_with(&jt, &[], &[]).unwrap_err().to_string(),
+        "JobTemplate",
+        &[&division_error(
+            "steps[1] -> stepEnvironments[0] -> enableIf",
+            "1 // (0 if Step.Name == 'C' else 1) > 0 or Steps.P.Output.Go",
+            "~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+            STEP_NOTE,
+        )],
+    );
+    // An error that depends on a `Steps.*` value or a `let` binding, which
+    // are unresolved, is not reported.
+    for enable_if in [
+        "\"1 // (1 if Steps.P.Output.Go else 0) > 0\"",
+        "\"1 // (k - 10) > 0 or Steps.P.Output.Go\"",
+    ] {
+        let jt = jt_ok(&step(enable_if));
+        create_with(&jt, &[], &[]).unwrap_or_else(|e| panic!("{enable_if}: {e}"));
+    }
+}
+
+/// A Step skipped at Job creation has its Step Environments' `enableIf`
+/// evaluated once for the Job. A Step whose remaining group job creation
+/// evaluates evaluates it with its own values instead, once.
+#[test]
+fn a_skipped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
+    let body = format!(
+        "steps:\n- name: S\n  enableIf: Param.Run\n  stepEnvironments:\n  - name: SEnv\n    enableIf: Param.X // Param.Y > 0\n    variables: {{V: v}}\n{SCRIPT}"
+    );
+    creation_fails(
+        &body,
+        &[],
+        &[("Run", "false"), ("Y", "0")],
+        &[&division_error(
+            "steps[0] -> stepEnvironments[0] -> enableIf",
+            "Param.X // Param.Y > 0",
+            "~~~~~~~~^~~~~~~~~~",
+            STEP_NOTE,
+        )],
+    );
+    let jt = jt_ok(&body);
+    let err = create_with(&jt, &[], &[("Y", "0")]).unwrap_err();
+    let message = err.to_string();
+    assert!(!message.contains(STEP_NOTE), "{message}");
+    assert!(
+        message.starts_with("Model validation error: 1 validation error"),
+        "{message}"
+    );
+}
+
+/// Nothing of a Step of a loop's body is evaluated at Job creation, so its
+/// Step Environments' `enableIf` is evaluated once for the Job, with
+/// `Loop.*` unresolved and the body Step's `Step.Name` concrete.
+#[test]
+fn a_body_steps_step_environment_enable_if_is_evaluated_for_the_job() {
+    let body = |enable_if: &str| {
+        format!(
+            "steps:\n- name: L\n  loop:\n    until: Loop.Iteration >= 1\n    maxIterations: 3\n    steps:\n    - name: B\n      stepEnvironments:\n      - name: BEnv\n        enableIf: {enable_if}\n        variables: {{V: v}}\n      script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    creation_fails(
+        &body("Param.X // Param.Y > Loop.Iteration"),
+        &[],
+        &[("Y", "0")],
+        &[&division_error(
+            "steps[0] -> loop -> steps[0] -> stepEnvironments[0] -> enableIf",
+            "Param.X // Param.Y > Loop.Iteration",
+            "~~~~~~~~^~~~~~~~~~",
+            STEP_NOTE,
+        )],
+    );
+    let jt = jt_ok(&body(
+        "\"1 // (0 if Step.Name == 'B' else 1) > Loop.Iteration\"",
+    ));
+    assert_errors(
+        &create_with(&jt, &[], &[]).unwrap_err().to_string(),
+        "JobTemplate",
+        &[&division_error(
+            "steps[0] -> loop -> steps[0] -> stepEnvironments[0] -> enableIf",
+            "1 // (0 if Step.Name == 'B' else 1) > Loop.Iteration",
+            "~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+            STEP_NOTE,
+        )],
+    );
+    // An error that depends on a `Loop.*` value is not reported.
+    let jt = jt_ok(&body("\"1 // Loop.Iteration > 0\""));
+    create_with(&jt, &[], &[]).unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
+}
+
+/// A Step whose Environment selection fails at Job creation evaluates no
+/// other group, so its Step Environments' `enableIf` is evaluated once for
+/// the Job too, after the selection's error.
+#[test]
+fn a_step_with_a_failed_selection_has_its_step_environments_evaluated_for_the_job() {
+    let body = format!(
+        "steps:\n- name: S\n  dependencies: [{{environment: Missing}}]\n  stepEnvironments:\n  - name: SEnv\n    enableIf: Param.X // Param.Y > 0\n    variables: {{V: v}}\n{SCRIPT}"
+    );
+    let jt = jt_ok(&body);
+    let err = create_with(&jt, &[], &[("Y", "0")]).expect_err("expected job creation to fail");
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[
+            "steps[0] -> dependencies[0] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and no Environment Template is attached. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).",
+            &division_error(
+                "steps[0] -> stepEnvironments[0] -> enableIf",
+                "Param.X // Param.Y > 0",
+                "~~~~~~~~^~~~~~~~~~",
+                STEP_NOTE,
+            ),
+        ],
+    );
+}
+
+/// A Step whose Task enumeration fails at Job creation stops Job creation
+/// before its remaining group, so its Step Environments' `enableIf` is
+/// evaluated once for the Job, filed with the step 6 errors, before the
+/// abort's.
+#[test]
+fn a_step_whose_task_enumeration_fails_has_its_step_environments_evaluated_for_the_job() {
+    let body = format!(
+        "steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions: [{{name: I, type: INT, range: '{{{{[Param.X // Param.Y]}}}}'}}]\n  stepEnvironments:\n  - name: SEnv\n    enableIf: Param.X // Param.Y > 0\n    variables: {{V: v}}\n{SCRIPT}"
+    );
+    let jt = jt_ok(&body);
+    let err = create_with(&jt, &[], &[("Y", "0")]).expect_err("expected job creation to fail");
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[
+            &division_error(
+                "steps[0] -> stepEnvironments[0] -> enableIf",
+                "Param.X // Param.Y > 0",
+                "~~~~~~~~^~~~~~~~~~",
+                STEP_NOTE,
+            ),
+            "steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range:\n\tDivision by zero\n  [Param.X // Param.Y]\n   ~~~~~~~~^~~~~~~~~~",
+        ],
+    );
+}
