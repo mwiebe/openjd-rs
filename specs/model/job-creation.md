@@ -939,10 +939,12 @@ ones are handled alike.
   requirements are checked as template validation checks them (pass 8,
   `check_partially_resolved_host_requirements`), so an error is reported only where it holds
   whatever that value is, with the same note, and an amount's `min` and `max` are compared where
-  both resolve, and a list-form `anyOf` or `allOf` whose items all resolve is held to the
+  both resolve, and a list-form `anyOf` or `allOf` whose elements all evaluate is held to the
   count rules of a full resolution (no values, more than 50, and more than one in the `allOf` of
-  a single-valued attribute whose name resolves), in its wording and naming the attribute by its
-  resolved name where that resolves, those errors after pass 8's (so more errors may be reported
+  a single-valued attribute whose name resolves, unless pass 8 reports it), counting an element
+  whose value is not known as any number of values, so a rule is reported only where the known
+  elements break it, in its wording and naming the attribute by its resolved name where that
+  resolves, those errors after pass 8's (so more errors may be reported
   than a full resolution, which stops at the first). The result is not combined, and the requirements it discards are not recorded.
 - **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
   none of whose entered Environments has requirements left keeps its own unchanged (`None` when

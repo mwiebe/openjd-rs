@@ -42,6 +42,12 @@ pub struct Environment {
     /// whose Sessions enter the Environment, with that Step's effective
     /// values, and combined with the Step's own (§3.3.3); see
     /// [`job::Step::host_requirements`](crate::job::Step::host_requirements).
+    /// They are also resolved, only so that their errors are reported, for
+    /// each Step for which an earlier Environment of its `exclusiveGroup`
+    /// supersedes it, unless its `enableIf` is `false` for the Step or reads
+    /// a missing value, and once for the Job, with every `Env.*` value
+    /// unresolved, when no Step resolves them (§4 items 5 and 7, §7.4.1
+    /// step 8).
     /// Template validation rejects the field without `ENV_PARAMS` and on a
     /// `stepEnvironments` entry.
     pub host_requirements: Option<HostRequirements>,
@@ -58,9 +64,14 @@ pub struct Environment {
     /// it, with that Step's concrete effective values (§3.2.2 item 2; it is
     /// not evaluated, and does not disable the Environment, when it reads a
     /// value that is missing, fails to resolve, or does not convert), and a
-    /// Step for which it is `false` does not enter it. It never decides
-    /// constraint 7: such a Step must supply every parameter without a
-    /// `default` whatever the field is.
+    /// Step for which it is `false` does not enter it. For a Step for which
+    /// an earlier Environment supersedes it, it is evaluated only so that
+    /// its errors are reported, with a value that fails to resolve or does
+    /// not convert unresolved, and not when it reads a missing value; one
+    /// that no Step evaluates is evaluated once for the Job, with every
+    /// `Env.*` value unresolved (§4 items 6 and 7, §7.4.1 step 6). It never
+    /// decides constraint 7: such a Step must supply every parameter
+    /// without a `default` whatever the field is.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
     /// §4 item 7 `exclusiveGroup` (`ENV_PARAMS` extension): a name shared
@@ -71,9 +82,10 @@ pub struct Environment {
     /// *superseded* for the Step, which disables them for it (§3.2.2), so
     /// the Step's values for them are not checked. They still apply to the
     /// Step, so constraint 7 still holds for them (§3.2 constraint 7). Job
-    /// creation takes them in that order, and once one is entered, it does
-    /// not evaluate the `enableIf` of the later ones for the Step (§7.4.1
-    /// step 6, before the value checks of step 7). Template
+    /// creation takes them in that order, and once one is entered, it
+    /// evaluates the `enableIf` of each later one for the Step only so that
+    /// its errors are reported; the result does not change which one the
+    /// Step enters (§4 item 7, §7.4.1 step 6). Template
     /// validation checks that the value is an `<Identifier>` (§7.1), and
     /// rejects the field without `ENV_PARAMS`, on a `stepEnvironments`
     /// entry, and on an Environment with `activation: ALWAYS` (constraint

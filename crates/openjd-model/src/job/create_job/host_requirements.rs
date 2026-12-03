@@ -27,8 +27,8 @@ use crate::error::{
 use crate::job;
 use crate::template;
 use crate::template::validate_v2023_09::helpers::{
-    check_capability_name, is_single_valued_attribute as is_single_valued, name_list, steps_phrase,
-    ByValues, CapabilityKind,
+    certain_element_count, check_capability_name, is_single_valued_attribute as is_single_valued,
+    name_list, steps_phrase, ByValues, CapabilityKind,
 };
 use crate::types::ValidationContext;
 
@@ -283,11 +283,18 @@ pub(super) fn resolve_host_requirements(
                         AttributeValuesResolved::Values(values) => Ok(Some(values)),
                         AttributeValuesResolved::TooMany => Err(site.err(
                             &field_path,
-                            Failure::Violation(too_many_attribute_values(
-                                &name,
-                                &site.owner,
-                                field,
-                            )),
+                            Failure::Violation(
+                                attribute_count_violation(
+                                    &name,
+                                    &site.owner,
+                                    field,
+                                    ValueCount::AtLeast(MAX_ATTRIBUTE_VALUES + 1),
+                                    vals,
+                                    env_params,
+                                    false,
+                                )
+                                .expect("more than the maximum violates the maximum"),
+                            ),
                         )),
                     }
                 };
@@ -316,7 +323,7 @@ pub(super) fn resolve_host_requirements(
                             &name,
                             &site.owner,
                             field,
-                            Some(values.as_slice()),
+                            ValueCount::Exactly(values.len()),
                             written,
                             env_params,
                             is_single_valued,
@@ -528,31 +535,46 @@ fn check_resolved_attribute_values(
     site.finish(errors)
 }
 
+/// How many values an attribute's `anyOf` or `allOf` resolved to, for
+/// [`attribute_count_violation`].
+#[derive(Clone, Copy)]
+enum ValueCount {
+    /// Exactly this many. A list form past [`MAX_ATTRIBUTE_VALUES`] is
+    /// [`AtLeast`](Self::AtLeast) instead, since it stops resolving there.
+    Exactly(usize),
+    /// At least this many: a list form that stopped past
+    /// [`MAX_ATTRIBUTE_VALUES`] while resolving, or one with an element whose
+    /// contribution depends on a value not known.
+    AtLeast(usize),
+}
+
 /// The §3.3.2 count rules on what attribute `name`'s `field` (`anyOf` or
-/// `allOf`, written as `written`) of `owner` resolved to: `Some(values)`, or
-/// `None` when the list form stopped at more than [`MAX_ATTRIBUTE_VALUES`]
-/// values ([`AttributeValuesResolved::TooMany`]). The resolved list may not
-/// be empty or hold more than [`MAX_ATTRIBUTE_VALUES`] values, and the
-/// `allOf` of a single-valued attribute (`single_valued`) may not hold more
-/// than one. Returns the rule violated, as a sentence without its period.
+/// `allOf`, written as `written`) of `owner` resolved to, `count` values:
+/// the resolved list may not be empty or hold more than
+/// [`MAX_ATTRIBUTE_VALUES`] values, and the `allOf` of a single-valued
+/// attribute (`single_valued`) may not hold more than one. A rule is
+/// reported only when it holds for every list `count` allows. Returns the
+/// rule violated, as a sentence without its period.
 ///
 /// `env_params` says the document lists `ENV_PARAMS`, which decides the
-/// hint on an empty list. [`resolve_host_requirements`] and the checks with
-/// a value unresolved ([`check_partially_resolved`]) both apply the rules
-/// through this function, so they report the same errors.
+/// hint on an empty list. [`resolve_host_requirements`] applies the rules
+/// through this function, and so does [`check_partially_resolved`] for a
+/// list form whose elements resolve with a value unresolved; an expression
+/// form there is checked by template validation's pass 8, in its wording.
 fn attribute_count_violation(
     name: &str,
     owner: &str,
     field: &str,
-    values: Option<&[String]>,
+    count: ValueCount,
     written: &template::AttributeValues,
     env_params: bool,
     single_valued: bool,
 ) -> Option<String> {
-    let Some(values) = values else {
-        return Some(too_many_attribute_values(name, owner, field));
+    let (n, exact) = match count {
+        ValueCount::Exactly(n) => (n, true),
+        ValueCount::AtLeast(n) => (n, false),
     };
-    if values.is_empty() {
+    if exact && n == 0 {
         let hint = match written {
             template::AttributeValues::Expression(_) => {
                 "; an expression that resolves to null omits the field instead"
@@ -568,29 +590,25 @@ fn attribute_count_violation(
              list is not allowed (Template Schemas §3.3.2){hint}"
         ));
     }
-    if values.len() > MAX_ATTRIBUTE_VALUES {
+    if n > MAX_ATTRIBUTE_VALUES {
+        // A list form stops resolving past the maximum, so only an exact
+        // count, which only the expression form has there, is stated.
+        let count = if exact {
+            n.to_string()
+        } else {
+            format!("more than {MAX_ATTRIBUTE_VALUES}")
+        };
         return Some(format!(
-            "attribute '{name}' of {owner} has {} {field} values after resolution, exceeding \
-             the maximum of {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)",
-            values.len()
+            "attribute '{name}' of {owner} has {count} {field} values after resolution, \
+             exceeding the maximum of {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)"
         ));
     }
-    if single_valued && field == "allOf" && values.len() > 1 {
+    if single_valued && field == "allOf" && n > 1 {
         return Some(
             "single-valued attribute cannot have more than 1 element after resolution".to_string(),
         );
     }
     None
-}
-
-/// The rule [`attribute_count_violation`] reports for a list form that
-/// stopped at more than [`MAX_ATTRIBUTE_VALUES`] values, whose count is not
-/// known.
-fn too_many_attribute_values(name: &str, owner: &str, field: &str) -> String {
-    format!(
-        "attribute '{name}' of {owner} has more than {MAX_ATTRIBUTE_VALUES} {field} values after \
-         resolution, exceeding the maximum of {MAX_ATTRIBUTE_VALUES} (Template Schemas §3.3.2)"
-    )
 }
 
 /// What an attribute's `anyOf` or `allOf` resolved to.
@@ -887,44 +905,46 @@ fn check_partially_resolved(
             }
         }
     }
-    // Pass 8 checks a list-form `anyOf` or `allOf` item by item, so it
-    // misses the count rules on a list whose items all resolve (§3.3.2),
-    // which a full resolution applies. Apply them where the items resolve
-    // whatever the unresolved values are, naming the attribute by its
-    // resolved name where that resolves too, as a full resolution does. The
-    // single-valued rule needs the resolved name.
+    // Pass 8 checks a list-form `anyOf` or `allOf` element by element, so
+    // it misses the count rules on the resolved list (§3.3.2), which a full
+    // resolution applies. Apply them to what the elements resolve to with
+    // the unresolved values, counting an element whose contribution depends
+    // on them as unknown, so a rule is reported only when it holds whatever
+    // they are. A name that resolves names the attribute, as in a full
+    // resolution; the single-valued rule needs it, and pass 8 has already
+    // reported that rule where the certain elements break it.
     let owner = format!("Environment '{}'", source.environment.name);
-    let string = openjd_expr::ExprType::STRING;
+    let opts = sub.budgets.fs_options();
+    let name_target = openjd_expr::ExprType::STRING;
+    let item_target = crate::types::string_list_item_target();
     for (i, a) in hr.attributes.iter().flatten().enumerate() {
-        let resolved_name = match a
-            .name
-            .resolve_with(&symtab, &sub.budgets.fs_options().with_target_type(&string))
-        {
-            Ok(ExprValue::String(name)) => Some(name),
-            _ => None,
+        let resolved_name = if a.name.is_literal() {
+            Some(a.name.raw().to_string())
+        } else {
+            match a
+                .name
+                .validate_expressions(&symtab, &opts.clone().with_target_type(&name_target))
+                .ok()
+                .and_then(|sr| sr.resolved_value)
+            {
+                Some(ExprValue::Null) | None => None,
+                Some(v) => Some(v.to_display_string()),
+            }
         };
         let name = resolved_name.as_deref().unwrap_or(a.name.raw());
-        let single_valued = resolved_name.as_deref().is_some_and(is_single_valued);
         for (field, vals) in [("anyOf", &a.any_of), ("allOf", &a.all_of)] {
-            let Some(vals @ template::AttributeValues::List(_)) = vals else {
+            let Some(vals @ template::AttributeValues::List(items)) = vals else {
                 continue;
             };
-            let values = match resolve_attribute_values(vals, &symtab, sub.budgets) {
-                Ok(AttributeValuesResolved::Values(v)) => Some(v),
-                Ok(AttributeValuesResolved::TooMany) => None,
-                // An item depends on an unresolved value, or fails, which
-                // pass 8 reports.
-                _ => continue,
+            let Some(count) = count_list_values(items, &symtab, &opts, &item_target) else {
+                continue;
             };
-            if let Some(message) = attribute_count_violation(
-                name,
-                &owner,
-                field,
-                values.as_deref(),
-                vals,
-                true,
-                single_valued,
-            ) {
+            let single_valued = field == "allOf"
+                && resolved_name.as_deref().is_some_and(is_single_valued)
+                && certain_element_count(items) <= 1;
+            if let Some(message) =
+                attribute_count_violation(name, &owner, field, count, vals, true, single_valued)
+            {
                 let path = path_field(&path_index(&path_field(hr_path, "attributes"), i), field);
                 found.add(&path, format!("{message}."));
             }
@@ -934,6 +954,49 @@ fn check_partially_resolved(
         e.message = with_note(&e.message, note);
         e
     }));
+}
+
+/// How many values the list-form `anyOf` or `allOf` elements `items`
+/// resolve to with `symtab`, whose unresolved values are `unresolved[T]`,
+/// each element statically evaluated as pass 8 evaluates it, with the
+/// target `target` ([`string_list_item_target`](crate::types::string_list_item_target)):
+/// a `null` contributes none, a list its length, and any other value one.
+/// A multi-segment element is one string whatever it reads; a single
+/// expression whose value is not known makes the count
+/// [`ValueCount::AtLeast`]. Counting stops past [`MAX_ATTRIBUTE_VALUES`].
+/// `None` when an element fails to evaluate, which pass 8 reports.
+fn count_list_values(
+    items: &[openjd_expr::FormatString],
+    symtab: &SymbolTable,
+    opts: &openjd_expr::FormatStringOptions<'_>,
+    target: &openjd_expr::ExprType,
+) -> Option<ValueCount> {
+    let mut n = 0usize;
+    let mut exact = true;
+    for item in items {
+        if n > MAX_ATTRIBUTE_VALUES {
+            break;
+        }
+        if item.is_literal() {
+            n += 1;
+            continue;
+        }
+        let sr = item
+            .validate_expressions(symtab, &opts.clone().with_target_type(target))
+            .ok()?;
+        match sr.resolved_value {
+            _ if item.segment_count() > 1 => n += 1,
+            Some(ExprValue::Null) => {}
+            Some(v) if v.is_list() => n = n.saturating_add(v.list_len().unwrap_or_default()),
+            Some(_) => n += 1,
+            None => exact = false,
+        }
+    }
+    Some(if exact && n <= MAX_ATTRIBUTE_VALUES {
+        ValueCount::Exactly(n)
+    } else {
+        ValueCount::AtLeast(n)
+    })
 }
 
 /// Environment `source`'s requirements `hr` resolved for the Steps named
