@@ -961,8 +961,11 @@ fn check_partially_resolved(
 /// each element statically evaluated as pass 8 evaluates it, with the
 /// target `target` ([`string_list_item_target`](crate::types::string_list_item_target)):
 /// a `null` contributes none, a list its length, and any other value one.
-/// A multi-segment element is one string whatever it reads; a single
-/// expression whose value is not known makes the count
+/// A multi-segment element is one string whatever it reads, and so is a
+/// single expression whose value is not known but whose type after the
+/// target's coercion is `string`. Any other single expression whose value
+/// is not known (one that may be `null` or a list, including a list with a
+/// member not known, whose length is not known either) makes the count
 /// [`ValueCount::AtLeast`]. Counting stops past [`MAX_ATTRIBUTE_VALUES`].
 /// `None` when an element fails to evaluate, which pass 8 reports.
 fn count_list_values(
@@ -989,6 +992,7 @@ fn count_list_values(
             Some(ExprValue::Null) => {}
             Some(v) if v.is_list() => n = n.saturating_add(v.list_len().unwrap_or_default()),
             Some(_) => n += 1,
+            None if sr.resolved_type == openjd_expr::ExprType::STRING => n += 1,
             None => exact = false,
         }
     }
