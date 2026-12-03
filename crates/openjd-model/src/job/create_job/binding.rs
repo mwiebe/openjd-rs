@@ -117,6 +117,11 @@ pub(super) enum Failure {
 pub(super) struct GroupFailure {
     pub(super) group: MaterializationGroup,
     pub(super) failure: Failure,
+    /// Whether the group was evaluated: `false` for the single-layer rule's
+    /// error found before the remaining group's inputs are all concrete
+    /// (RFC 0011 `<Environment>` item 6), which fails the group without
+    /// evaluating it.
+    pub(super) evaluated: bool,
 }
 
 impl GroupFailure {
@@ -124,6 +129,7 @@ impl GroupFailure {
         Self {
             group,
             failure: Failure::Abort(e),
+            evaluated: true,
         }
     }
 
@@ -131,6 +137,7 @@ impl GroupFailure {
         Self {
             group,
             failure: Failure::Collected(errors),
+            evaluated: true,
         }
     }
 
@@ -637,6 +644,7 @@ pub(super) fn bind_step(
                 return Err(GroupFailure {
                     group: Enablement,
                     failure: Failure::Selection(selection_error(&selection)),
+                    evaluated: true,
                 });
             }
             step.entered_job_environments = selection.environments;
@@ -742,7 +750,10 @@ pub(super) fn bind_step(
                 {
                     let mut errors = ValidationErrors::default();
                     errors.add(path, message);
-                    return Err(GroupFailure::collected(Remaining, errors));
+                    return Err(GroupFailure {
+                        evaluated: false,
+                        ..GroupFailure::collected(Remaining, errors)
+                    });
                 }
             }
             if waiting.is_empty() {

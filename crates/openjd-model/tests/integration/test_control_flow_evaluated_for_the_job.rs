@@ -26,7 +26,13 @@ use openjd_model::{
 use crate::env_params_common::{assert_errors, env_ok, job_params_with, template_ctx, yaml};
 
 /// The extensions the tests decode with.
-const ALLOW: &[&str] = &["EXPR", "ENV_PARAMS", "CONTROL_FLOW", "FEATURE_BUNDLE_1"];
+const ALLOW: &[&str] = &[
+    "EXPR",
+    "ENV_PARAMS",
+    "CONTROL_FLOW",
+    "FEATURE_BUNDLE_1",
+    "WRAP_ACTIONS",
+];
 
 const HEADER: &str = "specificationVersion: jobtemplate-2023-09
 extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]
@@ -178,6 +184,22 @@ fn the_evaluation_for_the_job_is_filed_after_the_steps_errors() {
                 STEP_NOTE,
             ),
         ],
+    );
+}
+
+/// An `ON_REQUEST` Job Environment that no Step requests has its
+/// `hostRequirements` resolved once for the Job, once.
+#[test]
+fn host_requirements_no_step_requests_are_resolved_for_the_job_once() {
+    creation_fails(
+        &format!(
+            "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  hostRequirements:\n    amounts: [{{name: amount.custom, min: '{{{{Param.X // Param.Y}}}}'}}]\n  variables: {{V: v}}\nsteps:\n- name: S\n{SCRIPT}"
+        ),
+        &[],
+        &[("Y", "0")],
+        &[&format!(
+            "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFailed to parse interpolation expression at [0, 22]. Division by zero. {REQUIREMENTS_NOTE}\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~"
+        )],
     );
 }
 
@@ -426,6 +448,49 @@ fn a_step_whose_task_enumeration_fails_has_its_step_environments_evaluated_for_t
                 STEP_NOTE,
             ),
             "steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range:\n\tDivision by zero\n  [Param.X // Param.Y]\n   ~~~~~~~~^~~~~~~~~~",
+        ],
+    );
+}
+
+/// The wrap hooks of an Environment's `script`, at `indent`.
+fn wrap_hooks(indent: &str) -> String {
+    [
+        "script:",
+        "  actions:",
+        "    onWrapEnvEnter: {command: echo, args: [x]}",
+        "    onWrapTaskRun: {command: echo, args: [x]}",
+        "    onWrapEnvExit: {command: echo, args: [x]}",
+    ]
+    .iter()
+    .map(|l| format!("\n{indent}{l}"))
+    .collect()
+}
+
+/// The single-layer rule's error, found before a Step's remaining group's
+/// inputs are concrete (RFC 0011 `<Environment>` item 6), fails the group
+/// without evaluating it, so the Step's Step Environments' `enableIf` is
+/// still evaluated once for the Job. B's remaining group waits on C, and B
+/// is known to enter the wrapping JW and SW.
+#[test]
+fn an_early_wrap_layer_error_leaves_the_step_environments_to_the_job() {
+    let src = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR, ENV_PARAMS, CONTROL_FLOW, WRAP_ACTIONS]\nname: J\nparameterDefinitions:\n- {{name: X, type: INT, default: 10}}\n- {{name: Y, type: INT, default: 1}}\njobEnvironments:\n- name: JW{}\nsteps:\n- name: C\n  dependencies: [{{environment: JW, enableIf: 'false'}}]\n  outputVariables: [{{name: Out, type: STRING}}]\n{SCRIPT}- name: B\n  enableIf: Param.X > 0\n  dependencies: [{{dependsOn: C}}]\n  stepEnvironments:\n  - name: SE\n    enableIf: Param.X // Param.Y > 0\n    variables: {{V: v}}\n  - name: SW\n    enableIf: \"Steps.C.Output.Out == 'a' or true\"{}\n  script: {{actions: {{onRun: {{command: echo, args: ['{{{{Steps.C.Output.Out}}}}']}}}}}}\n",
+        wrap_hooks("  "),
+        wrap_hooks("    ")
+    );
+    let jt = decode_job_template(yaml(&src), Some(ALLOW), &CallerLimits::default())
+        .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}\n\n{src}"));
+    assert_errors(
+        &create_with(&jt, &[], &[("Y", "0")]).unwrap_err().to_string(),
+        "JobTemplate",
+        &[
+            "steps[1]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'JW', 'SW' (stepEnvironments). A Session may have at most one Environment defining wrap hooks (RFC 0008).",
+            &division_error(
+                "steps[1] -> stepEnvironments[0] -> enableIf",
+                "Param.X // Param.Y > 0",
+                "~~~~~~~~^~~~~~~~~~",
+                STEP_NOTE,
+            ),
         ],
     );
 }
