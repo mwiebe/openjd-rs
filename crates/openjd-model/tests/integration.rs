@@ -81,6 +81,8 @@ mod test_parse;
 mod test_path_param_scope;
 #[path = "integration/test_range_expr.rs"]
 mod test_range_expr;
+#[path = "integration/test_readme.rs"]
+mod test_readme;
 #[path = "integration/test_redacted_env_vars.rs"]
 mod test_redacted_env_vars;
 #[path = "integration/test_resolved_bindings.rs"]

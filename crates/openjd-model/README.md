@@ -41,9 +41,10 @@ Rust **1.97.0**. Enforced in CI.
 
 ```rust
 use openjd_model::template::parse;
-use openjd_model::{CallerLimits, DocumentType};
+use openjd_model::{CallerLimits, DocumentType, ModelError};
 
-let yaml = r#"
+fn main() -> Result<(), ModelError> {
+    let yaml = r#"
 specificationVersion: jobtemplate-2023-09
 name: DemoJob
 steps:
@@ -55,17 +56,18 @@ steps:
           args: ["-c", "print('Hello')"]
 "#;
 
-// Parse YAML into an intermediate `serde_json::Value`, then validate into
-// a strongly typed `JobTemplate`. On failure you get human-friendly error
-// paths; on success, a fully-typed template.
-let caller_limits = CallerLimits::default();
-let value = parse::document_string_to_object(yaml, DocumentType::Yaml, &caller_limits)?;
-let template = parse::decode_job_template(value, None, &caller_limits)?;
+    // Parse YAML into an intermediate `serde_json::Value`, then validate into
+    // a strongly typed `JobTemplate`. On failure you get human-friendly error
+    // paths; on success, a fully-typed template.
+    let caller_limits = CallerLimits::default();
+    let value = parse::document_string_to_object(yaml, DocumentType::Yaml, &caller_limits)?;
+    let template = parse::decode_job_template(value, None, &caller_limits)?;
 
-assert_eq!(template.name.raw(), "DemoJob");
-assert_eq!(template.steps.len(), 1);
-assert_eq!(template.steps[0].name, "DemoStep");
-# Ok::<(), openjd_model::ModelError>(())
+    assert_eq!(template.name.raw(), "DemoJob");
+    assert_eq!(template.steps.len(), 1);
+    assert_eq!(template.steps[0].name, "DemoStep");
+    Ok(())
+}
 ```
 
 See the [crate documentation on docs.rs][docs] for the full API, including
