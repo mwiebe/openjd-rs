@@ -858,11 +858,12 @@ pub(super) fn combine_step_host_requirements(
 /// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,
 /// as template validation checks them
 /// ([`check_partially_resolved_host_requirements`](crate::template::validate_v2023_09::format_strings::check_partially_resolved_host_requirements)),
-/// and with two checks a full resolution makes that template validation
-/// does not: an amount's `min` and `max` compared where both resolve, and
-/// the count rules ([`attribute_count_violation`]) on a list-form `anyOf` or
-/// `allOf` whose items all resolve. Each error has `note` added. The result
-/// is discarded.
+/// less its checks of known values that span fields, and with those checks
+/// as a full resolution makes them in their place: an amount's `min` and
+/// `max` compared where both resolve, and the count rules
+/// ([`attribute_count_violation`]) on a list-form `anyOf` or `allOf` whose
+/// items all resolve. Each error has `note` added. The result is
+/// discarded.
 #[allow(clippy::too_many_arguments)]
 fn check_partially_resolved(
     sub: &super::Submission<'_>,
@@ -885,9 +886,9 @@ fn check_partially_resolved(
     tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
     let mut found = ValidationErrors::default();
     tvfs::check_partially_resolved_host_requirements(&source.ctx, hr, &symtab, hr_path, &mut found);
-    // Template validation compares an amount's bounds only when both are
-    // literals (pass 6), and pass 8 never does; a full resolution compares
-    // them whenever both resolve, so do the same where both resolve here
+    // Pass 8 compares an amount's bounds and counts an attribute's values
+    // only at template validation, not here; a full resolution compares the
+    // bounds whenever both resolve, so do the same where both resolve here
     // whatever the unresolved values are. Its error follows pass 8's.
     for (i, a) in hr.amounts.iter().flatten().enumerate() {
         let bound = |fs: &Option<openjd_expr::FormatString>| {
@@ -905,9 +906,9 @@ fn check_partially_resolved(
             }
         }
     }
-    // Pass 8 checks a list-form `anyOf` or `allOf` element by element, so
-    // it misses the count rules on the resolved list (§3.3.2), which a full
-    // resolution applies. Apply them to what the elements resolve to with
+    // Here pass 8 checks a list-form `anyOf` or `allOf` element by element,
+    // so it misses the count rules on the resolved list (§3.3.2), which a
+    // full resolution applies. Apply them to what the elements resolve to with
     // the unresolved values, counting an element whose contribution depends
     // on them as unknown, so a rule is reported only when it holds whatever
     // they are. A name that resolves names the attribute, as in a full

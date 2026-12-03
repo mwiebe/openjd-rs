@@ -21,8 +21,8 @@
 use openjd_model::job::HostRequirements;
 
 use crate::env_params_common::{
-    assert_errors, assert_message, at, c7, check, create, create_err, create_ok, env, job_ok,
-    Submission, HEAD, STEP,
+    assert_errors, assert_message, at, c7, check, create, create_err, create_ok, env, job_err,
+    job_ok, Submission, HEAD, STEP,
 };
 
 /// The constraint 7 error at `steps[0]` for Job Environment `label`'s
@@ -967,22 +967,20 @@ fn an_attribute_list_count_that_depends_on_an_unresolved_value_is_not_reported()
             &[],
             &[],
         );
-        // Fifty values, and one string whatever N is: fifty-one.
-        create_err(
+        // Fifty values, and one string whatever N is: fifty-one. Template
+        // validation's pass 8 counts the values known there, so it reports
+        // this before the Job is created.
+        job_err(
             &attribute_job(
                 "custom:attr.f",
                 activation,
                 "anyOf",
                 &format!("{}, \"x{{{{Env.Param.N}}}}\"", values(50)),
             ),
-            &[],
-            &[],
-            "JobTemplate",
-            &[&format!(
-                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
-                 'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
-                 resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
-            )],
+            &[
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to \
+               at least 51 values, exceeding the maximum of 50 (Template Schemas §3.3.2).",
+            ],
         );
         // One certain value, and one string whatever N is.
         for second in [
@@ -1018,22 +1016,19 @@ fn an_attribute_list_count_that_depends_on_an_unresolved_value_is_not_reported()
                  resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
             )],
         );
-        // Fifty-one values whatever the other one is.
-        create_err(
+        // Fifty-one values whatever the other one is, which pass 8 also
+        // reports before the Job is created.
+        job_err(
             &attribute_job(
                 "custom:attr.f",
                 activation,
                 "anyOf",
                 &format!("{}, {maybe}", values(51)),
             ),
-            &[],
-            &[],
-            "JobTemplate",
-            &[&format!(
-                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
-                 'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
-                 resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
-            )],
+            &[
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to \
+               at least 51 values, exceeding the maximum of 50 (Template Schemas §3.3.2).",
+            ],
         );
         // A name with an unresolved part, so not known: its template text.
         create_err(

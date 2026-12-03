@@ -2234,6 +2234,50 @@ struct HostRequirementsStandards {
     attributes: &'static [(&'static str, &'static [&'static str])],
 }
 
+/// Whether a list item of an attribute's `anyOf` or `allOf` is known to
+/// add no values to the list: its static value is `null`, which is
+/// skipped, or an empty list, which flattens to nothing (§3.3.2).
+fn resolves_to_no_values(sr: &openjd_expr::StaticResolution) -> bool {
+    match &sr.resolved_value {
+        Some(ExprValue::Null) => true,
+        Some(v) => v.list_len() == Some(0),
+        None => false,
+    }
+}
+
+/// How many values a list item of an `anyOf` or `allOf` written as one
+/// expression is known to add (§3.3.2): none for `null` or an unknown
+/// value, a list's length, and one for any other value.
+fn known_value_count(sr: &openjd_expr::StaticResolution) -> usize {
+    match &sr.resolved_value {
+        None | Some(ExprValue::Null) => 0,
+        Some(v) => v.list_len().unwrap_or(1),
+    }
+}
+
+/// An amount bound's value when it is known here, and whether it is
+/// literal: a literal number, or a static value that is a number.
+fn known_amount_bound(
+    fs: &FormatString,
+    sr: Option<&openjd_expr::StaticResolution>,
+) -> Option<(f64, bool)> {
+    if fs.is_literal() {
+        return fs
+            .raw()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| (v, true));
+    }
+    // The bound resolves with the target type `float?`, so a known value
+    // is a `float`.
+    match &sr?.resolved_value {
+        Some(ExprValue::Float(f)) => Some((f.value(), false)),
+        _ => None,
+    }
+}
+
 /// Whether a field that resolved as `sr` is certainly present after
 /// resolution, whatever the unknown values are (§7.6 rule 5): a literal
 /// (`sr` is `None` for one), a fully static value that is not `null`, or
@@ -2373,7 +2417,19 @@ pub(crate) fn check_partially_resolved_host_requirements(
     hr_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    validate_host_requirements_fs(&FsCtx::new(ctx, None), hr, symtab, hr_path, true, errors);
+    // Job creation compares the bounds and counts the attribute values
+    // itself where they resolve whatever the unresolved values are
+    // (`create_job::host_requirements::check_partially_resolved`), so the
+    // checks that span fields are not made here.
+    validate_host_requirements_fs(
+        &FsCtx::new(ctx, None),
+        hr,
+        symtab,
+        hr_path,
+        true,
+        false,
+        errors,
+    );
 }
 
 /// Pass-8 checks of one `hostRequirements` object (§3.3) at `hr_path`,
@@ -2381,20 +2437,30 @@ pub(crate) fn check_partially_resolved_host_requirements(
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
 /// `let`), or an Environment's (`ENV_PARAMS` §7.3.2). `env_params` is
 /// whether the document lists `ENV_PARAMS`: a requirement that resolves to
-/// nothing is discarded, duplicates are counted among the rest (§3.3), and
-/// `anyOf` and `allOf` may be one expression (§3.3.2).
+/// nothing is discarded, duplicates are counted among the rest (§3.3),
+/// `anyOf` and `allOf` may be one expression (§3.3.2), and the checks of
+/// resolved values that span more than one field are made where their
+/// inputs are known here (§7.4). `spanning` is whether to make those: an
+/// amount's `min` and `max` compared, and an attribute's `anyOf` or
+/// `allOf` values counted. Job creation's check of an Environment's
+/// partially resolved `hostRequirements`
+/// ([`check_partially_resolved_host_requirements`]) makes them itself.
 fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,
     hr_symtab: &SymbolTable,
     hr_path: &[PathElement],
     env_params: bool,
+    spanning: bool,
     errors: &mut ValidationErrors,
 ) {
     let template_ev = &f.template;
     let standard_amounts = f.standards.amounts;
     let standard_attr_names = &f.standards.attribute_names;
     let standard_attrs = f.standards.attributes;
+    // A check of resolved values that spans more than one field, made with
+    // ENV_PARAMS.
+    let spanning = env_params && spanning;
     // §3.3.1.1 / §3.3.2.1: a capability name is `@fmtstring`, and its
     // constraints apply to the resolved name. The name's
     // expressions are checked against the symbols available when it
@@ -2420,10 +2486,16 @@ fn validate_host_requirements_fs(
                 errors,
             );
             let mut present = false;
-            for (field, bound, positive, msg) in [
+            // Each bound's value when it is known here, and whether it
+            // is literal.
+            let mut known_bounds: [Option<(f64, bool)>; 2] = [None, None];
+            for (b, (field, bound, positive, msg)) in [
                 ("min", &amt.min, false, "must be non-negative."),
                 ("max", &amt.max, true, "must be positive."),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 if let Some(bound) = bound {
                     let bound_sr = validate_fs_with(
                         bound,
@@ -2434,6 +2506,14 @@ fn validate_host_requirements_fs(
                         errors,
                     );
                     present |= certainly_present(bound, bound_sr.as_ref());
+                    known_bounds[b] = known_amount_bound(bound, bound_sr.as_ref());
+                }
+            }
+            // §3.3.1: `min` <= `max`, when both are known here. Structure
+            // checks two literals.
+            if let [Some((min, min_literal)), Some((max, max_literal))] = known_bounds {
+                if spanning && !(min_literal && max_literal) && min > max {
+                    errors.add(&amt_path, format!("min ({min}) > max ({max})."));
                 }
             }
             // With ENV_PARAMS an amount whose bounds may both resolve to
@@ -2491,14 +2571,72 @@ fn validate_host_requirements_fs(
                         // A list is never omitted: one left with no
                         // values is an error, not a discard (§3.3).
                         present = true;
+                        // How many values the items are known to add, and
+                        // how many of those structure counted (a literal,
+                        // or text with interpolations, adds one).
+                        let mut known_count = 0usize;
+                        let mut certain = 0usize;
+                        // Whether some item may add a value: a literal
+                        // does, and so may any item whose value is not
+                        // known here to be `null` or `[]`.
+                        let mut may_have_values = false;
                         for (k, v) in items.iter().enumerate() {
-                            validate_fs_with(
+                            let sr = validate_fs_with(
                                 v,
                                 hr_symtab,
                                 template_ev,
                                 &path_index(&field_path, k),
                                 Some(&attr_constraint),
                                 errors,
+                            );
+                            may_have_values |=
+                                v.is_literal() || !sr.as_ref().is_some_and(resolves_to_no_values);
+                            if v.is_literal() || v.segment_count() > 1 {
+                                certain += 1;
+                                known_count = known_count.saturating_add(1);
+                            } else {
+                                known_count = known_count
+                                    .saturating_add(sr.as_ref().map_or(0, known_value_count));
+                            }
+                        }
+                        // §3.3 item 3: every item is known to resolve to
+                        // `null` or `[]`, so the list resolves to no
+                        // values, as job creation would report. An empty
+                        // list as written is reported by structure.
+                        if spanning && !items.is_empty() && !may_have_values {
+                            errors.add(
+                                &field_path,
+                                "resolves to no values: every item resolves to null or an \
+                                 empty list. An empty list is not allowed (Template Schemas \
+                                 §3.3.2); to have no requirement, write the field as one \
+                                 expression that resolves to null.",
+                            );
+                        }
+                        // §3.3.2: at most 50 values, counted on the values
+                        // known here. Structure reports more than 50 items
+                        // as written.
+                        if spanning && items.len() <= 50 && known_count > 50 {
+                            errors.add(
+                                &field_path,
+                                format!(
+                                    "resolves to at least {known_count} values, exceeding the \
+                                     maximum of 50 (Template Schemas §3.3.2)."
+                                ),
+                            );
+                        }
+                        // §3.3.2.1: at most one value in a single-valued
+                        // attribute's `allOf`, counted on the values known
+                        // here; two that structure counted are reported
+                        // there (`check_single_valued_all_of`).
+                        if spanning
+                            && field == "allOf"
+                            && helpers::is_single_valued_attribute(capability_name)
+                            && certain <= 1
+                            && known_count > 1
+                        {
+                            errors.add(
+                                &field_path,
+                                "single-valued attribute cannot have more than 1 element.",
                             );
                         }
                     }
@@ -2585,7 +2723,7 @@ pub fn validate_format_strings(
         let scope = f.step_let_scope(step, &step_path, errors);
         let clean = errors.len() == before;
         let hr_path = path_field(&step_path, "hostRequirements");
-        validate_host_requirements_fs(&f, hr, &scope.symtab, &hr_path, f.env_params, errors);
+        validate_host_requirements_fs(&f, hr, &scope.symtab, &hr_path, f.env_params, true, errors);
         if let Some(kept) = clean
             .then(|| RetainedBindings::from_scope(i, scope))
             .flatten()
@@ -2658,7 +2796,7 @@ fn validate_environment(
         validate_env_enable_if(f, env, &hr_scope, env_path, errors);
         if let Some(hr) = &env.host_requirements {
             let hr_path = path_field(env_path, "hostRequirements");
-            validate_host_requirements_fs(f, hr, &hr_scope, &hr_path, true, errors);
+            validate_host_requirements_fs(f, hr, &hr_scope, &hr_path, true, true, errors);
         }
         validate_env_param_defaults(env, taken, default_scope, &f.template, env_path, errors);
     }
