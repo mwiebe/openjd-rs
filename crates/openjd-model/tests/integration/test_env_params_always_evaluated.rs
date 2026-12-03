@@ -660,7 +660,8 @@ fn a_bound_that_depends_on_an_unresolved_value_is_not_compared() {
     let head = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
                 FEATURE_BUNDLE_1]\nname: J\n";
     let bounds =
-        "hostRequirements: {amounts: [{name: amount.custom, min: \"{{Env.Param.N}}\", max: 1}]}, ";
+        "hostRequirements: {amounts: [{name: amount.custom, min: \"{{Env.Param.N}}\", max: \
+                  1}, {name: amount.other, min: 1, max: \"{{Env.Param.N}}\"}]}, ";
     for b in [bounds.to_string(), format!("enableIf: false, {bounds}")] {
         create_ok(
             &grouped(&b, "", "\"{{Param.Many}}\"").replacen(HEAD, head, 1),
@@ -690,4 +691,88 @@ fn a_duplicate_named_job_environments_enable_if_is_evaluated_for_the_job() {
         "JobTemplate",
         &[&division_error("jobEnvironments[1]", ENABLE_IF_NOTE)],
     );
+}
+
+/// A superseded Environment whose `enableIf` fails for the Step still has
+/// its `hostRequirements` resolved for it: a failed result is not `false`.
+#[test]
+fn a_superseded_environments_failed_enable_if_still_resolves_its_requirements() {
+    let b = format!(
+        "enableIf: \"10 // Env.Param.N > 0\", {}",
+        requires("{{ ['a'][Env.Param.N + 5] }}")
+    );
+    create_err(
+        &grouped(&b, "", "0"),
+        &[],
+        &[],
+        "JobTemplate",
+        &[
+            &division_error("jobEnvironments[1]", "Resolved for Step 'S'."),
+            &index_error(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf",
+                "Resolved for Step 'S'.",
+            ),
+        ],
+    );
+}
+
+/// A list-form `anyOf` or `allOf` whose items resolve to no values, or to
+/// more than 50, whatever the unresolved values are, is an error where it
+/// is checked with a value unresolved or for the Job, as when it is
+/// resolved for a Step; one that depends on an unresolved value is not.
+#[test]
+fn an_attribute_list_that_resolves_empty_or_too_long_is_checked_everywhere() {
+    let job = |activation: &str, field: &str, value: &str| {
+        format!(
+            "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[STRING]', default: []}}, \
+             {{name: Many, type: STRING, default: many}}]\njobEnvironments:\n\
+             - {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+             - {{name: E, {activation}hostRequirements: {{attributes: [{{name: custom:attr.f, \
+             {field}: [\"{value}\"]}}]}}, envParameterDefinitions: [{{name: N, type: INT}}], \
+             variables: {{V: e}}}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{N: \
+             \"{{{{Param.Many}}}}\"}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let empty = |field: &str, note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> {field}:\n\tattribute \
+             'custom:attr.f' of Environment 'E' has no {field} values after resolution. An empty \
+             list is not allowed (Template Schemas §3.3.2); to have no requirement, write the \
+             field as one expression that resolves to null. {note}"
+        )
+    };
+    // Superseded for S with N unresolved, and with enableIf false (so for
+    // the Job).
+    for (activation, note) in [
+        ("exclusiveGroup: G, ", "Resolved for Step 'S'."),
+        ("exclusiveGroup: G, enableIf: false, ", REQUIREMENTS_NOTE),
+    ] {
+        for field in ["anyOf", "allOf"] {
+            create_err(
+                &job(activation, field, "{{Param.L}}"),
+                &[],
+                &[],
+                "JobTemplate",
+                &[&empty(field, note)],
+            );
+            create_ok(
+                &job(activation, field, "{{ [] if Env.Param.N > 0 else ['x'] }}"),
+                &[],
+                &[],
+            );
+        }
+        let many: Vec<String> = (0..51).map(|i| format!("v{i}")).collect();
+        create_err(
+            &job(activation, "anyOf", "{{Param.L}}"),
+            &[],
+            &[("L", &serde_json::to_string(&many).unwrap())],
+            "JobTemplate",
+            &[&format!(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+                 'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
+                 resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
+            )],
+        );
+    }
 }
