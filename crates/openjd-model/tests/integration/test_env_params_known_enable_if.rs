@@ -14,11 +14,11 @@ use crate::env_params_common::{
     missing_parameters_message, table, Stages, DISABLED_NOTE, HEAD, RUN,
 };
 
-/// The constraint 7 error for Step 0 missing `names` of Job Environment `env`.
+/// The constraint 7 error for Step 0, `A`, missing `names` of Job Environment `env`.
 fn missing_job(names: &str, env: &str) -> String {
     format!(
         "steps[0]:\n\t{}",
-        missing_parameters_message(&format!("{names} of Environment '{env}'"))
+        missing_parameters_message("A", &format!("{names} of Environment '{env}'"))
     )
 }
 
@@ -122,7 +122,8 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
 /// nothing and declines a `BY_DEFAULT` one, and a `let` binding computed
 /// only from literals is known too. An Environment's own `enableIf` is
 /// known in its `hostRequirements` scope (§7.3.2), in a Job and an
-/// Environment Template. One not known is left to job creation.
+/// Environment Template. One not known is not checked here (§7.6 rule 6),
+/// but when the Job is created.
 #[test]
 fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operands() {
     let audit_false = always_false("jobEnvironments[0]", "Audit", "every Step");
@@ -141,15 +142,19 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
     let lic_disabled = always_disabled("steps[0] -> dependencies[0] -> enableIf", "A", "'Lic'");
     let lic_c7 = format!(
         "steps[0]:\n\t{}",
-        missing_parameters_message(&format!("'Product' of Environment 'Lic'{DISABLED_NOTE}"))
+        missing_parameters_message(
+            "A",
+            &format!("'Product' of Environment 'Lic'{DISABLED_NOTE}")
+        )
     );
     table(
         &[
             (
                 "let from literals",
                 Stages::of(let_bound).rejects(&[
-                    "steps[0] -> dependencies[0] -> parameters -> Nope:\n\tEnvironment 'E' \
-                     declares no parameter 'Nope'. Declared: X.",
+                    "steps[0] -> dependencies[0] -> parameters -> Nope:\n\tStep 'A' supplies \
+                     parameter 'Nope' to Environment 'E', which declares no such parameter. \
+                     Declared: X.",
                 ]),
             ),
             // JT-194, JT-198, JT-200: known to be false, so rejected.
@@ -187,8 +192,7 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
                 not_known("true if Param.F else true"),
             ),
             ("true", not_known("true")),
-            // JB-185: not known at template validation, false at job
-            // creation.
+            // Not known at template validation, false at job creation.
             (
                 "Param.F and true, false at job creation",
                 Stages::of(always("Param.F and true")).fails(

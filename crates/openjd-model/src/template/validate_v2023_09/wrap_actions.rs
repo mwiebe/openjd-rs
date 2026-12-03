@@ -103,7 +103,7 @@ pub(super) fn check_expr_prerequisite(ctx: &ValidationContext, errors: &mut Vali
 pub(crate) fn validate_wrap_actions_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
-    known: &super::format_strings::KnownEnableIfs,
+    known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
     let active = ctx.profile.has_extension(ModelExtension::WrapActions);

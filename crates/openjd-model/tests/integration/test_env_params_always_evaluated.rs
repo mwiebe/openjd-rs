@@ -30,7 +30,7 @@ use crate::env_params_common::{
 fn missing_named(label: &str, name: &str) -> String {
     at(
         "steps[0]",
-        &missing_parameters_message(&format!("'{name}' of Environment {label}")),
+        &missing_parameters_message("S", &format!("'{name}' of Environment {label}")),
     )
 }
 
