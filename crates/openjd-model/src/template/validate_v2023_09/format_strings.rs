@@ -2256,26 +2256,24 @@ fn known_value_count(sr: &openjd_expr::StaticResolution) -> usize {
 }
 
 /// An amount bound's value when it is known here, and whether it is
-/// literal: a literal number, or a static value that is a number.
+/// literal: a literal, or a static value, whose text parses as a finite
+/// number, as [`check_float`] and job creation read it. A static value is
+/// a `float` for a bound that is one expression, and a string for text
+/// with interpolations (`'{{5}}.5'`).
 fn known_amount_bound(
     fs: &FormatString,
     sr: Option<&openjd_expr::StaticResolution>,
 ) -> Option<(f64, bool)> {
-    if fs.is_literal() {
-        return fs
-            .raw()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| (v, true));
-    }
-    // The bound resolves with the target type `float?`, so a known value
-    // is a `float`.
-    match &sr?.resolved_value {
-        Some(ExprValue::Float(f)) => Some((f.value(), false)),
-        _ => None,
-    }
+    let (text, literal) = if fs.is_literal() {
+        (fs.raw().to_string(), true)
+    } else {
+        (static_text(sr?)?, false)
+    };
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| (v, literal))
 }
 
 /// Whether a field that resolved as `sr` is certainly present after
@@ -2420,7 +2418,7 @@ pub(crate) fn check_partially_resolved_host_requirements(
     // Job creation compares the bounds and counts the attribute values
     // itself where they resolve whatever the unresolved values are
     // (`create_job::host_requirements::check_partially_resolved`), so the
-    // checks that span fields are not made here.
+    // whole-requirement checks of known values are not made here.
     validate_host_requirements_fs(
         &FsCtx::new(ctx, None),
         hr,
@@ -2438,11 +2436,11 @@ pub(crate) fn check_partially_resolved_host_requirements(
 /// `let`), or an Environment's (`ENV_PARAMS` §7.3.2). `env_params` is
 /// whether the document lists `ENV_PARAMS`: a requirement that resolves to
 /// nothing is discarded, duplicates are counted among the rest (§3.3),
-/// `anyOf` and `allOf` may be one expression (§3.3.2), and the checks of
-/// resolved values that span more than one field are made where their
-/// inputs are known here (§7.4). `spanning` is whether to make those: an
-/// amount's `min` and `max` compared, and an attribute's `anyOf` or
-/// `allOf` values counted. Job creation's check of an Environment's
+/// `anyOf` and `allOf` may be one expression (§3.3.2), and the checks of a
+/// whole requirement's resolved values, an amount's `min` and `max`
+/// compared and an attribute's `anyOf` or `allOf` values counted, are made
+/// where the values they need are known here (§7.4). `known_value_checks`
+/// is whether to make those: job creation's check of an Environment's
 /// partially resolved `hostRequirements`
 /// ([`check_partially_resolved_host_requirements`]) makes them itself.
 fn validate_host_requirements_fs(
@@ -2451,16 +2449,15 @@ fn validate_host_requirements_fs(
     hr_symtab: &SymbolTable,
     hr_path: &[PathElement],
     env_params: bool,
-    spanning: bool,
+    known_value_checks: bool,
     errors: &mut ValidationErrors,
 ) {
     let template_ev = &f.template;
     let standard_amounts = f.standards.amounts;
     let standard_attr_names = &f.standards.attribute_names;
     let standard_attrs = f.standards.attributes;
-    // A check of resolved values that spans more than one field, made with
-    // ENV_PARAMS.
-    let spanning = env_params && spanning;
+    // The whole-requirement checks of known values, made with ENV_PARAMS.
+    let known_value_checks = env_params && known_value_checks;
     // §3.3.1.1 / §3.3.2.1: a capability name is `@fmtstring`, and its
     // constraints apply to the resolved name. The name's
     // expressions are checked against the symbols available when it
@@ -2512,7 +2509,7 @@ fn validate_host_requirements_fs(
             // §3.3.1: `min` <= `max`, when both are known here. Structure
             // checks two literals.
             if let [Some((min, min_literal)), Some((max, max_literal))] = known_bounds {
-                if spanning && !(min_literal && max_literal) && min > max {
+                if known_value_checks && !(min_literal && max_literal) && min > max {
                     errors.add(&amt_path, format!("min ({min}) > max ({max})."));
                 }
             }
@@ -2591,7 +2588,7 @@ fn validate_host_requirements_fs(
                             );
                             may_have_values |=
                                 v.is_literal() || !sr.as_ref().is_some_and(resolves_to_no_values);
-                            if v.is_literal() || v.segment_count() > 1 {
+                            if helpers::is_certain_element(v) {
                                 certain += 1;
                                 known_count = known_count.saturating_add(1);
                             } else {
@@ -2603,7 +2600,7 @@ fn validate_host_requirements_fs(
                         // `null` or `[]`, so the list resolves to no
                         // values, as job creation would report. An empty
                         // list as written is reported by structure.
-                        if spanning && !items.is_empty() && !may_have_values {
+                        if known_value_checks && !items.is_empty() && !may_have_values {
                             errors.add(
                                 &field_path,
                                 "resolves to no values: every item resolves to null or an \
@@ -2615,7 +2612,7 @@ fn validate_host_requirements_fs(
                         // §3.3.2: at most 50 values, counted on the values
                         // known here. Structure reports more than 50 items
                         // as written.
-                        if spanning && items.len() <= 50 && known_count > 50 {
+                        if known_value_checks && items.len() <= 50 && known_count > 50 {
                             errors.add(
                                 &field_path,
                                 format!(
@@ -2628,7 +2625,7 @@ fn validate_host_requirements_fs(
                         // attribute's `allOf`, counted on the values known
                         // here; two that structure counted are reported
                         // there (`check_single_valued_all_of`).
-                        if spanning
+                        if known_value_checks
                             && field == "allOf"
                             && helpers::is_single_valued_attribute(capability_name)
                             && certain <= 1
