@@ -653,15 +653,17 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   job creation makes that evaluation once for the Job after the selections and groups it makes, for each Job or
   attached Environment that no Step whose selection is applied at creation evaluates or resolves, and for the Step
   Environments of each Step whose remaining group is not evaluated then, with `Steps.*`, `Loop.*` and `RawLoop.*`
-  unresolved (`evaluate_for_job_with_control_flow`, Template Schemas §4 `CONTROL_FLOW` rules 1 and 3). An
-  Environment's `hostRequirements` are no longer a value that Job creation may not evaluate, so template validation
-  checks them as `ENV_PARAMS` does, and only a non-literal `default` is deferred.
+  unresolved (`evaluate_enable_ifs_for_job_with_control_flow`, Template Schemas §4 `CONTROL_FLOW` rules 1 and
+  3). An Environment's `hostRequirements` are no longer a value that Job creation may not evaluate, so template
+  validation checks them as `ENV_PARAMS` does, and only a non-literal `default` is deferred.
 * Restacked onto `env-params-full` at `285f9fb7`, whose pass 8 makes the checks of a `hostRequirements` object's
   values known at template validation (an amount's `min` greater than its `max`, and an attribute's `anyOf` or `allOf`
   values counted) for every `ENV_PARAMS` document, with a `known_value_checks` argument that Job creation's check of an
   Environment's partially resolved requirements turns off. The prototype has no copy of those checks of its own. The
   restack follows `285f9fb7`'s renames, among them the Job Step key `enteredJobEnvironments`
-  (`job::Step::entered_job_environments`), and `job::EnvironmentSelection` names its field the same way.
+  (`job::Step::entered_job_environments`), and `job::EnvironmentSelection` names its field the same way. The
+  prototype's own names that shared a renamed stem follow it: `evaluate_enable_if_for_job_unless`,
+  `evaluate_enable_ifs_for_job_with_control_flow` and `evaluate_step_environment_enable_ifs_once_for_job`.
 
 ### Model specs to update
 

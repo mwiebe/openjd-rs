@@ -587,6 +587,45 @@ fn a_pending_steps_selection_errors_fail_it_when_its_enable_if_becomes_true() {
     assert_eq!(skipped.binding, StepBinding::Skipped);
 }
 
+/// A pending Step's Environment selection names the Job Environments it
+/// enters with the same key as a bound Step, `enteredJobEnvironments`, and
+/// a created Job's JSON reads back with it.
+#[test]
+fn a_pending_steps_selection_serializes_its_entered_job_environments() {
+    let jt = jt_ok(
+        r#"
+jobEnvironments:
+- name: E
+  activation: ON_REQUEST
+  script: {actions: {onEnter: {command: echo, args: [e]}}}
+- name: F
+  activation: ON_REQUEST
+  script: {actions: {onEnter: {command: echo, args: [f]}}}
+steps:
+- name: A
+  outputVariables: [{name: Ok, type: BOOL}]
+  script: {actions: {onRun: {command: echo, args: [a]}}}
+- name: B
+  enableIf: Steps.A.Output.Ok
+  dependencies: [{dependsOn: A}, {environment: E}]
+  script: {actions: {onRun: {command: echo, args: [b]}}}
+"#,
+        HEADER,
+    );
+    let job = created(&jt, &[]).job;
+    let b = serde_json::to_value(step(&job, "B")).unwrap();
+    assert_eq!(
+        b["binding"]["environmentSelection"],
+        serde_json::json!({
+            "enteredJobEnvironments": [{"document": {"kind": "JobTemplate"}, "environment": "E"}],
+            "model": "JobTemplate"
+        })
+    );
+    assert!(b.get("enteredJobEnvironments").is_none(), "{b}");
+    let read: openjd_model::job::Step = serde_json::from_value(b).unwrap();
+    assert_eq!(&read, step(&job, "B"));
+}
+
 #[test]
 fn a_pending_step_gets_its_environments_and_values_when_its_selection_is_applied() {
     let jt = pending_selection();
@@ -1192,7 +1231,7 @@ fn a_step_environment_known_to_be_entered_counts_in_the_early_wrap_check() {
 }
 
 #[test]
-fn a_let_binding_that_fails_leaves_the_wrap_rule_undetermined() {
+fn a_let_binding_that_fails_leaves_the_wrap_rule_not_known() {
     // `n` fails for S=a, so the remaining group fails on it; the early
     // check reports nothing in its place.
     let jt = early_wrap_template("\"n = int(Param.S)\", ", "n > 0 or true");
@@ -1645,7 +1684,7 @@ fn an_unrelated_let_that_fails_does_not_stop_the_early_wrap_check() {
     let jt = early_wrap_template("\"y = int(Param.S)\", ", "true");
     let err = create_with(&jt, &[], &[("S", "a")]).unwrap_err();
     assert_errors(&err.to_string(), "JobTemplate", &[B_TWO_LAYERS]);
-    // A `let` that reads the failing one is undetermined too.
+    // With a `let` that reads the failing one, the rule is not known either.
     let jt = early_wrap_template("\"n = int(Param.S)\", \"m = n + 1\", ", "m > 0 or true");
     let job = created(&jt, &[("S", "a")]).job;
     assert!(matches!(
@@ -3681,44 +3720,6 @@ fn a_steps_own_host_requirement_values_known_at_validation_are_checked_whatever_
             );
         }
     }
-    // 50 items as written that add 51 values; 51 literals are reported
-    // once, by structure.
-    let literals = |n: usize| {
-        (0..n)
-            .map(|i| format!("v{i}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    fb1_like_check_err(
-        &format!(
-            "{{attributes: [{{name: custom:attr.a, anyOf: [{}, \"{{{{['a', 'b']}}}}\"]}}]}}",
-            literals(49)
-        ),
-        "steps[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to at least 51 values, exceeding the maximum of 50 (Template Schemas §3.3.2).",
-    );
-    fb1_like_check_err(
-        &format!(
-            "{{attributes: [{{name: custom:attr.a, anyOf: [{}]}}]}}",
-            literals(51)
-        ),
-        "steps[0] -> hostRequirements -> attributes[0] -> anyOf:\n\texceeds 50 elements.",
-    );
-    // Equal known bounds, and at most 50 known values, are valid.
-    for hr in [
-        "{amounts: [{name: amount.worker.vcpu, min: '{{2}}', max: '{{2}}'}]}",
-        "{attributes: [{name: custom:attr.a, anyOf: [\"{{['v' + string(x) for x in range(49)]}}\", z]}]}",
-    ] {
-        jt_ok(
-            &format!("steps:\n- name: S\n  hostRequirements: {hr}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"),
-            HR_HEADER,
-        );
-    }
-    // Values that may resolve otherwise are left to Job creation.
-    let src = format!(
-        "{HR_HEADER}steps:\n- name: S\n  hostRequirements:\n    amounts: [{{name: amount.worker.vcpu, min: '{{{{5 if Param.Run else 1}}}}', max: '{{{{2}}}}'}}]\n    attributes: [{{name: attr.worker.os.family, allOf: [linux, \"{{{{null}}}}\", \"{{{{'windows' if Param.Run else null}}}}\"]}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
-    );
-    decode_job_template(yaml(&src), Some(ALLOW), &CallerLimits::default())
-        .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}"));
 }
 
 /// RFC 0011 `<Environment>` item 3 ("Before Job creation") and Template
@@ -4179,15 +4180,6 @@ fn check_environment_templates_checks_wrap_layers_of_known_enabled_steps_only() 
             )],
         );
     }
-}
-
-fn fb1_like_check_err(hr: &str, expected: &str) {
-    let src = format!(
-        "{HR_HEADER}steps:\n- name: S\n  hostRequirements: {hr}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
-    );
-    let err = decode_job_template(yaml(&src), Some(ALLOW), &CallerLimits::default())
-        .expect_err("expected a validation error");
-    assert_errors(&err.to_string(), "JobTemplate", &[expected]);
 }
 
 /// A body Step instance that takes its loop over the memory limit
