@@ -94,8 +94,10 @@ fn rust_blocks(markdown: &str) -> Result<Vec<RustBlock>, String> {
 }
 
 /// Whether rustdoc hides or rewrites `line` before compiling the block.
+/// rustdoc trims the line at both ends before it looks for `#`, so `#`
+/// followed only by whitespace is hidden too.
 fn rustdoc_rewrites(line: &str) -> bool {
-    let trimmed = line.trim_start();
+    let trimmed = line.trim();
     trimmed == "#" || trimmed.starts_with("# ") || trimmed.starts_with("##")
 }
 
@@ -143,7 +145,7 @@ fn readme_rust_blocks_are_compiled_as_written() {
 fn rust_blocks_returns_rust_fences_and_skips_other_languages() {
     let markdown = "Text\n\n```rust\nfn main() {}\n```\n\n```text\n# x\n```\n\n\
                     > ```rust\n> use a;\n> ```\n\n<!--\n```rust\nhidden\n```\n-->\n\n\
-                    Note[^1].\n\n[^1]: ```rust\n    # x\n    ```\n\n~~~~rust\nfn f() {}\n~~~~\n";
+                    Note[^1].\n\n[^1]: ```rust\n    # x\n    ```\n\n~~~~rust\nfn f() {}\n~~~~\n\n```rust\n```\n";
     let blocks = rust_blocks(markdown).unwrap();
     assert_eq!(
         blocks,
@@ -163,6 +165,10 @@ fn rust_blocks_returns_rust_fences_and_skips_other_languages() {
             RustBlock {
                 line: 27,
                 code: "fn f() {}\n".into()
+            },
+            RustBlock {
+                line: 31,
+                code: String::new()
             },
         ]
     );
@@ -214,6 +220,9 @@ fn rustdoc_rewrites_matches_hidden_and_escaped_lines() {
         "# Ok::<(), E>(())",
         "    # let x = 1;",
         "##[derive(Debug)]",
+        "#\t",
+        "# \t",
+        "#\u{a0}",
     ] {
         assert!(rustdoc_rewrites(line), "{line:?}");
     }
@@ -258,7 +267,10 @@ fn block_problem_requires_items_with_fn_main_and_no_rewritten_lines() {
     ] {
         let problem = block_problem(&block(wrapped)).unwrap();
         assert!(
-            problem.contains("include `fn main`"),
+            problem.starts_with(
+                "README.md line 1: the block does not parse as items that include `fn main`, \
+                 so rustdoc wraps it in one and the block shown is not a complete program"
+            ),
             "{wrapped:?}: {problem}"
         );
     }
