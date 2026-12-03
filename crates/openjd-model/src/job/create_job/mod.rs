@@ -281,7 +281,7 @@ fn control_flow_job(
     // combined with each other (RFC 0011 `<Environment>` item 5); the
     // Steps' own are combined with them in host selection.
     let mut kept = Vec::new();
-    host_requirements::combine_step_host_requirements(
+    let requirements_resolved_for = host_requirements::combine_step_host_requirements(
         &mut subjects,
         sub,
         &mut states,
@@ -336,6 +336,7 @@ fn control_flow_job(
 
     let mut check_errors = crate::error::ValidationErrors::default();
     let own_discarded = std::cell::RefCell::new(Vec::new());
+    let mut remaining_failed = vec![false; jt.steps.len()];
     let (mut built, aborted) = instantiate_steps_with_binding(
         jt,
         &sub.symtab,
@@ -346,6 +347,7 @@ fn control_flow_job(
         &selections,
         &mut check_errors,
         &own_discarded,
+        &mut remaining_failed,
     )?;
     // The Steps' collected errors are reported after the template-
     // validation-style checks of the Job Environments, at the Job
@@ -389,6 +391,44 @@ fn control_flow_job(
         }
     }
     staged.drop_steps(&not_applied);
+    // Template Schemas §4 `CONTROL_FLOW` rule 3: after the selections and
+    // groups made here, the evaluation once for the Job of each
+    // Environment's `enableIf` and `hostRequirements` that no applied
+    // selection evaluated or resolved, and of the Step Environments'
+    // `enableIf` of each Step whose remaining group is not evaluated here.
+    let for_job: Vec<env_params::ForJobStep<'_>> = step_templates
+        .iter()
+        .zip(&states)
+        .zip(&top_level)
+        .enumerate()
+        .map(|(i, ((st, state), top))| env_params::ForJobStep {
+            template: st.step,
+            index: state.index,
+            location: crate::template::validate_v2023_09::steps_scope::StepLocation::of(st),
+            path: &state.path,
+            applied: applied_at_creation[i],
+            remaining_evaluated: top.is_some_and(|e| match &built[e] {
+                Some(binding::Built::Step(step)) => match &step.binding {
+                    job::StepBinding::Bound => true,
+                    job::StepBinding::PendingInputs(p) => p.remaining.is_known(),
+                    job::StepBinding::Skipped => false,
+                },
+                Some(binding::Built::Loop(_)) => false,
+                None => remaining_failed[e],
+            }),
+        })
+        .collect();
+    env_params::evaluate_for_job_with_control_flow(sub, envs, &for_job, &mut staged);
+    for (e, resolved_for) in requirements_resolved_for.iter().enumerate() {
+        if !resolved_for.iter().any(|&s| applied_at_creation[s]) {
+            host_requirements::requirements_once_for_job(
+                sub,
+                e,
+                host_requirements::CONTROL_FLOW_REQUIREMENTS_FOR_THE_JOB_NOTE,
+                &mut staged,
+            );
+        }
+    }
     // An abort is reported with every error found before it: the Job
     // Environments' and the Steps' collected errors, and the selection
     // errors of the Steps whose selections were applied. It is filed with
@@ -585,7 +625,9 @@ fn state_name(step_templates: &[crate::template::StepTemplateRef<'_>], i: usize)
 /// error is collected into `check_errors` with the other Steps' errors, in
 /// template order; any other Step group failure, and every loop group
 /// failure, aborts at once. The Task-count limits are checked as each Step's
-/// Tasks become known.
+/// Tasks become known. `remaining_failed[i]` is set for each entry not
+/// built whose group of `stepEnvironments` and `script` fields was
+/// evaluated and failed.
 #[allow(clippy::too_many_arguments)]
 fn instantiate_steps_with_binding(
     job_template: &JobTemplate,
@@ -597,6 +639,7 @@ fn instantiate_steps_with_binding(
     selections: &[job::EnvironmentSelection],
     check_errors: &mut crate::error::ValidationErrors,
     own_discarded: &binding::OwnDiscarded,
+    remaining_failed: &mut [bool],
 ) -> Result<(Vec<Option<binding::Built>>, Option<Aborted>), ModelError> {
     use crate::template::StepEntry;
     let n = job_template.steps.len();
@@ -651,10 +694,11 @@ fn instantiate_steps_with_binding(
                         built[i] = Some(binding::Built::Step(step));
                     }
                     Err(binding::GroupFailure {
+                        group,
                         failure: binding::Failure::Collected(errors),
-                        ..
                     }) => {
                         applied[i] = true;
+                        remaining_failed[i] = group == job::MaterializationGroup::Remaining;
                         step_errors[i] = errors;
                     }
                     // Its errors are in the caller's selection errors.
@@ -667,6 +711,7 @@ fn instantiate_steps_with_binding(
                         failure: binding::Failure::Abort(error),
                     }) => {
                         applied[i] = group != job::MaterializationGroup::Enablement;
+                        remaining_failed[i] = group == job::MaterializationGroup::Remaining;
                         let subject = flat_of_entry[i].unwrap_or(staged::NO_SINGLE_INDEX);
                         for errors in step_errors {
                             check_errors.errors.extend(errors.errors);
@@ -746,7 +791,12 @@ pub(super) fn take_job_creation_steps<'a>(
     env_params::step4_environment_set(envs, state, staged);
     state.stopped = staged.stopped(state.index);
     if state.stopped {
-        env_params::evaluate_step_environment_enable_ifs_for_job(sub, envs, state, staged);
+        // With CONTROL_FLOW, job creation makes this evaluation for every
+        // Step whose remaining group it does not evaluate
+        // (`env_params::evaluate_for_job_with_control_flow`).
+        if !sub.control_flow {
+            env_params::evaluate_step_environment_enable_ifs_for_job(sub, envs, state, staged);
+        }
     } else {
         env_params::step5_effective_values(sub, envs, state, staged);
         env_params::step6_enable_ifs_and_groups(sub, envs, state, staged);

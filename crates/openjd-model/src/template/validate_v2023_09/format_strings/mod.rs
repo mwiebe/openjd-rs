@@ -31,14 +31,12 @@ pub(crate) use carried_forward::{
 };
 use constraints::ResolvedConstraint;
 use control_flow::{validate_condition, validate_job_output_values, validate_loop_expressions};
-pub(crate) use env_params::{
-    check_job_environment_host_requirements, known_enable_ifs,
-    known_environment_template_enable_if, known_to_enter_before_groups,
-    step_may_enter_job_environment, KnownEnableIfs,
-};
 use env_params::{
     job_environment_value_deferred, validate_enable_if, validate_env_enable_if,
     validate_env_entry_values, validate_env_param_defaults, EntryScope,
+};
+pub(crate) use env_params::{
+    known_enable_ifs, known_environment_template_enable_if, KnownEnableIfs,
 };
 pub(crate) use eval::FsEval;
 use eval::{check_steps_refs_only, validate_fs_with, validate_int_range_fs};
@@ -180,25 +178,24 @@ pub fn validate_format_strings(
     };
     for (i, env) in jt.job_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, i);
-        // With CONTROL_FLOW a value of a Job Environment that a Step not
-        // known to be enabled may take, and no Step known to be enabled is
-        // known to take, is checked before Job creation only as a value Job
-        // creation may not evaluate; any other is checked as ENV_PARAMS
-        // checks it (RFC 0011 `<Environment>` item 3). A `default` that a
-        // Step known to be enabled certainly uses for the Environment's own
-        // `enableIf` is never such a value (Template Schemas §4
-        // `CONTROL_FLOW` rule 3).
+        // With CONTROL_FLOW a non-literal `default` of a Job Environment
+        // that a Step not known to be enabled may take, and no Step known
+        // to be enabled is known to take, is checked before Job creation
+        // only as a value Job creation may not evaluate; any other is
+        // checked as ENV_PARAMS checks it, and so are the Environment's
+        // `enableIf` and `hostRequirements`, which Job creation evaluates
+        // whatever any Step's `enableIf` (RFC 0011 `<Environment>` item 3).
+        // A `default` that a Step known to be enabled certainly uses for the
+        // Environment's own `enableIf` is never such a value (Template
+        // Schemas §4 `CONTROL_FLOW` rule 3).
         let cf = f.cf.is_some();
-        let deferred =
-            |parameter: Option<&str>| cf && job_environment_value_deferred(jt, known, i, parameter);
+        let deferred = |name: &str| cf && job_environment_value_deferred(jt, known, i, name);
         let taken = |name: &str| {
             defaults_taken.get(i).is_some_and(|t| t.contains(name))
-                && (defaults_read.get(i).is_some_and(|r| r.contains(name)) || !deferred(Some(name)))
+                && (defaults_read.get(i).is_some_and(|r| r.contains(name)) || !deferred(name))
         };
-        let mut fe = f_none.clone();
-        fe.standards.values_checked = !deferred(None);
         validate_environment(
-            &fe,
+            &f_none,
             env,
             &taken,
             &job_scope,

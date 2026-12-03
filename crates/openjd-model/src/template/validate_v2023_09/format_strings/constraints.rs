@@ -225,14 +225,6 @@ pub(super) enum ResolvedConstraint<'a> {
     /// fully static multi-segment string must convert to `ty`, as for
     /// [`Self::JobOutputValue`].
     LoopValue { ty: &'a ExprType },
-    /// The wrapped constraint's target type, for a field whose resolved
-    /// values are checked at a later stage (a Job Environment's
-    /// `hostRequirements` with `CONTROL_FLOW`, see
-    /// [`HostRequirementsStandards::values_checked`]): the field is
-    /// evaluated with the target, and an error is reported only when it
-    /// holds whatever the values not yet known are, as for a value job
-    /// creation may not evaluate ([`validate_env_param_value_fs`]).
-    Deferred(&'a ResolvedConstraint<'a>),
 }
 
 impl ResolvedConstraint<'_> {
@@ -287,7 +279,6 @@ impl ResolvedConstraint<'_> {
                 ExprType::NULLTYPE,
             ]))),
             Self::LoopValue { ty } => Some((*ty).clone()),
-            Self::Deferred(c) => c.target_type(),
         }
     }
 
@@ -325,7 +316,6 @@ impl ResolvedConstraint<'_> {
             | Self::CapabilityName { .. }
             | Self::JobOutputValue { .. }
             | Self::LoopValue { .. } => WholeFieldNull::NotDiscarded,
-            Self::Deferred(c) => c.whole_field_null(),
         }
     }
 }
@@ -401,8 +391,6 @@ impl ResolvedConstraint<'_> {
             Self::JobOutputValue { ty } | Self::LoopValue { ty } => {
                 check_converts_value(sr, ty, path, errors)
             }
-            // The value is checked by the Steps that take the field.
-            Self::Deferred(_) => {}
         }
     }
 }

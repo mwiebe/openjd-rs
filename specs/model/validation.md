@@ -1232,76 +1232,54 @@ Consequences of the target types worth naming:
   Environment's partially resolved requirements (`check_partially_resolved_host_requirements`)
   runs pass 8 without these four checks and makes them itself (see job-creation.md
   "Superseded"). Without `ENV_PARAMS` job creation alone makes them.
-- **A Job Environment's host requirement values (CONTROL_FLOW).** RFC 0011 `<Environment>`
-  item 3 ("Before Job creation") and Template Schemas §4 `CONTROL_FLOW` rule 3 resolve an
-  Environment's `hostRequirements` per Step. So in a Job Template that lists `CONTROL_FLOW`,
-  pass 8 checks the values of `jobEnvironments[k].hostRequirements` (every resolved-value
-  constraint, the checks over more than one field above, and name uniqueness) as a value
-  that may not be evaluated, described below, exactly when a Step not known to be enabled
-  may enter it and no Step known to be enabled certainly enters it
-  (`job_environment_value_deferred` in `format_strings.rs`). Otherwise it checks them in full,
-  as without `CONTROL_FLOW`, including when no Step may enter the Environment.
-  - A Step certainly enters it (`job_environment_taken`, `Environment::certainly_entered`)
-    by its `activation` and the Step's `environment:` entry for it, with the Environment's
-    `enableIf` absent or known to be `true`. An `ALWAYS` one counts whatever its `enableIf`:
-    the Step's values for it are resolved before that `enableIf` is evaluated, and a `false`
-    result rejects the Job (Template Schemas §3.2.2 item 6, §7.4.2 case 4). An entry's name
-    is literal, whatever it contains (Template Schemas §4.1). An Environment with an
-    `exclusiveGroup` is never certainly entered, since an attached Environment, first in the
-    Job's Environment order, may supersede it (Template Schemas §4 after item 10).
-  - A Step may enter it (`step_may_enter_job_environment`, `Environment::may_be_entered`)
-    unless its Sessions are known not to: the Environment's `enableIf` is known to be
-    `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST` one is known to be disabled,
-    an `ON_REQUEST` one has no entry, or the Step is known to enter an earlier Job
-    Environment of its `exclusiveGroup` by the bullets after Template Schemas §4 item 10,
-    leaving that one's group aside, with its `enableIf` absent or known to be `true`
-    (`known_to_enter_before_groups`). Job creation's ENV_PARAMS step 6 makes the same
-    supersession decision, which `known_environment_statuses` reports;
-    `template_validation_supersession_agrees_with_known_environment_statuses` pins the two
-    together.
+- **A Job Environment's values that may not be evaluated (CONTROL_FLOW).** In a Job
+  Template that lists `CONTROL_FLOW`, pass 8 checks a non-literal Environment parameter
+  `default` of `jobEnvironments[k]` (Template Schemas §4.5 item 2) as a value that may not be
+  evaluated, described below, exactly when a Step not known to be enabled may take it and no
+  Step known to be enabled certainly takes it (`job_environment_value_deferred` in
+  `format_strings.rs`, RFC 0011 `<Environment>` item 3 "Before Job creation", Template
+  Schemas §4 `CONTROL_FLOW` rule 3). Otherwise it checks it as `ENV_PARAMS` checks it, in full
+  only where `defaults_taken` says a Step known to be enabled takes it.
+  - A Step certainly takes it (`job_environment_taken`, `Environment::certainly_entered`)
+    when it certainly enters the Environment by its `activation` and the Step's
+    `environment:` entry for it, with the Environment's `enableIf` absent or known to be
+    `true`, and the entry gives no value for the parameter. An `ALWAYS` one counts whatever
+    its `enableIf`: the Step's values for it are resolved before that `enableIf` is
+    evaluated, and a `false` result rejects the Job (Template Schemas §3.2.2 item 6, §7.4.2
+    case 4). An entry's name is literal, whatever it contains (Template Schemas §4.1). An
+    Environment with an `exclusiveGroup` is never certainly entered, since an attached
+    Environment, first in the Job's Environment order, may supersede it (Template Schemas §4
+    after item 10), and `ENV_PARAMS` checks none of its non-literal `default`s before Job
+    creation.
+  - A Step may take it when it may enter the Environment (`step_may_enter_job_environment`,
+    `Environment::may_be_entered`), unless its Sessions are known not to: the Environment's
+    `enableIf` is known to be `false`, the Step's entry for a `BY_DEFAULT` or `ON_REQUEST`
+    one is known to be disabled, or an `ON_REQUEST` one has no entry; and none of its
+    entries for it both gives the parameter a value and is known to be enabled. The
+    `exclusiveGroup` bullet is not read, since no Step certainly takes a grouped
+    Environment's `default`.
   - The Step's own `enableIf`, and a body Step's loop's `enableIf` and `while`, count for
     neither.
 
-  The same holds for a non-literal Environment parameter `default` (Template Schemas §4.5
-  item 2), with "takes" for "enters": a Step may take it when it may enter the
-  Environment and none of its entries for it both gives the parameter a value and is known
-  to be enabled, and certainly takes it when it certainly enters the Environment and its
-  entry gives no value for the parameter. A `default` that a Step known to be enabled
-  certainly uses for the Environment's own `enableIf` (`defaults_read_for_enable_if`: the
-  `enableIf` reads the parameter and is evaluated for the Step, Template Schemas §7.4.2) is
-  never deferred, since the Step's Environment selection resolves it whatever any `enableIf`
-  gives. A `default` that is not deferred is checked as `ENV_PARAMS` checks it, in full only
-  where `defaults_taken` says a Step known to be enabled takes it. A value that is deferred is a
-  [value that may not be evaluated](#environment-parameter-scopes-env_params): only the
+  A `default` that a Step known to be enabled certainly uses for the Environment's own
+  `enableIf` (`defaults_read_for_enable_if`: the `enableIf` reads the parameter and is
+  evaluated for the Step, Template Schemas §7.4.2) is never deferred, since the Step's
+  Environment selection resolves it whatever any `enableIf` gives. A value that is deferred
+  is a [value that may not be evaluated](#environment-parameter-scopes-env_params): only the
   errors the Expression Language reports in a part of an expression that a run may skip
   (`ExpressionError::is_independent_of_values`: a name that resolves nowhere and an
   exceeded budget), and the parse errors decode reports, are reported, with the field's
   target type as at Job creation. The same check is made for an `environment:` entry's values
   for a Step not known to be enabled, whose resolution and conversion are part of its
-  Environment selection. Each Step that takes the field checks its value in its Environment
-  selection. Literal text is checked by structure whatever. So `min: '{{[1]}}'` in an
-  `ON_REQUEST` Job Environment that only a Step with `enableIf: Param.Run` requests is not
-  reported before Job creation, and is reported when no Step requests it.
+  Environment selection. Each Step that takes the value checks it in its Environment
+  selection. Literal text is checked by structure whatever.
 
-  An Environment with an `exclusiveGroup` that a Step not known to be enabled may enter is
-  therefore always deferred at template validation. A validator given the Environment
-  Templates (`check_environment_templates`, `check_grouped_job_environments`) knows more,
-  and checks its `hostRequirements` in full (`check_job_environment_host_requirements`)
-  when the attachments leave it first of its group for a Step known to be enabled, or leave
-  no Step that is not known to be enabled that may enter it, such as when an attached member
-  of its group supersedes it for every Step. Both follow the bullets after Template Schemas §4
-  item 10 for every Step, with an error from §7.4.1 steps 2–4 or not: template validation's
-  reading of the Job Template (`step_may_enter_job_environment`,
-  `known_to_enter_before_groups`), and, for the attachments of its group, step 4's decision
-  (`StepState::certainly_applies`) with each attachment's `enableIf` as known. An attachment
-  of the group that certainly applies to the Step with an `enableIf` known to be `true`
-  supersedes it; a Step known to be enabled is known to enter it only when every earlier
-  member of its group, attached or not, is known not to be entered: for an attachment, its
-  `enableIf` is known to be `false`, or step 4 leaves it out or declines it, or step 6
-  disables or supersedes it. Like
-  `ENV_PARAMS`, which checks a grouped Job Environment's non-literal `default`s before the
-  Job is created only as values that may not be evaluated, it does not check their
-  `default`s.
+  An Environment's `hostRequirements` and `enableIf` are never such a value: job creation
+  resolves them for a Step, or once for the Job, whatever any Step's `enableIf` (Template
+  Schemas §4 `CONTROL_FLOW` rule 3). So pass 8 checks a Job Environment's `hostRequirements`
+  in full whatever any Step's `enableIf`, as without `CONTROL_FLOW`: `min: '{{[1]}}'` in an
+  `ON_REQUEST` Job Environment that only a Step with `enableIf: Param.Run` requests is
+  reported before Job creation, as it is when no Step requests it.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,

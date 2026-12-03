@@ -315,7 +315,6 @@ pub(super) fn validate_fs_at(
     }
     check_null_discard(fs, symtab, ev, path, whole, errors);
     let target = constraint.and_then(ResolvedConstraint::target_type);
-    let deferred = matches!(constraint, Some(ResolvedConstraint::Deferred(_)));
     match fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
         Ok(sr) => {
             if let Some(c) = constraint {
@@ -324,13 +323,7 @@ pub(super) fn validate_fs_at(
             Some(sr)
         }
         Err(e) => {
-            if !deferred
-                || e.expression_error
-                    .as_deref()
-                    .is_none_or(openjd_expr::ExpressionError::is_independent_of_values)
-            {
-                add_fs_validation_error(&e, path, errors);
-            }
+            add_fs_validation_error(&e, path, errors);
             None
         }
     }

@@ -1285,17 +1285,7 @@ entry. Each Step's states are computed once, and every later check reads them:
 - step 7: the value checks are reported for each Environment certainly `Entered`, and the
   single-layer rule counts the Environments and Step Environments certainly entered, including
   one entered because its `enableIf` is not evaluated, as job creation counts it, although that
-  error goes away once its values are fixed and the `enableIf` disables it. With `CONTROL_FLOW`,
-  a Job Environment with an `exclusiveGroup` whose `hostRequirements` template validation left
-  to job creation, because a Step not known to be enabled may enter it, gets their full check
-  once per Environment, after the Steps' value checks (see [validation.md](validation.md)),
-  with `check_job_environment_host_requirements`, when, by the bullets after Template Schemas
-  §4 item 10 read for every Step with an error or not, a Step known to be enabled is known to
-  enter it (first of its group, with its `enableIf` absent or known to be `true`), or no Step
-  that is not known to be enabled may enter it, such as when an attached
-  member of its group that certainly applies to the Step (step 4), with an `enableIf` known to
-  be `true`, supersedes it for every Step. As without `CONTROL_FLOW`, a grouped Job
-  Environment's non-literal `default`s are not checked here;
+  error goes away once its values are fixed and the `enableIf` disables it;
 - step 8: the literal requirements of the Step and of each Environment certainly entered are
   combined, leaving out those job creation skips: one whose `enableIf` is not evaluated, and one
   with parameters that gets no values (an attachment an entry not known to be disabled names
@@ -1583,6 +1573,40 @@ known to be enabled (see [validation.md](validation.md#known-to-be-enabled-contr
 the error for a disabled entry of an `ALWAYS` Environment, constraints 5–7, the
 single-wrap-layer rule, and literal combined host requirements. Job creation makes them for
 every Step whose selection is applied.
+
+After the selections and groups it makes, job creation makes ENV_PARAMS's evaluation once for
+the Job (see [Evaluated for the Job](#evaluated-for-the-job)) whatever any Step's `enableIf`
+(Template Schemas §4 `CONTROL_FLOW` rule 3, RFC 0011 `<Environment>` item 3). The
+selections it works out for Steps whose selection it does not apply do not count, so
+`env_params::evaluate_for_job_with_control_flow` and
+`host_requirements::requirements_once_for_job` make it:
+
+- for each Job Environment and attached Environment whose `enableIf` no Step whose selection is
+  applied at creation evaluated (`DeclaringEnvironment::evaluate_for_job_unless`), with
+  "Evaluated once for the Job, since no Step whose Environment selection is made at Job
+  creation evaluated it, with every Env.Param.* and Env.RawParam.* unresolved." appended to
+  an error;
+- for each one whose `hostRequirements` no such Step resolved (`combine_step_host_requirements`
+  returns the Steps it resolved each one for), with "Resolved once for the Job, since no Step
+  whose Environment selection is made at Job creation resolved them, with every Env.Param.*
+  and Env.RawParam.* unresolved." appended;
+- for the Step Environments of each Step whose remaining group is not evaluated at creation: a
+  Step whose remaining group waits for step input binding, a skipped Step, a Step whose earlier
+  group or selection failed, and every Step of a loop's body. A remaining group that is
+  evaluated and fails counts as evaluated. The `enableIf` is evaluated in the Job's template
+  scope with the Step's `Step.Name` concrete (a body Step's too), every `Steps.*`, `Loop.*`
+  and `RawLoop.*` value the Step may read as `unresolved[T]` of its type, and each of the
+  Step's `let` bindings, evaluated there, as `unresolved[T]` of the type of its value (a
+  binding that fails is `unresolved[any]`, and its error is left to the group that evaluates
+  it). An error gets "Evaluated once for the Job, since the Step's stepEnvironments and script
+  fields are not evaluated at Job creation, with the Step's let bindings and its Steps.*,
+  Loop.* and RawLoop.* values unresolved." appended. This replaces the evaluation for a stopped
+  Step of [Evaluated for the Job](#evaluated-for-the-job), which a stopped Step gets as a Step
+  whose remaining group is not evaluated.
+
+Each is filed as without `CONTROL_FLOW`, after every Step's step 6 or step 8 errors, and is not
+dropped with a skipped Step's errors. It decides nothing for any Step: a Step whose selection or
+remaining group comes later evaluates these fields with its own values.
 
 #### advance_step_binding
 

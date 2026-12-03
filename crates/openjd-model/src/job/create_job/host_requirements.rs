@@ -733,6 +733,26 @@ pub(super) const STEP_ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the
 pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Job, since no \
      Step resolved them, with every Env.Param.* and Env.RawParam.* unresolved.";
 
+/// The note on an error of an Environment's `enableIf` evaluated once for
+/// the Job with `CONTROL_FLOW` (Template Schemas §4 `CONTROL_FLOW` rule 3).
+pub(super) const CONTROL_FLOW_ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the Job, \
+     since no Step whose Environment selection is made at Job creation evaluated it, with every \
+     Env.Param.* and Env.RawParam.* unresolved.";
+
+/// The note on an error of a Step Environment's `enableIf` evaluated once
+/// for the Job with `CONTROL_FLOW` (Template Schemas §4 `CONTROL_FLOW` rule
+/// 3).
+pub(super) const CONTROL_FLOW_STEP_ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the \
+     Job, since the Step's stepEnvironments and script fields are not evaluated at Job creation, \
+     with the Step's let bindings and its Steps.*, Loop.* and RawLoop.* values unresolved.";
+
+/// The note on an error of an Environment's `hostRequirements` resolved
+/// once for the Job with `CONTROL_FLOW` (Template Schemas §4 `CONTROL_FLOW`
+/// rule 3).
+pub(super) const CONTROL_FLOW_REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the \
+     Job, since no Step whose Environment selection is made at Job creation resolved them, with \
+     every Env.Param.* and Env.RawParam.* unresolved.";
+
 /// §7.4.1 step 8: give every Step of `steps` (index for index with
 /// `states`) its combined host requirements (§3.3.3), in place of its own.
 ///
@@ -758,20 +778,26 @@ pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Jo
 /// requirements are also kept, per Step, for its host selection group, and
 /// each Environment is resolved, and a failure filed, once per Step, since
 /// each Step's Environment selection is applied, or never made, on its own
-/// (RFC 0011 `<Environment>` item 3).
+/// (RFC 0011 `<Environment>` item 3). The check once for the Job is then
+/// left to the caller, which knows which Steps' selections are applied
+/// ([`requirements_once_for_job`]).
+///
+/// Returns, for each Environment of `sub.candidates`, the indices in
+/// `steps` of the Steps it was resolved for.
 pub(super) fn combine_step_host_requirements(
     steps: &mut [job::Step],
     sub: &super::Submission<'_>,
     states: &mut [super::env_params::StepState<'_>],
     staged: &mut super::staged::StagedErrors,
     mut kept: Option<&mut Vec<Vec<job::EnvironmentHostRequirements>>>,
-) {
+) -> Vec<Vec<usize>> {
     use super::staged::{Stage, NO_SINGLE_INDEX};
     let environments = &sub.candidates;
     // resolved[s][e]: Environment e's requirements for Step s, when Step s
     // enters it, it has requirements, and they resolved.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
         vec![vec![None; environments.len()]; steps.len()];
+    let mut resolved_for: Vec<Vec<usize>> = vec![Vec::new(); environments.len()];
     for (e, source) in environments.iter().enumerate() {
         let Some(hr) = &source.environment.host_requirements else {
             continue;
@@ -864,24 +890,17 @@ pub(super) fn combine_step_host_requirements(
                 staged.at(Stage::Step8, states[members[0]].index, e),
             );
         }
+        let full_members = groups.groups().iter().map(|(_, m)| m);
+        let partial_members = partial.groups().iter().map(|(_, m)| m);
+        resolved_for[e] = full_members
+            .chain(partial_members)
+            .flatten()
+            .copied()
+            .collect();
         // §4 item 5: resolved for no Step, whatever the reason, so checked
         // once for the Job, after every Step's errors.
-        if groups.groups().is_empty() && partial.groups().is_empty() {
-            let every: Vec<_> =
-                crate::template::validate_v2023_09::format_strings::env_param_names_and_types(
-                    source.environment,
-                )
-                .collect();
-            check_partially_resolved(
-                sub,
-                source,
-                hr,
-                None,
-                &every,
-                &hr_path,
-                REQUIREMENTS_FOR_THE_JOB_NOTE,
-                staged.at(Stage::Step8, NO_SINGLE_INDEX, e),
-            );
+        if kept.is_none() && resolved_for[e].is_empty() {
+            requirements_once_for_job(sub, e, REQUIREMENTS_FOR_THE_JOB_NOTE, staged);
         }
     }
 
@@ -917,6 +936,43 @@ pub(super) fn combine_step_host_requirements(
             staged.at(Stage::Step8, states[s].index, NO_SINGLE_INDEX),
         ));
     }
+    resolved_for
+}
+
+/// §4 item 5: Environment `e` of `sub.candidates`'s `hostRequirements`,
+/// which no Step resolved, checked once for the Job as template validation
+/// checks them, with every `Env.Param.*` and `Env.RawParam.*` as
+/// `unresolved[T]` of its parameter's type ([`check_partially_resolved`]),
+/// each error with `note`, filed after every Step's errors of step 8.
+pub(super) fn requirements_once_for_job(
+    sub: &super::Submission<'_>,
+    e: usize,
+    note: &str,
+    staged: &mut super::staged::StagedErrors,
+) {
+    let source = &sub.candidates[e];
+    let Some(hr) = &source.environment.host_requirements else {
+        return;
+    };
+    let every: Vec<_> =
+        crate::template::validate_v2023_09::format_strings::env_param_names_and_types(
+            source.environment,
+        )
+        .collect();
+    check_partially_resolved(
+        sub,
+        source,
+        hr,
+        None,
+        &every,
+        &path_field(&source.path, "hostRequirements"),
+        note,
+        staged.at(
+            super::staged::Stage::Step8,
+            super::staged::NO_SINGLE_INDEX,
+            e,
+        ),
+    );
 }
 
 /// Environment `source`'s requirements `hr`, at `hr_path`, checked with
