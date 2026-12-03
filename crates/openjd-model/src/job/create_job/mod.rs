@@ -705,9 +705,11 @@ fn instantiate_steps_with_binding(
                     Err(binding::GroupFailure {
                         group,
                         failure: binding::Failure::Collected(errors),
+                        evaluated,
                     }) => {
                         applied[i] = true;
-                        remaining_failed[i] = group == job::MaterializationGroup::Remaining;
+                        remaining_failed[i] =
+                            evaluated && group == job::MaterializationGroup::Remaining;
                         step_errors[i] = errors;
                     }
                     // Its errors are in the caller's selection errors.
@@ -718,6 +720,7 @@ fn instantiate_steps_with_binding(
                     Err(binding::GroupFailure {
                         group,
                         failure: binding::Failure::Abort(error),
+                        ..
                     }) => {
                         applied[i] = group != job::MaterializationGroup::Enablement;
                         remaining_failed[i] = group == job::MaterializationGroup::Remaining;
