@@ -2001,8 +2001,8 @@ steps:
         err.starts_with("Model validation error: 2 validation errors for JobTemplate"),
         "{err}"
     );
-    assert_eq!(err.matches("Resolved for Step 'A'.").count(), 1, "{err}");
-    assert_eq!(err.matches("Resolved for Step 'B'.").count(), 1, "{err}");
+    assert_eq!(err.matches("Evaluated for Step 'A'.").count(), 1, "{err}");
+    assert_eq!(err.matches("Evaluated for Step 'B'.").count(), 1, "{err}");
 }
 
 #[test]
