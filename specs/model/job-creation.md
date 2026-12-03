@@ -1327,7 +1327,7 @@ creation), and a `StepInputs`:
    selection is not applied. `true` (or no `enableIf`) applies the Step's
    Environment selection (see [Environment selection](#environment-selection-control_flow)):
    its errors fail the Step in this group, and otherwise its Environment set and
-   values move into `job::Step::environments` and `environment_parameters`, and
+   values move into `job::Step::entered_job_environments` and `environment_parameters`, and
    its host requirements and wrap layers into the `PendingBinding` for the
    host selection and remaining groups.
 3. Then each other group that has not evaluated and whose inputs are concrete,

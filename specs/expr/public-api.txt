@@ -644,14 +644,6 @@ pub fn openjd_expr::range_expr::RangeExprError::fmt(&self, &mut core::fmt::Forma
 pub const openjd_expr::range_expr::MAX_RANGE_EXPR_CHUNKS: usize
 pub const openjd_expr::range_expr::MAX_RANGE_EXPR_LEN: u64
 pub mod openjd_expr::symbol_table
-pub enum openjd_expr::symbol_table::SymbolTableEntry
-pub openjd_expr::symbol_table::SymbolTableEntry::Refused(alloc::string::String)
-pub openjd_expr::symbol_table::SymbolTableEntry::Table(openjd_expr::symbol_table::SymbolTable)
-pub openjd_expr::symbol_table::SymbolTableEntry::Value(openjd_expr::value::ExprValue)
-impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableEntry
-pub fn openjd_expr::symbol_table::SymbolTableEntry::clone(&self) -> openjd_expr::symbol_table::SymbolTableEntry
-impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableEntry
-pub fn openjd_expr::symbol_table::SymbolTableEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum openjd_expr::symbol_table::SerializedSymbolTableError
 pub openjd_expr::symbol_table::SerializedSymbolTableError::BadRefusal(alloc::string::String)
 pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType
@@ -675,6 +667,7 @@ impl core::fmt::Display for openjd_expr::symbol_table::SerializedSymbolTableErro
 pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::SerializedSymbolTableError
 pub enum openjd_expr::symbol_table::SymbolTableEntry
+pub openjd_expr::symbol_table::SymbolTableEntry::Refused(alloc::string::String)
 pub openjd_expr::symbol_table::SymbolTableEntry::Table(openjd_expr::symbol_table::SymbolTable)
 pub openjd_expr::symbol_table::SymbolTableEntry::Value(openjd_expr::value::ExprValue)
 impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableEntry

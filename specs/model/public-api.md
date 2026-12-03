@@ -1402,8 +1402,8 @@ pub struct job::Step {
 
 impl job::Step {
     /// Whether the Step's Sessions enter the Job Environment `name` of `document`.
-    /// Meaningful for a bound Step: a pending one's `environments` may not
-    /// be set yet (CONTROL_FLOW).
+    /// Meaningful for a bound Step: a pending one's `entered_job_environments`
+    /// may not be set yet (CONTROL_FLOW).
     #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
     /// The Step's `environment_parameters` entry for that Environment, if any.
     #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
@@ -1656,7 +1656,7 @@ pub struct job::PendingBinding {
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::EnvironmentSelection {
-    pub environments: Option<Vec<EnvironmentRef>>,              // as Step::environments
+    pub entered_job_environments: Option<Vec<EnvironmentRef>>,  // as Step::entered_job_environments
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     pub host_requirements: Vec<EnvironmentHostRequirements>,
     pub wrap_layers: Vec<String>,

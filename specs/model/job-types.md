@@ -355,15 +355,15 @@ the entered Environments' resolved host requirements as `EnvironmentHostRequirem
 their wrap-hook layers, and the `SelectionError`s found), worked out at job creation. A Step
 pending its `enableIf` keeps it in `PendingBinding::environment_selection`, and a loop keeps
 its body Steps' in `Loop::body_environment_selections`. When the `enableIf` is `true` the
-selection is applied: `environments` and `environment_parameters` are set on the Step, and
-the host requirements and wrap layers move into `environment_host_requirements` and
+selection is applied: `entered_job_environments` and `environment_parameters` are set on the
+Step, and the host requirements and wrap layers move into `environment_host_requirements` and
 `wrap_layers` until the host selection and remaining groups use them (see
 [job-creation.md](job-creation.md#environment-selection-control_flow)). A bound Step's
-`environments`, `environment_parameters`, and combined `host_requirements` are as without
-`CONTROL_FLOW`. Until its selection is applied, a pending Step's `environments` is `None`,
-which `Step::enters_job_environment` reads as every Job Environment, and its
-`environment_parameters` is `None`; a caller enters a Step's Environments only once it is
-bound.
+`entered_job_environments`, `environment_parameters`, and combined `host_requirements` are
+as without `CONTROL_FLOW`. Until its selection is applied, a pending Step's
+`entered_job_environments` is `None`, which `Step::enters_job_environment` reads as every Job
+Environment, and its `environment_parameters` is `None`; a caller enters a Step's
+Environments only once it is bound.
 
 **`OutputConstraints`** holds the constraint properties the definition *declared*, and
 only those. A property that a job parameter of the same type implies when omitted (the
@@ -452,7 +452,7 @@ A Step Environment whose `enableIf` is `false` is left out of `job::Step::step_e
 as without `CONTROL_FLOW`; the remaining group of step input binding decides it, so a pending
 Step whose remaining group is not known yet still lists every Step Environment. A Job
 Environment's `enableIf` is decided per Step with the Step's Environment selection, into
-`job::Step::environments`.
+`job::Step::entered_job_environments`.
 
 ### StepScript, StepActions, Action
 
