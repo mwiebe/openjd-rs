@@ -2439,7 +2439,7 @@ pub(crate) fn check_partially_resolved_host_requirements(
 /// `anyOf` and `allOf` may be one expression (§3.3.2), and the checks of a
 /// whole requirement's resolved values, an amount's `min` and `max`
 /// compared and an attribute's `anyOf` or `allOf` values counted, are made
-/// where the values they need are known here (§7.4). `known_value_checks`
+/// where the values they need are known here (§7.6 rule 6). `known_value_checks`
 /// is whether to make those: job creation's check of an Environment's
 /// partially resolved `hostRequirements`
 /// ([`check_partially_resolved_host_requirements`]) makes them itself.
@@ -2623,8 +2623,9 @@ fn validate_host_requirements_fs(
                         }
                         // §3.3.2.1: at most one value in a single-valued
                         // attribute's `allOf`, counted on the values known
-                        // here; two that structure counted are reported
-                        // there (`check_single_valued_all_of`).
+                        // here; two that structure counted are reported by
+                        // structure for a literal name, and by
+                        // `check_values_for_static_name` for a static one.
                         if known_value_checks
                             && field == "allOf"
                             && helpers::is_single_valued_attribute(capability_name)
