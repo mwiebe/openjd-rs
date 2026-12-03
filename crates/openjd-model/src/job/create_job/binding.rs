@@ -120,7 +120,8 @@ pub(super) struct GroupFailure {
     /// Whether the group was evaluated: `false` for the single-layer rule's
     /// error found before the remaining group's inputs are all concrete
     /// (RFC 0011 `<Environment>` item 6), which fails the group without
-    /// evaluating it.
+    /// evaluating it, and `true` for every other failure. Job creation reads
+    /// it only for a [`Failure::Collected`] of the remaining group.
     pub(super) evaluated: bool,
 }
 

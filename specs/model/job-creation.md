@@ -1561,7 +1561,8 @@ selections it works out for Steps whose selection it does not apply do not count
   and Env.RawParam.* unresolved." appended;
 - for the Step Environments of each Step whose remaining group is not evaluated at creation: a
   Step whose remaining group waits for step input binding, a skipped Step, a Step whose earlier
-  group or selection failed, and every Step of a loop's body. A remaining group that is
+  group or selection failed, a Step job creation does not reach because an earlier Step or loop
+  aborted it, and every Step of a loop's body. A remaining group that is
   evaluated and fails counts as evaluated; the single-layer rule's error found before the
   group's inputs are concrete (`GroupFailure::evaluated`) does not. The `enableIf` is evaluated in the Job's template
   scope with the Step's `Step.Name` concrete (a body Step's too), every `Steps.*`, `Loop.*`
