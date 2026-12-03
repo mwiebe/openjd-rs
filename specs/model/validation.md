@@ -757,15 +757,20 @@ Consequences of the target types worth naming:
   that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8 (`validate_host_requirements_fs`)
   adds four checks that job creation also makes, on a Step's and on an Environment's
   `hostRequirements`, each when the values it needs are known (a literal, or a static value)
-  and at least one of them is not literal, since structure checks literals:
-  - `min` greater than `max`: "min (5) > max (2)." at the amount (`known_amount_bound`);
+  and structure has not already made it:
+  - `min` greater than `max`, unless both are literals: "min (5) > max (2)." at the amount.
+    A bound is known when its text, literal or static, parses as a finite number
+    (`known_amount_bound`), as job creation reads it, so `'{{5}}.5'` is 5.5;
   - an `allOf` of a single-valued attribute (`attr.worker.os.family`,
     `attr.worker.cpu.arch`) written as a list whose items add more than one value
     (`known_value_count`; a literal or text with interpolations adds one, `null` none,
-    and a list its length): "single-valued attribute cannot have more than 1 element.";
+    and a list its length), unless two or more items are literals or text with
+    interpolations, which structure reports: "single-valued attribute cannot have more
+    than 1 element.";
   - an `anyOf` or `allOf` written as a list of at most 50 items whose items add more
     than 50 values, counted the same way: "resolves to at least 61 values, exceeding the
-    maximum of 50 (Template Schemas §3.3.2).";
+    maximum of 50 (Template Schemas §3.3.2)." Structure reports a list of more than 50
+    items as written ("exceeds 50 elements.");
   - an `anyOf` or `allOf` written as a non-empty list whose items are each known to
     resolve to `null` or an empty list (`resolves_to_no_values`): "resolves to no values:
     every item resolves to null or an empty list. An empty list is not allowed (Template
