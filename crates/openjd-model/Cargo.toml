@@ -27,9 +27,10 @@ regex = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
-# tests/integration/test_readme.rs finds README.md's code blocks with the
-# Markdown parser rustdoc uses, and parses each Rust block with syn to check
-# that rustdoc compiles it as shown (as items with a `fn main`, not wrapped).
+# tests/integration/test_readme.rs finds README.md's code blocks with
+# pulldown-cmark, the Markdown parser rustdoc uses (rustdoc links its own
+# version), and parses each Rust block with syn to check that rustdoc
+# compiles it as shown: as items with a `fn main`, not wrapped in one.
 pulldown-cmark = { version = "0.13", default-features = false }
 syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 tempfile = "3"

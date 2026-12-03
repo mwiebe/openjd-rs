@@ -13,16 +13,19 @@
 //! crates.io does not compile.
 //!
 //! The blocks come from `pulldown-cmark`, the Markdown parser rustdoc uses,
-//! so this test sees the same code blocks rustdoc collects. Every block must
-//! be fenced as exactly ```` ```rust ```` or with a language from
-//! [`OTHER_LANGUAGES`]: an indented block, an empty info string, or rustdoc
-//! attributes such as `ignore` or `no_run` would make rustdoc skip the block,
-//! only compile it, or decide by rules this test does not repeat. Each
-//! ```` ```rust ```` block must have no line rustdoc hides or rewrites, and
-//! must parse with `syn` as a file whose items include `fn main`, so rustdoc
-//! compiles it without a wrapper. The remaining rewrites (lint `allow`
-//! attributes and an `extern crate openjd_model;`) don't change whether the
-//! block compiles in a crate that depends on `openjd-model`.
+//! with the extensions rustdoc enables for doc text. rustdoc links its own version of the
+//! crate (0.11 in Rust 1.99), so on unusual Markdown, such as a block quote
+//! indented by a tab, the two can disagree about where a code block is; the
+//! disagreements an audit found all make this test reject Markdown that
+//! rustdoc does not run. Every code block must have the info string exactly
+//! `rust` or a language from [`OTHER_LANGUAGES`]: an indented block, an empty
+//! info string, or rustdoc attributes such as `ignore` or `no_run` would make
+//! rustdoc skip the block, only compile it, or decide by rules this test does
+//! not repeat. Each `rust` block must have no line rustdoc hides or rewrites,
+//! and must parse with `syn` as a file whose items include `fn main`, so
+//! rustdoc compiles it without a wrapper. The remaining rewrites (lint
+//! `allow` attributes and an `extern crate openjd_model;`) don't change
+//! whether the block compiles in a crate that depends on `openjd-model`.
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -31,7 +34,7 @@ const README: &str = include_str!("../../README.md");
 /// Fence languages that rustdoc does not run as Rust.
 const OTHER_LANGUAGES: &[&str] = &["text", "console", "sh", "yaml", "json", "toml"];
 
-/// A ```` ```rust ```` block of a Markdown document.
+/// A code block of a Markdown document whose info string is `rust`.
 #[derive(Debug, PartialEq)]
 struct RustBlock {
     /// 1-based line number of the opening fence.
@@ -39,7 +42,7 @@ struct RustBlock {
     code: String,
 }
 
-/// Returns the ```` ```rust ```` blocks of `markdown`, or why a code block
+/// Returns the `rust` code blocks of `markdown`, or why a code block
 /// has a form this test does not accept.
 fn rust_blocks(markdown: &str) -> Result<Vec<RustBlock>, String> {
     let options = Options::ENABLE_TABLES
@@ -64,8 +67,9 @@ fn rust_blocks(markdown: &str) -> Result<Vec<RustBlock>, String> {
                     CodeBlockKind::Fenced(info) if OTHER_LANGUAGES.contains(&&*info) => {}
                     CodeBlockKind::Fenced(info) => {
                         return Err(format!(
-                            "README.md line {line}: a code block fenced as {:?}; fence Rust \
-                             as exactly ```rust, or use a language from OTHER_LANGUAGES",
+                            "README.md line {line}: a code block with the info string {:?}; give \
+                             Rust the info string exactly `rust`, or use a language from \
+                             OTHER_LANGUAGES",
                             &*info
                         ));
                     }
@@ -138,7 +142,8 @@ fn readme_rust_blocks_are_compiled_as_written() {
 #[test]
 fn rust_blocks_returns_rust_fences_and_skips_other_languages() {
     let markdown = "Text\n\n```rust\nfn main() {}\n```\n\n```text\n# x\n```\n\n\
-                    > ```rust\n> use a;\n> ```\n\n<!--\n```rust\nhidden\n```\n-->\n";
+                    > ```rust\n> use a;\n> ```\n\n<!--\n```rust\nhidden\n```\n-->\n\n\
+                    Note[^1].\n\n[^1]: ```rust\n    # x\n    ```\n\n~~~~rust\nfn f() {}\n~~~~\n";
     let blocks = rust_blocks(markdown).unwrap();
     assert_eq!(
         blocks,
@@ -151,6 +156,14 @@ fn rust_blocks_returns_rust_fences_and_skips_other_languages() {
                 line: 11,
                 code: "use a;\n".into()
             },
+            RustBlock {
+                line: 23,
+                code: "# x\n".into()
+            },
+            RustBlock {
+                line: 27,
+                code: "fn f() {}\n".into()
+            },
         ]
     );
 }
@@ -158,19 +171,31 @@ fn rust_blocks_returns_rust_fences_and_skips_other_languages() {
 #[test]
 fn rust_blocks_rejects_blocks_rustdoc_does_not_run_as_shown() {
     for (markdown, line, message) in [
-        ("```\nfn main() {}\n```\n", 1, "a code block fenced as \"\""),
+        (
+            "```\nfn main() {}\n```\n",
+            1,
+            "a code block with the info string \"\"",
+        ),
         (
             "```rust,no_run\nx\n```\n",
             1,
-            "a code block fenced as \"rust,no_run\"",
+            "a code block with the info string \"rust,no_run\"",
         ),
         (
             "```rust ignore\nx\n```\n",
             1,
-            "a code block fenced as \"rust ignore\"",
+            "a code block with the info string \"rust ignore\"",
         ),
-        ("```ignore,foo\nx\n```\n", 1, "a code block fenced as"),
-        ("~~~edition2021\nx\n~~~\n", 1, "a code block fenced as"),
+        (
+            "```ignore,foo\nx\n```\n",
+            1,
+            "a code block with the info string",
+        ),
+        (
+            "~~~edition2021\nx\n~~~\n",
+            1,
+            "a code block with the info string",
+        ),
         ("Text.\n\n    fn main() {}\n", 3, "an indented code block"),
         ("# Heading\n    fn main() {}\n", 2, "an indented code block"),
         ("-     let x = 1;\n", 1, "an indented code block"),
