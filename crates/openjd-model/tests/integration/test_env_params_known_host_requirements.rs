@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! `ENV_PARAMS` host requirement checks over values known at template
-//! validation (Template Schemas §7.4, and §7.6 rule 6): pass 8 compares an
-//! amount's `min` and `max`, and counts the values of a list-form `anyOf`
-//! or `allOf` (no values, more than 50, and more than one in the `allOf` of
-//! a single-valued attribute), when the values it needs are known and at
-//! least one of them is not a literal. A value that may resolve otherwise
+//! validation (Template Schemas §7.6 rule 6): pass 8 compares an amount's
+//! `min` and `max`, and counts the values of a list-form `anyOf` or `allOf`
+//! (no values, more than 50, and more than one in the `allOf` of a
+//! single-valued attribute), when the values it needs are known and
+//! structure has not already made the check. A value that may resolve otherwise
 //! leaves the check to job creation, and without `ENV_PARAMS` job creation
 //! alone makes them.
 
@@ -184,8 +184,8 @@ const VALID_KNOWN: &[&str] = &[
 
 // ── A Step's requirements ───────────────────────────────────────────
 
-/// Template Schemas §7.4: a check of a Step's `hostRequirements` whose
-/// inputs are all known before job creation is made at template
+/// Template Schemas §7.6 rule 6: a check of a Step's `hostRequirements`
+/// whose inputs are all known before job creation is made at template
 /// validation, as job creation would make it.
 #[test]
 fn a_steps_host_requirement_values_known_at_validation_are_checked() {
