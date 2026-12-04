@@ -3721,7 +3721,7 @@ fn a_steps_own_host_requirement_values_known_at_validation_are_checked_whatever_
 /// expression that is always a list of lists, or the empty list, fails
 /// wherever Job creation resolves it, so template validation rejects it
 /// with Job creation's coercion message in a Step whatever its `enableIf`,
-/// and in a loop body Step whatever its loop's `while`, although Job
+/// and in a loop body Step whatever its loop's `enableIf` and `while`, although Job
 /// creation resolves neither when the Step is skipped or the loop runs no
 /// iteration.
 #[test]
@@ -3747,10 +3747,14 @@ fn a_steps_list_of_lists_attribute_is_rejected_whatever_its_enable_if_or_loop() 
             &[&message("steps[0]")],
         );
     }
-    for loop_condition in ["while: 'false'", "while: 'Param.Run'"] {
+    for (enable_if, loop_condition) in [
+        ("true", "while: 'false'"),
+        ("true", "while: 'Param.Run'"),
+        ("false", "until: 'true'"),
+    ] {
         fb1_check_err(
             &format!(
-                "steps:\n- name: L\n  loop:\n    {loop_condition}\n    maxIterations: 2\n    steps:\n    - name: B\n      {hr}\n      script: {{actions: {{onRun: {{command: x}}}}}}\n"
+                "steps:\n- name: L\n  enableIf: '{enable_if}'\n  loop:\n    {loop_condition}\n    maxIterations: 2\n    steps:\n    - name: B\n      {hr}\n      script: {{actions: {{onRun: {{command: x}}}}}}\n"
             ),
             &[&message("steps[0] -> loop -> steps[0]")],
         );
