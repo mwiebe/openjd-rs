@@ -3766,14 +3766,21 @@ fn a_steps_list_of_lists_attribute_is_rejected_whatever_its_enable_if_or_loop() 
 /// are never a value that Job creation may not evaluate, since Job creation
 /// resolves them for a Step or once for the Job whatever any Step's
 /// `enableIf`. So an error in them that holds whatever the Environment's
-/// values, in their resolved values or a type error, is reported at
-/// template validation whether a Step known to be enabled, only a Step not
-/// known to be enabled, or no Step may enter the Environment.
+/// values, in their resolved values or a type error, among them an
+/// `anyOf` that is always a list of lists, is reported at template
+/// validation, once, whether a Step known to be enabled, only a Step not
+/// known to be enabled, only a loop body Step, or no Step may enter the
+/// Environment.
 #[test]
 fn a_job_environments_host_requirements_are_checked_whatever_any_steps_enable_if() {
     let step = |name: &str, enable_if: &str, entry: &str| {
         format!(
             "- name: {name}\n{enable_if}{entry}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let body_step = |enable_if: &str, condition: &str| {
+        format!(
+            "- name: L\n{enable_if}  loop:\n    {condition}\n    maxIterations: 2\n    steps:\n    - name: B\n      dependencies: [{{environment: E}}]\n      script: {{actions: {{onRun: {{command: x}}}}}}\n"
         )
     };
     let request = "  dependencies: [{environment: E}]\n";
@@ -3806,8 +3813,33 @@ fn a_job_environments_host_requirements_are_checked_whatever_any_steps_enable_if
         ("  activation: ON_REQUEST\n", step("S", "", request)),
         ("  enableIf: 'false'\n", step("T", pending, "")),
         ("", step("T", pending, &request_if("'false'"))),
+        // Only a loop body Step requests E: the loop may be skipped, or may
+        // run no iteration.
+        (
+            "  activation: ON_REQUEST\n",
+            body_step("  enableIf: Param.Run\n", "until: 'true'"),
+        ),
+        (
+            "  activation: ON_REQUEST\n",
+            body_step("", "while: 'false'"),
+        ),
     ];
+    // An attribute's `anyOf` written as one expression that is a list of
+    // lists whatever `Param.Run` is, which Job creation fails to coerce
+    // wherever it resolves the requirements (§4 `<Environment>` items 5
+    // and 7).
+    let list_of_lists = "[[\"a\"] if Param.Run else [\"b\"]]";
+    let list_of_lists_hr =
+        format!("attributes: [{{name: custom:attr.a, anyOf: '{{{{{list_of_lists}}}}}'}}]");
+    let list_of_lists_message = format!(
+        "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tFailed to parse \
+         interpolation expression at [0, {}]. Cannot coerce list[list[string]] to \
+         list[string]?\n  {list_of_lists}\n  ^{}",
+        list_of_lists.len() + 4,
+        "~".repeat(list_of_lists.len() - 1)
+    );
     for (hr, message) in [
+        (list_of_lists_hr.as_str(), list_of_lists_message.as_str()),
         (
             "amounts: [{name: amount.custom, min: '{{-1}}'}]",
             "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative.",
