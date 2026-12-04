@@ -329,8 +329,8 @@ fn add_coercion_error(
 /// validation report it. With `CONTROL_FLOW`, a Step's errors that hold
 /// for every value are reported whatever the Step's `enableIf` and, for a
 /// loop body Step, its loop's `enableIf` and `while` (RFC 0011 §Validation
-/// item 10), though job creation does not resolve a skipped Step's
-/// `hostRequirements`. Returns the static resolution, or `None` when the
+/// item 10), though a skipped Step's `hostRequirements` are never
+/// resolved. Returns the static resolution, or `None` when the
 /// expression failed to validate or is such a list.
 fn validate_attribute_values_expression(
     fs: &FormatString,
