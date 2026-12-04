@@ -667,7 +667,7 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
 * Restacked onto `env-params-full` at `bf2967a6` (on `main` `004408fd`, whose MSRV is 1.98.0, with `ENV_PARAMS`'
   refined messages and checks). Constraint 5 and 7 errors name the Step, and a loop body Step's constraint 7 error is
   at its loop path. Pass 6 checks a Job Template's `parameterDefinitions` count and name lengths, so pass 5's walk of
-  every Step, top-level and in loop bodies, checks only names and lists. A Step's `anyOf` or `allOf` that is always a
+  every Step, top-level and in loop bodies, checks only name lengths. A Step's `anyOf` or `allOf` that is always a
   list of lists (`always_list_of_lists`) is rejected at template validation, and with `CONTROL_FLOW` that holds for
   a Step whatever its `enableIf`, and for a loop body Step whatever its loop's `enableIf` and `while` (RFC 0011
   §Validation item 10).
