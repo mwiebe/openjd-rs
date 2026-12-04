@@ -802,12 +802,15 @@ no value from it.
 - **Constraint 7:** a parameter with neither a supplied value nor a `default`, of an
   Environment that applies to the Step, superseded or disabled included, is reported at
   `steps[i]`, before any Environment's `enableIf` is evaluated, in at most two errors per Step,
-  one for the attachments and one for the Job Environments: "must supply, in an 'environment:'
-  dependency, every parameter without a default of each Environment that applies to it (<why>),
-  whatever that Environment's own enableIf is; missing: ...", where `<why>` says which attached
-  Environments or `jobEnvironments` entries apply. Each is filed under the first Environment it
-  lists. Template validation already rejects the Job Environments' case where the Step's entries
-  for them are known (§7.6 rule 5).
+  one for the attachments and one for the Job Environments: "Step '<step>' does not supply
+  required parameter(s) <list>. In an 'environment:' dependency, a Step must supply every
+  parameter without a default of each Environment that applies to it (<why>), whatever that
+  Environment's own enableIf is.", where "parameter(s)" is "parameter" for one and "parameters"
+  for more, `<list>` gives each Environment's missing parameters followed by its label, as in
+  [validation.md](validation.md#constraint-7), and `<why>` says which attached Environments or
+  `jobEnvironments` entries apply. Each is filed under the first Environment it lists. Template
+  validation already rejects the Job Environments' case where the Step's entries for them are
+  known (§7.6 rule 5).
 - **A non-literal `default`** is resolved the first time a Step takes it, and kept, since its
   value does not depend on the Step. A failure is reported once, at `jobEnvironments[k] ->
   envParameterDefinitions[m] -> default`, prefixed `for Step '<name>', which does not supply
