@@ -3717,6 +3717,46 @@ fn a_steps_own_host_requirement_values_known_at_validation_are_checked_whatever_
     }
 }
 
+/// RFC 0011 §Validation item 10: a Step's `anyOf` written as one
+/// expression that is always a list of lists, or the empty list, fails
+/// wherever Job creation resolves it, so template validation rejects it
+/// with Job creation's coercion message in a Step whatever its `enableIf`,
+/// and in a loop body Step whatever its loop's `while`, although Job
+/// creation resolves neither when the Step is skipped or the loop runs no
+/// iteration.
+#[test]
+fn a_steps_list_of_lists_attribute_is_rejected_whatever_its_enable_if_or_loop() {
+    let expr = "[['linux']] if Job.Name == 'X' else []";
+    let hr = format!(
+        "hostRequirements: {{attributes: [{{name: custom:attr.a, anyOf: \"{{{{ {expr} }}}}\"}}]}}"
+    );
+    let message = |path: &str| {
+        format!(
+            "{path} -> hostRequirements -> attributes[0] -> anyOf:\n\tFailed to parse interpolation \
+             expression at [0, {}]. Cannot coerce list[list[string]] | list[nulltype] to \
+             list[string]?\n  {expr}\n  ^{}",
+            expr.len() + 6,
+            "~".repeat(expr.len() - 1)
+        )
+    };
+    for enable_if in ["false", "Param.Run"] {
+        fb1_check_err(
+            &format!(
+                "steps:\n- name: S\n  enableIf: '{enable_if}'\n  {hr}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            ),
+            &[&message("steps[0]")],
+        );
+    }
+    for loop_condition in ["while: 'false'", "while: 'Param.Run'"] {
+        fb1_check_err(
+            &format!(
+                "steps:\n- name: L\n  loop:\n    {loop_condition}\n    maxIterations: 2\n    steps:\n    - name: B\n      {hr}\n      script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            ),
+            &[&message("steps[0] -> loop -> steps[0]")],
+        );
+    }
+}
+
 /// RFC 0011 `<Environment>` item 3 ("Before Job creation") and Template
 /// Schemas §4 `CONTROL_FLOW` rule 3: a Job Environment's host requirements
 /// are never a value that Job creation may not evaluate, since Job creation

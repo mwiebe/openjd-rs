@@ -12,7 +12,7 @@ The prototype has since been ported onto the `ENV_PARAMS` prototype (branch `cf-
 at `9ce4c67`), as the spec branch at `1ec05b0` requires: `CONTROL_FLOW` requires `ENV_PARAMS` and `EXPR`, and an
 Environment's `enableIf` is RFC 0010's expression field. See [M7](#m7-on-env_params). Where the sections below
 describe an Environment's `enableIf` as a `BoolOrFormatString` or `job::Environment.enabled`, M7 replaces them.
-The ported prototype, on `env-params-full` `285f9fb7` (the `ENV_PARAMS` branch on `main` `da74c336`), was
+The ported prototype, on `env-params-full` `bf2967a6` (the `ENV_PARAMS` branch on `main` `004408fd`), was
 last verified against commit `28ea13ce` of the spec branch, on openjd-specifications `mainline` `c8e579a4` (see the
 Conformance paragraph of [Test strategy](#test-strategy)).
 
@@ -664,6 +664,13 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   (`job::Step::entered_job_environments`), and `job::EnvironmentSelection` names its field the same way. The
   prototype's own names that shared a renamed stem follow it: `evaluate_enable_if_for_job_unless`,
   `evaluate_enable_ifs_for_job_with_control_flow` and `evaluate_step_environment_enable_ifs_once_for_job`.
+* Restacked onto `env-params-full` at `bf2967a6` (on `main` `004408fd`, whose MSRV is 1.98.0, with `ENV_PARAMS`'
+  refined messages and checks). Constraint 5 and 7 errors name the Step, and a loop body Step's constraint 7 error is
+  at its loop path. Pass 6 checks a Job Template's `parameterDefinitions` count and name lengths, so pass 5's walk of
+  every Step, top-level and in loop bodies, checks only names and lists. A Step's `anyOf` or `allOf` that is always a
+  list of lists (`always_list_of_lists`) is rejected at template validation, and with `CONTROL_FLOW` that holds for
+  a Step whatever its `enableIf`, and for a loop body Step whatever its loop's `enableIf` and `while` (RFC 0011
+  §Validation item 10).
 
 ### Model specs to update
 
@@ -1623,7 +1630,8 @@ set has 564 tests (4 `env_templates`, 289 `job_templates`, and 271 `jobs`), all 
 `CONTROL_FLOW` has `4e85f18f`'s result. Restacked onto `285f9fb7`, against the spec at `28ea13ce` (on `mainline`
 `c8e579a4`), whose `CONTROL_FLOW` set has 570 tests, all 570 pass on Linux, and the full 2023-09 suite passes all
 2,426 tests that run there, with the 23 Windows-only tests skipped; every test outside `CONTROL_FLOW` has
-`285f9fb7`'s result. Raise any
+`285f9fb7`'s result. Restacked onto `bf2967a6`, against the same spec, all 570 `CONTROL_FLOW` tests and all 2,426
+tests of the full suite that run on Linux pass, and every test outside `CONTROL_FLOW` has `bf2967a6`'s result. Raise any
 disagreement between a test and an RFC on the RFC rather than changing the prototype to match the test.
 
 **Python parity (Q7)**: not applicable until openjd-model-for-python implements the extension. The M3 parser and the
