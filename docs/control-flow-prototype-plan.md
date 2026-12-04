@@ -671,6 +671,13 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   list of lists (`always_list_of_lists`) is rejected at template validation, and with `CONTROL_FLOW` that holds for
   a Step whatever its `enableIf`, and for a loop body Step whatever its loop's `enableIf` and `while` (RFC 0011
   §Validation item 10).
+* Restacked onto `env-params-full` at `6f666934`, which rejects an `anyOf` or `allOf` that is always a list of lists
+  in a Job Environment's and an Environment Template's `hostRequirements` too, at template validation and in Job
+  creation's check of partially resolved requirements. `HostRequirementsRules` has no `always_resolved` field, and the
+  prototype adds no rule of its own: with `CONTROL_FLOW` the same check covers a Job Environment whatever any Step's
+  `enableIf`, a loop or `exclusiveGroup` decides, and an Environment that Job creation resolves for a superseded Step
+  or once for the Job because no Step whose selection it applies resolves it (Template Schemas §4 `CONTROL_FLOW`
+  rule 3).
 
 ### Model specs to update
 
