@@ -23,7 +23,9 @@ use openjd_model::{
     CallerLimits, CreatedJob, ModelError,
 };
 
-use crate::env_params_common::{assert_errors, env_ok, job_params_with, template_ctx, yaml};
+use crate::env_params_common::{
+    assert_errors, env_ok, job_params_with, template_ctx, yaml, ENV_HEAD,
+};
 
 /// The extensions the tests decode with.
 const ALLOW: &[&str] = &[
@@ -330,6 +332,78 @@ fn host_requirements_only_a_pending_step_resolves_are_resolved_for_the_job() {
         &[
             "jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Division by zero. Resolved for Step 'S'.\n  Param.X // Param.Y\n  ~~~~~~~~^~~~~~~~~~",
         ],
+    );
+}
+
+/// An attribute's `anyOf` written as one expression that is a list of
+/// lists whatever `Env.Param.P` is fails wherever Job creation resolves an
+/// Environment's `hostRequirements` (§4 `<Environment>` items 5 and 7):
+/// once for the Job with `CONTROL_FLOW`'s note when no Step whose selection
+/// is made at Job creation resolves them (no Step, only a pending Step, a
+/// skipped Step, or a loop body Step requests the Environment), and for
+/// the Step otherwise, once in either case. The Environment Template is
+/// attached without template validation, which would reject it first.
+#[test]
+fn a_list_of_lists_attribute_is_rejected_wherever_job_creation_resolves_it() {
+    let expr = "[Env.Param.P]";
+    let attached: EnvironmentTemplate = serde_json::from_value(yaml(&format!(
+        "{ENV_HEAD}environment:\n  name: Lic\n  activation: ON_REQUEST\n  \
+         envParameterDefinitions: [{{name: P, type: 'LIST[STRING]', default: [a]}}]\n  \
+         hostRequirements: {{attributes: [{{name: custom:attr.a, anyOf: \"{{{{ {expr} }}}}\"}}]}}\n  \
+         variables: {{V: v}}\n"
+    )))
+    .expect("deserializes without validation");
+    let request = "  dependencies: [{environment: Lic}]\n";
+    let error = |note: &str| {
+        format!(
+            "EnvironmentTemplate[0] -> environment -> hostRequirements -> attributes[0] -> \
+             anyOf:\n\tFormat string error: Cannot coerce list[list[string]] to \
+             list[string]?. {note}\n  {expr}\n  ^{}",
+            "~".repeat(expr.len() - 1)
+        )
+    };
+    let once_for_the_job = error(REQUIREMENTS_NOTE);
+    let pending = format!(
+        "{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic}}]\n{SCRIPT}"
+    );
+    let for_s = error("Resolved for Step 'S'.");
+    for (steps, expected) in [
+        (format!("- name: S\n{SCRIPT}"), &once_for_the_job),
+        (pending.clone(), &once_for_the_job),
+        (
+            format!("- name: S\n  enableIf: 'false'\n{request}{SCRIPT}"),
+            &once_for_the_job,
+        ),
+        (
+            "- name: L\n  loop:\n    until: Loop.Iteration >= 1\n    maxIterations: 3\n    steps:\n    - name: B\n      dependencies: [{environment: Lic}]\n      script: {actions: {onRun: {command: x}}}\n".to_string(),
+            &once_for_the_job,
+        ),
+        (format!("{pending}- name: S\n{request}{SCRIPT}"), &for_s),
+    ] {
+        let jt = jt_ok(&format!("steps:\n{steps}"));
+        let err = create_with(&jt, std::slice::from_ref(&attached), &[])
+            .expect_err("expected job creation to fail");
+        assert_errors(&err.to_string(), "Submission", &[expected]);
+    }
+    // Superseded for S by an earlier member of its group, and resolved for
+    // S, once.
+    let first: EnvironmentTemplate = serde_json::from_value(yaml(&format!(
+        "{ENV_HEAD}environment:\n  name: First\n  exclusiveGroup: G\n  variables: {{V: v}}\n"
+    )))
+    .expect("deserializes");
+    let grouped: EnvironmentTemplate = serde_json::from_value(yaml(&format!(
+        "{ENV_HEAD}environment:\n  name: Lic\n  exclusiveGroup: G\n  \
+         envParameterDefinitions: [{{name: P, type: 'LIST[STRING]', default: [a]}}]\n  \
+         hostRequirements: {{attributes: [{{name: custom:attr.a, anyOf: \"{{{{ {expr} }}}}\"}}]}}\n  \
+         variables: {{V: v}}\n"
+    )))
+    .expect("deserializes without validation");
+    let jt = jt_ok(&format!("steps:\n- name: S\n{SCRIPT}"));
+    let err = create_with(&jt, &[first, grouped], &[]).expect_err("expected job creation to fail");
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &[&for_s.replace("EnvironmentTemplate[0]", "EnvironmentTemplate[1]")],
     );
 }
 
