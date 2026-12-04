@@ -1177,7 +1177,12 @@ Consequences of the target types worth naming:
   Job, where it reports an error that holds whatever the unresolved values are (§4
   `<Environment>` items 5 and 7, §7.4.1 step 8, from openjd-specifications#243). It fails for
   every value of the parameters the expression reads, with this error or, when the list is
-  empty, as an empty list, so §7.6 rule 6 lets template validation report it for all three. A
+  empty, as an empty list, so §7.6 rule 6 lets template validation report it for all three.
+  With `CONTROL_FLOW`, job creation resolves an Environment's `hostRequirements` for a Step, or
+  once for the Job, whatever any Step's `enableIf` (Template Schemas §4 `CONTROL_FLOW` rule 3).
+  It does not resolve a skipped Step's `hostRequirements`, nor those of a loop body Step whose
+  loop runs no iteration, and RFC 0011 §Validation item 10 reports the error whatever the Step's
+  `enableIf` and, for a body Step, its loop's `enableIf` and `while`. A
   type that may be `null`, or another kind of value, is accepted. A deeper list
   (`list[list[list[string]]]`) is left to job creation, which stops on it because lists nest at
   most 2 levels deep. A list item of the list form is not checked this way either: one that
@@ -1471,7 +1476,8 @@ does not supply is missing whether the entry turns out enabled or disabled (a di
 supplies nothing), so it is reported here. An entry counts when its `environment` key names
 the Environment, even if pass 6 reports the entry as malformed.
 
-Each Step gets at most one error, at `steps[i]`. It opens with what is wrong, the Step and the
+Each Step gets at most one error, at the Step's path (`steps[i]`, or `steps[i] -> loop -> steps[j]`
+for a loop body Step with `CONTROL_FLOW`). It opens with what is wrong, the Step and the
 parameters it does not supply ("parameter" for one, "parameters" for more), then gives the rule:
 
 > Step 'S' does not supply required parameters 'X' of Environment 'A'; 'P' of Environment 'B'.

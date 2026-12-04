@@ -521,6 +521,8 @@ fn a_loop_name_gets_the_step_name_checks() {
         &single_loop(UNTIL, "").replace("- name: L", &format!("- name: {}", "x".repeat(65))),
         &[("steps[0] -> name", "exceeds 64 characters.")],
     );
+    // A name of exactly the limit is accepted.
+    decode_ok(&single_loop(UNTIL, "").replace("- name: L", &format!("- name: {}", "x".repeat(64))));
 }
 
 // ── Item 4: dependencies ──────────────────────────────────────────

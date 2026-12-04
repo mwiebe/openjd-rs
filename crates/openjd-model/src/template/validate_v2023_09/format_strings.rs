@@ -2902,10 +2902,15 @@ fn add_coercion_error(
 /// the Steps whose Sessions enter it and the Steps for which it is
 /// superseded, or, when that is no Step, once for the Job (§4
 /// `<Environment>` items 5 and 7, §7.4.1 step 8, from
-/// openjd-specifications#243). It fails for every value of the parameters
-/// the expression reads, so §7.6 rule 6 lets template validation report
-/// it. Returns the static resolution, or `None` when the expression failed
-/// to validate or is such a list.
+/// openjd-specifications#243; with `CONTROL_FLOW`, whatever any Step's
+/// `enableIf`, §4 `CONTROL_FLOW` rule 3). It fails for every value of the
+/// parameters the expression reads, so §7.6 rule 6 lets template
+/// validation report it. With `CONTROL_FLOW`, a skipped Step's
+/// `hostRequirements` are not resolved, nor a loop body Step's whose loop
+/// runs no iteration, and the error is still reported whatever the Step's
+/// `enableIf` and, for a loop body Step, its loop's `enableIf` and `while`
+/// (RFC 0011 §Validation item 10). Returns the static resolution, or
+/// `None` when the expression failed to validate or is such a list.
 fn validate_attribute_values_expression(
     fs: &FormatString,
     hr_symtab: &SymbolTable,
