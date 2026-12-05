@@ -529,6 +529,12 @@ pub fn state(data: &[u8]) {
         .join(format!("openjd-fuzz-sessions-state-{}", std::process::id()))
         .join("never-created");
     let mut session = Session::new_for_test(dir);
+    // A Session made without a `SessionConfig` has no log tag.
+    oracle!(
+        session.log_tag().is_none(),
+        "a new Session has log tag {:?}",
+        session.log_tag()
+    );
     // The model: `ReadyEnding` is stored as `Ready` plus the flag.
     let (mut stored, mut ending) = (SessionState::Ready, false);
     let reported = |stored: SessionState, ending: bool| {

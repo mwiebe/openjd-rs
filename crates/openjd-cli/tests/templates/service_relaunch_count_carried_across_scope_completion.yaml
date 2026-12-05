@@ -1,0 +1,96 @@
+# A Service's relaunch count is carried across a stop because its scope
+# completed: S (maxRestarts 1, scope Step A) uses its one relaunch while A runs,
+# and is stopped once A completes. R (RERUN, scope Steps A and B) then fails
+# while B runs, so A is returned to the queue and S is started again for it
+# ("Service failure and restart" step 7); S's onEnter fails that time, and
+# only that time. S has no relaunch left, so it is FAILED and A does not run
+# again; a runner that gave S a fresh count would relaunch it and finish.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "RelaunchCountCarriedAcrossScopeCompletion"
+parameterDefinitions:
+  - name: TraceFile
+    type: STRING
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: 1
+      completedTasks: KEEP
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "import sys; t = open(r'{{ Param.TraceFile }}').read(); open(r'{{ Param.TraceFile }}', 'a').write('s enter\\n'); sys.exit(4 if t.count('s enter') == 1 else 0)"]
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.TraceFile }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import sys, time
+            trace = sys.argv[1]
+            n = open(trace).read().count("s launch") + 1
+            with open(trace, "a") as f:
+                f.write(f"s launch {n}\n")
+            print("openjd_service_ready: s up", flush=True)
+            while True:
+                time.sleep(0.05)
+                if n == 1 and "task A start" in open(trace).read():
+                    time.sleep(0.2)
+                    sys.exit(1)
+  - name: R
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: 1
+      completedTasks: RERUN
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.TraceFile }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import sys, time
+            trace = sys.argv[1]
+            n = open(trace).read().count("r launch") + 1
+            with open(trace, "a") as f:
+                f.write(f"r launch {n}\n")
+            print("openjd_service_ready: r up", flush=True)
+            while True:
+                time.sleep(0.05)
+                if n == 1 and "task B start" in open(trace).read():
+                    time.sleep(0.2)
+                    sys.exit(1)
+steps:
+  - name: A
+    dependencies:
+      - service: S
+      - service: R
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time; t = r'{{ Param.TraceFile }}'; open(t, 'a').write('task A start\\n'); time.sleep(1.0); open(t, 'a').write('task A done\\n')"]
+  - name: B
+    dependencies:
+      - dependsOn: A
+      - service: R
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time; t = r'{{ Param.TraceFile }}'; open(t, 'a').write('task B start\\n'); time.sleep(1.0); open(t, 'a').write('task B done\\n')"]

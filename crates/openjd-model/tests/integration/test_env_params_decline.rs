@@ -726,6 +726,28 @@ steps:
 
 // ── RFC 0008: a declined wrapper is not a layer ──────────────────────
 
+/// A Step's declining entry is found among its other dependencies: Step
+/// `B` lists Step `A` before declining `W1`, so each Step's Sessions enter
+/// one wrapping Environment and template validation accepts the Job.
+#[test]
+fn a_declining_entry_after_another_dependency_leaves_one_layer() {
+    let envs = [
+        wrap_env("W1", "activation: BY_DEFAULT"),
+        wrap_env("W2", "activation: BY_DEFAULT"),
+    ];
+    let src = wrap_job(
+        &envs,
+        "- name: A\n  dependencies: [{environment: W2, enableIf: false}]\n  \
+         script: {actions: {onRun: {command: x}}}\n\
+         - name: B\n  dependencies: [{step: A}, {environment: W1, enableIf: false}]\n  \
+         script: {actions: {onRun: {command: x}}}\n",
+    );
+    job_ok(&src);
+    let created = create_ok(&src, &[], &[]);
+    assert!(!enters(&created, 1, &Document::JobTemplate, "W1"));
+    assert!(enters(&created, 1, &Document::JobTemplate, "W2"));
+}
+
 /// RFC 0008: a Step that declines a wrapping Environment does not count it
 /// as a layer. Every Step declining one leaves one layer each; a Step that
 /// declines none has two, reported at the Step, and Steps over the limit

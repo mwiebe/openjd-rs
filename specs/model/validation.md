@@ -34,24 +34,36 @@ when that applies too, and no pass runs. The rule is on listing the extension, w
 the document uses an ENV_PARAMS field. So every ENV_PARAMS rule in passes 8 and 11 and at job
 creation can take `EXPR` as listed wherever `ENV_PARAMS` is.
 
+Next, both check the `SERVICE` prerequisites (Template Schemas §9; §1.2 item 3
+for an Environment Template): a document that lists `SERVICE` must also list `EXPR` and
+`ENV_PARAMS`. `service::check_prerequisites` reports one that does not at `extensions`,
+naming the missing ones — "SERVICE requires EXPR and ENV_PARAMS; ENV_PARAMS must also be
+listed in the template's `extensions` (RFC 0009)." (`EXPR and ENV_PARAMS must also be
+listed …` when both are missing) — and the function returns with that error alone, plus
+pass 10's `WRAP_ACTIONS` prerequisite error when it applies. (A document that also breaks
+the `ENV_PARAMS` prerequisite gets both messages.) Every SERVICE rule in the passes below and
+at job creation therefore takes `EXPR` and `ENV_PARAMS` as listed wherever `SERVICE` is.
+
 ## Pass Architecture
 
 The validation pipeline is passes 5–11 of the overall decode pipeline (passes 1–4 are in
 the `parse` module — see [parsing.md](parsing.md)). Passes run sequentially. Each pass
 receives the template and the computed limits/rules, and appends errors to a shared
 `ValidationErrors` collector. All passes run regardless of earlier errors (no
-short-circuiting), so users see all problems at once. The one exception is the
-`ENV_PARAMS` prerequisite (see [Entry Points](#entry-points)), checked before pass 5.
+short-circuiting), so users see all problems at once. The exceptions are the
+`ENV_PARAMS` and `SERVICE` prerequisites (see [Entry Points](#entry-points)), checked before pass 5.
 
 | Pass | File | Purpose |
 |------|------|---------|
+| — | `service.rs` (`gate_services_*`) | **SERVICE gating, first** (RFC 0009): in a template that does not declare `SERVICE`, report `services`, `externalServices`, the `service` key of every Step's `dependencies` entries, and every Environment's `dependencies` (`<field> requires the SERVICE extension.`) without examining their contents, whatever value of the key's shape is written, `null` included (a value of another shape fails decoding first; pass 10 gates the `onWrapService*` hooks the same way). Runs ahead of every other pass so these errors lead the list; an `Undefined variable: 'Service.X.*'` (pass 8) that follows from the missing extension is then a consequence and is left unreported (see pass 8) |
 | 5 | `limits.rs` | Enforce numeric limits (name lengths, counts); FEATURE_BUNDLE_1 raises many limits |
-| 6 | `structure.rs` | Structural validation (uniqueness, required fields, dependencies) |
+| 6 | `structure.rs` | Structural validation (uniqueness, required fields, Step dependencies: each entry exactly one of `dependsOn` / `service`, no self or duplicate entries, `dependsOn` names a Step — with SERVICE, `service` entries and cycles are left to pass 12, and a `dependsOn` that names no Step but a Service of that name gets a `did you mean 'service: <name>'?` hint) |
 | 7 | `feature_bundle_1.rs` | Gate FEATURE_BUNDLE_1 features (simple actions, endOfLine) |
-| 8 | `format_strings.rs` | Validate format string variable references; adapts scopes and expression complexity based on EXPR |
+| 8 | `format_strings.rs`, then `service_diagnostics.rs` | Validate format string variable references; adapts scopes and expression complexity based on EXPR; with SERVICE, the `Service.*` / `Service.File.*` / `WrappedService.*` scopes and every `<Service>`'s format strings and `let` bindings (RFC 0009). `service_diagnostics.rs` then rewrites the generic undefined-variable message of each out-of-scope `Service.*` / `Task.*` / `Step.*` reference whose Service the document declares or requires into the scope rule it breaks, and, without `SERVICE`, drops references to a Service the (gated) `services` / `externalServices` lists name |
 | 9 | `task_chunking.rs` | Gate TASK_CHUNKING features (ChunkInt parameters) |
-| 10 | `wrap_actions.rs` | Gate WRAP_ACTIONS features (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit) and enforce the single-wrap-layer-per-session rule (RFC 0008) |
-| 11 | `env_params.rs` | Gate ENV_PARAMS features (RFC 0010) and check their rules that do not involve format strings |
+| 10 | `wrap_actions.rs` | Gate WRAP_ACTIONS features (the three RFC 0008 hooks and, with SERVICE, the four `onWrapService*` hooks), enforce the all-or-nothing rule (without SERVICE) or Template Schemas §4.3 WRAP_ACTIONS constraint 6 (with SERVICE), and the single-wrap-layer-per-session rule (RFC 0008, RFC 0009) |
+| 11 | `env_params.rs` | Gate ENV_PARAMS features (RFC 0010) and check their rules that do not involve format strings; with SERVICE, also for the `environment:` entries of a Job Template Service's `dependencies` (Template Schemas §3.2, the paragraph before constraint 10) |
+| 12 | `service.rs` | With SERVICE declared: validate every `<Service>` and `<ServiceRequirement>` structurally (including that a literal `maxRestarts` greater than 0 comes with `completedTasks`), resolve every `service` dependency and each Service's and each Environment's `dependencies` (with the wrong-key hints), and check the combined Step/Service/Job-Environment dependency graph for cycles and every Service's computed scope (`template::service_scope`) (RFC 0009, Template Schemas §4 item 8, §9). The prerequisites are checked before pass 5 (see [Entry Points](#entry-points)); the gated fields of a template without SERVICE are the gating step's, above |
 
 ### Environment template pipeline
 
@@ -59,11 +71,25 @@ short-circuiting), so users see all problems at once. The one exception is the
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
 checks have nothing to walk):
 
+- **Root shape (§1.2)** — in a document that lists `SERVICE`, `EnvironmentTemplate: must
+  define at least one of 'environment' or 'services'.` when both are absent (RFC 0009 lets
+  such a document leave out `environment`). In any other document `environment` is required
+  unless the document writes a `services` key, which Pass 12 rejects for the missing extension
+  when it is a list or `null`, with no error for the missing `environment` (a value of another
+  shape fails decoding first, see Pass 12). A
+  document that writes neither, and has no other problem, gets the decode error the base
+  specification gives such a document, which `decode_environment_template` reports before
+  validation: ``'environment-2023-09' failed checks: missing field `environment` `` when it is
+  absent, and ``environment: invalid type: null, expected struct Environment`` when it is `null`.
+  A document that also fails to decode for another reason, such as an unknown key, gets that
+  decode error instead, which need not be the base's first error for the same document (for
+  `environment: null` beside an unknown key `zzz`, the base reports the `null` `environment`,
+  and its unknown-key message lists no `services`). `$schema` is accepted and ignored.
 - **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
   (see [Shared Helpers](#utility-functions)) with its own cap,
-  `max_env_template_param_count`, then `validate_single_environment` for the env body, which
-  reports an environment with neither `script` nor `variables` once, as it does for a Job or
-  Step Environment, and with ENV_PARAMS checks its `hostRequirements`. With `ENV_PARAMS`,
+  `max_env_template_param_count`, then `validate_single_environment` for the env body when
+  there is one, which reports an environment with neither `script` nor `variables` once, as it
+  does for a Job or Step Environment, and with ENV_PARAMS checks its `hostRequirements`. With `ENV_PARAMS`,
   each parameter definition is also checked by the rules a Job Template's are, since an
   Environment Template's `parameterDefinitions` are `<JobParameterDefinition>`s (Template
   Schemas §1.2 item 4, §2): pass 6's per-definition checks (`validate_job_parameter_definition`:
@@ -89,13 +115,50 @@ checks have nothing to walk):
   EXPR](#format-string-grammar-without-expr)). Embedded-file
   `filename` is a plain string (not `@fmtstring`) — brace syntax in it is
   literal text and no format-string validation applies.
+  With SERVICE (Template Schemas §1.2.2), the document's `services` are walked first — each
+  in Job scope, seeing the Services of the document it lists with the `service` key in its
+  `dependencies` — and the environment sees the `port` / `connectAddress` of the Services of
+  the document it lists in its own `dependencies` (see "Service scopes" under pass 8). A
+  services-only document has no environment body, so only the Services are walked. A
+  Service's `environment:` entry values and `enableIf`s are checked as a Job Template
+  Service's are (`validate_env_entry_values`, `validate_enable_if`), with the document's own
+  `environment` in the place of the Job Environments (§1.2 item 6 constraint 5;
+  `env_params::own_environment_index`): a value for one of its parameters has that
+  parameter's type, and one for any other Environment none. A `default` of the environment is
+  checked in full where one of its Services is known to take it (`env_params::defaults_taken`).
+  Each `enableIf` is known as `known_environment_template_enable_ifs` gives it, which passes 11
+  and 12 read too.
 - With ENV_PARAMS, pass 6's host requirement checks and pass 8's checks of the
   environment's own ENV_PARAMS fields (see
   [Environment parameter scopes](#environment-parameter-scopes-env_params)) apply as for a
   Job Environment.
-- **Pass 10** — WRAP_ACTIONS gating (see below).
+- **Pass 10** — WRAP_ACTIONS gating (see below), on the environment when there is one.
 - **Pass 11** — ENV_PARAMS gating and the environment's `envParameterDefinitions` (see
-  below).
+  below), and, with SERVICE, each Service's `environment:` entries, checked by the same
+  `check_requester_entries` and `check_required_parameters_supplied` as a Job Template
+  Service's, with the document's own `environment` in the place of the Job Environments (§1.2
+  item 6 constraint 5): constraints 2–6 and 8 and item 3.2 for an entry that names it, and
+  constraint 7 for it, as for a Job Environment (see [Pass 11](#pass-11-env_params-gating)).
+  The constraint 8 message names it as `this document's environment`, and the constraint 7
+  reason is `the document's environment when its activation is ALWAYS, …`. An entry that names
+  any other Environment is resolved and checked at job creation.
+- **Pass 12** — SERVICE: the `services` list, gated
+  (`services requires the SERVICE extension.`) and otherwise validated by the same
+  `validate_service_list` as a Job Template's, with paths rooted at `services[i]`, plus
+  `validate_environment_template_dependencies` (each Service's `dependencies` may name only
+  another Service of this document, with the `service` key, since the document has no Steps, or
+  an Environment, with `environment:`, whose rules pass 11 checks; an enabled one that does not
+  name the document's own `environment` must give `required: false` (§1.2 item 6 constraint 5;
+  see "Dependencies, environment template" below)); the environment's `dependencies` (each entry
+  `service: <name>` naming a Service of this document's `services`, see "Pass 12" below); and, last,
+  `environment_template_service_cycle` (§1.2 item 6 constraint 4): the graph of the Services' own
+  `service` entries plus an edge from each Service whose Sessions enter the document's environment
+  (by its `activation` and the Service's first entry for it, as known (§7.6 rule 5): `ALWAYS`,
+  `BY_DEFAULT` and not declined by an entry known to be disabled, or `ON_REQUEST` and requested
+  by one known to be enabled; with its own `enableIf` known to be `true` unless it is `ALWAYS`,
+  and no `exclusiveGroup`) to each Service the environment lists
+  must be acyclic, reported at `services`. There is no exception for an environment that lists the
+  Service. `externalServices` is not a property of this document and is rejected at decode.
 
 ## Pass 5: Limits Enforcement
 
@@ -147,9 +210,15 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - Step name non-empty, no control characters
 - Must have `script` or exactly one simple action field (mutually exclusive)
 - Dependencies: §3.2 constraint 1. With ENV_PARAMS an entry with none of `dependsOn`, `step`
-  and `environment` gets "must have exactly one of 'dependsOn', 'step', or 'environment'.",
-  and one with more gets the same message ending ", not both 'X' and 'Y'." or ", not all
-  three.". Without ENV_PARAMS an entry with none is reported as "must have 'dependsOn'.", one
+  and `environment` gets "must have exactly one of 'dependsOn', 'step', or 'environment'."
+  (with SERVICE, "… 'dependsOn', 'step', 'service', or 'environment'."), and one with more gets
+  the same message ending ", not both 'X' and 'Y'.", ", not all three." or ", not all four.".
+  Without ENV_PARAMS (so without SERVICE, which requires it), an entry with `dependsOn` and a
+  `service` key, which the SERVICE gate also reports, gets `a dependency names a Step with
+  dependsOn or a Service with service, not both: {dependsOn: A, service: X} (Template Schemas
+  §3.2).`, and one with neither `a dependency must name a Step with dependsOn or a Service with
+  service; this entry gives neither (Template Schemas §3.2).`; such an entry is no dependency
+  (not an edge and not a listing). Without either extension an entry with none is reported as "must have 'dependsOn'.", one
   with two as "must have exactly one of 'X' or 'Y', not both.", and one with all three with
   the all-forms message. A `required`, `enableIf` or `parameters` key without `environment`
   gets "'K' is permitted only with 'environment'." at the key, which without ENV_PARAMS adds
@@ -157,8 +226,18 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   reference, which reports Pydantic's field errors for a malformed `dependsOn` entry. The
   Step rules (no self-dependency, the target must exist, no duplicates) read entries through
   `StepDependency::step()`, so they treat `step` (§3.2 item 2) as `dependsOn`: a `step` and a
-  `dependsOn` entry naming one Step are duplicates, and cycle detection sees both. Pass 11
-  checks the `environment:` form and gates `step`.
+  `dependsOn` entry naming one Step are duplicates, and cycle detection sees both; a repeated
+  `service` entry is `duplicate dependency 'service: X'.`, with the set keyed on
+  `DependencyTarget`. Pass 11 checks the `environment:` form and gates `step`; pass 12 resolves
+  a `service` entry.
+  - **The wrong-key hint** (`helpers::dependency_kind_hint`, Template Schemas §3.2): when a
+    `dependsOn` (or `step`) names no Step but a declared or required Service of that name
+    exists, the message is `dependency 'Svc' names no Step; did you mean 'service: Svc'?`; the
+    mirror, from pass 12, when a `service` entry names no Service but a Step of that name
+    exists: `dependency 'Prep' names no Service; did you mean 'dependsOn: Prep'?`. The same two
+    hints apply to a Service's `dependencies`, and the `service` form to an Environment's or an
+    Environment Template Service's `dependsOn` entry. No match, no hint (`dependency 'Y' not
+    found.`). An `environment:` entry gets none.
 - Caller limit `CallerLimits::max_step_environment_entries` (opt-in, §3 item 4): the number of
   entries with a non-null `environment` in one Step's `dependencies`, counted as written, so a
   disabled entry and a `required: false` entry that names no Environment count. The error is
@@ -166,11 +245,18 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   entries).". Only this pass checks it, so a caller sets it in the limits passed to decoding;
   job creation and `check_environment_templates` do not, even when their context sets it.
   Entries are counted with or without ENV_PARAMS. The limit accepts any value, including one
-  below the 50 entries that §3 item 4 requires an implementation to accept.
+  below the 50 entries that §3 item 4 requires an implementation to accept. With `SERVICE`,
+  pass 12 applies the same limit, with the same message, to each Service's `dependencies`, of
+  a Job Template and of an Environment Template, at `services[k] -> dependencies` (Template
+  Schemas §3.2, the paragraph before constraint 10); `service` entries do not count.
 - Host requirements: a Step's, and with ENV_PARAMS a Job Environment's or an Environment
   Template's (§4 item 5), each checked on its own (§3.3.3): amounts/attributes validation,
   capability name patterns, reserved scope checks (reserved scopes: `worker`, `job`, `step`, `task`),
-  standard capability value validation. Expression-free amount `min`/`max` values must
+  standard capability value validation (a literal value of a standard attribute must be in
+  that attribute's allowed set from `capabilities::standard_attribute_capabilities`:
+  `attr.worker.os.family`, `attr.worker.cpu.arch`, and RFC 0009's `attr.worker.preemptible`
+  with values `true`/`false`). A Service's own `hostRequirements` get the same checks
+  (`validate_host_requirements_in_context`, shared with `<Service>`). Expression-free amount `min`/`max` values must
   parse as finite numbers; validation of values containing expressions is deferred until
   job creation.
 
@@ -190,8 +276,9 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   `attributes[].anyOf` / `.allOf` element that is a format string skips the
   `<AttributeCapabilityValue>` pattern, length and standard-value checks here, and job
   creation resumes all three (see [job-creation.md](job-creation.md)). The single-valued
-  standard-attribute rule (`attr.worker.os.family` / `attr.worker.cpu.arch` `allOf` may
-  have at most one element, Template Schemas §3.3.2.1) fires at decode when the list has **more than one element
+  standard-attribute rule (`attr.worker.os.family` / `attr.worker.cpu.arch` /
+  `attr.worker.preemptible` `allOf` may have at most one element, Template Schemas
+  §3.3.2.1; `helpers::is_single_valued_attribute`) fires at decode when the list has **more than one element
   that certainly contributes exactly one resolved element**: literals, and multi-segment
   format strings, which always concatenate to a single string (Expression Language
   §1.3.2). Only a whole-field single-expression element can null-skip or list-flatten,
@@ -212,7 +299,8 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   amounts, because the caller collects through `?`. Decode accumulates every violation.
 
   **Empty and discarded requirements (ENV_PARAMS).** In a document that lists ENV_PARAMS,
-  §3.3 constraint 1 does not apply, so `hostRequirements: {}` and empty `amounts` and
+  §3.3 constraint 1 does not apply, for a Step, a Service (RFC 0009), a Job
+  Environment and an Environment Template alike,, so `hostRequirements: {}` and empty `amounts` and
   `attributes` lists are valid. An amount with neither `min` nor `max` ("must have at least
   one of min or max.") and a literal `anyOf: []` or `allOf: []` ("must not be empty.") stay
   errors. Since job creation may discard a requirement that resolves to nothing and
@@ -250,9 +338,11 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   [Reporting on desugared forms](#reporting-on-desugared-forms) for how
   the paths are reported.
 
-**Cycle detection:**
+**Cycle detection** (without SERVICE only):
 - Iterative DFS with tri-state marking (Unvisited/Started/Completed) on the step
-  dependency graph
+  dependency graph; a cycle reports `step dependencies contain a cycle.` at the root. With
+  SERVICE the Steps', Services' and Job Environments' `dependencies` form one graph, which pass
+  11 checks and whose error names the cycle, so this check is skipped.
 
 **Combination expression validation:**
 - Character allowlist, balanced parentheses, tokenization
@@ -461,6 +551,10 @@ enableIf is false for every Step (Template Schemas §4 item 4)." Job creation re
 `enableIf` that is not known and turns out `false` for a Step. Every check that depends on
 whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4).
 
+With `SERVICE` (RFC 0009), the session and task scopes additionally carry the
+`Service.<name>.<port>.*` endpoints in scope where the field is defined, and a
+`<Service>` has two scopes of its own; see "Service scopes" below.
+
 ### Step Scripts and SimpleActions
 
 One helper (`validate_step_script`) validates a `StepScript`
@@ -522,6 +616,172 @@ for an authored `script`).
 `SimpleAction.script` is a `FormatString` (the spec types it `<DataString>`,
 `@fmtstring[host]`), so malformed `{{ ... }}` syntax fails at parse time
 like every other format-string field, not at job creation.
+
+### Service scopes (RFC 0009; Template Schemas §7.3.1 `Service.*` rows, §9 scope list, §9.8, §9 job-creation exclusion, §3.6.2, §4 item 8.2, §4.3.1)
+
+Everything a Service endpoint resolves to is `@fmtstring[host]` — unknown until the scheduler
+places the Service — so pass 8 seeds the `Service.*` keys as `Unresolved` placeholders
+(`port` as `unresolved[int]`, `bindAddress` and `connectAddress` as `unresolved[string]`,
+`Service.File.<name>` as `unresolved[path]`) through the `pub(crate)` seeders in
+`job::service_symbols`, which spell the keys exactly as the runtime-facing
+`build_service_symbol_table` does. Scope — *which* Services and which values a given field
+may see — is decided per call site, and a reference outside its scope is detected as the
+crate's ordinary undefined-variable error, exactly as an out-of-scope `WrappedStep.Name` is
+under RFC 0008. The same mechanism rejects a reference to a Service or port name that is
+neither declared nor required (§9 visibility rule). Nothing about `Service.*` is examined unless the
+template declares `SERVICE`; without it pass 12 rejects the lists and pass 8 never walks them.
+
+Visibility follows the declared dependencies (§9 scope list, §9.8 item 2), one rule with no
+exceptions: a Step's `script` and its `stepEnvironments` see a Service's `port` /
+`connectAddress` — inline or required — only when the Step lists `service: <name>` in its
+`dependencies`; a Service sees another only when it lists it the same way; a Job Environment
+sees only the inline and required Services it lists in its own `dependencies` (§4 item 8); and
+an Environment Template's `environment` sees only the Services of its document it lists. The
+seeders take the `template::service_scope::listed_services(dependencies, services)` and
+`listed_requirements(dependencies, requirements)` iterators at every site, over the Step's list
+for a Step's sites and over the Environment's own list for a Job Environment. Listing a required
+Service makes its values visible and puts the lister in the matched Service's scope; an entry
+that nothing lists is rejected in pass 12 like an unused inline Service. Pass 8 does not decide a Service's *scope*
+(the Steps whose Tasks depend on it, §9.1): `template::service_scope::compute_service_scopes`
+computes it from the `dependencies` lists — the Steps', the Services' (rule 2, transitive,
+including the Services a Service depends on through a Job Environment its Sessions enter), and
+the Job Environments' (rule 3: an Environment listing `X` puts in `X`'s scope every Step whose
+Sessions enter it) — for pass 12 (cycles, unused Services, a job-wide Service listing a
+Step) and job creation; see [template-types.md](template-types.md), "Service scope".
+
+#### Scope-rule diagnostics (`service_diagnostics.rs`)
+
+The symbol-table mechanism finds every violation but explains none of them: the author sees
+`Undefined variable: 'Service.Counter.api.connectAddress'.` — and, when another Service's name
+is one edit away, a `Did you mean: Service.Cache.main.port` pointing at the wrong Service
+(exploratory report stumbles S2–S4, S7, `w05`). After pass 8 has walked a document,
+`service_diagnostics::refine_job_template` / `refine_environment_template` revisit the errors
+it added (those from the index `errors.errors` had before the pass) whose message contains
+`Undefined variable: '<name>'.` and, when `<name>` is `Service.<svc>.…` with `<svc>` **declared
+in the document's `services` or required by its `externalServices`** (or `Task.*` / `Step.*`
+inside a Service — its body or its job-creation fields, `let` and `hostRequirements`), replace
+that sentence — and the
+`Did you mean` suggestion on the same line — with the rule the reference breaks. The path, the
+`Failed to parse interpolation expression at [s, e]. ` / `Invalid expression in let binding
+'x': ` prefix, and the expression-source and caret lines that follow are untouched, and the
+structured `ErrorDetail` summary and span summaries are updated in step. The reference site is
+classified from the error path (`Site`: a Step's `script`, a Service body, a Job Environment,
+a Step Environment, an Environment Template's
+`environment`, or a job-creation field — `hostRequirements`, a `let` outside a `script` (a
+`<StepTemplate>`'s or `<Service>`'s; a `<StepScript>`, `<ServiceScript>` or
+`<EnvironmentScript>` `let` is a session-scope site), a `parameterSpace` range, `timeout` /
+`notifyPeriodInSeconds`, a Service's `port` / `maxRestarts` / the four `<ServiceHealthCheck>`
+numeric fields — the path segment after `variables` or `let` is a name the author chose
+and never a field, so a variable named `timeout` is a variable); the declarations are the
+document's `services`, and a
+Job Template's `externalServices` count as known with their declared ports. Rules, in the
+order tried:
+
+| Condition | Message |
+|---|---|
+| `Task.*` / `Step.*` anywhere under `services[k]` | `Task.* is not available within a Service.` / `Step.* is not available within a Service.` (neither is in the §9 list of scopes available within a `<Service>`) |
+| job-creation field (§9 job-creation exclusion: every field resolved at job creation, before any Service is placed) | `Service.* is not available in <field>: it is resolved at job creation, before any Service has an endpoint.` (`<field>` is `hostRequirements`, `a let binding` — a `<StepTemplate>`'s or `<Service>`'s, not a script's —, `a parameterSpace range`, `timeout`, `a cancelation method's mode or notifyPeriodInSeconds` (both reported on the `cancelation` path), `notifyPeriodInSeconds`, `port`, `readinessIntervalSeconds`, `readinessTimeoutSeconds`, `healthIntervalSeconds`, `failureThreshold`, or `maxRestarts`). Pass 8 never seeds `Service.*` into these fields' symbol tables (`FsCtx::template_scope`, `validate_action_timing_fs`, the numeric `@fmtstring` checks), so the reference is undefined there whatever the scope; this rule only names the field |
+| a declared or required Service referenced from a Step's `script`, one of its `stepEnvironments`, another Service, a Job Environment, or an Environment Template's `environment`, whose `dependencies` (the Step's, for a Step Environment) do not list `service: <svc>` (§9 scope rules 2–5, §9.8 item 2) | `Step 'Render' references Service.Cache.main.port but does not list service: Cache in dependencies.` — from a Step Environment, `Step 'Render' references Service.Cache.main.port in stepEnvironments 'Tools' but does not list service: Cache in dependencies.` — from a Service, `Service 'Front' references Service.Back.main.port but does not list service: Back in dependencies.` — from a Job Environment or an Environment Template's `environment`, `Environment 'CacheClient' references Service.Cache.main.port but does not list service: Cache in dependencies.` |
+| the port is not declared | `Service 'Store' has no port 'mian'; declared ports: main.` — or, for a required Service, `required Service 'Cache' has no port 'admin'; declared ports: main.`; when the list is empty (itself reported, `must not be empty.`), `…has no port 'main'; it declares no ports.` |
+| `bindAddress` of a required Service | `bindAddress of required Service 'Cache' is not available; use connectAddress to reach it.` |
+| `bindAddress` outside the declaring Service | `Service.Proxy.main.bindAddress is available only within the Service 'Proxy' itself; use connectAddress to reach it from elsewhere.` |
+
+When the document does **not** declare `SERVICE`, `refine` instead drops every `Undefined
+variable: 'Service.<svc>…'` whose `<svc>` the document's (gated, unexamined) `services` or
+`externalServices` names: the gating step's `services requires the SERVICE extension.` is the
+finding, and the reference is its consequence (exploratory report S10). A `Service.*` name the
+lists do not declare keeps the generic message — nothing else explains it.
+
+Everything else keeps the generic message with its suggestion: a Service name declared nowhere
+(a typo is then the likeliest cause — `Undefined variable: 'Service.Cash.main.connectAddress'.
+Did you mean: Service.Cache.main.connectAddress`), an unknown value name after a declared port,
+`Service.File.*`, or a reference with too few components. The dependency is the author's
+statement that the entity needs the Service; a reference alone is not taken as one, whether the
+Service is inline or required and whether the entity is a Step, a Service, or an Environment.
+The conformance `.invalid` fixtures check only pass/fail and are unaffected;
+`tests/integration/test_service_scope.rs`, `test_service_scope_rules.rs` and
+`test_service_requirements.rs` pin the exact messages.
+
+Who sees which Services (the `in_scope` iterator at each site):
+
+| Field | Services whose `port` / `connectAddress` are in scope | `bindAddress` |
+|---|---|---|
+| step `script` (actions, embedded files, `<StepScript>.let`, `<SimpleAction>.let`) — `FsCtx::task_scope` | the `services` entries and the `externalServices` entries the Step lists with the `service` key in `dependencies` (`listed_services`, `listed_requirements`; a requirement's declared ports) | never |
+| `jobEnvironments[i]` (variables, actions, embedded files, `<EnvironmentScript>.let`) — `FsCtx::session_scope` | the `services` entries and the `externalServices` entries the Environment itself lists with the `service` key in its `dependencies` (`listed_services`, `listed_requirements` over `env.dependencies`; listing an inline Service puts every Step whose Sessions enter the Environment in its scope, §9.1 rule 3), whatever kind of Session enters it: every Step and Service whose Sessions enter it depends on each Service it lists, so the endpoint is known before it is entered (§4 *dependencies*) | never |
+| `steps[i].stepEnvironments[j]` | the `services` and `externalServices` entries its Step lists in `dependencies` (a Step Environment has no list of its own) — a Step Environment is entered only by the Task Sessions of its Step | never |
+| `services[k]` body (variables, every action, embedded files, `<ServiceScript>.let`) — `validate_service_format_strings` | the other `services` entries and the `externalServices` entries it lists with the `service` key in `dependencies` (any order; pass 12 rejects a cycle), plus itself | its own only |
+| environment template `services[k]` body | the other `services` entries it lists in `dependencies`, plus itself | its own only |
+| environment template `environment` | the `services` entries it lists in its own `dependencies` (`listed_services`) | never |
+| any `hostRequirements` (Step's or Service's), `<StepTemplate>.let`, `<Service>.let`, parameter-space ranges, every `<Action>`'s `timeout`, a cancelation method's `mode` / `notifyPeriodInSeconds`, the numeric `@fmtstring` fields of `<ServicePort>`, `<ServiceHealthCheck>` and `<ServiceRestartPolicy>` | **none** — job-creation stage; `service_diagnostics` names the field | never |
+
+Consequences the tests pin: list order carries no meaning (a Service may list and reference a
+later Service), a reference to an inline or required Service without the matching `service`
+dependency is an error naming the fix (from a Step, a Service, or an Environment alike), an
+`externalServices` entry nothing lists is a pass 12 error, a dependency cycle is a pass 12 error — including a
+Service whose Sessions enter a Job Environment that lists it (`X → X`) — a required Service's `bindAddress` and undeclared ports are errors, and
+`Task.*` / `Step.*` are never seeded for a Service (the §9 list of format string scopes available
+within a `<Service>` does not include them). There is no Environment that sees a Service's `bindAddress`: a
+`<Service>` has no `serviceEnvironments` property (the RFC's Rejected Ideas), so the only
+Environments a Service Session enters are the Job's: every `activation: ALWAYS` one and every
+`BY_DEFAULT` one it does not decline with a disabled `environment:` entry, plus the `ON_REQUEST`
+ones it requests with an `environment:` entry in its own `dependencies`, less any whose `enableIf`
+is false for it, exactly as for a Step (Template Schemas §4 item 8; `template::Entrances`).
+
+`Service.File.<name>` is seeded for the declaring Service only, from its script's
+`embeddedFiles`, into the service-execution scope (and so into `<ServiceScript>.let`, like
+`Task.File.*` for `<StepScript>.let`).
+
+**Within a `<Service>`** (`validate_service_format_strings`), two scopes follow the
+`@fmtstring` stage annotations:
+
+- *Job-creation scope* — the document's template-scope table (`Param.*` without PATH,
+  `RawParam.*`, `Job.Name`, and with ENV_PARAMS `Job.EnvNames`) plus the `<Service>.let`
+  bindings, validated with
+  `validate_let_bindings` against the template library (no host functions). Used for
+  `<Service>.let` itself, `hostRequirements` (through the shared
+  `validate_host_requirements_fs`, so the Step and Service checks are one code path with the
+  owner's path prefixed), the numeric `@fmtstring` fields, and every action's `timeout` /
+  cancelation `mode` / `notifyPeriodInSeconds` (`validate_action_timing_fs`), and — for a Job
+  Template's Service — the `parameters` values and `enableIf` of its `environment:`
+  dependencies (`validate_env_entry_values`, `validate_enable_if`: the same checks as a Step's,
+  against the Service's table, which has no `Step.Name`; Template Schemas §9 item 4). Never
+  `Session.*`, `Service.*`, PATH `Param.*`, `Step.*`, or `Task.*` (§9 item 3 for `let`; the §9 scope
+  list has no `Task.*` or `Step.*`).
+- *Service-execution scope* — `Param.*` including PATH, `RawParam.*`, `Session.*`, every
+  job-creation-stage symbol above (copied over, `Param`/`RawParam` excepted), this Service's
+  `Service.File.*`, its own three endpoint values, the `port` / `connectAddress` of every
+  other Service of the document it lists with the `service` key in its `dependencies` — inline,
+  or a required Service's declared ports — and the
+  `<ServiceScript>.let` bindings (host library; the service-level names are the enclosing
+  scope). Used for `variables` (with the §4.4.2
+  `max_env_var_value_len` constraint, as for an Environment), every action's `command` /
+  `args`, and embedded-file `data`. Without EXPR, complex expressions in any of these are
+  rejected with `complex expressions require the EXPR extension.`; `let` in either position
+  is rejected with `'let' requires the EXPR extension.`; comprehension loop variables may not
+  shadow any `let` name in scope.
+
+**The `WrappedService.*` group** (§4.3.1) is added to the wrap-hook symbol table for exactly the
+four `onWrapService*` hooks (`WrapHookScope::Service` → `add_wrapped_service_scope`):
+`WrappedService.Name` (`string`), `WrappedService.PortNames` (`list[string]`),
+`WrappedService.Ports` (`list[int]`), `WrappedService.BindAddresses` (`list[string]`),
+`WrappedService.Protocols` (`list[string]`, each `TCP` or `UDP`). It is
+not available in `onWrapEnvEnter` / `onWrapTaskRun` / `onWrapEnvExit`, and `WrappedEnv.Name` /
+`WrappedStep.Name` are not available in the Service hooks.
+
+**Numeric `@fmtstring` fields** (§9.5.1; `SERVICE_PORT_CONSTRAINT`,
+`SERVICE_SECONDS_CONSTRAINT`, `SERVICE_MAX_RESTARTS_CONSTRAINT`) join the resolved-value
+constraint table below with target type `int?`: `port` 1–65535 (`must be between 1 and
+65535.`), the four `<ServiceHealthCheck>` numeric fields > 0 (`must be > 0.`), `maxRestarts` ≥
+0 (`must be >= 0.`), non-integers `must be an integer.`, a whole-field `null` accepted as "not
+provided" (for a `STDOUT` check's `healthIntervalSeconds`: no heartbeat). The health-check
+fields and `maxRestarts` have `i64::MAX` as their maximum, with `must be at most
+9223372036854775807.`, and all three constraints set `beyond_i64_out_of_range`, so a static
+integer too large or too small for `i64` gets the maximum or minimum message (`port`'s range
+message). The messages match pass 12's checks on the literal forms and job creation's on the
+resolved values. A whole-field expression is coerced to `int?` by the expression language, so
+one whose value is a string that is not an `i64`, `'99999999999999999999'` included, is a
+resolution error there (`Cannot coerce string to int?`), as any string that is not an integer
+is.
 
 ### Let Binding Validation
 
@@ -598,7 +858,9 @@ and vice versa.
 
 The POSIX format never applies to a path built from a literal in a
 host-scope field (step and environment script actions, embedded files,
-environment variables, and script-level `let` bindings): `host_lib`
+environment variables, and script-level `let` bindings, and with `SERVICE` a
+Service's actions, `variables`, embedded files and `<ServiceScript>.let`,
+which run on the service host, Template Schemas §7.4): `host_lib`
 returns `unresolved[path]` from `path()` there, so the path, and everything
 computed from it, is checked by type only, as a `PATH` job parameter is.
 The same holds for a path that a TEMPLATE-scope step-level `let` binding
@@ -607,8 +869,13 @@ fields use it (`SerializedSymbolTable::to_symtab(PathFormat::host())`, see
 specs/sessions/session.md), so when the step-level bindings are copied into
 the task scope and a step environment's session scope (`copy_step_lets`),
 `unresolve_template_paths` replaces every value whose type contains `path`
-with `unresolved[T]`. Job creation does the same for its host-scope check
-tables (`build_task_check_symtab`, `build_env_check_symtab`).
+with `unresolved[T]`. A Service's `<Service>.let` bindings are TEMPLATE scope
+in the same way, and the Service Session converts them the same way
+(`ServiceSession` builds its table with `Session::build_symbol_table`), so
+`FsCtx::service_scope` applies `unresolve_template_paths` when it copies them
+into the service-execution scope. Job creation does the same for its
+host-scope check tables (`build_task_check_symtab`, `build_env_check_symtab`,
+and `build_service_check_symtab`).
 Whether `C:\a\b` has one component or three is decided by the worker's
 format when the session runs it (Expression Language "Path Format"). This
 is what keeps validation from rejecting an expression that a worker runs:
@@ -655,6 +922,9 @@ deferring it to job submission or the worker. Two stages of checking:
 | chunks `defaultTaskCount` (TASK_CHUNKING, Template Schemas §3.4.1.5) | `int` | soft cap: 100 chars, not counting white space | coerced integer ≥ 1 |
 | chunks `targetRuntimeSeconds` (TASK_CHUNKING, Template Schemas §3.4.1.5) | `int?` | soft cap: 100 chars, not counting white space | coerced integer ≥ 0; `null` = unset |
 | amount `min` / `max` (FB1 float strings, Template Schemas §3.3.1) | `float?` | soft cap: 100 chars, not counting white space | finite float, ≥ 0 / > 0; `null` = unset |
+| Service `port` (SERVICE, Template Schemas §9.3) | `int?` | soft cap: 100 chars | coerced integer in 1–65535; `null` = runtime allocates |
+| Service `readinessIntervalSeconds` / `readinessTimeoutSeconds` / `healthIntervalSeconds` / `failureThreshold` (SERVICE, §9.4) | `int?` | soft cap: 100 chars | coerced integer > 0; `null` = §9.4 default (STDOUT `healthIntervalSeconds`: no heartbeat) |
+| Service `maxRestarts` (SERVICE, §9.5) | `int?` | soft cap: 100 chars | coerced integer ≥ 0; `null` = 0 |
 | action `command` (Template Schemas §5.1) — **opt-in** `CallerLimits::max_resolved_arg_len` | none (resolution is `resolve_string_with`) | ≤ cap, unconditionally (everything renders inline into one string) | (length is the whole constraint) |
 | action `args[*]` (Template Schemas §5.2) — **opt-in** `CallerLimits::max_resolved_arg_len` | none (resolution is `resolve_with` with no target) | when certainly a string: ≤ cap | ≤ cap per final argv entry (a list flattens into one entry per element; `null` skips) |
 | embedded file `data` (Template Schemas §6.1.2) — **opt-in** `CallerLimits::max_resolved_data_len` | none (resolution is `resolve_string_with`) | ≤ cap, unconditionally | (length is the whole constraint) |
@@ -765,9 +1035,10 @@ Consequences of the target types worth naming:
   `bool`, whose string forms are identifiers. A static `[]` gets the empty-list message.
 - **A list of lists in an `anyOf` or `allOf` (`ENV_PARAMS`).** In a document that lists
   `ENV_PARAMS`, an attribute `anyOf` or `allOf` written as one expression, in the
-  `hostRequirements` of a Step, a Job Environment or an Environment Template, whose static type
-  before coercion is a list of lists of scalars (`list[list[string]]`), or a choice of such
-  lists and the empty list's type `list[nulltype]` with at least one list of lists, is
+  `hostRequirements` of a Step, a Job Environment, an Environment Template or (RFC 0009) a
+  Service, whose static type before coercion is a list of lists of scalars
+  (`list[list[string]]`), or a choice of such lists and the empty list's type
+  `list[nulltype]` with at least one list of lists, is
   rejected. The error carries job creation's coercion sentence, "Cannot coerce
   list[list[string]] to list[string]?", in template validation's usual form for a failed format
   string ("Failed to parse interpolation expression at [0, 15]. ..."), followed by the
@@ -776,14 +1047,15 @@ Consequences of the target types worth naming:
   the branch it evaluated and its sentence names that branch's type, so the two can differ
   there. The type-level coercion accepts every list for a list target, because the empty list
   converts to any list type, so the check with the target passes it. Job creation resolves
-  every Step's `hostRequirements`, and every Environment's: for each Step whose Sessions enter
-  the Environment and each Step for which it is superseded, and, when it resolves them for no
-  Step (for example when the Environment's `enableIf` is false for every Step), once for the
-  Job, where it reports an error that holds whatever the unresolved values are (§4
-  `<Environment>` items 5 and 7, §7.4.1 step 8, from openjd-specifications#243). It fails for
-  every value of the parameters the expression reads, with this error or, when the list is
-  empty, as an empty list, so §7.6 rule 6 lets template validation report it for all three. A
-  type that may be `null`, or another kind of value, is accepted. A deeper list
+  every Step's `hostRequirements`, every Service's own (of a Job Template or an Environment
+  Template, `instantiate_service`), and every Environment's: for each Step or Service whose
+  Sessions enter the Environment and each one for which it is superseded, and, when it resolves
+  them for none (for example when the Environment's `enableIf` is false for every Step and
+  Service), once for the Job, where it reports an error that holds whatever the unresolved
+  values are (§4 `<Environment>` items 5 and 7, §7.4.1 step 8, from openjd-specifications#243).
+  It fails for every value of the parameters the expression reads, with this error or, when the
+  list is empty, as an empty list, so §7.6 rule 6 lets template validation report it for all
+  four. A type that may be `null`, or another kind of value, is accepted. A deeper list
   (`list[list[list[string]]]`) is left to job creation, which stops on it because lists nest at
   most 2 levels deep. A list item of the list form is not checked this way either: one that
   resolves to an empty list of lists flattens to no values, which job creation accepts beside
@@ -792,18 +1064,20 @@ Consequences of the target types worth naming:
   not checked: they resolve with no target type, so a list of lists becomes one argument per
   inner list, in its display form. Job creation's check of an Environment's partially resolved
   requirements (`check_partially_resolved_host_requirements`) runs pass 8, so it reports such an
-  expression too where it resolves the requirements for a superseded Step or once for the Job.
+  expression too where it resolves the requirements for a superseded Step or Service or once
+  for the Job.
 - **Host requirement checks over values known in pass 8.** Template Schemas §7.6 rule 6
   says an implementation should report an error before the Job is created once it can show
   that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8 (`validate_host_requirements_fs`)
-  adds four checks that job creation also makes, on a Step's and on an Environment's
-  `hostRequirements`, each when the values it needs are known (a literal, or a static value)
-  and structure has not already made it:
+  adds four checks that job creation also makes, on a Step's, an Environment's and a
+  Service's (RFC 0009, Template Schemas §9 item 5) `hostRequirements`, each when the values it
+  needs are known (a literal, or a static value) and structure has not already made it:
   - `min` greater than `max`, unless both are literals: "min (5) > max (2)." at the amount.
     A bound is known when its text, literal or static, parses as a finite number
     (`known_amount_bound`), as job creation reads it, so `'{{5}}.5'` is 5.5;
   - an `allOf` of a single-valued attribute (`attr.worker.os.family`,
-    `attr.worker.cpu.arch`) written as a list whose items add more than one value
+    `attr.worker.cpu.arch`, `attr.worker.preemptible`; `helpers::is_single_valued_attribute`)
+    written as a list whose items add more than one value
     (`known_value_count`; a literal or text with interpolations adds one, `null` none,
     and a list its length), unless two or more items are literals or text with
     interpolations, which structure reports for a literal name and pass 8's
@@ -858,15 +1132,49 @@ Validates or rejects features gated behind `TASK_CHUNKING`:
 
 ## Pass 10: WRAP_ACTIONS Gating
 
-Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
+Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008), including the RFC 0009
+Service hooks (Template Schemas §4.3 "WRAP_ACTIONS extension constraints"):
 
 - **Wrap hooks** (`onWrapEnvEnter`, `onWrapTaskRun`, `onWrapEnvExit`): Rejected on any
-  environment when the extension is not declared.
+  environment when the extension is not declared: `<hook> requires the WRAP_ACTIONS
+  extension.` on the hook's path.
+- **Service hooks** (`onWrapServiceEnter`, `onWrapServiceRun`, `onWrapServiceHealthCheck`,
+  `onWrapServiceExit`; RFC 0009): require both `WRAP_ACTIONS` and `SERVICE`. The message on
+  the hook's path names what is missing: `<hook> requires the WRAP_ACTIONS extension.`,
+  `<hook> requires the SERVICE extension.`, or `<hook> requires the WRAP_ACTIONS and SERVICE
+  extensions.` Without `SERVICE` a hook written as `null` gets the same message (see Pass 12,
+  "Gating").
 - **EXPR prerequisite**: `WRAP_ACTIONS` requires `EXPR` to also be declared (the wrap
   mechanism forwards inner-action bytes through the EXPR function library). Declaring
   `WRAP_ACTIONS` without `EXPR` is an error.
-- **All-or-nothing rule**: an environment that defines any one wrap hook must define all
-  three. Defining a partial set is an error.
+- **All-or-nothing rule** (constraint 1; `WRAP_ACTIONS` without `SERVICE`): an environment that
+  defines any one of the three RFC 0008 wrap hooks must define all three. Defining a partial
+  set is an error at the `actions` path: `an environment that defines any of onWrapEnvEnter,
+  onWrapTaskRun, or onWrapEnvExit must define all three (RFC 0008).` The Service hooks do not
+  take part in this count (each has already been rejected for lacking `SERVICE`).
+- **Template Schemas §4.3 WRAP_ACTIONS constraint 6** (`WRAP_ACTIONS` with `SERVICE`, replacing the
+  all-or-nothing rule): a *wrapping* environment — one that defines any wrap hook
+  (`has_any_wrap_hook`) — must define the hook for every kind of action a kind of Session entering
+  it runs inside it: `onWrapEnvEnter`, `onWrapTaskRun`, and `onWrapEnvExit` if any Task Session
+  enters it, and `onWrapEnvEnter`, `onWrapEnvExit`, and the four `onWrapService*` hooks if any
+  Service Session enters it (`wrap_actions::missing_wrap_hooks`). A hook for a kind of action that
+  never runs inside it is permitted, so a `stepEnvironments` wrapper — entered only by its Step's
+  Task Sessions — needs the three Task hooks and may also define the Service hooks. The rule is
+  checked per kind of Session, here only for a kind known to enter the wrapper: for a Job
+  Environment, the first Step and the first Service that `template::Entrances::of` reports as
+  certainly entering it (`Entrance::Enters`: `ALWAYS`, `BY_DEFAULT` with `enableIf` known to be
+  `true` (§7.6 rule 5) and no entry of the entity or an enabled one (a disabled entry declines it),
+  or `ON_REQUEST` requested by an entry whose `enableIf` is known to be `true`, in each case with no
+  `exclusiveGroup`; the same rule for Steps and Services, so a Service entering one that lists it is
+  also the cycle `X → X` pass 12 reports); for a Step Environment, its Step when the Environment's
+  `enableIf` is known to be `true`. Each kind with missing hooks is one error at the `actions` path:
+  `the Sessions of Step 'Render' enter this wrapping environment, which therefore must define
+  onWrapEnvEnter, onWrapTaskRun, and onWrapEnvExit; missing: onWrapTaskRun (Template Schemas §4.3
+  WRAP_ACTIONS constraint 6).` (`the Sessions of Service 'Cache' …` with the six Service-Session
+  hooks). A wrapper no Session is yet known to enter — including an Environment Template's
+  `environment`, which is never rejected here for lacking Service hooks — is checked at job creation
+  over the Sessions that enter it in the combined Job (see "Submission-time checks" below).
+
 - **Single-wrap-layer rule**: at most one environment reachable in a session may define
   wrap hooks. A session's environment stack is the job's `jobEnvironments` its Sessions enter
   plus exactly one step's `stepEnvironments`, so this is enforced per step: a step's layers
@@ -883,7 +1191,7 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   all-or-nothing error.
 
   In a document that lists ENV_PARAMS, a step's layers are the wrapping environments its
-  Sessions certainly enter (§4, the bullets after item 10; see
+  Sessions certainly enter (§4, the bullets after item 11; see
   [Known enableIf values](#known-enableif-values-env_params)):
   - a Job Environment whose `activation` is `ALWAYS`;
   - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
@@ -898,9 +1206,16 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   a step enters (see [job-creation.md](job-creation.md#environments-and-their-values-env_params)),
   so an environment whose entry or `enableIf` is not known here is decided there. Two
   `ON_REQUEST` wrapping environments requested by different steps are valid.
+  A Service Session's stack is the Job Environments it enters (Template Schemas §4 item 8), so
+  with `SERVICE` the rule is checked per Service too, after every Step's, over the Environments
+  `Entrances` reports it certainly enters, reported at `services[k]` with "its Sessions would enter
+  2 Environments that define wrap hooks (onWrapEnvEnter, onWrapEnvExit, onWrapService*): …"; job
+  creation checks each used Service's final set (`job::Service::entered_job_environments`). Without `SERVICE`
+  a `services` list is the gating error, and no Service gets this error. With `SERVICE`, the
+  Services' errors are reported after every gating, constraint 6 and Step single-layer error.
 
   In a document that lists ENV_PARAMS, a step's layers are the wrapping environments its
-  Sessions certainly enter (§4, the bullets after item 10; see
+  Sessions certainly enter (§4, the bullets after item 11; see
   [Known enableIf values](#known-enableif-values-env_params)):
   - a Job Environment whose `activation` is `ALWAYS`;
   - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
@@ -915,10 +1230,18 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   wrapping environments requested by different steps are valid.
 
 The single-layer rule runs only in the job-template path. An environment template defines
-one environment, so the rule is trivially satisfied for an isolated env template;
+at most one environment, so the rule is trivially satisfied for an isolated env template;
 `check_environment_templates` and job creation check it with the attached environment
 templates, and the session runtime rejects a second wrap environment at enter time for
 environments composed any other way.
+
+Likewise the §1.2.2 item 4
+rule — a wrapping Environment that a Service with a non-empty scope enters defines the
+`onWrapService*` hooks — relates documents only the scheduler sees
+together and is not a template-validation check: it is one of the submission-time checks
+`create_job_with_environment_templates` runs on the combined Job (see
+"Submission-time checks" below
+and [job-creation.md](job-creation.md)).
 
 ## Pass 11: ENV_PARAMS Gating
 
@@ -937,7 +1260,7 @@ null, expected ..."), except `enableIf`, whose `null` is kept as `ExprField::Nul
 
 ### Environments
 
-With the extension, on a `stepEnvironments` entry (§4, after item 10), `activation` and
+With the extension, on a `stepEnvironments` entry (§4, after item 11), `activation` and
 `exclusiveGroup` get "is not permitted on a stepEnvironments entry, which only its own Step's
 Sessions enter.", `hostRequirements` "… whose Step has hostRequirements of its own.", and
 `envParameterDefinitions` "…; only a jobEnvironments entry or an Environment Template's
@@ -1049,6 +1372,381 @@ parameters, Steps, wrapping environments) lists at most 50 names and 512 bytes o
 counting quotes, separators and the " of Environment …" suffixes, then "and N more". The first
 name is always listed, however long.
 
+With `SERVICE` (Template Schemas §3.2, the paragraph before constraint 10, §9 item 4), each
+`<Service>` of a Job Template's `services` requests Environments as a Step does: its
+`environment:` entries get every check above (`check_requester_entries`, at `services[k] ->
+dependencies[j]`), except constraint 2, since a Service has no `stepEnvironments`; their values
+and `enableIf` are checked in pass 8 against the Service's job-creation scope (no `Step.Name`).
+Constraint 7 holds for every Environment a Service's Sessions enter: every `ALWAYS`
+`jobEnvironments` entry and every `BY_DEFAULT` one the Service does not decline, and every
+`ON_REQUEST` one it requests; the missing parameters are reported once per Service, at
+`services[k]`, with the reason "every jobEnvironments entry with activation ALWAYS, each one
+with activation BY_DEFAULT that the Service does not decline, and each one with activation
+ON_REQUEST that the Service requests; Template Schemas §3.2 constraint 7, §9 item 4" and the
+disabled-entry note naming "the Service's 'environment:' dependency". Its constraint 5 and 7
+messages name it as a Step's name the Step: "Service 'X' supplies ...", "Service 'X' does not
+supply required parameter(s) ... In an 'environment:' dependency, a Service must supply ...". A
+Service whose Sessions
+enter an Environment that lists it is the cycle `X -> X` (pass 12). No
+`<Environment>.dependencies` list may hold an `environment:` entry.
+
+An Environment Template's Services (§1.2 item 6 constraint 5) get the same checks, with the
+document's own `environment` in the place of the one Job Environment
+(`validate_env_params_environment_template`, `own_environment_index`): an entry that names it
+is checked as a Job Template Service's entry for a Job Environment is, its constraint 8 message
+saying `'<name>' is this document's environment, which is always present (Template Schemas
+§1.2 item 6 constraint 5).`, and constraint 7 holds for it with the reason "the document's
+environment when its activation is ALWAYS, when it is BY_DEFAULT and the Service does not
+decline it, and when it is ON_REQUEST and the Service requests it; Template Schemas §3.2
+constraint 7, §1.2 item 6 constraint 5". An entry that names any other Environment gets only
+the checks of its form here; pass 12 adds the `required: false` rule.
+
+## Pass 12: SERVICE Gating and Structure
+
+Validates or rejects features gated behind `SERVICE` (RFC 0009, Template Schemas §1.1 items
+8–9, §1.2, §4 item 8, §9–§9.8). Error paths are `services[i] -> …`, `externalServices[i] ->
+…`, and, in an environment template, `services[i] -> …`.
+
+**Gating (extension not declared)** — `gate_services_job_template` /
+`gate_services_environment_template`, run **before pass 5** so these errors lead the list
+(exploratory report S10):
+- Each gated key is reported when it is written as `null` or as a value of the key's shape (a
+  list, an `<Action>`, a string name): a key written as `null`, which serde would decode as
+  absent, decodes as a value of its shape in a document that does not list `SERVICE` (see
+  parsing.md, Pass 3), so `externalServices: null`, an Environment's `dependencies: null`,
+  `service: null` in a Step dependency and `onWrapServiceEnter: null` get the same error at the
+  same path as any other value of that shape. A value of another shape fails decoding first,
+  with the decode type error at the key's path and no gating error, as EXPR's `let: 5` does:
+  `services: 5` gets `` services: invalid type: integer `5`, expected a sequence `` and
+  `onWrapServiceRun: 3` gets `` … -> onWrapServiceRun: invalid type: integer `3`, expected
+  struct Action ``. A document of the base specification cannot write these keys at all.
+- `services` → `services requires the SERVICE extension.` (job and environment templates);
+  `externalServices` → `externalServices requires the SERVICE extension.` The list's contents
+  are not examined.
+- `dependencies` on any `<Environment>` (`jobEnvironments[i]`, `steps[i] -> stepEnvironments[j]`,
+  or the environment template's `environment`) → `dependencies requires
+  the SERVICE extension.` on the `dependencies` path. The list's contents are not examined,
+  and neither is the Step Environment prohibition below (one error, not two).
+- The `service` key of a Step's `dependencies` entry (§3.2 item 4) → `service requires the
+  SERVICE extension.` on `steps[i] -> dependencies[j] -> service`. The name is not resolved
+  (conformance `3.2--service-key-without-service-extension.invalid`). A plain template keeps
+  `dependsOn` only.
+- The four `onWrapService*` hooks of an `<EnvironmentActions>` are gated by pass 10
+  (`<hook> requires the SERVICE extension.`, or `… the WRAP_ACTIONS and SERVICE extensions.`
+  when `WRAP_ACTIONS` is not listed either), with the same rule for a `null` hook.
+
+What follows from the missing extension is a consequence, not a finding, and is left
+unreported: `service_diagnostics` drops every `Undefined variable: 'Service.<svc>…'` whose
+`<svc>` one of the gated lists names. A template with `services:` and a Step listing `service:
+Cache` and referencing `Service.Cache.*`, but no `extensions:`, therefore reports exactly the
+`services` and `service` gating errors (plus anything unrelated, such as an undefined `Param.*`).
+
+The pre-RFC-0009 keys `jobServices` (job template root) and `stepServices` (`<StepTemplate>`)
+are not properties and are rejected at decode as unknown fields — with their model path and a
+rename hint, see [parsing.md](parsing.md) "Pass 3" — as is `externalServices` on an environment
+template (§9.1 rule 4). So is `runScope` on any `<Environment>`, with or without `SERVICE`:
+RFC 0009 removed it, and the decode error carries the hint `'runScope' is not a property; …`
+(see [parsing.md](parsing.md)).
+
+**Prerequisites:** `SERVICE` requires `EXPR` and `ENV_PARAMS`, checked before pass 5 (see
+[Entry Points](#entry-points)); a document that breaks the rule gets no other error.
+
+**With the extension declared:**
+- **Lists** (§1.1 items 8–9, §1.2): each `services` / `externalServices` list `must not be
+  empty.` and `must not contain more than 10 elements.`
+- **An Environment's `dependencies`** (§4 item 8 constraint 2;
+  `validate_environment_dependencies`), on every `<Environment>` of either template kind:
+  - On a `stepEnvironments` entry the list is rejected whole, whatever it names, at
+    `steps[i] -> stepEnvironments[j] -> dependencies`: `a Step Environment follows its Step's
+    dependencies and must not give a dependencies list of its own (Template Schemas §4 item 8
+    constraint 4).` Nothing inside is examined.
+  - On a `jobEnvironments` entry or an Environment Template's `environment`: `dependencies`
+    `must not be empty.`; on `dependencies[j]`, a malformed entry (both keys or neither) is
+    reported as in pass 6, a `dependsOn` entry reports `dependency 'dependsOn: Prepare' names a
+    Step, but an Environment is entered by Sessions, not scheduled; an Environment may depend
+    only on a Service, as 'service: <name>'.` (with `; did you mean 'service: Prepare'?` in
+    place of the period when a Service of that name exists), an unknown `service` name reports
+    `dependency 'service: Nope' not found: no Service of that name in services or
+    externalServices.` (Job Template) or `… in this document's services.` (Environment
+    Template, whose `environment` may list only a Service of the same document — so a document
+    with no `services` can list nothing), and a repeat reports `duplicate dependency 'service:
+    X'.` (an unknown duplicate gets both). An `environment:` entry reports `dependency
+    'environment: <name>' names an Environment; an Environment does not request another
+    Environment (Template Schemas §3.2, the paragraph before constraint 10).`, and its
+    `required` / `enableIf` / `parameters` keys are part of the same error.
+  - A Job Environment's entries join the dependency graph as an edge from each Step and each
+    Service whose Sessions enter it to each Service listed (§3.2 constraint 12, §9.1 rule 3);
+    see "Dependencies" below.
+- **Name uniqueness** : `duplicate service name: '<name>'` on the offending
+  `services` element for a repeat within the list; `duplicate service requirement name:
+  '<name>'` on the offending `externalServices` element; and, on `externalServices[i] ->
+  name`, `'<name>' is also declared in services; a Service is either declared or required, not
+  both.`
+- **`<ServiceName>`, requirement names, and port names** (§9.2, §9.3 item 1, §9.8): on the `name` field, `'<name>' is not a valid identifier.`, `exceeds
+  <max_identifier_len> characters.` (64, or 512 with FEATURE_BUNDLE_1), and `must not be
+  'File'; it is reserved for Service.File.* references.`
+- **Dependencies** (§3.2 constraints 10–12, §9 item 4, §9.1, §3.2 constraint 12;
+  `validate_job_template_dependencies`), job template:
+  - A Step's `service` entries (the one-of rule, its `dependsOn` entries, self-dependency and
+    duplicates are pass 6's): on `steps[i] -> dependencies[j]`, an unknown name reports
+    `dependency 'service: Nope' not found: no Service of that name in services or
+    externalServices.` — or, when a Step of that name exists, `dependency 'Prep' names no
+    Service; did you mean 'dependsOn: Prep'?`
+  - A Service's `dependencies`, checked wholly here: `services[k] -> dependencies` `must not be
+    empty.`; on `services[k] -> dependencies[j]`, a malformed entry as in pass 6, `dependency
+    '<step>' not found.` for an unknown Step (`dependency 'Back' names no Step; did you mean
+    'service: Back'?` when a Service of that name exists), `cannot depend on itself.` for
+    `service: <own name>`, the unknown-Service message above for an unknown `service` name, and
+    `duplicate dependency '…'.` Its `environment:` entries are permitted (Template Schemas §3.2,
+    the paragraph before constraint 10) and are pass 11's, which also reports a repeated one.
+  - The combined graph (Step→Step, Step→Service, Service→Step, Service→Service edges, plus an
+    edge from each Step and each Service whose Sessions enter a Job Environment to each Service
+    that Environment lists; `compute_service_scopes`) must be acyclic. The first cycle is
+    reported at the root path, each node spelled `Step X` or `Service X`: `dependencies contain
+    a cycle: Step Use -> Service Indexer -> Step Use.`; when entering a Job Environment closed
+    it, the message names the entrance: `dependencies contain a cycle: Step Prep -> Service X ->
+    Step Prep (the Sessions of Step Prep enter Job Environment 'Client', which lists Service 'X',
+    so Step Prep depends on it; Template Schemas §3.2 constraint 12).` A Service whose
+    Sessions enter an Environment that lists it, by its `activation` or through its own
+    `environment:` entry, is the cycle `X → X`; there is no exception for it: `dependencies
+    contain a cycle: Service X -> Service X (the Sessions of Service X enter Job Environment 'E',
+    which lists Service 'X', so it would wait for itself to be READY. There is no exception for
+    an Environment that lists the Service: keep the Service's Sessions out of it: drop any
+    'environment:' dependency of the Service that requests it, and decline a BY_DEFAULT one
+    with a disabled 'environment:' dependency of the Service, or make it ON_REQUEST and
+    request it only from the Steps that need it; Template Schemas §3.2 constraint
+    12).` A cycle is reported here only when every edge on it is known — every `enableIf` it
+    depends on is known (§7.6 rule 5: absent, a boolean scalar, or an expression whose value
+    is known) and no Environment on it has an `exclusiveGroup` (`template::Entrance::Enters`);
+    one that an `enableIf` not known or a group may close is
+    checked at job creation over the resolved sets
+    (`job::create_job::composition`), as is a cycle through an attached Environment Template.
+    A `service` entry naming a required Service is not an edge. When there is a cycle the
+    scopes are undefined and the check below is skipped. List order carries no meaning.
+  - An unused Service — empty computed scope (§9.1 rule 4: "a Service in whose scope no Step
+    falls"; a Service listed only by Services that are themselves unused is unused) — reports
+    on `services[k]` (`unused_service_message`): when nothing lists it, `Service 'Cache' is
+    unused: no Step, Service, or Job Environment lists it.`; when only other — unused —
+    Services list it, they are named: `Service 'Backend' is unused: no Step is in its scope
+    (Service 'Proxy' lists it, but no Step is in Proxy's scope either).` / `… (Services 'Side'
+    and 'Car' list it, but no Step is in their scope either).` (exploratory report S4: the
+    earlier wording claimed nothing listed it). A Service listed only by Job Environments no
+    Step's Sessions enter (an `ON_REQUEST` one no Step requests, or one every Step's `enableIf`
+    excludes) reports `Service 'X' is unused: no Step is in its scope (Job Environment 'E' lists
+    it, but no Step's Sessions enter it).` (`…, and no Step is in the scope of Service 'P'` when
+    unused Services list it too). Where the scope depends on an `enableIf` not known (§7.6 rule 5), only a
+    Service no Step can be in the scope of is rejected here
+    (`ComputedServiceScope::possibly_used`); job creation decides the rest. A Job Environment
+    that *references* the Service without listing it does not keep it used (and is itself a
+    pass 8 error).
+- **Dependencies, environment template** (§1.2 item 6, §3.2 constraint 1, §9 item 4;
+  `validate_environment_template_dependencies`): `services[k] -> dependencies` `must not be
+  empty.`; on `services[k] -> dependencies[j]`, a malformed entry as in pass 6, a `dependsOn`
+  entry reports `dependency 'dependsOn: Prepare' names a Step, but an Environment Template has
+  no Steps; a Service here may depend only on a Service of the same document, as 'service:
+  <name>'.` (with the `did you mean 'service: Prepare'?` hint when a Service of that name
+  exists), an unknown name `dependency 'service: Nope' not found: no Service of that name in
+  this document's services.`, plus `cannot depend on itself.` and `duplicate dependency
+  '…'.`. An `environment:` entry follows a Step's rules (§1.2 item 6 constraint 5), which pass
+  11 checks (a repeated one included, `duplicate environment dependency '<name>'.`), with the
+  document's own `environment` in the place of a Job Environment: an entry that names it is
+  checked against it (an unknown key, a value of the wrong type, `required: false`, which
+  reports `must not be false: 'Tools' is this document's environment, which is always present
+  (Template Schemas §1.2 item 6 constraint 5).`, and a decline of an `ALWAYS` one, which
+  reports at `-> enableIf` the same "no Service can leave out an ALWAYS Environment" error as a
+  Job Template's Service), and the Service must supply the parameters without a `default` of
+  it when it applies to the Service (constraint 7). A disabled entry may carry `parameters`,
+  which are not checked, and an entry may have an `enableIf` expression. The one rule
+  constraint 5 adds is checked here: an entry known to be enabled (§7.6 rule 5) that does not
+  name the document's own `environment` reports at the entry `must give 'required: false':
+  dependency 'environment: <name>' of a Service in an Environment Template does not name this
+  document's environment, so it can name only an Environment of an Environment Template
+  attached before this one, which the Service cannot rely on being attached (Template Schemas
+  §1.2 item 6 constraint 5).` (`service::other_document_request_message`; job creation reports
+  it, at the same path, for an entry whose `enableIf` is known only then). Any other name is
+  resolved at job creation and by `check`: among the Environments of the Environment Templates
+  attached before this one, as a Step's entry is among the attached ones (see
+  [job-creation.md](job-creation.md), "An Environment Template's Service"): a name that two or
+  more define refers to each of them, a decline of an `ALWAYS` match is an error (except one
+  from a document without `ENV_PARAMS`, on which the entry has no effect), and no match has
+  no effect (an enabled entry, which gives `required: false`, gets a warning). A cycle among the `service` entries and the edges the document's `environment`
+  adds (`environment_template_service_cycle`, see the environment-template pipeline above)
+  reports `dependencies contain a cycle: Service A -> Service B -> Service A.` at `services`.
+  Scope is not checked here: an attached Service's scope is computed over the combined Job at
+  submission, and one nothing lists is never started rather than rejected.
+- **Requirement ports** (§9.8 item 2): `externalServices[i] -> ports` `must not be empty.` /
+  `must not contain more than 10 elements.`; `duplicate port name '<name>'.` on the element
+  (see "Bounded `ports` errors" below); the identifier rules above on `ports[j] -> name`. `protocol` is the same serde enum as a
+  `<ServicePort>`'s.
+- **Ports** (§9 item 6): `ports` `must not be empty.` / `must not contain more than 10
+  elements.`; `duplicate port name '<name>'.` on the element (see "Bounded `ports` errors"
+  below).
+- **Port numbers per protocol** (§9 item 6.4): on `ports[i] -> port` of the later
+  port, `<TCP|UDP> port <n> is also used by port '<earlier>'; two ports with the same protocol
+  must not have the same port number.` Only literal numbers are compared here (one that
+  carries an expression is compared at job creation, once resolved — see
+  [job-creation.md](job-creation.md)). The same number on a TCP port and a UDP port is
+  allowed. Each port is looked up once in a map of the earlier ones, and the errors are bounded
+  as below. `protocol` itself (`TCP` | `UDP`, default `TCP`) is a serde enum, so `udp`, `SCTP`,
+  or a format string is `unknown variant`.
+- **Numeric `@fmtstring` fields**, checked on the field path when the value carries no
+  expression (a format string is type-checked and, when static, range-checked by pass 8, and
+  resolved and range-checked at job creation, like `<Action>.timeout`):
+  `port` `must be between 1 and 65535.`; each of `healthCheck.readinessIntervalSeconds`,
+  `healthCheck.readinessTimeoutSeconds`, `healthCheck.healthIntervalSeconds`, and
+  `healthCheck.failureThreshold` `must be > 0.`; `restartPolicy.maxRestarts` `must be >= 0.`;
+  any of them `must be an integer.` when the text is not an integer
+  (`service::int_in_range`, which job creation uses for the resolved value too). An integer
+  too large or too small for `i64` is outside the field's range: `port` gives its range
+  message, and a field whose range reaches `i64::MAX` gives `must be at most
+  9223372036854775807.` above it (the spec sets no maximum; it is this implementation's limit)
+  and its range message below 0. Pass 8 reads a static multi-segment value the same way (see
+  "Numeric `@fmtstring` fields" above). In the other integer fields a format string known at
+  template validation that is an integer beyond `i64` gets the field's parse message: an
+  action's `timeout` and `notifyPeriodInSeconds`, as their literal forms do, and the
+  `TASK_CHUNKING` chunks fields `defaultTaskCount` and `targetRuntimeSeconds` (whose literal
+  string forms are reported at the task parameter, `Cannot parse '<text>' as integer`).
+- **`completedTasks` required** (§9.5 item 2): a literal `maxRestarts` greater
+  than 0 without `completedTasks` reports, on `restartPolicy`, `completedTasks must be provided
+  when maxRestarts is greater than 0 (maxRestarts is 2): a template that allows relaunch must
+  say what a relaunch means for completed Tasks, KEEP or RERUN (Template Schemas §9.5 item 2).`
+  (`service::completed_tasks_required_message`). `maxRestarts` 0, explicit or defaulted, needs
+  none; a format-string `maxRestarts` is checked with the same message when it is resolved at
+  job creation (see [job-creation.md](job-creation.md)).
+- **Health-check consistency** (§9.4 items 3 and 6, §9.7 item 3):
+  `script -> actions`: `onHealthCheck must be defined when healthCheck.type is COMMAND.`;
+  `script -> actions -> onHealthCheck`: `onHealthCheck must not be defined when
+  healthCheck.type is <TCP_CONNECT|STDOUT>.` (the default type is `TCP_CONNECT`). A
+  `TCP_CONNECT` `ports` list `if provided, must not be empty.`, `must not contain more than
+  10 elements.` (§9.4 item 2, as a Service's own `ports`), and an entry that repeats an
+  earlier one reports `duplicate port name '<name>'.` on `healthCheck -> ports[k]` (and is not
+  checked again). Each other entry that is not a declared port reports `references undeclared
+  port '<name>'; declared ports: main, metrics.` on `healthCheck -> ports[k]` (`no ports are
+  declared` in place of the list when the Service declares none). The declared names are
+  listed once per check with `capped_name_list` (50 names or 512 bytes, then `, and N more`).
+  These checks are in `service::check_declared_health_check`.
+  A `STDOUT` check that gives `failureThreshold` without `healthIntervalSeconds` reports, on
+  `healthCheck -> failureThreshold`, `a STDOUT health check gives failureThreshold only
+  together with healthIntervalSeconds; without a heartbeat interval there is no probe for it to
+  count.` (a format-string `failureThreshold` counts as given). A `STDOUT` check that gives
+  `readinessIntervalSeconds` is rejected at decode as an unknown field, since the `STDOUT` form
+  has no such property (as `ports` is on the other two forms).
+- **Health check and port protocols** (§9 item 7, §9.4 item 2): a `TCP_CONNECT`
+  `ports` entry naming a UDP port reports, on `healthCheck -> ports[k]`, `port '<name>' has
+  protocol UDP and cannot be probed by a TCP_CONNECT health check; only TCP ports may be
+  named.` A Service none of whose ports is TCP whose effective check is `TCP_CONNECT` reports,
+  on `healthCheck`, `the default TCP_CONNECT health check has no TCP port to probe: none of
+  the Service's ports has protocol TCP, so a healthCheck of type STDOUT or COMMAND is
+  required.` when `healthCheck` is omitted, or `a TCP_CONNECT health check has no TCP port to
+  probe: …` (same tail) when one of type `TCP_CONNECT` is given. (Not reported when `ports` is
+  empty, which is already an error.) A Service with at least one TCP port may omit the check
+  whatever else it declares: the default probes its TCP ports only.
+- **Bounded `ports` errors** (Q14): a `ports` list with more than 10 entries is reported as
+  such, and every entry is still checked, with one map lookup each. So that an oversized list
+  cannot make the output grow with it, each kind of per-entry error of one list (a repeated
+  name in a Service's, a requirement's, or a `TCP_CONNECT` check's `ports`; a reused port
+  number; a check entry that does not name a declared TCP port, undeclared or UDP) is reported
+  at most ten times, and the rest are counted in one error on the list: `and N more duplicate
+  port names.`, `and N more ports that reuse a port number.`, `and N more entries that do not
+  name a declared TCP port.` (`service::CappedReports`). A name these messages echo is
+  shortened to 64 characters and `...`.
+- **Reused validators:** `variables`
+  (`validate_variables`, shared with `<Environment>`), `hostRequirements`
+  (`validate_host_requirements_in_context`, shared with `<StepTemplate>`), every defined
+  action (`validate_action`), and `script.embeddedFiles` (`must not be empty.` plus
+  `validate_embedded_files` and the identifier/filename length limits).
+
+The discriminator of `healthCheck` and the `completedTasks` enum are enforced by serde
+(`unknown variant`), as is the presence of `ports`, `script`, and `onRun`. `healthCheck` is
+decoded by hand (`template::service::HealthCheckVisitor`) with serde's messages rather than as
+an internally tagged enum, whose buffered values are reported at `healthCheck`. Its errors come
+in this order, whatever the order of the keys: an unknown `type` at `healthCheck -> type`; a
+missing `type` at `healthCheck`; the first field in key order that the `type` does not have, at
+`healthCheck`, with its rename hint (see `decode_errors.rs`); then the first value in key order
+that is not valid, such as `readinessTimeoutSeconds: [1, 2]`, at `healthCheck ->
+readinessTimeoutSeconds`, or for `ports` the first entry that is not a string, at
+`healthCheck -> ports[i]`. A field given twice is an error as soon as it is read. The visitor
+keeps every value before it decides, with only the one level of list that `ports` can hold
+(`FieldSeed`, `ShallowSeed`; a deeper list or any mapping is kept empty, which gives the same
+message, and a float a `serde_json::Value` cannot hold is kept as a float), so keeping it costs
+no recursion that grows with the value's depth. It raises a value error at
+`healthCheck` as `<field>: <message>` (`ports[i]: <message>` for an entry;
+`service::health_check_field_error`), and `decode_errors::located_message` moves the field, and
+the index, into the path. The pre-revision
+spellings — `readinessCheck`, `onReadinessCheck`, `timeoutSeconds`, `intervalSeconds` — are
+unknown fields (conformance fixtures `9.4--health-old-readiness-check-key.invalid` and
+`9.4--health-old-timeout-seconds-key.invalid`).
+
+Not in this pass: `Service.*` scope rules (§9 job-creation exclusion; pass 8, "Service scopes"), the
+wrap hooks the Sessions entering an Environment call for (§4.3 WRAP_ACTIONS constraint 6; pass 10),
+the `environment:` entries of a Service's `dependencies` (pass 11), `let` bindings and format
+strings inside a Service (pass 8), job creation of Services (see
+[job-creation.md](job-creation.md)), and the submission-time checks (next section).
+
+## Submission-time checks (RFC 0009, Template Schemas §1.2.2 items 2–4, §9.9 last two rows)
+
+Some of the SERVICE extension's rules relate documents that only the scheduler sees together
+— a Job Template and the Environment Templates attached to a submission — and so cannot run
+when a template is validated on its own (the cycles through an attached Environment or
+Service, or an `enableIf` not known (§7.6 rule 5) or an `exclusiveGroup`, are among them; see
+[job-creation.md](job-creation.md#services-service)). `create_job_with_environment_templates`
+(`job/create_job/external.rs`) makes them against the combined Job. Requirement matching runs
+once every Step and Job Template Service has taken §7.4.1's steps and before any external Service
+is instantiated (`create_job`, for the Job Template alone, skips it), and a violation is reported
+alone, in one `ModelValidation` error whose model name is `Submission` and whose paths are rooted
+at the document
+(`JobTemplate`, `EnvironmentTemplate[i]` by attachment index, or the label the caller gave
+the attachment):
+
+- **Requirement matching (§1.2.2 item 2).** Each entry of the Job Template's
+  `externalServices` must match exactly one attached Service with the same `name`, which must
+  declare every listed port with the same `protocol`. Reported at `JobTemplate ->
+  externalServices[i]` as `required Service '<r>' is not provided: no Environment Template is
+  attached …` / `… none of the attached Environment Templates (<docs>) defines a Service named
+  '<r>' …`, `required Service '<r>' is ambiguous: <n> attached Environment Templates define a
+  Service with that name (<docs>); a requirement must match exactly one …`, `required Service
+  '<r>' is provided by <doc>, which is missing port '<p>'; its ports: <names> …`, or
+  `required Service '<r>' is provided by <doc>, whose port '<p>' has protocol <P> but the
+  requirement declares <Q> …`, each ending `(Template Schemas §1.2.2 item 2).` Matching uses
+  the requirement alone; a match is recorded as a `RequirementBinding`.
+- **Service names are per document (§1.2.2 item 3) — not a check.** An external
+  Service's `name` may equal that of another external Service or of a Service in the Job
+  Template's `services`; the submission is not rejected for it unless a requirement names the
+  duplicated external name (the ambiguity above). The Job Template's `Service.*` references
+  resolve to its own Services first (pass 8 seeds the document's own Services and its
+  requirements), and the merge keeps same-named Services distinct by stamping each with its
+  `job::Document` (see [job-creation.md](job-creation.md#services-service)).
+  Within one document the §9.2 / §1.1 item 9.4 uniqueness check (pass 12) applies unchanged.
+- **Template Schemas §4.3 WRAP_ACTIONS constraint 6 over the combined Job (§1.2.2 item 4;
+  `check_wrap_hooks`).** Once every entity's Environments are known, a wrapping Environment of
+  the combined `jobEnvironments` (inline or attached) that the Sessions of a Service with a
+  non-empty scope enter (`job::Service::enters_job_environment`) must define `onWrapEnvEnter`,
+  `onWrapEnvExit`, and the four `onWrapService*` hooks; and one from a document that declares
+  `SERVICE` that a Task Session enters — or a `stepEnvironments` wrapper whose `enableIf` was
+  not a literal `true` — must define `onWrapEnvEnter`, `onWrapTaskRun`, and `onWrapEnvExit`
+  (without `SERVICE`, RFC 0008's all-three rule was checked at template validation). Reported
+  at `<doc> -> environment -> script -> actions` or `JobTemplate -> jobEnvironments[i] ->
+  script -> actions`: `the Sessions of Service 'Cache' enter wrapping Environment 'Wrap',
+  defined by <doc>, which therefore must define onWrapEnvEnter, onWrapEnvExit,
+  onWrapServiceEnter, onWrapServiceRun, onWrapServiceHealthCheck, and onWrapServiceExit;
+  missing: <hooks> (Template Schemas §4.3 WRAP_ACTIONS constraint 6, §1.2.2 item 4).` (an
+  attached Service is named `Service 'Cache' (<doc>)`; the Task form names `Step 'S'` and ends
+  `(Template Schemas §4.3 WRAP_ACTIONS constraint 6).`). When the defining document does not
+  declare `SERVICE`, so cannot define the hooks, the message adds: `Its document, <doc>, does
+  not declare the SERVICE extension, so it cannot define the onWrapService* hooks: declare
+  SERVICE and define them, or declare ENV_PARAMS and make the Environment ON_REQUEST …` or, for
+  a document that lists `ENV_PARAMS`, the remedies of making it `ON_REQUEST` or declining a
+  `BY_DEFAULT` one (`<doc>` is `the Job Template` or the attachment's name, as written.) An
+  Environment Template on its own is never rejected for lacking Service hooks; it is rejected
+  here only when a Service with a non-empty scope enters it. The Service Sessions' single-layer
+  rule is checked here too, over each used Service's final Environment set, reported at the
+  Service (`JobTemplate -> services[i]` or `<doc> -> services[i]`) as `its Sessions would enter
+  2 Environments that define wrap hooks (onWrapEnvEnter, onWrapEnvExit, onWrapService*): …`,
+  Services with the same layers sharing one error at the first.
+
+The 10-element cap on `services` (pass 12) is per document; the combined list is not capped.
+Everything else in §9.9 is checked per document by the passes above.
+
 ## Error Infrastructure
 
 See [error-handling.md](error-handling.md) for details on `ValidationErrors`, `PathElement`,
@@ -1069,7 +1767,7 @@ and error formatting.
 | Constant | Values |
 |----------|--------|
 | `STANDARD_AMOUNT_CAPABILITIES` | `amount.worker.vcpu`, `amount.worker.memory`, `amount.worker.gpu`, `amount.worker.gpu.memory`, `amount.worker.disk.scratch` |
-| `STANDARD_ATTRIBUTE_CAPABILITIES` | `attr.worker.os.family`, `attr.worker.cpu.arch` |
+| `STANDARD_ATTRIBUTE_CAPABILITIES_V2023_09` | `attr.worker.os.family`, `attr.worker.cpu.arch`, `attr.worker.preemptible` (RFC 0009) |
 | `RESERVED_SCOPES` | `worker`, `job`, `step`, `task` |
 
 Note: Standard capability names include their `amount.` or `attr.` prefix.

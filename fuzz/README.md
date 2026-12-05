@@ -175,6 +175,34 @@ Each check below is executable, and each was verified to fail when broken:
   (`From<A>`, `From<B>`) or same-named methods of `impl Foo<A>` / `impl
   Foo<B>` count as one entry.
 
+## Known gaps
+
+- The expression targets use the base revision's functions without
+  expression extensions (`ExprProfile::current()`): the validation library
+  (`gen::expr::validation_library`) and the run-time library
+  (`runtime_library` in `src/targets/expr.rs`), which `expr_function_call`
+  calls directly, `expr_eval_text` and `expr_eval_gen` evaluate with (through
+  `check_expression`), and `expr_format_string` and `expr_path` resolve
+  with. The generators pick a function by index into the library's sorted
+  signatures, so a function an extension adds would shift the picks of
+  every committed corpus and `regressions/` input, and the `known-*`
+  reproducers would stop reproducing. The `SERVICE` extension's host and
+  port functions (`join_host_port`, `split_host_port`, `is_ipv4`,
+  `is_ipv6`, and the `repr_sh(int)` overloads) are therefore not in any of
+  these libraries: no target generates a call to them, and a text input
+  that calls one is rejected as it is without the extension.
+- The model pipeline's run-time oracle resolves each Step's host-context
+  strings with a symbol table that has no `Service.*` symbols, since no
+  target runs a Service Session to assign endpoints. A `SERVICE` Job
+  Template whose Steps read `Service.<name>.*` and that reaches job creation
+  therefore fails that oracle. The `model_decode_text` corpus seeds
+  `SERVICE` with `queue-cache-consumer`, `spatial-index` (which stops at a
+  parameter without a default) and the `queue-cache` Environment Template
+  from `crates/openjd-model/tests/fixtures/rfc0009/`, and with a Job
+  Template whose Services read `Service.*` but whose Steps do not. The
+  Service Session and the endpoint symbol builders (`job::service_symbols`)
+  are not fuzzed.
+
 ## Known issues
 
 Bugs the fuzzer found that need a design decision are gated with

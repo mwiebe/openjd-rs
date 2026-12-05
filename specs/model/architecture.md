@@ -36,7 +36,7 @@ src/
 │   ├── expr_field.rs         # ExprField and the expression-field checker (§7.6)
 │   ├── actions.rs            # Action, CancelationMode (§5)
 │   ├── host_requirements.rs  # HostRequirements (§3.3)
-│   ├── numeric_format_string.rs # Number-or-format-string fields (timeout, notifyPeriodInSeconds, amount min/max)
+│   ├── numeric_format_string.rs # Number-or-format-string fields (timeout, notifyPeriodInSeconds, amount min/max, Service numeric fields)
 │   ├── constrained_strings.rs # Identifier, Description, ExtensionName (§7)
 │   └── validate_v2023_09/    # Validation pipeline for 2023-09 revision
 │       ├── mod.rs            # Orchestrator

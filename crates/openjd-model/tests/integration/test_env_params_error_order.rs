@@ -112,6 +112,7 @@ fn one() -> Option<EnvironmentParameterValue> {
         "name: O, envParameterDefinitions: [{name: N, type: INT, default: 1}]",
     ))
     .environment
+    .unwrap()
     .env_parameter_definitions
     .unwrap()[0]
         .default
@@ -125,7 +126,13 @@ fn below_minimum_default(name: &str) -> EnvironmentTemplate {
     let mut x = env_ok(&env(&format!(
         "name: {name}, envParameterDefinitions: [{{name: N, type: INT, minValue: 5, default: 5}}]"
     )));
-    x.environment.env_parameter_definitions.as_mut().unwrap()[0].default = one();
+    x.environment
+        .as_mut()
+        .unwrap()
+        .env_parameter_definitions
+        .as_mut()
+        .unwrap()[0]
+        .default = one();
     x
 }
 

@@ -226,6 +226,7 @@ fn environment_variables_order_insensitive_eq_and_hash() {
     let env = |vars: HashMap<String, FormatString>| Environment {
         name: "E".into(),
         description: None,
+        dependencies: None,
         script: None,
         variables: Some(vars),
         resolved_symtab: None,
@@ -241,6 +242,7 @@ fn environment_no_variables_distinct_from_empty() {
     let env = |vars: Option<HashMap<String, FormatString>>| Environment {
         name: "E".into(),
         description: None,
+        dependencies: None,
         script: None,
         variables: vars,
         resolved_symtab: None,
@@ -430,4 +432,63 @@ fn job_environment_documents_participate_in_eq_and_hash() {
     b.job_environment_documents = Some(vec![openjd_model::job::Document::JobTemplate; count]);
     assert_ne!(a, b);
     assert_ne!(hash_of(&a), hash_of(&b));
+}
+
+/// The Job's requirement bindings (SERVICE) take part in its equality and
+/// hash.
+#[test]
+fn requirement_bindings_participate_in_eq_and_hash() {
+    let a = full_job();
+    let mut b = a.clone();
+    b.requirement_bindings = vec![openjd_model::job::RequirementBinding {
+        requirement: "Cache".into(),
+        document: openjd_model::job::Document::environment_template(0, None),
+        service: "Cache".into(),
+    }];
+    assert_ne!(a, b);
+    assert_ne!(hash_of(&a), hash_of(&b));
+}
+
+/// A Service's statuses and discarded host requirements take part in its
+/// equality and hash, as a Step's do.
+#[test]
+fn a_services_statuses_and_discards_participate_in_eq_and_hash() {
+    use openjd_model::job;
+    let jt = openjd_model::decode_job_template(
+        yaml_val(
+            "specificationVersion: jobtemplate-2023-09
+name: J
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+services:
+  - name: X
+    ports: [{name: main}]
+    script: {actions: {onRun: {command: run}}}
+steps:
+  - name: S
+    dependencies: [{service: X}]
+    script: {actions: {onRun: {command: echo}}}
+",
+        ),
+        Some(&["SERVICE", "ENV_PARAMS", "EXPR"]),
+        &Default::default(),
+    )
+    .unwrap();
+    let a = openjd_model::create_job(&jt, &Default::default(), &jt.default_validation_context())
+        .unwrap();
+    let svc = &a.services.as_ref().unwrap()[0];
+    assert_eq!(svc.environment_statuses, Some(Default::default()));
+    let mut b = a.clone();
+    b.services.as_mut().unwrap()[0].environment_statuses = None;
+    assert_ne!(a, b);
+    assert_ne!(hash_of(&a), hash_of(&b));
+    let mut c = a.clone();
+    c.services.as_mut().unwrap()[0]
+        .discarded_host_requirements
+        .push(job::DiscardedHostRequirement {
+            environment: None,
+            kind: job::HostRequirementKind::Amount,
+            name: "amount.worker.gpu".into(),
+        });
+    assert_ne!(a, c);
+    assert_ne!(hash_of(&a), hash_of(&c));
 }

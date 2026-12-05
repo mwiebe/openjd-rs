@@ -41,7 +41,8 @@ openjd-rs/
 │   │           └── create_job/ # create_job: parameter resolution and template instantiation
 │   ├── openjd-sessions/        # Session runtime
 │   │   ├── build.rs            # Builds the cross-user helper and embeds it in the crate
-│   │   └── src/                # lib.rs plus modules for the session, actions and their status, subprocesses,
+│   │   └── src/                # lib.rs plus modules for the session, the RFC 0009 Service Session
+│   │       │                   #   (service_session.rs), actions and their status, subprocesses,
 │   │       │                   #   let bindings, limits, logging and action filtering, embedded files,
 │   │       │                   #   temp dirs, session users, the cross-user client, and Windows support
 │   │       ├── runner/         # Environment and step script runners
@@ -50,7 +51,8 @@ openjd-rs/
 │   │           └── tests/      # Helper protocol tests
 │   ├── openjd-cli/             # The `openjd` binary
 │   │   └── src/                # main.rs (subcommand dispatch), check, summary, help, shared helpers
-│   │       └── run/            # `openjd run`: parameters, execution, result reporting
+│   │       └── run/            # `openjd run`: parameters, execution, result reporting, and the
+│   │                           #   RFC 0009 Service scheduler (services.rs, service_ports.rs)
 │   ├── openjd-snapshots/       # Job attachments snapshots (experimental)
 │   │   └── src/                # lib.rs plus manifest types, the codec (v2023 and v2025 encode and decode),
 │   │       │                   #   hashing, caches, and S3 helpers
@@ -135,6 +137,8 @@ Core template library. Depends on openjd-expr. Provides:
 ### openjd-sessions
 Runtime library. Depends on openjd-model and openjd-expr. Provides:
 - Session lifecycle management
+- Service Session lifecycle (RFC 0009): a Service's actions, health probes, and
+  per-action log attribution
 - Action execution (subprocess management, process tree termination)
 - Running actions as another OS user through an embedded helper binary
 - Embedded files, session temp directories, and action output filtering and logging
@@ -142,7 +146,8 @@ Runtime library. Depends on openjd-model and openjd-expr. Provides:
 
 ### openjd-cli
 Binary crate (`openjd`). Depends on openjd-sessions, openjd-model, and openjd-expr.
-Commands: `check` (validate templates), `summary` (job/step summary), `run` (execute jobs locally).
+Commands: `check` (validate templates), `summary` (job/step summary), `run` (execute jobs
+locally, including a single-host Service scheduler for RFC 0009).
 
 ### openjd-snapshots
 Job attachments library (experimental, see [Crate Status](#crate-status)). No dependency
@@ -200,3 +205,7 @@ Detailed design specifications for individual crates:
 - [snapshots/](snapshots/) — `openjd-snapshots` crate (**experimental**): job attachment snapshot operations
 - [cli/](cli/) — `openjd-cli` crate: CLI binary, command implementations, output formatting, context-aware help
 - [openjd-for-js/spec.md](openjd-for-js/spec.md) — `openjd-for-js` crate (**experimental**): ECMAScript/WebAssembly bindings
+
+Cross-cutting records:
+
+- [service-extension-status.md](service-extension-status.md) — RFC 0009 (`SERVICE`) alignment: every normative statement with its implementation status and file, the gaps, the choices the specification leaves open, and the open questions for the RFC author

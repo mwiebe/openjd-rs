@@ -3,9 +3,14 @@
 ## Purpose
 
 `openjd summary <path>` prints summary information about a job template: its parameters,
-steps, task counts, environments, and dependencies. It can summarize the entire job or a
+steps, task counts, environments, dependencies, and — with the `SERVICE` extension (RFC 0009)
+— its Services and required Services. It can summarize the entire job or a
 single step. The command instantiates the job (resolving parameters and creating the job
-object) to produce accurate task counts that reflect parameter space expansion.
+object) to produce accurate task counts that reflect parameter space expansion. With
+`--environment`, the attached Environment Templates are applied as `run` applies them, so the
+summary is of the combined Job: attached Environments and Services appear, and each
+`externalServices` entry is shown with the attachment that satisfies it (an unsatisfied
+requirement is the same error `run` reports).
 
 ## Interface
 
@@ -62,17 +67,22 @@ execute(args)
   ├── preprocess_job_parameters() → param_values (merging the Environment
   │     Templates' Job Parameters)
   ├── create_job_with_environment_templates() with the --environment
-  │     templates, as `openjd run` does → Job (job creation reports no
-  │     warnings; `openjd check` with the templates shows them).
+  │     templates, as `openjd run` does (create_job() without any, so an
+  │     `externalServices` entry is shown unsatisfied rather than rejected)
+  │     → Job (job creation reports no warnings; `openjd check` with the
+  │     templates shows them).
   │     context: job_template.default_validation_context() with
   │     common::caller_limits() layered on, as for `openjd run` (see
   │     run.md § Session Configuration / check.md § Caller-Limits Policy).
   │     The Job's job_environments are filtered back to the Job Template's
-  │     own (by Job::job_environment_documents)
+  │     own (by Job::job_environment_documents). The Job's services keep
+  │     the attached ones (RFC 0009), and Job::requirement_bindings give
+  │     each externalServices entry's provider (requirement name →
+  │     attachment label)
   │
   └── Dispatch on --step
       ├── Some(step_name) → output_step_summary(&job, step_name, output_format)
-      └── None → output_job_summary(&job, &param_order, output_format)
+      └── None → output_job_summary(&job, &param_order, &bindings, output_format)
 ```
 
 ## Parameter Definition Order
@@ -127,8 +137,34 @@ a count.
    (root + step environments).
 3. **Per-step details** — Name, description, task count, task parameter definitions
    (name and type), environment count, dependency count, and, with `ENV_PARAMS`, the
-   sections described in [Environment sections](#environment-sections-env_params).
-4. **Environments** — Root (job-level) and step-level environments with names and parent
+   sections described in [Environment sections](#environment-sections-env_params). With
+   `SERVICE`, a count that includes a Service dependency reads `3 dependencies (1 Step, 2
+   Service)` (or `1 dependencies (all Services)`) and is followed by `Services: 'Coord',
+   'Cache'`; a Step-only count stays `N dependencies`.
+4. **Services** (RFC 0009) — each Service of the Job, in `job.services` order (with
+   `--environment`, the attached ones first, named `<name> (from <document>)`, then the Job
+   Template's own): scope (the `Display` of `job::ServiceScope`: `every Step` / `Step Work`
+   / `Steps A, B`), description, `Ports: api (TCP), metrics (TCP, port 9100)` (protocol,
+   and the pinned number when the template gives one), `Health check: <TYPE>`, `Restart
+   policy: maxRestarts N, completedTasks KEEP|RERUN|none` (`none` when the template gave
+   none, which it may only with `maxRestarts` 0; JSON `"completed_tasks": null`), and
+   `Dependencies: 'Prepare', Service 'Back'` (a `dependsOn` entry as `'Name'`, a `service`
+   entry as `Service 'Name'`) when it lists any. Then, indented under the Service, the
+   [Environment sections](#environment-sections-env_params) from the Service's
+   `job::Service::environment_statuses`, `job::Service::host_requirements` (combined
+   from the Service's own and its entered Environments', Template Schemas §9 item 5) and
+   `job::Service::discarded_host_requirements`, with `(Service)` for its own discarded
+   requirement, and its `Environment parameters:` (`job::Service::environment_parameters`,
+   Template Schemas §9 item 4). A Service selects Environments exactly as a Step does
+   (Template Schemas §4 item 8), with no Step Environments; an attached Service chooses only
+   among its own document's and the earlier attachments' Environments, and its enabled
+   `required: false` entries that name no Environment it can see are listed under `Optional
+   entries not found:`. A Service shows these sections whatever the documents list.
+5. **Required Services** (Template Schemas §9.8) — each `externalServices` entry with its ports
+   and either `— satisfied by <document>` (the attachment `create_job_with_environment_templates`
+   bound it to) or `— not satisfied: attach an Environment Template that declares it with
+   --environment`.
+6. **Environments** — Root (job-level) and step-level environments with names and parent
    context.
 
 The environment totals, each Step's environment count, and the Environments listing come from
@@ -207,6 +243,28 @@ conda-env-params.yaml`):
       - Packages (STRING): colmap=3.11
 ```
 
+With Services:
+
+```
+2. 'Work' (1 total Tasks)
+  3 dependencies (1 Step, 2 Service)
+    Services: 'Coord', 'Cache'
+
+
+--- Services in 'ServiceJob' ---
+  - Coord (scope: Step Work)
+    Hands out work items.
+    Ports: api (TCP), metrics (TCP, port 9100)
+    Health check: STDOUT
+    Restart policy: maxRestarts 2, completedTasks KEEP
+    Dependencies: 'Prepare'
+    Session environments:
+      (none)
+
+--- Required Services in 'ServiceJob' ---
+  - Cache (ports: main (TCP), stats (UDP)) — not satisfied: attach an Environment Template that declares it with --environment
+```
+
 ### JSON Format
 
 The JSON output includes a `status` and `message` field for consistency with the Python
@@ -230,6 +288,15 @@ The `ENV_PARAMS` fields carry the same strings as the human-readable form:
   is `amount` or `attribute` and `environment`, a `{"name", "source"}` object, is absent for
   the Step's own.
 
+With `SERVICE`, a step with Service dependencies also carries `service_dependencies` (the
+Service names, in list order; `dependencies` stays the total count); the root carries
+`services` — each `{"name", "description"?, "document"?, "scope", "ports": [{"name",
+"protocol", "port"?}], "health_check", "restart_policy": {"max_restarts", "completed_tasks"},
+"dependencies"?: [{"step_name"} | {"service_name"}]}` with the Environment sections' keys
+above (`session_environments` always, the others when non-empty) and
+`"environment_parameters"?` — and `external_services` — each `{"name", "ports": [{"name",
+"protocol"}], "satisfied_by"?}` — when the Job has any.
+
 ### YAML Format
 
 The YAML output contains the same structured data as JSON, serialized via
@@ -241,7 +308,15 @@ code, so they are always in sync.
 `output_step_summary()` displays details for a single step:
 
 - Total tasks, total task parameters, total environments
-- Dependencies (step names)
+- Dependencies — `'Prepare'` for a Step, `Service 'Coord'` for a Service (JSON:
+  `{"step_name"}` / `{"service_name"}` entries)
+- Services in scope — the Services whose computed scope includes the Step (Template Schemas
+  §9.1: those it lists, those reached through them, and every Job-wide one), in
+  `job.services` order: `'<name>'` for a Job Template Service and `'<name>' (from
+  <document>)` for an attached one, as in the job summary, so that two Services of the same
+  name from different documents are told apart. JSON: `services`, the names; and
+  `services_in_scope`, the same Services in the same order, each `{"name", "document"?}`
+  with the keys of a job summary `services` entry (`document` only for an attached Service)
 - Parameter definitions (name and type)
 - Environments (name, parent step, description)
 - With `ENV_PARAMS`, the [Environment sections](#environment-sections-env_params) and the
@@ -252,7 +327,7 @@ an error is returned with the job name for context.
 
 ## Internal Types
 
-Three private structs organize the collected summary data:
+These private structs organize the collected summary data:
 
 ```rust
 struct StepInfo<'a> {
@@ -261,10 +336,21 @@ struct StepInfo<'a> {
     total_tasks: u64,
     task_params: Vec<(String, String)>,  // (name, type_name)
     envs: Vec<String>,
-    deps: Vec<String>,
+    deps: Vec<DepInfo>,
     // and, borrowed from the created Job, the Step's Environment
     // parameter values and (with ENV_PARAMS) its environment sections
 }
+
+struct DepInfo { name: String, is_service: bool }           // one `dependencies` entry: dependsOn (false) or service (true)
+struct PortInfo { name: String, protocol: String, port: Option<u16> }
+struct ServiceInfo<'a> {                                    // one `services` entry
+    name: String, description: Option<String>, document: Option<String>, scope: String,
+    ports: Vec<PortInfo>, health_check: String, max_restarts: u64, completed_tasks: Option<String>,
+    deps: Vec<DepInfo>,
+    // and, borrowed from the created Job, its Environment parameter
+    // values and its environment sections, as for a Step
+}
+struct RequirementInfo { name: String, ports: Vec<PortInfo>, satisfied_by: Option<String> }
 
 struct ParamInfo {
     name: String,

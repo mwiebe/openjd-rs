@@ -4,20 +4,26 @@
 
 //! Template validation pipeline.
 //!
-//! Validates templates through multiple passes (passes 5–11 of the decode pipeline):
+//! Validates templates through multiple passes (passes 5–12 of the decode pipeline):
+//! - ENV_PARAMS EXPR prerequisite (Template Schemas §1.1 item 3), checked first and alone
+//! - SERVICE gating (RFC 0009): the gated fields of a template that does not
+//!   declare `SERVICE`, reported next
 //! - Pass 5: Enforce limits (EffectiveLimits)
 //! - Pass 6: Structural validation (EffectiveRules)
 //! - Pass 7: FEATURE_BUNDLE_1 (validate or reject)
 //! - Pass 8: Format strings (base or EXPR profile)
 //! - Pass 9: TASK_CHUNKING (validate or reject)
-//! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
+//! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008; RFC 0009 Service hooks)
 //! - Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
+//! - Pass 12: SERVICE (validate or reject, RFC 0009)
 
 pub(crate) mod env_params;
 mod feature_bundle_1;
 pub(crate) mod format_strings;
 pub(crate) mod helpers;
 mod limits;
+pub(crate) mod service;
+mod service_diagnostics;
 mod structure;
 mod task_chunking;
 pub(crate) mod wrap_actions;
@@ -197,8 +203,20 @@ pub(crate) fn validate_job_template(
     // error, which is about the same list), before any pass runs.
     if !env_params::check_expr_prerequisite(ctx, "§1.1 item 3", &mut errors) {
         wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        service::check_prerequisites(ctx, &mut errors);
         return errors.into_result("JobTemplate");
     }
+    // SERVICE requires EXPR and ENV_PARAMS (Template Schemas §9); every
+    // SERVICE rule assumes both, so a document that breaks it is rejected
+    // with this error alone.
+    if !service::check_prerequisites(ctx, &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("JobTemplate");
+    }
+    // SERVICE gating (RFC 0009), first: without the extension the gated
+    // fields are the finding, and what follows from them in passes 6 and 8
+    // is left unreported as a consequence.
+    service::gate_services_job_template(jt, ctx, &mut errors);
 
     // Pass 5: Enforce limits
     limits::enforce_limits(jt, &limits, &mut errors);
@@ -215,8 +233,12 @@ pub(crate) fn validate_job_template(
     // The Job Environments that entries name, for passes 8 and 11.
     let job_envs = env_params::index_job_environments(jt, ctx, &known);
 
-    // Pass 8: Format strings (base or EXPR profile)
+    // Pass 8: Format strings (base or EXPR profile), then the RFC 0009
+    // scope-rule diagnostics for the out-of-scope Service.* references it
+    // found.
+    let before_pass_8 = errors.errors.len();
     format_strings::validate_format_strings(jt, ctx, &known, &job_envs, &mut errors);
+    service_diagnostics::refine_job_template(jt, ctx, &mut errors, before_pass_8);
 
     // Pass 9: TASK_CHUNKING (validate or reject)
     task_chunking::validate_task_chunking(jt, ctx, &mut errors);
@@ -226,6 +248,9 @@ pub(crate) fn validate_job_template(
 
     // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
     env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
+
+    // Pass 12: SERVICE (validate or reject, RFC 0009)
+    service::validate_services_job_template(jt, &limits, &rules, ctx, &known, &mut errors);
 
     errors.into_result("JobTemplate")
 }
@@ -244,8 +269,15 @@ pub fn validate_environment_template(
     // EXPR here too; checked first, as for a Job Template.
     if !env_params::check_expr_prerequisite(ctx, "§1.2 item 3", &mut errors) {
         wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        service::check_prerequisites(ctx, &mut errors);
         return errors.into_result("EnvironmentTemplate");
     }
+    if !service::check_prerequisites(ctx, &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("EnvironmentTemplate");
+    }
+    // SERVICE gating (RFC 0009), first; see `validate_job_template`.
+    service::gate_services_environment_template(et, ctx, &mut errors);
 
     // Parameter definitions. An Environment Template has its own cap,
     // held in `limits.max_env_template_param_count` so the rule is
@@ -272,28 +304,62 @@ pub fn validate_environment_template(
         );
     }
 
+    // §1.2: at least one of `environment` or `services` must be provided.
+    if et.environment.is_none() && et.services.is_none() {
+        errors.add(
+            &[],
+            "must define at least one of 'environment' or 'services'.",
+        );
+    }
+
     // Validate the environment
-    structure::validate_single_environment(
-        &et.environment,
-        &limits,
-        &rules,
-        ctx,
-        helpers::EnvPlacement::Declaring,
-        &crate::error::path_field(&[], "environment"),
-        &mut errors,
-    );
+    if let Some(env) = &et.environment {
+        structure::validate_single_environment(
+            env,
+            &limits,
+            &rules,
+            ctx,
+            helpers::EnvPlacement::Declaring,
+            &crate::error::path_field(&[], "environment"),
+            &mut errors,
+        );
+    }
 
     // Pass 7: FEATURE_BUNDLE_1 (validate or reject)
     feature_bundle_1::validate_feature_bundle_1_environment_template(et, ctx, &mut errors);
 
-    // Pass 8: Format strings (base or EXPR profile)
-    format_strings::validate_format_strings_environment_template(et, ctx, &mut errors);
+    // What each `enableIf` is known to be here (§7.6 rule 5), and the
+    // document's own Environment, which its Services' entries name as a Job
+    // Template Service's name a Job Environment (RFC 0009, §1.2 item 6
+    // constraint 5), for passes 8, 11 and 12.
+    let known = format_strings::known_environment_template_enable_ifs(et, ctx);
+    let own_env = env_params::own_environment_index(et, ctx, &known);
 
-    // WRAP_ACTIONS gating (RFC 0008)
+    // Pass 8: Format strings (base or EXPR profile), then the RFC 0009
+    // scope-rule diagnostics for the out-of-scope Service.* references it
+    // found.
+    let before_pass_8 = errors.errors.len();
+    format_strings::validate_format_strings_environment_template(
+        et,
+        ctx,
+        &known,
+        &own_env,
+        &mut errors,
+    );
+    service_diagnostics::refine_environment_template(et, ctx, &mut errors, before_pass_8);
+
+    // WRAP_ACTIONS gating (RFC 0008), including the RFC 0009 Service hooks
+    // and §4.3 WRAP_ACTIONS constraint 6 for what is known of the document
+    // alone.
     wrap_actions::validate_wrap_actions_environment_template(et, ctx, &mut errors);
 
-    // ENV_PARAMS gating and Environment parameter definitions (RFC 0010)
-    env_params::validate_env_params_environment_template(et, ctx, &mut errors);
+    // ENV_PARAMS gating and Environment parameter definitions (RFC 0010),
+    // and the Services' `environment:` entries (RFC 0009)
+    env_params::validate_env_params_environment_template(et, ctx, &known, &own_env, &mut errors);
+
+    // SERVICE (validate or reject, RFC 0009): the `services` list, the
+    // Environment's `dependencies`, and the Services' dependency graph.
+    service::validate_services_environment_template(et, &limits, &rules, ctx, &known, &mut errors);
 
     errors.into_result("EnvironmentTemplate")
 }

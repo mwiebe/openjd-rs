@@ -5,6 +5,9 @@
 //! Execution phases for the `openjd run` command.
 
 use super::*;
+use openjd_model::job::Service;
+use openjd_model::template::EnvironmentTemplate;
+use std::collections::BTreeSet;
 
 pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
     if args.verbose {
@@ -17,11 +20,32 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
 
     let prepared = prepare_run(&args)?;
     // Job creation has checked the RFC 0008 single-layer rule over every
-    // Step's Environment set, attached Environments included.
+    // Step's Environment set, attached Environments included; what is left
+    // is the Service Sessions' stack.
     let selection = prepare_selection(&args, &prepared.job)?;
+    let base_symtab = openjd_model::build_symbol_table(&prepared.param_values)
+        .map_err(|e| format!("Failed to build the job parameter symbol table: {e}"))?;
 
     let cancel_token = CancellationToken::new();
-    let session = create_session(&args, &prepared, cancel_token.clone())?;
+    let session_settings = SessionSettings {
+        param_values: prepared.param_values.clone(),
+        path_rules: prepared.path_rules.clone(),
+        preserve: args.preserve,
+        profile: prepared.revision_profile.clone(),
+        cancel_token: cancel_token.clone(),
+    };
+    let session = session_settings.create()?;
+    let services = ServiceManager::new(services::ServiceRunConfig {
+        job_parameter_values: prepared.param_values.clone(),
+        path_mapping_rules: (!prepared.path_rules.is_empty()).then(|| prepared.path_rules.clone()),
+        retain_working_dir: args.preserve,
+        profile: prepared.revision_profile.clone(),
+        attached_profiles: prepared.attached_profiles.clone(),
+        requirement_bindings: prepared.requirement_bindings.clone(),
+        base_symtab: SerializedSymbolTable::from_symtab(&base_symtab),
+        cancel_token: cancel_token.clone(),
+        limits: openjd_sessions::SessionLimits::from(&crate::common::caller_limits()),
+    });
     let interrupted = install_signal_handler(cancel_token);
     let mut ctx = RunContext {
         session,
@@ -30,19 +54,37 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
         started_at,
         tasks_run: 0,
         session_failed: false,
-        preserved_dir: None,
+        services,
+        failed_services: Vec::new(),
+        session_settings,
+        base_symtab: SerializedSymbolTable::from_symtab(&base_symtab),
+        preserved_working_dirs: Vec::new(),
+        pending_rerun: None,
+        step_walks: HashMap::new(),
     };
 
     println!("{}\tSession start", ctx.timestamp());
     println!("{}\tRunning job '{}'", ctx.timestamp(), prepared.job.name);
     let execution_result = run_workload(&mut ctx, &args, &prepared, &selection).await;
 
-    // Once a Session exists, errors must not bypass environment cleanup.
+    // Once a Session exists, errors must not bypass environment cleanup —
+    // nor Service teardown (How Jobs Are Run "Service lifecycle" constraint
+    // 6: a Service whose scope completes has its Session ended whatever its
+    // state), in reference order (constraint 4), after the Task Session has
+    // left their Environments.
     ctx.exit_environments_down_to(0).await;
+    match ctx.services.stop_all().await {
+        Ok(failures) => {
+            for failure in failures {
+                ctx.record_service_failure(failure);
+            }
+        }
+        Err(e) => eprintln!("ERROR: {e}"),
+    }
     ctx.record_interruption();
     if let Err(e) = execution_result {
         ctx.end_session(args.preserve);
-        ctx.print_preserved_dir();
+        ctx.print_preserved_dirs();
         return Err(e);
     }
 
@@ -106,11 +148,17 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
     let revision_ctx = crate::common::submission_context(&job_template);
 
     // Attach the --environment templates, in the order given (Template
-    // Schemas §3.2.1): job creation resolves `environment:` entries that
-    // name no Job Environment, fixes each Step's Environment set, and
-    // computes every Step's values for the attached Environments it
-    // enters. The combined Job lists the attached Environments first, so a
-    // Session enters them first.
+    // Schemas §3.2.1, §1.2.2): job creation resolves `environment:` entries
+    // that name no Job Environment, fixes each Step's Environment set, and
+    // computes every Step's values for the attached Environments it enters
+    // (ENV_PARAMS); the templates' Services become external Services placed
+    // before the Job Template's services (each stamped with its document —
+    // an external `Cache` and the Job Template's `Cache` are two Services),
+    // each externalServices entry is matched to exactly one attached
+    // Service, and the submission-time wrapper check runs against the
+    // combined Job (SERVICE). The combined Job lists the attached
+    // Environments first, so a Session enters them first. Each template is
+    // labeled with its path in error messages and in the run log.
     let labels = crate::common::environment_labels(&args.environments);
     let attached = crate::common::attach_environment_templates(&env_templates, &labels);
     let created = openjd_model::create_job_with_environment_templates(
@@ -129,13 +177,25 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
                 created.job_environments.iter().flatten().count()
             ]
         });
+    let requirement_bindings = created.requirement_bindings.clone();
+    // Each attached template keeps its own profile: its Environment and
+    // Services are evaluated at run time under the extensions *it* declares
+    // (Template Schemas §1.2 item 3: a Job Template need not list the
+    // extensions the Environment Templates applied to it use, and vice
+    // versa).
+    let attached_profiles = env_templates
+        .iter()
+        .map(EnvironmentTemplate::profile)
+        .collect();
 
     Ok(PreparedRun {
         job: created,
         environment_documents,
+        requirement_bindings,
         param_values,
         path_rules,
         revision_profile,
+        attached_profiles,
     })
 }
 
@@ -190,14 +250,22 @@ fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError
             .into());
         }
     }
+    // Order the Steps so that a Step in the scope of a Service with
+    // `dependencies` runs after the Steps the Service depends on (Template
+    // Schemas §9 item 4), in addition to its own dependencies.
+    let ordered = with_implied_step_dependencies(job);
     let steps_to_run = if let Some(selected_idx) = selected_step_idx {
         if args.run_dependencies {
-            resolve_step_dependencies(job, selected_idx)
+            resolve_step_dependencies(&ordered, selected_idx)
         } else {
             vec![selected_idx]
         }
     } else {
-        StepDependencyGraph::new(job)?.topo_sorted()?
+        StepDependencyGraph::new(&ordered)
+            .and_then(|g| g.topo_sorted())
+            .map_err(|e| {
+                format!("{e}\n(Step dependencies include those implied by Services' dependencies)")
+            })?
     };
 
     Ok(RunSelection {
@@ -207,25 +275,43 @@ fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError
     })
 }
 
-fn create_session(
-    args: &RunArgs,
-    prepared: &PreparedRun,
-    cancel_token: CancellationToken,
-) -> Result<Session, RunError> {
+/// Create a Task Session, with the session ID `cli-<pid>`: the run's one
+/// Task Session, or the one that replaces it after a `RERUN` (RFC 0009).
+/// What every Task Session of a run is created with: the run's first, and
+/// each that replaces one ([`RunContext::replace_task_session`]).
+pub(super) struct SessionSettings {
+    pub(super) param_values: JobParameterValues,
+    pub(super) path_rules: Vec<PathMappingRule>,
+    /// `--preserve`: keep each Session's working directory.
+    pub(super) preserve: bool,
+    pub(super) profile: ModelProfile,
+    /// The run's interruption token, shared by every Session of the run.
+    pub(super) cancel_token: CancellationToken,
+}
+
+impl SessionSettings {
+    /// A new Task Session.
+    pub(super) fn create(&self) -> Result<Session, RunError> {
+        create_session(self)
+    }
+}
+
+fn create_session(settings: &SessionSettings) -> Result<Session, RunError> {
     let session_config = openjd_sessions::session::SessionConfig {
         session_id: format!("cli-{}", std::process::id()),
-        job_parameter_values: prepared.param_values.clone(),
-        path_mapping_rules: (!prepared.path_rules.is_empty()).then(|| prepared.path_rules.clone()),
-        retain_working_dir: args.preserve,
+        job_parameter_values: settings.param_values.clone(),
+        path_mapping_rules: (!settings.path_rules.is_empty()).then(|| settings.path_rules.clone()),
+        retain_working_dir: settings.preserve,
         callback: None,
         os_env_vars: None,
         session_root_directory: None,
         user: None,
-        profile: Some(prepared.revision_profile.clone()),
-        cancel_token: Some(cancel_token),
+        profile: Some(settings.profile.clone()),
+        cancel_token: Some(settings.cancel_token.clone()),
         sticky_bit_policy: Default::default(),
         debug_collect_stdout: false,
         echo_openjd_directives: true,
+        log_tag: None,
         // Run-time mirror of the CLI's caller-limits policy: derived from
         // the same `common::caller_limits()` value the decode/creation
         // stages use, so the two cannot drift.
@@ -277,16 +363,56 @@ fn install_signal_handler(cancel_token: CancellationToken) -> Arc<AtomicBool> {
     interrupted
 }
 
-/// Run the selected Steps, in order, in the run's one Session. Before each
+/// Whether `step` will run at least one Task under this selection — How
+/// Jobs Are Run "Service lifecycle" constraint 9 lets the runner decline to
+/// start a Service whose scope schedules no Task (a `--tasks '[]'`
+/// selection, say).
+fn step_runs_tasks(step_idx: usize, selection: &RunSelection) -> bool {
+    if selection.selected_step_idx == Some(step_idx) {
+        if let Some(explicit) = &selection.explicit_task_params {
+            return !explicit.is_empty();
+        }
+    }
+    // A parameter space always yields at least one Task, and a Step
+    // without one runs exactly one; `--maximum-tasks 0` means "no limit".
+    true
+}
+
+/// How a Step's attempt ended.
+enum StepOutcome {
+    /// The Step's Tasks are done (or the run is stopping).
+    Done,
+    /// A Service with `completedTasks: RERUN` failed: the completed Tasks
+    /// of every Step in its scope return to the queue.
+    Rerun(ServiceScope),
+}
+
+/// How a Step's Task iteration ended.
+enum TasksOutcome {
+    Done,
+    Rerun(ServiceScope),
+}
+
+/// `'A'`, or `'A', 'B'`, for log lines.
+fn quoted_list<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    names
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Run the selected Steps, in order, in the run's Task Session. Before each
 /// Step, move the Session's Job Environments to the ones the Step enters
 /// ([`job_environment_targets`]): exit the entered ones, in the reverse of
 /// the order the Session entered them, down to the longest prefix the Step
-/// also enters with equal values ([`EnteredJobEnvironment::matches`]), then
+/// also enters with equal values ([`EnteredEnvironment::matches`]), then
 /// enter the rest of the Step's in order (How Jobs Are Run, Environment Parameters). A Job
 /// without `activation: ON_REQUEST`, Environment `enableIf`, disabled
 /// `environment:` entries, or Environment parameter values gives every
-/// Step the same targets, so the
-/// Session enters each Job Environment once, as before `ENV_PARAMS`.
+/// Step the same targets, so the Session enters each Job Environment once,
+/// as for a Job without `ENV_PARAMS`. With `SERVICE` (RFC 0009), Services are started
+/// and gated around the Steps, and a `RERUN` returns Steps to the queue and
+/// replaces the Task Session.
 async fn run_workload(
     ctx: &mut RunContext,
     args: &RunArgs,
@@ -294,19 +420,214 @@ async fn run_workload(
     selection: &RunSelection,
 ) -> Result<(), RunError> {
     let job = &prepared.job;
-    for &step_idx in &selection.steps_to_run {
-        if ctx.is_stopping() {
-            break;
-        }
-        let step = &job.steps[step_idx];
-        ctx.move_to_job_environments(&job_environment_targets(prepared, step))
-            .await;
-        if ctx.is_stopping() {
-            break;
-        }
-        execute_step(ctx, args, step, step_idx, selection).await?;
+    let steps_to_run = &selection.steps_to_run;
+    let selected: BTreeSet<String> = steps_to_run
+        .iter()
+        .map(|&i| job.steps[i].name.clone())
+        .collect();
+    // Every Service of the combined Job is registered; those whose scope is
+    // every Step are activated now (How Jobs Are Run "Service lifecycle"
+    // constraint 9: unless the selection schedules no Task), the rest when
+    // the first Step of their scope is about to run.
+    ctx.services
+        .register(job, &prepared.environment_documents, steps_to_run);
+    let job_runs_tasks = steps_to_run
+        .iter()
+        .any(|&idx| step_runs_tasks(idx, selection));
+    // Two Services of this run pinning one port number can never both
+    // start: fail now, before either is launched, rather than after the
+    // first is READY.
+    let may_start: Vec<Service> = job
+        .services
+        .iter()
+        .flatten()
+        .filter(|s| match &s.scope {
+            ServiceScope::AllSteps => job_runs_tasks,
+            ServiceScope::Steps { .. } => selected.iter().any(|name| s.scope.contains(name)),
+        })
+        .cloned()
+        .collect();
+    if let Err(e) = ctx.services.reserve_requested_ports(&may_start) {
+        return Err(e.into());
     }
-    Ok(())
+    let job_wide_count = ctx.services.job_wide_count();
+    if job_runs_tasks {
+        ctx.services.activate_job_wide();
+    } else if job_wide_count > 0 {
+        println!(
+            "{}\tNot starting the {job_wide_count} Service(s) whose scope is every Step: no Task \
+             of this Job will run",
+            ctx.timestamp()
+        );
+    }
+
+    // The Steps whose Tasks have completed in this run; a RERUN removes the
+    // Steps it returns to the queue.
+    let mut completed: BTreeSet<String> = BTreeSet::new();
+    loop {
+        // Constraints 2–3: Job-wide Services are READY before any Task;
+        // here, before the Task Session even enters the Job's Environments
+        // (a TASK-scoped one may reference their endpoints).
+        if !ctx.is_stopping() {
+            ctx.gate_services().await?;
+        }
+
+        let mut rerun: Option<ServiceScope> = None;
+        for (pos, &step_idx) in steps_to_run.iter().enumerate() {
+            let step = &job.steps[step_idx];
+            if completed.contains(&step.name) || ctx.is_stopping() {
+                continue;
+            }
+            // A Service scoped to this Step (among others) is UNREADY from
+            // the time the Step is about to run and its own `dependencies`
+            // have completed (constraint 3 gates the Step's Tasks on it). It
+            // is activated here and started by the gate before the Task
+            // Session enters the Step's Environments, Job Environments
+            // included: one that lists it cannot be entered until it is
+            // READY. A Step re-running its Tasks after a RERUN finds its
+            // Services still active, or starts them again if their scope
+            // had completed. A Job Environment kept from the previous Step
+            // may list a Service this gate relaunches in a new Service
+            // Session, and the gate then ends the Task Session. A gate that
+            // holds a Service of this Step's scope until a Step being
+            // returned has completed again makes the Step wait for the
+            // requeue before any of its Environments is entered.
+            let runs_tasks = step_runs_tasks(step_idx, selection);
+            if runs_tasks {
+                ctx.services
+                    .activate_for_step(&step.name, &completed, &selected)?;
+                if let Some(scope) = ctx.gate_services_for_step(&step.name).await? {
+                    rerun = Some(scope);
+                    break;
+                }
+            } else {
+                let inactive = ctx.services.inactive_for_step(&step.name);
+                if !inactive.is_empty() {
+                    println!(
+                        "{}\tNot starting {} for Step '{}': no Task of this Step will run",
+                        ctx.timestamp(),
+                        inactive.join(", "),
+                        step.name
+                    );
+                }
+            }
+            if ctx.is_stopping() {
+                continue;
+            }
+            // Move the Task Session's Job Environments to the ones this
+            // Step enters, keeping the longest prefix it also enters with
+            // equal values (How Jobs Are Run, Environment Parameters;
+            // Template Schemas §3.2.2 defines equality).
+            ctx.move_to_job_environments(&job_environment_targets(prepared, step))
+                .await;
+            if ctx.is_stopping() {
+                continue;
+            }
+            // The Steps still to run after this one: a Service whose scope
+            // contains none of them is stopped when this Step completes.
+            let remaining: BTreeSet<String> = steps_to_run[pos + 1..]
+                .iter()
+                .map(|&i| job.steps[i].name.clone())
+                .filter(|name| !completed.contains(name))
+                .collect();
+            match execute_step(ctx, args, step, step_idx, selection, &remaining).await? {
+                StepOutcome::Done => {
+                    completed.insert(step.name.clone());
+                    // A `RERUN` relaunch observed while this Step — outside
+                    // the Service's scope — ran: its Tasks were not
+                    // canceled, and the scope's completed Tasks return to
+                    // the queue now that the Step has completed.
+                    if let Some(scope) = ctx.take_pending_rerun() {
+                        rerun = Some(scope);
+                        break;
+                    }
+                }
+                StepOutcome::Rerun(scope) => {
+                    rerun = Some(scope);
+                    break;
+                }
+            }
+        }
+        if rerun.is_none() || ctx.is_stopping() {
+            // The run's last Task has returned: every remaining scope is
+            // complete (constraint 6), before the Job Environments exit.
+            ctx.services.complete_all_scopes();
+        }
+        ctx.exit_environments_down_to(0).await;
+        let Some(scope) = rerun.filter(|_| !ctx.is_stopping()) else {
+            return Ok(());
+        };
+        // The requeue happens only if the Service is actually relaunched:
+        // await the restart decision (and the relaunch) first. A Service
+        // whose attempts are exhausted is FAILED instead, the gate records
+        // the failure, and the Job fails without pretending to requeue
+        // anything. This gate starts no Service, first time or again, while
+        // a Step it lists is among those the requeue returns, as at every
+        // gate while a RERUN is pending or observed.
+        ctx.gate_services_for_requeue(&scope).await?;
+        if ctx.is_stopping() {
+            return Ok(());
+        }
+        // A second `RERUN` Service that failed during the same Task is
+        // observed by that gate (the in-Task watcher stopped at the first):
+        // the scopes are returned together, as one requeue.
+        let scope = match ctx.take_pending_rerun() {
+            Some(pending) => merge_scopes(Some(scope), &pending),
+            None => scope,
+        };
+        // "Service failure and restart" step 7: every Step in the scope
+        // returns to pending, and with it every Step that depends on one of
+        // them; dependencies are resolved again from scratch. A Service
+        // that was stopped because its scope completed, and whose scope
+        // includes a returned Step, starts again in a new Service Session
+        // when that Step is next activated. A Service that lists a returned
+        // Step consumed its results: one with a Session is stopped to start
+        // again once the Step has completed again, and the `completedTasks`
+        // of each, or of one stopped because its scope completed, may return
+        // its scope's Steps too, which may in turn be listed by another
+        // Service (`ServiceManager::restart_dependents` follows that chain).
+        let (more, returned) = ctx.stop_services_listing_returned_steps(&scope).await?;
+        let scope = match more {
+            Some(more) => merge_scopes(Some(scope), &more),
+            None => scope,
+        };
+        if ctx.is_stopping() {
+            return Ok(());
+        }
+        let in_scope: Vec<&String> = returned.iter().filter(|n| scope.contains(n)).collect();
+        let dependents: Vec<&String> = returned.iter().filter(|n| !scope.contains(n)).collect();
+        // The scope may be the union of several Services' (each named, with
+        // its scope, on its own `Relaunching Service …` line above), and a
+        // returned Step may have had no Task complete yet.
+        let mut msg = format!(
+            "Returning Step(s) {} to the queue (their completed Tasks run again): \
+             Service(s) with completedTasks: RERUN covering them were relaunched",
+            quoted_list(in_scope.into_iter())
+        );
+        if !dependents.is_empty() {
+            msg.push_str(&format!(
+                "; dependent Step(s) {} return to the queue too (their completed Tasks run \
+                 again: they consumed the returned Steps' results)",
+                quoted_list(dependents.into_iter())
+            ));
+        }
+        println!("{}\t{msg}", ctx.timestamp());
+        // A returned Step runs again from its first Task; a Step that
+        // waited for the requeue part-way through and is not returned
+        // resumes where it stopped.
+        for name in &returned {
+            completed.remove(name);
+            ctx.step_walks.remove(name);
+        }
+        // The requeued Tasks run in a new Task Session: a canceled action
+        // leaves a Session ending-only (see specs/sessions/session.md
+        // "Brittle Sessions"), and a scheduler would form new Sessions for
+        // requeued Tasks anyway. The new Session enters the Job's
+        // Environments again, so one that lists a Service resolves its
+        // (possibly new) endpoints.
+        let replacement = ctx.session_settings.create()?;
+        ctx.replace_task_session(replacement, "the requeued Tasks");
+    }
 }
 
 /// The Job Environments of the combined Job (the attached ones, then the
@@ -314,6 +635,11 @@ async fn run_workload(
 /// Template Schemas §4 item 4 `activation`, item 6 `enableIf`, and item 7
 /// `exclusiveGroup`), in Job
 /// order, each with the Step's Environment parameter values for it, if any.
+/// An attached Environment is evaluated under its own template's profile,
+/// the Job Template's own under the Session's. A Job without `activation:
+/// ON_REQUEST`, Environment `enableIf`, or Environment parameter values
+/// gives every Step the same targets, so the Task Session enters each Job
+/// Environment once, as for a Job without `ENV_PARAMS`.
 fn job_environment_targets<'a>(
     prepared: &'a PreparedRun,
     step: &'a Step,
@@ -329,6 +655,8 @@ fn job_environment_targets<'a>(
         .map(|(index, (env, document))| JobEnvironmentTarget {
             index,
             env,
+            document,
+            profile: (!document.is_job_template()).then(|| prepared.profile_for(document)),
             // Keyed by (document, name): an attached Environment may share
             // its name with a Job Environment (§3.2.1 item 4).
             values: step.environment_parameters_for(document, &env.name),
@@ -336,33 +664,71 @@ fn job_environment_targets<'a>(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_step(
     ctx: &mut RunContext,
     args: &RunArgs,
     step: &Step,
     step_idx: usize,
     selection: &RunSelection,
-) -> Result<(), RunError> {
+    remaining: &BTreeSet<String>,
+) -> Result<StepOutcome, RunError> {
     println!("{}\tRunning step '{}'", ctx.timestamp(), step.name);
+    // The Step's Services were activated and gated, and its Job
+    // Environments entered, by `run_workload`, so the `Running step` line
+    // follows their log lines and the Environment banners.
     let environment_baseline = ctx.entered_envs.len();
-    if let Some(step_envs) = &step.step_environments {
-        for env in step_envs {
-            if ctx.is_stopping() {
-                break;
-            }
-            ctx.enter_environment(env, &env.name, step.resolved_symtab.clone(), None, None)
-                .await;
+    let step_ref = super::StepRef::of(step);
+    for env in step.step_environments.iter().flatten() {
+        if ctx.is_stopping() {
+            break;
         }
+        ctx.enter_environment(
+            env,
+            step.resolved_symtab.clone(),
+            Document::JobTemplate,
+            None,
+            Some(&step_ref),
+            None,
+            None,
+        )
+        .await;
     }
 
     let result = if ctx.session_failed {
-        Ok(())
+        Ok(TasksOutcome::Done)
     } else {
         execute_step_tasks(ctx, args, step, step_idx, selection).await
     };
+    // Constraint 6: the scope of a Service with no Step left to run is
+    // complete the moment this Step's last Task returns. Signal it now, before
+    // the Step Environments exit, so a relaunch still in flight returns
+    // Stopped rather than deciding FAILED during those exits ("an exit
+    // observed after the scope has completed is not a failure").
+    if !matches!(result, Ok(TasksOutcome::Rerun(_))) || ctx.is_stopping() {
+        ctx.services.complete_scopes(remaining);
+    }
     // This unwind happens before propagating task setup/runtime errors.
     ctx.exit_environments_down_to(environment_baseline).await;
-    result
+    match result? {
+        TasksOutcome::Rerun(scope) if !ctx.is_stopping() => {
+            // The Services stay registered (the failed one is relaunching);
+            // the returned Steps run again from the start.
+            Ok(StepOutcome::Rerun(scope))
+        }
+        TasksOutcome::Done | TasksOutcome::Rerun(_) => {
+            // Constraint 6: a Service whose scope has no Step left to run
+            // is stopped, after the Task Session has exited the Job
+            // Environments that list it. One whose attempts ran out during
+            // the Step's last Task fails the scope ("Service failure and
+            // restart" step 4); a relaunch still in flight is cut short.
+            ctx.exit_environments_of_completing_scopes(remaining).await;
+            for failure in ctx.services.stop_completed_scopes(remaining).await? {
+                ctx.record_service_failure(failure);
+            }
+            Ok(StepOutcome::Done)
+        }
+    }
 }
 
 async fn execute_step_tasks(
@@ -371,21 +737,82 @@ async fn execute_step_tasks(
     step: &Step,
     step_idx: usize,
     selection: &RunSelection,
-) -> Result<(), RunError> {
+) -> Result<TasksOutcome, RunError> {
+    let resumed = ctx.step_walks.remove(&step.name);
+    if let Some(walk) = &resumed {
+        println!(
+            "{}\tStep '{}' resumes at its first Task that has not completed: its {} completed \
+             Task(s) keep their results",
+            ctx.timestamp(),
+            step.name,
+            walk.completed
+        );
+    }
     let Some(parameter_space) = &step.parameter_space else {
-        ctx.print_banner("Running Task");
-        ctx.run_task(step, None).await?;
-        return Ok(());
+        return Ok(match ctx.run_task(step, None, &[]).await? {
+            TaskRun::Rerun(scope) => TasksOutcome::Rerun(scope),
+            TaskRun::Completed(_) | TaskRun::Aborted => TasksOutcome::Done,
+        });
     };
 
-    let mut iter = openjd_model::StepParameterSpaceIterator::new(parameter_space)?;
+    let iter = openjd_model::StepParameterSpaceIterator::new(parameter_space)?;
     if selection.selected_step_idx == Some(step_idx) {
         if let Some(task_param_sets) = selection.explicit_task_params.as_deref() {
             return execute_explicit_tasks(ctx, step, parameter_space, task_param_sets, &iter)
                 .await;
         }
     }
-    execute_parameter_space_tasks(ctx, args.maximum_tasks, step, &mut iter).await
+    let walk = resumed.unwrap_or_else(|| TaskWalk::new(iter, args.maximum_tasks));
+    execute_parameter_space_tasks(ctx, step, walk).await
+}
+
+/// Where a Step's walk over its parameter space stopped when the Step
+/// waited for a requeue part-way through ([`RunContext::gate_services_for_step`]),
+/// kept in [`RunContext`]'s `step_walks` so that, unless the requeue returns
+/// the Step, it resumes at its first Task that has not completed: its
+/// completed Tasks keep their results (How Jobs Are Run "Service failure and
+/// restart" steps 3 and 8 under `KEEP`; only Tasks a `RERUN` returns run
+/// again).
+///
+/// The explicit Task sets of `--task-param` and `--tasks` keep no walk. They
+/// are given for the run's selected Step, and every other Step of that run
+/// is one of its dependencies, so it runs before it. A Service whose scope
+/// has no Step left to run has its scope completed (`complete_scopes`),
+/// and an exit after that is not a failure, so a `RERUN` observed while the
+/// selected Step runs has that Step in its scope, and the requeue returns
+/// it ([`ServiceManager::returned_steps`](super::services::ServiceManager::returned_steps)):
+/// it runs again from its first set.
+pub(super) struct TaskWalk {
+    /// The iterator, past every Task taken from it.
+    iter: openjd_model::StepParameterSpaceIterator,
+    /// A Task taken from `iter` that has not run: the one the Step stopped
+    /// at, which runs first when the walk resumes.
+    next: Option<TaskParameterSet>,
+    /// How many more Tasks `--maximum-tasks` allows (`i64::MAX` without it).
+    remaining_tasks: i64,
+    /// The adaptive chunking state: chunk items completed and their total
+    /// duration in seconds.
+    completed_task_count: u64,
+    completed_task_duration: f64,
+    /// The number of Tasks that completed.
+    completed: u64,
+}
+
+impl TaskWalk {
+    fn new(iter: openjd_model::StepParameterSpaceIterator, maximum_tasks: i64) -> Self {
+        Self {
+            iter,
+            next: None,
+            remaining_tasks: if maximum_tasks > 0 {
+                maximum_tasks
+            } else {
+                i64::MAX
+            },
+            completed_task_count: 0,
+            completed_task_duration: 0.0,
+            completed: 0,
+        }
+    }
 }
 
 async fn execute_explicit_tasks(
@@ -394,7 +821,7 @@ async fn execute_explicit_tasks(
     parameter_space: &openjd_model::job::StepParameterSpace,
     task_param_sets: &[HashMap<String, String>],
     iter: &openjd_model::StepParameterSpaceIterator,
-) -> Result<(), RunError> {
+) -> Result<TasksOutcome, RunError> {
     let mut typed_sets = Vec::with_capacity(task_param_sets.len());
     for (index, params) in task_param_sets.iter().enumerate() {
         let values = coerce_task_params(params, parameter_space)?;
@@ -407,54 +834,56 @@ async fn execute_explicit_tasks(
         if ctx.is_stopping() {
             break;
         }
-        ctx.print_banner("Running Task");
-        println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in params {
-            println!("{}\t{name} = {value}", ctx.timestamp());
+        let lines: Vec<String> = params
+            .iter()
+            .map(|(name, value)| format!("{name} = {value}"))
+            .collect();
+        match ctx.run_task(step, Some(values), &lines).await? {
+            TaskRun::Completed(_) => {}
+            TaskRun::Rerun(scope) => return Ok(TasksOutcome::Rerun(scope)),
+            TaskRun::Aborted => break,
         }
-        ctx.run_task(step, Some(values)).await?;
     }
-    Ok(())
+    Ok(TasksOutcome::Done)
 }
 
 async fn execute_parameter_space_tasks(
     ctx: &mut RunContext,
-    maximum_tasks: i64,
     step: &Step,
-    iter: &mut openjd_model::StepParameterSpaceIterator,
-) -> Result<(), RunError> {
-    let is_adaptive = iter.chunks_adaptive();
-    let chunks_param_name = iter.chunks_parameter_name().map(String::from);
+    mut walk: TaskWalk,
+) -> Result<TasksOutcome, RunError> {
+    let is_adaptive = walk.iter.chunks_adaptive();
+    let chunks_param_name = walk.iter.chunks_parameter_name().map(String::from);
     let target_runtime_seconds = adaptive_target_runtime(step, is_adaptive);
-    let mut completed_task_count = 0u64;
-    let mut completed_task_duration = 0.0;
-    let mut remaining_tasks = if maximum_tasks > 0 {
-        maximum_tasks
-    } else {
-        i64::MAX
-    };
 
-    while remaining_tasks > 0 && !ctx.is_stopping() {
-        let Some(task_params) = iter.next() else {
+    while walk.remaining_tasks > 0 && !ctx.is_stopping() {
+        let Some(task_params) = walk.next.take().or_else(|| walk.iter.next()) else {
             break;
         };
-        ctx.print_banner("Running Task");
-        println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in &task_params {
-            println!(
-                "{}\t{}({}) = {}",
-                ctx.timestamp(),
-                name,
-                value.param_type.as_spec_str(),
-                value.value.to_display_string()
-            );
-        }
-        let task_values: TaskParameterSet = task_params
+        let lines: Vec<String> = task_params
             .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
+            .map(|(name, value)| {
+                format!(
+                    "{}({}) = {}",
+                    name,
+                    value.param_type.as_spec_str(),
+                    value.value.to_display_string()
+                )
+            })
             .collect();
-        let task_duration = ctx.run_task(step, Some(&task_values)).await?;
-        remaining_tasks -= 1;
+        let task_duration = match ctx.run_task(step, Some(&task_params), &lines).await? {
+            TaskRun::Completed(duration) => duration,
+            TaskRun::Rerun(scope) => {
+                // The Task did not complete: it runs first if the walk
+                // resumes.
+                walk.next = Some(task_params);
+                ctx.step_walks.insert(step.name.clone(), walk);
+                return Ok(TasksOutcome::Rerun(scope));
+            }
+            TaskRun::Aborted => break,
+        };
+        walk.remaining_tasks -= 1;
+        walk.completed = walk.completed.saturating_add(1);
 
         if is_adaptive && !ctx.is_stopping() {
             let chunk_items = chunks_param_name
@@ -465,18 +894,18 @@ async fn execute_parameter_space_tasks(
                     _ => 1,
                 })
                 .unwrap_or(1);
-            completed_task_count = completed_task_count.saturating_add(chunk_items);
-            completed_task_duration += task_duration;
+            walk.completed_task_count = walk.completed_task_count.saturating_add(chunk_items);
+            walk.completed_task_duration += task_duration;
             adjust_adaptive_chunk_size(
                 ctx,
-                iter,
-                completed_task_count,
-                completed_task_duration,
+                &mut walk.iter,
+                walk.completed_task_count,
+                walk.completed_task_duration,
                 target_runtime_seconds,
             );
         }
     }
-    Ok(())
+    Ok(TasksOutcome::Done)
 }
 
 fn adaptive_target_runtime(step: &Step, is_adaptive: bool) -> f64 {
@@ -559,12 +988,14 @@ fn report_result(ctx: &mut RunContext, args: &RunArgs, job: &Job) {
 
     let duration = ctx.started_at.elapsed().as_secs_f64();
     ctx.end_session(args.preserve);
-    let preserved_msg = ctx
-        .preserved_dir
-        .as_ref()
+    let preserved_msg: String = ctx
+        .preserved_working_dirs
+        .iter()
         .map(|dir| format!("\nWorking directory preserved at: {}", dir.display()))
-        .unwrap_or_default();
-    let (status, message) = if ctx.session_failed {
+        .collect();
+    let (status, message) = if let Some(failure) = ctx.failed_services.first() {
+        ("error", format!("{failure}{preserved_msg}"))
+    } else if ctx.session_failed {
         (
             "error",
             format!("Session ended with errors; see Task logs for details{preserved_msg}"),
@@ -582,6 +1013,16 @@ fn report_result(ctx: &mut RunContext, args: &RunArgs, job: &Job) {
         step_name: args.step.clone(),
         duration,
         chunks_run: ctx.tasks_run,
+        failed_services: ctx
+            .failed_services
+            .iter()
+            .map(|f| result::FailedService {
+                name: f.name.clone(),
+                document: (!f.document.is_job_template()).then(|| f.document.to_string()),
+                scope: f.scope.to_string(),
+                reason: f.reason.clone(),
+            })
+            .collect(),
     };
     crate::common::print_cli_result(&result, &args.output);
 }

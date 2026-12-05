@@ -562,6 +562,15 @@ pub(crate) async fn run_via_helper(
     // Resolution failures come back over the protocol as an error response
     // and are mapped to SessionError::SubprocessStart below.
     let args = &config.args;
+    // Attribute every record about this action to it when it runs
+    // concurrently with another action (Template Schemas §9.7.1 rule 3);
+    // `None` otherwise.
+    let action_tag: Option<String> = filter.action_tag().map(str::to_string);
+    let session_tag: Option<String> = filter.session_tag().map(str::to_string);
+    let tag = crate::logging::LogTag {
+        session: session_tag.as_deref(),
+        action: action_tag.as_deref(),
+    };
 
     // Build the env map (only set values; unsets are excluded).
     let env: serde_json::Map<String, serde_json::Value> = config
@@ -606,9 +615,10 @@ pub(crate) async fn run_via_helper(
     }
 
     // Log the actual command (not the helper protocol)
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::FILE_PATH | LogContent::PROCESS_CONTROL,
         "Running command {}",
         crate::subprocess::format_command_for_log(args)
@@ -653,9 +663,7 @@ pub(crate) async fn run_via_helper(
                 };
 
                 if let Some(pid) = resp.get("pid").and_then(|v| v.as_i64()) {
-                    session_log!(
-                        info,
-                        session_id,
+                    crate::session_tagged_log!(info, session_id, tag,
                         LogContent::PROCESS_CONTROL,
                         "Command started as pid: {}",
                         pid
@@ -673,7 +681,7 @@ pub(crate) async fn run_via_helper(
                         &mut saw_fail,
                     );
                     if pass_through && filter.min_log_level() <= 20 {
-                        session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+                        crate::session_tagged_log!(info, session_id, tag, LogContent::COMMAND_OUTPUT, "{}", display);
                     }
                     if config.debug_collect_stdout {
                         stdout_collected.push_str(&display);
@@ -684,9 +692,7 @@ pub(crate) async fn run_via_helper(
 
                 if let Some(code) = resp.get("exited").and_then(|v| v.as_i64()) {
                     let exit_code = code as i32;
-                    session_log!(
-                        info,
-                        session_id,
+                    crate::session_tagged_log!(info, session_id, tag,
                         LogContent::PROCESS_CONTROL,
                         "Process exit code: {}",
                         exit_code

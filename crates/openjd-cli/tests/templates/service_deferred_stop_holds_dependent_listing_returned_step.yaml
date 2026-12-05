@@ -1,0 +1,98 @@
+# How Jobs Are Run lifecycle constraints 2 and 6 together: Back (RERUN, scope
+# Steps A and W) fails while the Task Session is entering Client, which lists
+# Front, and its next instance begins a new Service Session. Front, which lists
+# Back and Step A, is a dependent to stop under "Service failure and restart"
+# step 8, so the gate first ends the Task Session, then stops Front; and since
+# Back's RERUN returns Step A, which Front lists, Front is not started again
+# until A has completed again (step 7), so Step W waits for the requeue.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "DeferredStopHoldsDependentListingReturnedStep"
+parameterDefinitions:
+  - name: TraceFile
+    type: STRING
+services:
+  - name: Back
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 2
+      completedTasks: RERUN
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.TraceFile }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import sys, time
+            trace = sys.argv[1]
+            n = open(trace).read().count("back launch") + 1
+            with open(trace, "a") as f:
+                f.write(f"back launch {n}\n")
+            if n == 2:
+                # Exit before READY: the runner begins a new Service Session.
+                sys.exit(7)
+            print("openjd_service_ready: back up", flush=True)
+            while True:
+                time.sleep(0.05)
+                if n == 1 and "client enter" in open(trace).read():
+                    sys.exit(1)
+  - name: Front
+    dependencies:
+      - service: Back
+      - step: A
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time; open(r'{{ Param.TraceFile }}', 'a').write('front launch\\n'); print('openjd_service_ready: front up', flush=True); time.sleep(600)"]
+          cancelation:
+            mode: TERMINATE
+        onExit:
+          command: python
+          args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('front exit\\n')"]
+jobEnvironments:
+  - name: Client
+    activation: ON_REQUEST
+    dependencies:
+      - service: Front
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "import time; open(r'{{ Param.TraceFile }}', 'a').write('client enter\\n'); time.sleep(1.5)"]
+        onExit:
+          command: python
+          args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('client exit\\n')"]
+steps:
+  - name: A
+    dependencies:
+      - service: Back
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('task A\\n')"]
+  - name: W
+    dependencies:
+      - service: Back
+      - environment: Client
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('task W\\n')"]

@@ -7,18 +7,25 @@
 mod execution;
 mod params;
 mod result;
+mod service_ports;
+mod services;
 
 pub use params::{float_parameter_names, parse_cli_parameters};
 
 use clap::Args;
-use openjd_model::job::{Document, Environment, EnvironmentParameterValues, Job, Step};
+use openjd_expr::SerializedSymbolTable;
+use openjd_model::job::service_symbols::build_service_symbol_table;
+use openjd_model::job::RequirementBinding;
+use openjd_model::job::{
+    Document, Environment, EnvironmentParameterValues, Job, ServiceScope, Step,
+};
 use openjd_model::template::parse;
 use openjd_model::types::{JobParameterValues, ModelProfile, TaskParameterSet};
 use openjd_model::StepDependencyGraph;
 use openjd_sessions::action::ActionState;
 use openjd_sessions::path_mapping::PathMappingRule;
 use openjd_sessions::session::Session;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -27,21 +34,65 @@ use tokio_util::sync::CancellationToken;
 
 use params::*;
 use result::RunResult;
+use services::{merge_scopes, ServiceFailure, ServiceManager, TaskSessionHolder, Visibility};
 
 type RunError = Box<dyn std::error::Error>;
-type EnvSymtab = Option<openjd_expr::SerializedSymbolTable>;
+type EnvSymtab = Option<SerializedSymbolTable>;
 
 struct PreparedRun {
-    /// The Job combined with the attached Environment Templates: their
-    /// Environments lead `job_environments`, and each Step's
-    /// `environment_parameters` covers them.
+    /// The combined Job: job creation with the `--environment` templates
+    /// attached has placed their Services before the Job Template's
+    /// `services` and their Environments before its `jobEnvironments`, and
+    /// each Step's `environment_parameters` covers them.
     job: Job,
     /// The document of each entry of `job.job_environments`, index for
-    /// index.
+    /// index: the attached Environments carry their template, the Job
+    /// Template's own `Document::JobTemplate`. Decides which document's
+    /// `Service.*` symbols each Job Environment sees, and (through
+    /// [`profile_for`](Self::profile_for)) which document's extension
+    /// profile its format strings are evaluated with.
     environment_documents: Vec<Document>,
+    /// The attached Service each `externalServices` entry of the Job
+    /// Template was bound to at submission (Template Schemas §1.2.2 item
+    /// 2).
+    requirement_bindings: Vec<RequirementBinding>,
     param_values: JobParameterValues,
     path_rules: Vec<PathMappingRule>,
+    /// The Job Template's revision + extensions profile: the Task Session's
+    /// profile, and that of every entity the Job Template declares.
     revision_profile: ModelProfile,
+    /// The profile of each `--environment` template, by attachment index
+    /// (the index in `Document::EnvironmentTemplate`). An extension applies
+    /// to the document that lists it (Template Schemas §1.2 item 3), so an
+    /// attached Environment's strings — and an external Service's — are
+    /// evaluated under their own template's profile, not the Job's.
+    attached_profiles: Vec<ModelProfile>,
+}
+
+impl PreparedRun {
+    /// The extension profile of the document `document`: the Job Template's
+    /// for [`Document::JobTemplate`], the attached template's for an
+    /// [`Document::EnvironmentTemplate`].
+    fn profile_for(&self, document: &Document) -> &ModelProfile {
+        profile_for(&self.revision_profile, &self.attached_profiles, document)
+    }
+}
+
+/// The profile of `document` given the Job Template's `job_profile` and the
+/// attachments' `attached_profiles` (by attachment index). Shared by the
+/// Task Session side ([`PreparedRun`]) and the Service side
+/// (`ServiceRunConfig`).
+fn profile_for<'a>(
+    job_profile: &'a ModelProfile,
+    attached_profiles: &'a [ModelProfile],
+    document: &Document,
+) -> &'a ModelProfile {
+    match document {
+        Document::JobTemplate => job_profile,
+        Document::EnvironmentTemplate { index, .. } => {
+            attached_profiles.get(*index).unwrap_or(job_profile)
+        }
+    }
 }
 
 struct RunSelection {
@@ -50,31 +101,80 @@ struct RunSelection {
     steps_to_run: Vec<usize>,
 }
 
+#[derive(Clone)]
 struct EnteredEnvironment {
     identifier: String,
-    name: String,
+    /// The Environment as entered, so it can be re-entered when the
+    /// `Service.*` endpoints it may reference change.
+    env: Environment,
+    /// The document that declares the Environment: the only document whose
+    /// Services it may reference (plus the bound required Services, for the
+    /// Job Template's).
+    document: Document,
+    /// The Step whose `stepEnvironments` this is, if any: its Task Session
+    /// sees the inline Services whose scope includes the Step, and it lists
+    /// the Services its Step lists (Template Schemas §9: a Step's Step
+    /// Environments share the Step's list).
+    step: Option<StepRef>,
+    /// That document's extension profile when it is not the Job Template's
+    /// (see `RunContext::enter_environment`), kept for re-entry.
+    profile: Option<ModelProfile>,
+    /// The symbol table the caller supplied (before `Service.*` symbols were
+    /// layered on), the input to a re-entry.
     symtab: EnvSymtab,
-    /// Which Job Environment this is, and the values it was entered with;
-    /// `None` for a Step Environment.
-    job_environment: Option<EnteredJobEnvironment>,
-}
-
-/// The identity of an entered Job Environment and the Environment
-/// parameter values the Session entered it with (Template Schemas §3.2.2).
-struct EnteredJobEnvironment {
-    /// Index into the combined Job's `job_environments`, which names the
-    /// Environment by `(document, name)`.
-    index: usize,
+    /// Its Environment parameter values (`ENV_PARAMS`), kept for re-entry.
     values: Option<EnvironmentParameterValues>,
+    /// The symbol table the Environment was entered with — `symtab` with the
+    /// `Service.*` symbols of its document's READY Services layered on — so
+    /// its `onExit` resolves the same `Service.*` values its `onEnter` and
+    /// `variables` did.
+    resolved: EnvSymtab,
+    /// Its index in the combined Job's `job_environments`, which names the
+    /// Environment by `(document, name)`; `None` for a Step Environment.
+    job_index: Option<usize>,
 }
 
-impl EnteredJobEnvironment {
-    /// Whether a Step that enters `target` can keep this entry: the same
-    /// Job Environment, entered with values equal to the Step's
-    /// ([`EnvironmentParameterValues::values_equal`]), or without values on
-    /// both sides.
+/// A Step as a Step Environment it enters sees it: its name, and the
+/// Services it lists with the `service` key, by name.
+#[derive(Clone)]
+struct StepRef {
+    name: String,
+    services: Vec<String>,
+}
+
+impl StepRef {
+    fn of(step: &Step) -> Self {
+        Self {
+            name: step.name.clone(),
+            services: step
+                .dependencies
+                .iter()
+                .flatten()
+                .filter_map(|d| d.service())
+                .map(str::to_string)
+                .collect(),
+        }
+    }
+}
+
+impl EnteredEnvironment {
+    /// Whether it lists the Service named `name` in its document: a Job
+    /// Environment in its own `dependencies`, a Step Environment in its
+    /// Step's.
+    fn lists(&self, name: &str) -> bool {
+        match &self.step {
+            Some(step) => step.services.iter().any(|s| s == name),
+            None => self.env.depends_on_service(name),
+        }
+    }
+
+    /// Whether a Step that enters `target` can keep this entry (How Jobs
+    /// Are Run, Environment Parameters; Template Schemas §3.2.2 defines
+    /// equality): the same Job Environment, entered with values equal
+    /// to the Step's ([`EnvironmentParameterValues::values_equal`]), or
+    /// without values on both sides.
     fn matches(&self, target: &JobEnvironmentTarget<'_>) -> bool {
-        self.index == target.index
+        self.job_index == Some(target.index)
             && match (&self.values, target.values) {
                 (None, None) => true,
                 (Some(entered), Some(wanted)) => entered.values_equal(wanted),
@@ -88,7 +188,25 @@ struct JobEnvironmentTarget<'a> {
     /// Index into the combined Job's `job_environments`.
     index: usize,
     env: &'a Environment,
+    /// The document that declares it.
+    document: &'a Document,
+    /// That document's extension profile when it is not the Job
+    /// Template's (see [`RunContext::enter_environment`]).
+    profile: Option<&'a ModelProfile>,
     values: Option<&'a EnvironmentParameterValues>,
+}
+
+/// How one Task ended, from the run loop's point of view.
+enum TaskRun {
+    /// The Task ran to an exit; the duration is in seconds.
+    Completed(f64),
+    /// A Service with `completedTasks: RERUN` failed: the Task was canceled
+    /// (not a Task failure) and the completed Tasks of every Step in the
+    /// scope return to the queue.
+    Rerun(ServiceScope),
+    /// The run is stopping (a Service failed, or an interruption); no Task
+    /// ran.
+    Aborted,
 }
 
 struct RunContext {
@@ -98,9 +216,32 @@ struct RunContext {
     started_at: Instant,
     tasks_run: usize,
     session_failed: bool,
-    /// The Session's working directory, once the Session has ended with
-    /// `--preserve`.
-    preserved_dir: Option<PathBuf>,
+    services: ServiceManager,
+    failed_services: Vec<ServiceFailure>,
+    /// How a Task Session of the run is created, for the one that replaces
+    /// the current Session.
+    session_settings: execution::SessionSettings,
+    /// `Param.*` / `RawParam.*` for the whole submission, the base of an
+    /// Environment's symbol table when it has no `resolved_symtab` of its
+    /// own and `Service.*` symbols must be layered on.
+    base_symtab: SerializedSymbolTable,
+    /// The working directories of the Task Sessions that have ended with
+    /// `--preserve`, in order: the run's Session, and each one a RERUN
+    /// replaced (RFC 0009), reported with the result.
+    preserved_working_dirs: Vec<PathBuf>,
+    /// The scopes of the `completedTasks: RERUN` Services relaunched so far
+    /// whose completed Tasks have not yet been returned to the queue. A
+    /// relaunch observed while a Task of a Step *in* the scope runs cancels
+    /// that Task and requeues at once; one observed while a Step outside the
+    /// scope runs (or between Tasks) waits here until that Step completes,
+    /// since only the Tasks in the Service's scope are canceled (How Jobs
+    /// Are Run "Service failure and restart" step 1).
+    pending_rerun: Option<ServiceScope>,
+    /// The Task walks of the Steps that waited for a requeue part-way
+    /// through, by Step name ([`RunContext::gate_services_for_step`]): such
+    /// a Step resumes at its first Task that has not completed, unless the
+    /// requeue returns it, which drops its walk.
+    step_walks: HashMap<String, execution::TaskWalk>,
 }
 
 impl RunContext {
@@ -129,32 +270,53 @@ impl RunContext {
         self.session_failed || self.interrupted.load(Ordering::SeqCst)
     }
 
-    /// End the Session: keep its working directory when `preserve`
-    /// (recording it for the result), else remove it.
+    /// End the current Task Session: keep its working directory when
+    /// `preserve` (recording it for the result), else remove it.
     fn end_session(&mut self, preserve: bool) {
         if preserve {
-            self.preserved_dir = Some(self.session.working_directory().to_path_buf());
+            self.preserved_working_dirs
+                .push(self.session.working_directory().to_path_buf());
         } else {
             self.session.cleanup();
         }
     }
 
-    /// Print the preserved working directory, for a run that ends with an
-    /// error before its result is reported.
-    fn print_preserved_dir(&self) {
-        if let Some(dir) = &self.preserved_dir {
+    /// Exit the entered Job Environments down to the first one that lists a
+    /// Service whose scope completes once no Step of `remaining` is left
+    /// ([`ServiceManager::lists_completing`]), so that each such
+    /// Environment's `onExit` runs while the Service is still up
+    /// (constraint 6). No Step still to run enters one of them, since an
+    /// Environment that lists a Service puts every Step that enters it in
+    /// the Service's scope.
+    async fn exit_environments_of_completing_scopes(&mut self, remaining: &BTreeSet<String>) {
+        if let Some(i) = self.entered_envs.iter().position(|e| {
+            e.job_index.is_some()
+                && self
+                    .services
+                    .lists_completing(&e.document, &e.env, remaining)
+        }) {
+            self.exit_environments_down_to(i).await;
+        }
+    }
+
+    /// Print each preserved working directory, for a run that ends with an
+    /// error before its result is reported, so the directories of the
+    /// Sessions that already ran are not lost.
+    fn print_preserved_dirs(&self) {
+        for dir in &self.preserved_working_dirs {
             println!("Working directory preserved at: {}", dir.display());
         }
     }
 
-    /// Move the Session's entered Job Environments to `targets`, in order
-    /// (How Jobs Are Run, Environment Parameters): exit entered Environments, from the most
-    /// recently entered, until what remains is a prefix of `targets` whose
-    /// every entry [`matches`](EnteredJobEnvironment::matches), then enter
-    /// the rest of `targets` in order. Entering stops at the first failure
-    /// or an interruption ([`is_stopping`](Self::is_stopping)), so the
-    /// entered set then falls short of `targets` and the caller must not
-    /// run the Step. Called between Steps, when no Step Environment is
+    /// Move the Task Session's entered Job Environments to `targets`, in
+    /// order (How Jobs Are Run, Environment Parameters): exit entered
+    /// Environments, from the most recently entered, until what remains is a
+    /// prefix of `targets` whose every entry
+    /// [`matches`](EnteredEnvironment::matches), then enter the rest of
+    /// `targets` in order. Entering stops at the first failure or an
+    /// interruption ([`is_stopping`](Self::is_stopping)), so the entered set
+    /// then falls short of `targets` and the caller must
+    /// not run the Step. Called between Steps, when no Step Environment is
     /// entered. Exits go through
     /// [`exit_environments_down_to`](Self::exit_environments_down_to), so
     /// an Environment entered under a wrapper is exited through its
@@ -164,12 +326,7 @@ impl RunContext {
             .entered_envs
             .iter()
             .zip(targets)
-            .take_while(|(entered, target)| {
-                entered
-                    .job_environment
-                    .as_ref()
-                    .is_some_and(|job_env| job_env.matches(target))
-            })
+            .take_while(|(entered, target)| entered.matches(target))
             .count();
         self.exit_environments_down_to(kept).await;
         for target in &targets[kept..] {
@@ -182,8 +339,10 @@ impl RunContext {
             // Environment's scope from the table it is given.
             self.enter_environment(
                 target.env,
-                &target.env.name,
                 target.env.resolved_symtab.clone(),
+                target.document.clone(),
+                target.profile,
+                None,
                 target.values,
                 Some(target.index),
             )
@@ -191,24 +350,92 @@ impl RunContext {
         }
     }
 
-    /// Enter `env`, with `values` as its Environment parameter values
-    /// (`ENV_PARAMS`) when it declares parameters. The values are printed
-    /// after the banner, as given (before path mapping). `job_index` is the
+    /// The symbol table a Task Session action resolves against: `base` (or
+    /// `fallback`, or the submission's `Param.*` table) with the
+    /// `Service.<name>.<port>.port` / `.connectAddress` of every READY
+    /// Service the entity may see layered on (Template Schemas §9 scope
+    /// list; §1.2.2 items 2–3): for a Task or Step Environment
+    /// ([`Visibility::Step`]) the Job Template's inline Services whose scope
+    /// includes the Step and the attached Services bound to its
+    /// `externalServices`; for a Job Environment
+    /// ([`Visibility::Environment`]) the Services of `document` — and, for
+    /// the Job Template's own, the bound requirements — it lists in its
+    /// `dependencies`. Without Services in scope, `base` unchanged — the
+    /// pre-RFC-0009 behavior.
+    fn task_symtab(
+        &self,
+        base: Option<&SerializedSymbolTable>,
+        fallback: Option<&SerializedSymbolTable>,
+        document: &Document,
+        visibility: Visibility<'_>,
+    ) -> Result<EnvSymtab, RunError> {
+        let in_scope = self.services.task_scope_endpoints(document, visibility);
+        if in_scope.is_empty() {
+            return Ok(base.cloned());
+        }
+        let service_table = build_service_symbol_table(&in_scope, None)
+            .map_err(|e| format!("Failed to build the Service.* symbol table: {e}"))?;
+        let service_entries = SerializedSymbolTable::from_symtab(&service_table)
+            .as_value()
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut entries = base
+            .or(fallback)
+            .unwrap_or(&self.base_symtab)
+            .as_value()
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        entries.extend(service_entries);
+        Ok(Some(SerializedSymbolTable::from_value(
+            serde_json::Value::Array(entries),
+        )))
+    }
+
+    /// Enter `env`, declared by `document`, in the Task Session,
+    /// layering the `Service.*` symbols in scope (see
+    /// [`task_symtab`](Self::task_symtab); `step` names the Step for a Step
+    /// Environment, which follows the Step's `dependencies` — a Job
+    /// Environment, `step` `None`, follows its own) onto `symtab` (or the
+    /// Environment's own `resolved_symtab`). `profile` is that document's
+    /// extension profile:
+    /// `Some` for an attached Environment Template, whose strings are then
+    /// evaluated under its own extensions rather than the Job Template's
+    /// (the Task Session's profile); `None` for the Job Template's own
+    /// Environments.
+    ///
+    /// `values` are its Environment parameter values (`ENV_PARAMS`) when
+    /// it declares parameters; they are printed after the banner, as given
+    /// (before path mapping), and kept for re-entry. `job_index` is the
     /// Environment's index in the combined Job's `job_environments`, or
     /// `None` for a Step Environment.
+    #[allow(clippy::too_many_arguments)]
     async fn enter_environment(
         &mut self,
         env: &Environment,
-        name: &str,
         symtab: EnvSymtab,
+        document: Document,
+        profile: Option<&ModelProfile>,
+        step: Option<&StepRef>,
         values: Option<&EnvironmentParameterValues>,
         job_index: Option<usize>,
     ) {
-        let job_environment = job_index.map(|index| EnteredJobEnvironment {
-            index,
-            values: values.cloned(),
-        });
-        self.print_action_banner(&format!("Entering Environment: {name}"));
+        let visibility = step.map_or(Visibility::Environment(env), |s| Visibility::Step(&s.name));
+        let resolved = match self.task_symtab(
+            symtab.as_ref(),
+            env.resolved_symtab.as_ref(),
+            &document,
+            visibility,
+        ) {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                eprintln!("ERROR: Environment setup failed: {e}");
+                self.session_failed = true;
+                return;
+            }
+        };
+        self.print_action_banner(&format!("Entering Environment: {}", env.name));
         if let Some(values) = values {
             println!("{}\tEnvironment parameter values:", self.timestamp());
             for (name, ty, value) in crate::common::environment_parameter_entries(values) {
@@ -217,14 +444,26 @@ impl RunContext {
         }
         match self
             .session
-            .enter_environment_with_parameters(env, symtab.as_ref(), values, None, None)
+            .enter_environment_with_parameters_and_profile(
+                env,
+                resolved.as_ref(),
+                values,
+                None,
+                None,
+                profile,
+            )
             .await
         {
-            Ok((identifier, _output)) => self.entered_envs.push(EnteredEnvironment {
+            Ok((identifier, _stdout)) => self.entered_envs.push(EnteredEnvironment {
                 identifier,
-                name: name.to_string(),
+                env: env.clone(),
+                document,
+                step: step.cloned(),
+                profile: profile.cloned(),
                 symtab,
-                job_environment,
+                values: values.cloned(),
+                resolved,
+                job_index,
             }),
             Err(e) => {
                 eprintln!("ERROR: Environment setup failed: {e}");
@@ -242,9 +481,14 @@ impl RunContext {
                     {
                         self.entered_envs.push(EnteredEnvironment {
                             identifier: identifier.clone(),
-                            name: name.to_string(),
+                            env: env.clone(),
+                            document,
+                            step: step.cloned(),
+                            profile: profile.cloned(),
                             symtab,
-                            job_environment,
+                            values: values.cloned(),
+                            resolved,
+                            job_index,
                         });
                     }
                 }
@@ -259,10 +503,10 @@ impl RunContext {
                 .entered_envs
                 .pop()
                 .expect("environment count checked by loop guard");
-            self.print_action_banner(&format!("Exiting Environment: {}", entered.name));
+            self.print_action_banner(&format!("Exiting Environment: {}", entered.env.name));
             if let Err(e) = self
                 .session
-                .exit_environment(&entered.identifier, entered.symtab.as_ref(), true, None)
+                .exit_environment(&entered.identifier, entered.resolved.as_ref(), true, None)
                 .await
             {
                 eprintln!("ERROR: Environment teardown failed: {e}");
@@ -271,25 +515,507 @@ impl RunContext {
         }
     }
 
+    /// How Jobs Are Run "Service lifecycle" constraint 3, the readiness
+    /// gate: start every active Service that is not yet READY and wait for
+    /// it. Records a FAILED Service as a failed run, and ends the Task
+    /// Session when a Service began a new Service Session and the Session
+    /// holds its old endpoint ([`end_session_for_new_service_sessions`](Self::end_session_for_new_service_sessions)).
+    /// The scope of a `RERUN` relaunch the gate observed is added to
+    /// `pending_rerun`. The gate is given the pending `RERUN` scope, if
+    /// any, as the scope about to be returned to the queue: its completed
+    /// Tasks are returned before the relaunch ("Service failure and
+    /// restart" step 3), so the gate starts or relaunches no Service, first
+    /// time or again, while a Step it lists is among those being returned
+    /// ([`ServiceManager::gate`](services::ServiceManager::gate)).
+    async fn gate_services(&mut self) -> Result<(), RunError> {
+        let pending = self.pending_rerun.clone();
+        self.gate_services_for(pending.as_ref(), None)
+            .await
+            .map(|_| ())
+    }
+
+    /// The readiness gate for the requeue of `scope` (the scope of the
+    /// `RERUN` relaunches about to return their Steps to the queue), as
+    /// [`gate_services`](Self::gate_services), with `scope` and any pending
+    /// one as the scope being returned.
+    async fn gate_services_for_requeue(&mut self, scope: &ServiceScope) -> Result<(), RunError> {
+        let requeue = merge_scopes(self.pending_rerun.clone(), scope);
+        self.gate_services_for(Some(&requeue), None)
+            .await
+            .map(|_| ())
+    }
+
+    /// The readiness gate before `step` is entered, and before each of its
+    /// Tasks, as [`gate_services`](Self::gate_services). Returns the
+    /// pending `RERUN` scope, taken, when the gate holds a Service in whose
+    /// scope `step` falls until a Step being returned has completed again
+    /// ([`ServiceManager::held_for_step`](services::ServiceManager::held_for_step)):
+    /// no Task of `step` can run before that Service is READY (lifecycle
+    /// constraint 3), which is after the requeue, and none of its
+    /// Environments is entered before then (constraint 2), so `step` waits
+    /// for the requeue. Unless the requeue returns it, it resumes after the
+    /// requeue at its first Task that has not completed
+    /// (`execution::TaskWalk`). The Task Session is then not ended here
+    /// for the Services that began a new Service Session, nor replaced if
+    /// the gate exited its Environments for a deferred stop: the Step
+    /// unwinds, and the requeue exits every Environment and replaces the
+    /// Session.
+    async fn gate_services_for_step(
+        &mut self,
+        step: &str,
+    ) -> Result<Option<ServiceScope>, RunError> {
+        let pending = self.pending_rerun.clone();
+        self.gate_services_for(pending.as_ref(), Some(step)).await
+    }
+
+    async fn gate_services_for(
+        &mut self,
+        requeue: Option<&ServiceScope>,
+        step: Option<&str>,
+    ) -> Result<Option<ServiceScope>, RunError> {
+        if !self.services.any_registered() {
+            return Ok(None);
+        }
+        let holders = self.task_session_holders();
+        let mut outcome = self.services.gate(requeue, &holders).await?;
+        // Lifecycle constraint 6: the gate stopped before stopping a Service
+        // that an Environment the Task Session is inside lists. Exit the Task
+        // Session's Environments first, so that Environment's onExit still
+        // reaches it, then let the gate stop it. The second pass is given
+        // the first pass's `RERUN` scope with the requeue's, so it holds the
+        // same Services the first would have (lifecycle constraint 2).
+        let mut exited = None;
+        if !outcome.deferred_stops.is_empty() {
+            let stopping = std::mem::take(&mut outcome.deferred_stops);
+            let Some(environments) = self.exit_task_session_before_stopping(&stopping).await else {
+                // The run is stopping: nothing more is started.
+                return Ok(None);
+            };
+            exited = Some(environments);
+            let returning = match &outcome.rerun {
+                Some(rerun) => Some(merge_scopes(requeue.cloned(), rerun)),
+                None => requeue.cloned(),
+            };
+            let later = self.services.gate(returning.as_ref(), &[]).await?;
+            outcome.absorb(later);
+        }
+        if let Some(failure) = outcome.failure {
+            self.record_service_failure(failure);
+            return Ok(None);
+        }
+        if let Some(scope) = &outcome.rerun {
+            self.add_pending_rerun(scope);
+        }
+        if let Some(step) = step.filter(|_| self.pending_rerun.is_some()) {
+            if let Some(held) = self.services.held_for_step(step) {
+                println!(
+                    "{}\tStep '{step}' waits for the requeue: {held}",
+                    self.timestamp()
+                );
+                // An exited Task Session is replaced by the requeue.
+                return Ok(self.take_pending_rerun());
+            }
+        }
+        match exited {
+            Some(_) if self.is_stopping() => {}
+            Some(environments) => {
+                self.replace_task_session_for_remaining_tasks()?;
+                self.reenter_environments(environments).await;
+            }
+            None => {
+                self.end_session_for_new_service_sessions(&outcome.new_sessions)
+                    .await?
+            }
+        }
+        Ok(None)
+    }
+
+    /// The Environments the Task Session is inside, each with the names of
+    /// the Services it lists, for the readiness gate
+    /// ([`ServiceManager::gate`](services::ServiceManager::gate)).
+    fn task_session_holders(&self) -> Vec<TaskSessionHolder> {
+        self.entered_envs
+            .iter()
+            .map(|e| TaskSessionHolder {
+                document: e.document.clone(),
+                names: self.services.listed_names(&|name| e.lists(name)),
+            })
+            .filter(|h| !h.names.is_empty())
+            .collect()
+    }
+
+    /// Lifecycle constraint 6 for a stop under How Jobs Are Run "Service
+    /// failure and restart" step 8: the gate is about to stop `stopping`
+    /// (Services that will begin a new Service Session), and the Task
+    /// Session is inside an Environment that lists one of them. Exit every
+    /// Environment the Task Session entered, in reverse order, while those
+    /// Services still run; the Session runs no further Tasks. Returns the
+    /// Environments it had entered, for the caller to enter again in a new
+    /// Task Session once the gate has finished, or `None` when the run is
+    /// stopping.
+    async fn exit_task_session_before_stopping(
+        &mut self,
+        stopping: &[services::ServiceKey],
+    ) -> Option<Vec<EnteredEnvironment>> {
+        let holders: Vec<String> = self
+            .entered_envs
+            .iter()
+            .filter(|e| {
+                self.services
+                    .lists_one_of(&e.document, &|name| e.lists(name), stopping)
+            })
+            .map(|e| format!("'{}'", e.env.name))
+            .collect();
+        let services: Vec<String> = stopping.iter().map(ToString::to_string).collect();
+        let (environments, list) = if holders.len() == 1 {
+            ("Environment", "lists")
+        } else {
+            ("Environments", "list")
+        };
+        let which = if services.len() == 1 {
+            "it"
+        } else {
+            "one of them"
+        };
+        let exits = if holders.len() == 1 { "it" } else { "them" };
+        let runs = if services.len() == 1 {
+            "it still runs"
+        } else {
+            "they still run"
+        };
+        println!(
+            "{}\tEnding the Task Session before stopping {}: the Session entered {environments} {}, \
+             which {list} {which}, and exits {exits} while {runs}; the remaining Tasks run in a new \
+             Task Session",
+            self.timestamp(),
+            services.join(", "),
+            holders.join(", "),
+        );
+        self.exit_task_session_environments().await
+    }
+
+    /// Exit every Environment the Task Session entered, in reverse order.
+    /// Returns the Environments it had entered, to enter again in a new
+    /// Session, or `None` when the run is stopping.
+    async fn exit_task_session_environments(&mut self) -> Option<Vec<EnteredEnvironment>> {
+        let to_reenter: Vec<EnteredEnvironment> = self.entered_envs.clone();
+        self.exit_environments_down_to(0).await;
+        if self.is_stopping() {
+            return None;
+        }
+        Some(to_reenter)
+    }
+
+    /// Replace the Task Session, whose Environments have been exited, with a
+    /// new one for the remaining Tasks.
+    fn replace_task_session_for_remaining_tasks(&mut self) -> Result<(), RunError> {
+        let replacement = self.session_settings.create()?;
+        self.replace_task_session(replacement, "the remaining Tasks");
+        Ok(())
+    }
+
+    /// Enter `environments` again, in order, in the new Task Session, with
+    /// the current endpoints of the Services they list.
+    async fn reenter_environments(&mut self, environments: Vec<EnteredEnvironment>) {
+        for e in environments {
+            if self.is_stopping() {
+                break;
+            }
+            self.enter_environment(
+                &e.env,
+                e.symtab,
+                e.document,
+                e.profile.as_ref(),
+                e.step.as_ref(),
+                e.values.as_ref(),
+                e.job_index,
+            )
+            .await;
+        }
+    }
+
+    /// How Jobs Are Run "Service failure and restart" step 7, at the
+    /// requeue of `scope`: stop each Service with a Session that lists a
+    /// Step the requeue returns, to start again once the Step has completed
+    /// again, and apply the `completedTasks` of each such Service that had
+    /// stopped because its scope completed
+    /// ([`ServiceManager::stop_services_listing_returned_steps`](services::ServiceManager::stop_services_listing_returned_steps)),
+    /// and end a Task Session that holds a stopped one's endpoint, as for
+    /// any new Service Session. Returns the union of the scopes whose
+    /// completed Tasks those Services' `completedTasks` returns to the
+    /// queue, and every Step the requeue returns: `scope`'s and theirs,
+    /// with the Steps that depend on them
+    /// ([`ServiceManager::requeue_returns`](services::ServiceManager::requeue_returns)
+    /// computes the same set before the requeue, for lifecycle constraint 2).
+    async fn stop_services_listing_returned_steps(
+        &mut self,
+        scope: &ServiceScope,
+    ) -> Result<(Option<ServiceScope>, BTreeSet<String>), RunError> {
+        if !self.services.any_registered() {
+            return Ok((None, self.services.returned_steps(scope)));
+        }
+        let (outcome, returned) = self
+            .services
+            .stop_services_listing_returned_steps(scope)
+            .await;
+        self.end_session_for_new_service_sessions(&outcome.new_sessions)
+            .await?;
+        Ok((outcome.rerun, returned))
+    }
+
+    /// How Jobs Are Run "Service failure and restart" step 8: when a
+    /// Service begins a new Service Session (`new_sessions`), a Task
+    /// Session that entered an Environment that lists it holds its old
+    /// endpoint in that Environment's `variables` and actions, so it runs no
+    /// further Tasks. It is ended, exiting its Environments in the reverse
+    /// of the order it entered them, as at the end of any Session, and the
+    /// remaining Tasks run in a new Task Session, which enters the same
+    /// Environments with the current endpoints. The gate has made every
+    /// such Service READY first. A Session that entered no such Environment
+    /// is kept: a Task reads `Service.*` afresh when it runs.
+    async fn end_session_for_new_service_sessions(
+        &mut self,
+        new_sessions: &[services::ServiceKey],
+    ) -> Result<(), RunError> {
+        let holders: Vec<String> = self
+            .entered_envs
+            .iter()
+            .filter(|e| {
+                self.services
+                    .lists_one_of(&e.document, &|name| e.lists(name), new_sessions)
+            })
+            .map(|e| format!("'{}'", e.env.name))
+            .collect();
+        if holders.is_empty() {
+            return Ok(());
+        }
+        let services: Vec<String> = new_sessions.iter().map(ToString::to_string).collect();
+        let (environments, list) = if holders.len() == 1 {
+            ("Environment", "lists")
+        } else {
+            ("Environments", "list")
+        };
+        let which = if services.len() == 1 {
+            "it"
+        } else {
+            "one of them"
+        };
+        println!(
+            "{}\tEnding the Task Session: {} began a new Service Session, and the Session entered \
+             {environments} {}, which {list} {which}; the remaining Tasks run in a new Task Session",
+            self.timestamp(),
+            services.join(", "),
+            holders.join(", "),
+        );
+        let Some(to_reenter) = self.exit_task_session_environments().await else {
+            return Ok(());
+        };
+        self.replace_task_session_for_remaining_tasks()?;
+        self.reenter_environments(to_reenter).await;
+        Ok(())
+    }
+
+    fn add_pending_rerun(&mut self, scope: &ServiceScope) {
+        self.pending_rerun = Some(merge_scopes(self.pending_rerun.take(), scope));
+    }
+
+    /// The pending `RERUN` scope, if any, once a Step has completed, or at
+    /// the requeue (a second Service's scope the requeue gate observed): its
+    /// completed Tasks return to the queue now.
+    pub(super) fn take_pending_rerun(&mut self) -> Option<ServiceScope> {
+        self.pending_rerun.take()
+    }
+
+    /// The pending `RERUN` scope when it contains `step`: a Task of that
+    /// Step must not start (its Step's completed Tasks are being returned).
+    fn take_pending_rerun_for(&mut self, step: &str) -> Option<ServiceScope> {
+        if self
+            .pending_rerun
+            .as_ref()
+            .is_some_and(|s| s.contains(step))
+        {
+            self.pending_rerun.take()
+        } else {
+            None
+        }
+    }
+
+    /// Replace the Task Session, every Environment of which has been
+    /// exited, with `replacement`, which runs `tasks` (for the log): after
+    /// a `RERUN`, whose canceled Task left the Session ending-only, and
+    /// after a Service the Session's Environments list began a new Service
+    /// Session ([`end_session_for_new_service_sessions`](Self::end_session_for_new_service_sessions)).
+    /// The old Session is cleaned up unless the run preserves working
+    /// directories.
+    fn replace_task_session(&mut self, replacement: Session, tasks: &str) {
+        debug_assert!(self.entered_envs.is_empty());
+        let mut old = std::mem::replace(&mut self.session, replacement);
+        if self.session_settings.preserve {
+            self.preserved_working_dirs
+                .push(old.working_directory().to_path_buf());
+        } else {
+            old.cleanup();
+        }
+        println!(
+            "{}\tNew Task Session for {tasks}: {}",
+            self.timestamp(),
+            self.session.working_directory().display()
+        );
+    }
+
+    fn record_service_failure(&mut self, failure: ServiceFailure) {
+        self.failed_services.push(failure);
+        self.session_failed = true;
+    }
+
+    /// Run one Task of `step` after the readiness gate, watching the READY
+    /// Services' `onRun` for an exit while it runs (How Jobs Are Run
+    /// "Service failure and restart" step 1): under `RERUN` the Task is
+    /// canceled and requeued; under `KEEP` it continues while the Service
+    /// relaunches, unless the Service lists a Step a pending `RERUN`
+    /// returns, which holds the relaunch until that Step has completed
+    /// again. The failure is handled with every other failure a poll then
+    /// observes ([`ServiceManager::failures_observed_with`](services::ServiceManager::failures_observed_with)),
+    /// in one [`ServiceManager::begin_recovery`](services::ServiceManager::begin_recovery)
+    /// call given the pending scope, so a `RERUN` among them holds the
+    /// others' relaunches too. When a Service in whose scope the Step
+    /// falls becomes FAILED while the Task runs, the Task is canceled and
+    /// fails (step 4); it is not requeued.
+    ///
+    /// `param_lines` are printed under the "Running Task" banner (one
+    /// `name = value` line per Task parameter).
     async fn run_task(
         &mut self,
         step: &Step,
         task_values: Option<&TaskParameterSet>,
-    ) -> Result<f64, RunError> {
+        param_lines: &[String],
+    ) -> Result<TaskRun, RunError> {
+        if let Some(scope) = self.gate_services_for_step(&step.name).await? {
+            return Ok(TaskRun::Rerun(scope));
+        }
+        if let Some(scope) = self.take_pending_rerun_for(&step.name) {
+            return Ok(TaskRun::Rerun(scope));
+        }
+        if self.is_stopping() {
+            return Ok(TaskRun::Aborted);
+        }
+        // A Task belongs to the Job Template: it sees the inline Services
+        // whose scope includes its Step and the bound required Services.
+        let symtab = self.task_symtab(
+            step.resolved_symtab.as_ref(),
+            None,
+            &Document::JobTemplate,
+            Visibility::Step(&step.name),
+        )?;
+        self.print_banner("Running Task");
+        if !param_lines.is_empty() {
+            println!("{}\tParameter values:", self.timestamp());
+            for line in param_lines {
+                println!("{}\t{line}", self.timestamp());
+            }
+        }
+        let cancel = self.session.cancel_handle();
         let task_start = Instant::now();
-        let result = self
-            .session
-            .run_task(
+        let mut rerun: Option<ServiceScope> = None;
+        let mut failed_by_service = false;
+        let result = {
+            let Self {
+                session,
+                services,
+                pending_rerun,
+                ..
+            } = self;
+            let mut task = Box::pin(session.run_task(
                 &step.name,
                 &step.script,
                 task_values,
-                step.resolved_symtab.as_ref(),
+                symtab.as_ref(),
                 None,
-            )
-            .await
-            .map_err(|e| format!("Step '{}': {e}", step.name))?;
+            ));
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    r = &mut task => break r,
+                    e = services.wait_in_task_event() => e,
+                };
+                let detected = match event {
+                    services::InTaskEvent::Instance(d) => d,
+                    services::InTaskEvent::Failed(scope) => {
+                        if !scope.contains(&step.name) {
+                            continue;
+                        }
+                        println!(
+                            "{}\tCanceling the running Task of Step '{}': a Service in whose \
+                             scope it falls is FAILED; the Task fails and is not retried",
+                            crate::format_log_timestamp(),
+                            step.name
+                        );
+                        cancel.cancel(None, false);
+                        failed_by_service = true;
+                        break task.await;
+                    }
+                };
+                // Every failure a poll observes with this one is handled
+                // with it, so the Steps their `RERUN`s return are decided
+                // before any of their relaunches begins.
+                let detected = services.failures_observed_with(detected);
+                let mut in_scope: Option<ServiceScope> = None;
+                for (policy, scope) in services
+                    .begin_recovery(detected, pending_rerun.as_ref())
+                    .await
+                {
+                    if policy != Some(openjd_model::job::CompletedTasksPolicy::Rerun) {
+                        continue;
+                    }
+                    if scope.contains(&step.name) {
+                        in_scope = Some(merge_scopes(in_scope.take(), &scope));
+                    } else {
+                        // Only the Tasks in the Service's scope are canceled
+                        // ("Service failure and restart" step 1): this one
+                        // continues, and the scope's completed Tasks are
+                        // returned once its Step completes.
+                        *pending_rerun = Some(merge_scopes(pending_rerun.take(), &scope));
+                    }
+                }
+                let Some(scope) = in_scope else {
+                    continue;
+                };
+                println!(
+                    "{}\tCanceling the running Task of Step '{}': a Service with \
+                     completedTasks: RERUN is UNREADY; the Task returns to the queue",
+                    crate::format_log_timestamp(),
+                    step.name
+                );
+                cancel.cancel(None, false);
+                rerun = Some(merge_scopes(rerun.take(), &scope));
+                break task.await;
+            }
+        };
+        let result = result.map_err(|e| format!("Step '{}': {e}", step.name))?;
         let task_duration = task_start.elapsed().as_secs_f64();
+        if failed_by_service {
+            println!(
+                "{}\tTask canceled; it fails with its Service's scope",
+                self.timestamp()
+            );
+            // The Service's failure itself is recorded when the next gate
+            // or scope stop collects its FAILED outcome
+            // (`record_service_failure`). Setting the flag now stops the run
+            // at once (`is_stopping`), before this Step starts another Task
+            // or the next Step enters its Step Environments.
+            self.session_failed = true;
+            return Ok(TaskRun::Completed(task_duration));
+        }
 
+        if let Some(scope) = rerun {
+            println!(
+                "{}\tTask canceled; it returns to the queue (not a Task failure)",
+                self.timestamp()
+            );
+            // A scope still waiting for a Step to complete joins this one
+            // at the requeue (`run_workload` takes it after its gate).
+            return Ok(TaskRun::Rerun(scope));
+        }
         println!(
             "{}\tProcess exited with code: {}",
             self.timestamp(),
@@ -299,7 +1025,7 @@ impl RunContext {
         if result.state != ActionState::Success {
             self.session_failed = true;
         }
-        Ok(task_duration)
+        Ok(TaskRun::Completed(task_duration))
     }
 
     fn record_interruption(&mut self) {
@@ -348,8 +1074,9 @@ pub struct RunArgs {
     #[arg(long = "tasks", conflicts_with_all = ["task_params", "maximum_tasks"])]
     pub tasks: Option<String>,
 
-    /// Environment Template files, attached in the order given; their
-    /// Environments are entered before the Job's own (repeatable)
+    /// Environment Template files, attached in the order given, as a queue
+    /// would: their Environments are entered before the Job's own, and
+    /// (SERVICE extension) their Services are added to the Job (repeatable)
     #[arg(long = "environment", alias = "env")]
     pub environments: Vec<PathBuf>,
 
@@ -374,11 +1101,13 @@ pub struct RunArgs {
     #[arg(long = "extensions")]
     pub extensions: Option<String>,
 
-    /// Preserve session working directory after completion
+    /// Preserve the Session working directories (the Task Session's and each
+    /// Service Session's) after completion
     #[arg(long)]
     pub preserve: bool,
 
-    /// Enable verbose logging while running the Session
+    /// Enable verbose logging while running the Session, including every
+    /// Service health-probe result
     #[arg(long)]
     pub verbose: bool,
 
@@ -399,7 +1128,42 @@ pub async fn execute(args: RunArgs) -> Result<(), RunError> {
     execution::execute(args).await
 }
 
-/// Resolve step dependencies transitively, returning indices in execution order.
+/// The Job with each Service's Step `dependencies` folded into its Steps'
+/// (Template Schemas §9 item 4): a Step in the scope of a Service that
+/// depends on Step `D` cannot run before `D` has completed, since its Tasks
+/// wait for the Service and the Service waits for `D`. A Service's scope
+/// already includes the Steps that reach it through other Services (§9.1
+/// rule 2), so a chain `Use -> Service Front -> Service Back -> Prepare`
+/// folds `Prepare` into `Use` through Back's scope. The result orders the
+/// run so the implied edges hold; the Job's own `steps` are not changed
+/// otherwise. A Service whose scope is every Step lists no Step (validation
+/// rejects it), so nothing is folded for it; `service` entries are the
+/// Service gate's concern and are not folded.
+fn with_implied_step_dependencies(job: &Job) -> Job {
+    let mut ordered = job.clone();
+    for service in job.services.iter().flatten() {
+        let Some(scope) = service.scope.step_names() else {
+            continue;
+        };
+        let step_deps: Vec<&str> = service.depends_on_steps().collect();
+        if step_deps.is_empty() {
+            continue;
+        }
+        for step in ordered.steps.iter_mut().filter(|s| scope.contains(&s.name)) {
+            let existing = step.dependencies.get_or_insert_with(Vec::new);
+            for dep in &step_deps {
+                if *dep != step.name && !existing.iter().any(|d| d.step() == Some(dep)) {
+                    existing.push(openjd_model::job::StepDependency::on_step(*dep));
+                }
+            }
+        }
+    }
+    ordered
+}
+
+/// Resolve step dependencies transitively, returning indices in execution
+/// order. A `service` entry (RFC 0009) names a Service, not a Step, and is
+/// skipped.
 fn resolve_step_dependencies(job: &openjd_model::job::Job, target_idx: usize) -> Vec<usize> {
     let step_name_to_idx: HashMap<String, usize> = job
         .steps
@@ -421,7 +1185,10 @@ fn resolve_step_dependencies(job: &openjd_model::job::Job, target_idx: usize) ->
         }
         if let Some(deps) = &job.steps[idx].dependencies {
             for dep in deps {
-                if let Some(&dep_idx) = name_to_idx.get(&dep.depends_on) {
+                let Some(step) = dep.step() else {
+                    continue;
+                };
+                if let Some(&dep_idx) = name_to_idx.get(step) {
                     visit(job, dep_idx, name_to_idx, visited, order);
                 }
             }
@@ -453,6 +1220,7 @@ mod tests {
             sticky_bit_policy: Default::default(),
             debug_collect_stdout: false,
             echo_openjd_directives: true,
+            log_tag: None,
             limits: Default::default(),
         })
         .unwrap();
@@ -464,7 +1232,29 @@ mod tests {
             started_at: Instant::now(),
             tasks_run: 0,
             session_failed: false,
-            preserved_dir: None,
+            services: ServiceManager::new(services::ServiceRunConfig {
+                job_parameter_values: HashMap::new(),
+                path_mapping_rules: None,
+                retain_working_dir: false,
+                profile: openjd_model::ModelProfile::default(),
+                attached_profiles: Vec::new(),
+                requirement_bindings: Vec::new(),
+                base_symtab: SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new()),
+                cancel_token: CancellationToken::new(),
+                limits: Default::default(),
+            }),
+            failed_services: Vec::new(),
+            session_settings: execution::SessionSettings {
+                param_values: HashMap::new(),
+                path_rules: Vec::new(),
+                preserve: false,
+                profile: openjd_model::ModelProfile::default(),
+                cancel_token: CancellationToken::new(),
+            },
+            base_symtab: SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new()),
+            preserved_working_dirs: Vec::new(),
+            pending_rerun: None,
+            step_walks: HashMap::new(),
         };
 
         ctx.record_interruption();

@@ -84,17 +84,29 @@ pub fn check_capability_name(
     check_capability_reserved_scope(name, standard, path, errors);
 }
 
-/// Whether a host has exactly one value of attribute `name` (§3.3.2.1,
-/// §3.3.3 item 2.1): `attr.worker.os.family` and `attr.worker.cpu.arch`,
-/// compared ignoring case. Their `allOf` may hold at most one value.
+/// Whether a host has at most one value of attribute `name` (§3.3.2.1,
+/// §3.3.3 item 2.1): exactly one of `attr.worker.os.family` and
+/// `attr.worker.cpu.arch`, and at most one of RFC 0009's
+/// `attr.worker.preemptible`, compared ignoring case. Their `allOf` may
+/// hold at most one value.
 pub fn is_single_valued_attribute(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name == "attr.worker.os.family" || name == "attr.worker.cpu.arch"
+    single_valued_host_count(name).is_some()
+}
+
+/// How many values of the single-valued attribute `name` a host has, for
+/// messages: `"exactly one"` or `"at most one"`; `None` for any other
+/// attribute ([`is_single_valued_attribute`]).
+pub(crate) fn single_valued_host_count(name: &str) -> Option<&'static str> {
+    match name.to_lowercase().as_str() {
+        "attr.worker.os.family" | "attr.worker.cpu.arch" => Some("exactly one"),
+        "attr.worker.preemptible" => Some("at most one"),
+        _ => None,
+    }
 }
 
 /// Check the rule that `allOf` on the single-valued standard attributes
-/// (`attr.worker.os.family`, `attr.worker.cpu.arch`) has at most one
-/// element (§3.3.2.1), for an attribute whose name is known.
+/// ([`is_single_valued_attribute`]) has at most one element (§3.3.2.1),
+/// for an attribute whose name is known.
 ///
 /// Counted on the elements that certainly contribute exactly one resolved
 /// element: literals, and multi-segment format strings, which always
@@ -195,7 +207,7 @@ pub fn validate_env_var_name(name: &str, path: &[PathElement], errors: &mut Vali
 
 /// Where an Environment sits, which decides whether it may declare
 /// parameters and `hostRequirements` (ENV_PARAMS, Template Schemas §4,
-/// after item 10).
+/// after item 11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnvPlacement {
     /// A `jobEnvironments` entry or an Environment Template's
@@ -288,8 +300,33 @@ pub(crate) fn validate_parameter_definitions<D>(
     }
 }
 
+/// RFC 0009 (§3.2): the hint for a `<StepDependency>` whose key does not
+/// match what its name is. For a `dependsOn: X` that names no Step, when a
+/// Service (declared or required) named `X` exists among `other_kind`:
+/// `; did you mean 'service: X'?`. For a `service: X` that names no
+/// Service, when a Step named `X` exists among `other_kind`: `; did you
+/// mean 'dependsOn: X'?`. Otherwise `.`, closing the `dependency '…' not
+/// found` sentence the hint is appended to. A `step: X` is treated as a
+/// `dependsOn: X`; an `environment: X` gets no hint.
+pub fn dependency_kind_hint<'a>(
+    target: crate::template::DependencyTarget<'_>,
+    other_kind: impl IntoIterator<Item = &'a str>,
+) -> String {
+    use crate::template::{DependencyTarget, StepKey};
+    let (name, suggested) = match target {
+        DependencyTarget::Step(name, _) => (name, DependencyTarget::Service(name)),
+        DependencyTarget::Service(name) => (name, DependencyTarget::Step(name, StepKey::DependsOn)),
+        DependencyTarget::Environment(_) => return ".".to_string(),
+    };
+    if other_kind.into_iter().any(|n| n == name) {
+        format!("; did you mean '{suggested}'?")
+    } else {
+        ".".to_string()
+    }
+}
+
 /// Most names a message's name list shows.
-const MAX_LISTED_NAMES: usize = 50;
+pub(crate) const MAX_LISTED_NAMES: usize = 50;
 
 /// Most bytes a message's name list takes; the first name is listed even
 /// when it alone is longer.
@@ -365,6 +402,8 @@ impl<T, M> ByValues<T, M> {
 
 /// `Step 'A'`, or `Steps 'A' and 'B'`, for the Step names `names` (one or
 /// more), quoted and listed as [`name_list`] lists them.
+/// [`entity_list`](crate::job::create_job::host_requirements::entity_list)
+/// gives the same phrase for labels that name Steps and Services.
 pub(crate) fn steps_phrase<S: AsRef<str>>(names: &[S]) -> String {
     let noun = if names.len() == 1 { "Step" } else { "Steps" };
     let quoted: Vec<String> = names.iter().map(|s| format!("'{}'", s.as_ref())).collect();

@@ -448,10 +448,12 @@ pub fn valid_path_rules(u: &mut Unstructured<'_>) -> Vec<PathMappingRule> {
     rules
 }
 
-/// The run-time library with `rules`, which must all be valid.
+/// The run-time library with `rules`, which must all be valid: the base
+/// revision's functions, without extensions, for the reason given on
+/// [`crate::gen::expr::validation_library`].
 fn runtime_library(rules: &[PathMappingRule]) -> Arc<FunctionLibrary> {
     let hc = HostContext::with_rules(rules.to_vec()).expect("rules are validated");
-    FunctionLibrary::for_profile(&ExprProfile::latest().with_host_context(hc))
+    FunctionLibrary::for_profile(&ExprProfile::current().with_host_context(hc))
 }
 
 fn eval_concrete(

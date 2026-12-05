@@ -8,9 +8,7 @@
 
 use std::str::FromStr;
 
-use crate::error::{
-    path_field, path_index, path_to_string, ModelError, PathElement, ValidationErrors,
-};
+use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
 use crate::template::constrained_strings::ExtensionName;
 use crate::template::validation as validate;
 use crate::template::{EnvironmentTemplate, JobTemplate};
@@ -305,29 +303,151 @@ fn canonical_case_message(kind: &str, written: &str, canonical: &str) -> String 
 /// is a [`ModelError::DecodeValidation`] that names where in the document
 /// it is, as model validation errors write paths: `steps[1] -> bogus:
 /// unknown field ...` for an unknown key. A missing key of the document
-/// itself has no location: ``missing field `steps` ``.
+/// itself has no location: ``missing field `steps` ``. For a property that
+/// an earlier draft of RFC 0009 (`SERVICE`) used, a hint follows the message
+/// (see [`super::decode_errors`]).
 fn decode_as<T: serde::de::DeserializeOwned>(
     template: serde_json::Value,
     version_str: &str,
 ) -> Result<T, ModelError> {
     serde_path_to_error::deserialize(template).map_err(|e| {
-        let path: Vec<PathElement> = e
-            .path()
-            .iter()
-            .filter_map(|segment| match segment {
-                serde_path_to_error::Segment::Map { key } => Some(PathElement::Field(key.clone())),
-                serde_path_to_error::Segment::Seq { index } => Some(PathElement::Index(*index)),
-                serde_path_to_error::Segment::Enum { .. }
-                | serde_path_to_error::Segment::Unknown => None,
-            })
-            .collect();
-        let at = if path.is_empty() {
-            String::new()
-        } else {
-            format!("{}: ", path_to_string(&path))
-        };
-        ModelError::DecodeValidation(format!("'{version_str}' failed checks: {at}{}", e.inner()))
+        let detail = super::decode_errors::located_message(e.path(), &e.inner().to_string());
+        ModelError::DecodeValidation(format!("'{version_str}' failed checks: {detail}"))
     })
+}
+
+/// A field that RFC 0009 (`SERVICE`) adds to a document of the base
+/// specification, by the shape of its value.
+#[derive(Clone, Copy)]
+enum ServiceOnlyField {
+    /// A list: `services`, `externalServices`, an Environment's
+    /// `dependencies`.
+    List,
+    /// An `<Action>`: the `onWrapService*` hooks of `<EnvironmentActions>`.
+    Action,
+    /// A name: the `service` key of a `<StepDependency>`.
+    Name,
+}
+
+impl ServiceOnlyField {
+    /// A value of this field's shape that stands for a written `null`. A
+    /// document that does not list `SERVICE` is rejected for writing the
+    /// field, whatever value of its shape it holds. The one message that
+    /// shows the value is a Step dependency's (`StepDependency::describe`,
+    /// for an entry that also names a Step), so a `Name` stands in as the
+    /// text `null`, the value as written.
+    fn written(self) -> serde_json::Value {
+        match self {
+            Self::List => serde_json::Value::Array(Vec::new()),
+            Self::Action => serde_json::json!({ "command": "written" }),
+            Self::Name => serde_json::Value::String("null".to_string()),
+        }
+    }
+}
+
+/// The `SERVICE`-only keys of an `<Environment>` (§4 item 8 and the RFC
+/// 0009 `onWrapService*` hooks), relative to the Environment.
+const SERVICE_ONLY_ENVIRONMENT_KEYS: [(&[&str], ServiceOnlyField); 5] = [
+    (&["dependencies"], ServiceOnlyField::List),
+    (
+        &["script", "actions", "onWrapServiceEnter"],
+        ServiceOnlyField::Action,
+    ),
+    (
+        &["script", "actions", "onWrapServiceRun"],
+        ServiceOnlyField::Action,
+    ),
+    (
+        &["script", "actions", "onWrapServiceHealthCheck"],
+        ServiceOnlyField::Action,
+    ),
+    (
+        &["script", "actions", "onWrapServiceExit"],
+        ServiceOnlyField::Action,
+    ),
+];
+
+/// In a document that does not list `SERVICE` (RFC 0009), replace every
+/// `SERVICE`-only key written as `null` with a value of its shape
+/// ([`ServiceOnlyField::written`]). serde decodes a `null` as `None` for an
+/// `Option` field, the same as an absent key, so without this the gates of
+/// template validation (`gate_services_*`, and the `onWrapService*` check of
+/// the wrap hooks) would accept a key that a document of the base
+/// specification cannot write. With it, a written key gets the gating error
+/// at the same path whether it holds `null` or another value of its shape (a
+/// value of another shape fails decoding). That error rejects the document, so
+/// the substituted value is never returned. A document that lists `SERVICE`
+/// is left alone, and its `null` keys are absent, except a Step
+/// dependency's `service`, whose `null` is a decode error at the key, as
+/// for every `<StepDependency>` key but `enableIf`.
+///
+/// This is the one list of the keys RFC 0009 adds to the base documents:
+/// the Job Template's `services` and `externalServices`, an Environment
+/// Template's `services`, every Environment's `dependencies` and
+/// `onWrapService*` hooks, and a Step dependency's `service`.
+fn mark_written_service_only_nulls(template: &mut serde_json::Value, is_job_template: bool) {
+    let lists_service = template
+        .get("extensions")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|list| list.iter().any(|e| e.as_str() == Some("SERVICE")));
+    if lists_service {
+        return;
+    }
+    fn mark(value: Option<&mut serde_json::Value>, keys: &[&str], field: ServiceOnlyField) {
+        let Some((last, parents)) = keys.split_last() else {
+            return;
+        };
+        let mut value = value;
+        for key in parents {
+            value = value.and_then(|v| v.get_mut(*key));
+        }
+        if let Some(slot) = value.and_then(|v| v.get_mut(*last)) {
+            if slot.is_null() {
+                *slot = field.written();
+            }
+        }
+    }
+    fn mark_environment(env: Option<&mut serde_json::Value>) {
+        let Some(env) = env else { return };
+        for (keys, field) in SERVICE_ONLY_ENVIRONMENT_KEYS {
+            mark(Some(&mut *env), keys, field);
+        }
+    }
+    fn each(value: Option<&mut serde_json::Value>) -> impl Iterator<Item = &mut serde_json::Value> {
+        value
+            .and_then(serde_json::Value::as_array_mut)
+            .into_iter()
+            .flatten()
+    }
+    mark(Some(&mut *template), &["services"], ServiceOnlyField::List);
+    if !is_job_template {
+        mark_environment(template.get_mut("environment"));
+        return;
+    }
+    mark(
+        Some(&mut *template),
+        &["externalServices"],
+        ServiceOnlyField::List,
+    );
+    for env in each(template.get_mut("jobEnvironments")) {
+        mark_environment(Some(env));
+    }
+    for step in each(template.get_mut("steps")) {
+        for dep in each(step.get_mut("dependencies")) {
+            mark(Some(dep), &["service"], ServiceOnlyField::Name);
+        }
+        for env in each(step.get_mut("stepEnvironments")) {
+            mark_environment(Some(env));
+        }
+    }
+}
+
+/// Whether a decoded `extensions` list names `SERVICE` (RFC 0009).
+fn lists_service_extension(extensions: Option<&[ExtensionName]>) -> bool {
+    extensions
+        .into_iter()
+        .flatten()
+        .any(|e| e.as_str() == "SERVICE")
 }
 
 /// Decode and validate a job template from a YAML value.
@@ -369,12 +489,13 @@ pub fn decode_job_template(
     let mut task_type_names = Vec::new();
     collect_written_type_names(&template, &mut job_type_names, &mut task_type_names);
 
+    let mut template = template;
+    mark_written_service_only_nulls(&mut template, true);
     let jt: JobTemplate = match version.revision() {
         // Future revisions may decode into a different struct layout.
         // Making the match explicit now localizes the dispatch point.
         SpecificationRevision::V2023_09 => decode_as(template, &version_str)?,
     };
-
     // Build extension set with collect-all error reporting. Any problems
     // (empty list, duplicates, unsupported names) are reported through
     // `errors` with path `extensions` and aggregated messages.
@@ -434,13 +555,39 @@ pub fn decode_environment_template(
     let mut task_type_names = Vec::new();
     collect_written_type_names(&template, &mut job_type_names, &mut task_type_names);
 
+    // Whether `environment` is written, and as `null`, and whether
+    // `services` is written, for a document that cannot use `services`
+    // (below).
+    let environment_null = template.get("environment").map(serde_json::Value::is_null);
+    let services_written = template.get("services").is_some();
+    let mut template = template;
+    mark_written_service_only_nulls(&mut template, false);
     let et: EnvironmentTemplate = match version.revision() {
         // Future revisions may decode into a different struct layout.
         // Making the match explicit now localizes the dispatch point,
         // mirroring `decode_job_template`.
         SpecificationRevision::V2023_09 => decode_as(template, &version_str)?,
     };
-
+    // `environment` is optional only to a document that lists `SERVICE`
+    // (RFC 0009), which may define `services` instead. To any other it is
+    // required, and its absence or `null` is the decode error that a
+    // required `Environment` field gives, unless the document writes
+    // `services`, which template validation rejects for the missing
+    // extension.
+    let lists_service = lists_service_extension(et.extensions.as_deref());
+    if et.environment.is_none() && !services_written && !lists_service {
+        let detail = match environment_null {
+            None => "missing field `environment`".to_string(),
+            Some(_) => format!(
+                "environment: {}",
+                serde_json::from_value::<super::environment::Environment>(serde_json::Value::Null)
+                    .expect_err("null is not an Environment")
+            ),
+        };
+        return Err(ModelError::DecodeValidation(format!(
+            "'{version_str}' failed checks: {detail}"
+        )));
+    }
     // Build extension set with collect-all error reporting. Same helper
     // as decode_job_template; the error model name is different.
     let mut errors = ValidationErrors::default();

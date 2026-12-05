@@ -17,7 +17,7 @@
 //! later ones' `enableIf` for the Step (§7.4.1 step 6), before the value
 //! checks (step 7). Before then, a grouped Environment is known to be
 //! entered only when every earlier one of its group is known not to be (§4,
-//! after item 10), so the Job Template alone, whose attachments are not
+//! after item 11), so the Job Template alone, whose attachments are not
 //! known, never counts a grouped Job Environment as entered for its value
 //! checks; template validation still holds it to constraint 7.
 
@@ -513,7 +513,7 @@ fn run(s: &Sub) {
 
 // ── §3.2 constraint 7 at template validation for grouped Job Environments ───
 
-/// §3.2 constraint 7 and §4, after item 10: without the Environment
+/// §3.2 constraint 7 and §4, after item 11: without the Environment
 /// Templates, an attached one of its group may come first, so no value
 /// check is made for a grouped Job Environment until the Job is created.
 /// Constraint 7 does not depend on the group, so template validation holds

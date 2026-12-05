@@ -1,0 +1,101 @@
+# Service A (completedTasks: RERUN, scope: Steps S1 and S3) fails while the
+# Task of Step T runs, so its RERUN is pending until T completes (T is
+# outside A's scope): A's first launch exits once T's Task has started (T
+# creates '<Dir>/t_started'), and T's Task finishes once A has launched
+# again ('<Dir>/a' reads 2). Service B (completedTasks: KEEP, maxRestarts: 1,
+# scope: Steps T and T2) lists Step S1, which that RERUN returns. B listens
+# on its port; its first launch exits once '<Dir>/go' exists, which the onExit
+# of T's Step Environment creates after T's Task before it waits until B's
+# port refuses connections. No Task runs until the requeue, so the readiness
+# gate of the requeue, not the in-Task watcher, observes B's failure (How Jobs
+# Are Run "Service failure and restart" step 1): B's Service Session reports
+# the exit once it has reaped B's onRun, while the onExit's own process still
+# has to exit and the run still has to exit T's Environments before that gate.
+# S1 is being returned then: B's relaunch is not begun
+# until S1 has completed again (lifecycle constraint 2), and B starts again,
+# in a new Service Session, when T2 is reached. Each launch of B prints how
+# many times S1 has run. Each wait gives up after 60 s, so a run that never
+# gets there ends rather than hangs.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RerunGateObservesRelaunchOfListerOfReturnedStep
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: A
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'a')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('A_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    end = time.time() + 60\n    while not os.path.exists(os.path.join(d, 't_started')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+  - name: B
+    dependencies: [{ step: S1 }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Run }}", "{{ Service.B.main.bindAddress }}", "{{ Service.B.main.port }}"]
+          cancelation: { mode: TERMINATE }
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, socket, sys, time
+            d = r'{{ Param.Dir }}'
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind((sys.argv[1], int(sys.argv[2])))
+            s.listen(16)
+            c = os.path.join(d, 'b')
+            n = int(open(c).read()) + 1 if os.path.exists(c) else 1
+            open(c, 'w').write(str(n))
+            p = os.path.join(d, 's1')
+            runs = open(p).read() if os.path.exists(p) else '0'
+            print('B_LAUNCH ' + str(n) + ' s1runs=' + runs, flush=True)
+            print('openjd_service_ready: up', flush=True)
+            end = time.time() + 60
+            if n == 1:
+                while not os.path.exists(os.path.join(d, 'go')) and time.time() < end: time.sleep(0.05)
+                raise SystemExit(1)
+            while True: time.sleep(0.2)
+steps:
+  - name: S1
+    dependencies: [{ service: A }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nc = os.path.join(r'{{ Param.Dir }}', 's1')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('S1_RAN ' + str(n))"] } } }
+  - name: T
+    dependencies: [{ service: B }]
+    stepEnvironments:
+      - name: Go
+        script:
+          actions:
+            onExit:
+              command: python
+              args: ["{{ Env.File.Go }}", "{{ Service.B.main.connectAddress }}", "{{ Service.B.main.port }}"]
+          embeddedFiles:
+            - name: Go
+              type: TEXT
+              data: |
+                import os, socket, sys, time
+                d = r'{{ Param.Dir }}'
+                open(os.path.join(d, 'go'), 'w').close()
+                end = time.time() + 60
+                while time.time() < end:
+                    try:
+                        socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5).close()
+                    except OSError:
+                        break
+                    time.sleep(0.05)
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 't_started'), 'w').close()\nc = os.path.join(d, 'a')\nend = time.time() + 60\nwhile int((open(c).read() if os.path.exists(c) else '') or 0) < 2 and time.time() < end: time.sleep(0.05)\nprint('T_RAN')"] } } }
+  - name: T2
+    dependencies: [{ service: B }, { step: T }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nc = os.path.join(r'{{ Param.Dir }}', 's1')\nprint('T2_RAN s1runs=' + open(c).read())"] } } }
+  - name: S3
+    dependencies: [{ service: A }, { step: T2 }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S3_RAN')"] } } }

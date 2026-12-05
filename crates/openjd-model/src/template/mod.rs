@@ -6,6 +6,8 @@
 
 pub mod parse;
 
+mod decode_errors;
+
 mod actions;
 mod constrained_strings;
 mod env_parameters;
@@ -17,6 +19,8 @@ mod host_requirements;
 mod job_template;
 pub(crate) mod numeric_format_string;
 mod parameters;
+mod service;
+pub mod service_scope;
 mod step;
 mod task_parameters;
 pub(crate) mod validate_v2023_09;
@@ -63,7 +67,10 @@ pub use expr_parameters::{
     ListStringItemConstraints,
 };
 // step
-pub use step::{SimpleAction, SimpleActionKind, StepDependency, StepScript, StepTemplate};
+pub use step::{
+    listed_service_names, listed_step_names, lists_service, DependencyTarget, SimpleAction,
+    SimpleActionKind, StepDependency, StepKey, StepScript, StepTemplate,
+};
 // environment
 pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
 pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
@@ -73,6 +80,17 @@ pub use env_parameters::{
 };
 // expr_field (Template Schemas §7.6)
 pub use expr_field::ExprField;
+// service (SERVICE extension, RFC 0009)
+pub use service::{
+    CompletedTasksPolicy, Service, ServiceActions, ServiceHealthCheck, ServicePort,
+    ServicePortProtocol, ServiceRequirement, ServiceRequirementPort, ServiceRestartPolicy,
+    ServiceScript, SERVICE_HEALTH_CHECK_NUMERIC_FIELDS,
+};
+pub use service_scope::{
+    compute_service_scopes, environment_template_service_cycle, listed_requirements,
+    listed_services, ComputedServiceScope, CycleViaEnvironment, Entrance, Entrances,
+    ServiceDependencyCycle, ServiceScope, ServiceScopes,
+};
 // actions
 pub(crate) use actions::impl_environment_actions_helpers;
 pub use actions::{Action, CancelationMode, EnvironmentActions, StepActions, WrapHookScope};

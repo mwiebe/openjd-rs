@@ -20,6 +20,10 @@ use openjd_expr::value::ExprValue;
 use openjd_expr::FormatString;
 
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
+use crate::job::service_symbols::{
+    add_unresolved_requirement_symbols, add_unresolved_service_file_symbols,
+    add_unresolved_service_symbols, add_unresolved_wrapped_service_symbols,
+};
 use crate::template::expr_field::{self, ExprFieldEval};
 use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
@@ -286,6 +290,16 @@ struct FsCtx<'a> {
     expr: bool,
     /// `ENV_PARAMS`, which requires `EXPR`.
     env_params: bool,
+    /// `SERVICE` (RFC 0009): Services are walked and their `Service.*`
+    /// endpoints are in scope only with it.
+    service: bool,
+    /// The document's Services (RFC 0009), empty without `SERVICE`: whose
+    /// `Service.<name>.<port>.*` a Step, Service, or Environment that lists
+    /// them may reference (Template Schemas §9 scope items 2–5).
+    services: &'a [Service],
+    /// The Job Template's `externalServices` (Template Schemas §9.8), empty
+    /// without `SERVICE` and for an Environment Template.
+    requirements: &'a [ServiceRequirement],
     /// Whether the Job Template itself lists `EXPR`, which decides the
     /// target type of a numeric range list element
     /// (`TaskParameterType::range_list_item_target`). `false` for an
@@ -321,6 +335,9 @@ impl<'a> FsCtx<'a> {
             params,
             expr: ctx.profile.has_extension(ModelExtension::Expr),
             env_params,
+            service: ctx.profile.has_extension(ModelExtension::Service),
+            services: &[],
+            requirements: &[],
             template_expr: false,
             template: FsEval::new(ctx, openjd_expr::HostContext::None),
             host: FsEval::new(ctx, openjd_expr::HostContext::Unresolved),
@@ -398,6 +415,40 @@ impl<'a> FsCtx<'a> {
         StepLetScope { symtab, names }
     }
 
+    /// A Service's job-creation scope (Template Schemas §9 item 3): the
+    /// job scope with, under `EXPR`, the Service's `let` bindings evaluated
+    /// in by `validate_let_bindings`, which reports into `errors`. A
+    /// Service belongs to no Step, so `Step.Name` is not in it. The scope
+    /// of the Service's `hostRequirements`, numeric fields, `timeout`s, and
+    /// `environment:` entries. `base` is the document's job scope.
+    fn service_let_scope(
+        &self,
+        svc: &Service,
+        base: &SymbolTable,
+        svc_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> StepLetScope {
+        let mut symtab = base.clone();
+        let mut names = HashSet::new();
+        if let Some(bindings) = &svc.let_bindings {
+            let let_path = path_field(svc_path, "let");
+            if self.expr {
+                validate_let_bindings(
+                    bindings,
+                    &let_path,
+                    &HashSet::new(),
+                    &mut symtab,
+                    &self.template,
+                    errors,
+                );
+                names = let_names(Some(bindings));
+            } else {
+                errors.add(&let_path, "'let' requires the EXPR extension.");
+            }
+        }
+        StepLetScope { symtab, names }
+    }
+
     /// The scope of an Environment parameter `default` (`ENV_PARAMS`,
     /// §4.5 item 1, §7.3.2): the template scope of the document's own Job
     /// Parameters, and `Job.Name`. `Job.EnvNames` is not in it.
@@ -442,18 +493,49 @@ impl<'a> FsCtx<'a> {
         symtab
     }
 
+    /// The `port` and `connectAddress` of the inline and required Services
+    /// that `dependencies` lists with the `service` key (RFC 0009, Template
+    /// Schemas §9 scope items 2–5, §9.8 item 2), for a scope that may
+    /// reference them; `bindAddress` is not added. Nothing without
+    /// `SERVICE`. A reference to a Service the entity does not list
+    /// surfaces as an undefined variable, which `service_diagnostics`
+    /// rewrites to name the missing dependency.
+    fn add_listed_services(
+        &self,
+        symtab: &mut SymbolTable,
+        dependencies: Option<&[StepDependency]>,
+    ) {
+        add_unresolved_service_symbols(symtab, listed_services(dependencies, self.services), None)
+            .expect("symtab");
+        add_unresolved_requirement_symbols(
+            symtab,
+            listed_requirements(dependencies, self.requirements),
+        )
+        .expect("symtab");
+    }
+
     /// `env`'s session scope: the host scope, the Environment's `Env.File.*`,
     /// and its own `Env.Param.*` and `Env.RawParam.*` (`ENV_PARAMS`, §7.3.1),
     /// and for a Step Environment, with `EXPR`, `Step.Name` and the Step's
     /// `let` values from `step`, the Step and its template scope. Only the
     /// Environment's own parameters are added, so a reference to another
-    /// Environment's is an undefined variable.
+    /// Environment's is an undefined variable. With `SERVICE` (Template
+    /// Schemas §9 scope list items 3–5), the endpoints of the Services a Step
+    /// Environment's Step lists, or that a Job Environment or an Environment
+    /// Template's `environment` lists in its own `dependencies`: every entity
+    /// whose Sessions enter it depends on each Service it lists, so the
+    /// endpoint is known before it is entered (§4 *dependencies*).
     fn session_scope(
         &self,
         env: &Environment,
         step: Option<(&StepTemplate, &SymbolTable)>,
     ) -> SymbolTable {
         let mut symtab = self.host_scope(step.is_some());
+        let listing = match step {
+            Some((step, _)) => step.dependencies.as_deref(),
+            None => env.dependencies.as_deref(),
+        };
+        self.add_listed_services(&mut symtab, listing);
         add_files(
             &mut symtab,
             "Env.",
@@ -472,9 +554,11 @@ impl<'a> FsCtx<'a> {
     /// `Step.Name`, `Task.Param.*`, `Task.RawParam.*` (`string` for PATH),
     /// `Task.File.*`, and the Step's `let` values from `step_scope`, its
     /// template scope. `Env.File.*` is only in an Environment's own scripts
-    /// (§7.3).
+    /// (§7.3). With `SERVICE`, the endpoints of the Services the Step lists
+    /// (Template Schemas §9 scope list item 3, §9.8 item 2).
     fn task_scope(&self, step: &StepTemplate, step_scope: &SymbolTable) -> SymbolTable {
         let mut symtab = self.host_scope(true);
+        self.add_listed_services(&mut symtab, step.dependencies.as_deref());
         for tp in step
             .parameter_space
             .iter()
@@ -493,6 +577,44 @@ impl<'a> FsCtx<'a> {
         if self.expr {
             copy_step_lets(&mut symtab, step, step_scope);
         }
+        symtab
+    }
+
+    /// `svc`'s service-execution scope (Template Schemas §9 item 3): the
+    /// host scope (no `Step.Name`), the values of its `<Service>.let`
+    /// bindings (`let_names`) from `template_scope`, its job-creation scope,
+    /// with a path among them unresolved ([`unresolve_template_paths`]),
+    /// its `Service.File.*`, its own `Service.<name>.<port>.*` including
+    /// `bindAddress`, and the `port` and `connectAddress` of each Service it
+    /// lists (§9 scope item 2, §9.8 item 2).
+    fn service_scope(
+        &self,
+        svc: &Service,
+        template_scope: &SymbolTable,
+        let_names: &HashSet<String>,
+    ) -> SymbolTable {
+        let mut symtab = self.host_scope(false);
+        add_unresolved_service_file_symbols(&mut symtab, svc).expect("symtab");
+        add_unresolved_service_symbols(
+            &mut symtab,
+            listed_services(svc.dependencies.as_deref(), self.services),
+            Some(svc),
+        )
+        .expect("symtab");
+        add_unresolved_requirement_symbols(
+            &mut symtab,
+            listed_requirements(svc.dependencies.as_deref(), self.requirements),
+        )
+        .expect("symtab");
+        for name in let_names {
+            if let Some(value) = template_scope.get_value(name) {
+                let _ = symtab.set(name, value.clone());
+            }
+        }
+        // The `<Service>.let` values are TEMPLATE-scope; the Service
+        // Session gives a path among them the service host's format, as a
+        // Session does a Step's (Template Schemas §7.4).
+        unresolve_template_paths(&mut symtab);
         symtab
     }
 
@@ -524,7 +646,10 @@ impl<'a> FsCtx<'a> {
 /// `Step.Name`, and `Env.Param.*` value as `unresolved[T]` of its type
 /// ([`expr_field::known_bool`]); `None` when it is not known. Every check
 /// before job creation that depends on whether an entry is enabled or an
-/// Environment is disabled reads these, so they all agree.
+/// Environment is disabled reads these, so they all agree. With `SERVICE`
+/// the `environment:` entries of the Job Template's Services are known the
+/// same way, in the Service's template scope (Template Schemas §9 item 4:
+/// no `Step.Name`, and the Service's own `let` bindings).
 #[derive(Debug, Default)]
 pub(crate) struct KnownEnableIfs {
     /// Per `jobEnvironments` entry, in order.
@@ -535,6 +660,9 @@ pub(crate) struct KnownEnableIfs {
     entries: Vec<Vec<Option<bool>>>,
     /// Per Step, per `stepEnvironments` entry.
     step_environments: Vec<Vec<Option<bool>>>,
+    /// Per Service of `services` (RFC 0009), per `dependencies` entry, as
+    /// for `entries`.
+    services: Vec<Vec<Option<bool>>>,
 }
 
 impl KnownEnableIfs {
@@ -565,14 +693,42 @@ impl KnownEnableIfs {
     /// `name` is known to be (§3.2 constraint 3 forbids a second; template
     /// validation does not check it).
     pub(crate) fn entry_in_step(&self, i: usize, step: &StepTemplate, name: &str) -> KnownEntry {
-        let found = step
-            .dependencies
-            .iter()
+        Self::first_entry(step.dependencies.as_deref(), name, |j| self.entry(i, j))
+    }
+
+    /// The `enableIf` of `services[k] -> dependencies[j]` (RFC 0009).
+    pub(crate) fn service_entry(&self, k: usize, j: usize) -> Option<bool> {
+        self.services
+            .get(k)
+            .and_then(|e| e.get(j))
+            .copied()
+            .unwrap_or(Some(true))
+    }
+
+    /// What `services[k]`'s first well-formed `environment:` entry naming
+    /// `name` is known to be (RFC 0009; a second one is a constraint 3
+    /// error).
+    pub(crate) fn entry_in_service(&self, k: usize, svc: &Service, name: &str) -> KnownEntry {
+        Self::first_entry(svc.dependencies.as_deref(), name, |j| {
+            self.service_entry(k, j)
+        })
+    }
+
+    /// What the first well-formed `environment:` entry naming `name` in
+    /// `dependencies` is known to be, with `known(j)` the `enableIf` of
+    /// entry `j`.
+    fn first_entry(
+        dependencies: Option<&[StepDependency]>,
+        name: &str,
+        known: impl Fn(usize) -> Option<bool>,
+    ) -> KnownEntry {
+        let found = dependencies
+            .into_iter()
             .flatten()
             .position(|d| d.environment() == Some(name));
         match found {
             None => KnownEntry::Absent,
-            Some(j) => KnownEntry::from_known_enable_if(self.entry(i, j)),
+            Some(j) => KnownEntry::from_known_enable_if(known(j)),
         }
     }
 }
@@ -641,6 +797,64 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
         job_environments,
         entries,
         step_environments,
+        services: known_service_entries(&f, jt.services()),
+    }
+}
+
+/// [`KnownEnableIfs::services`] for `services`, a Job Template's or an
+/// Environment Template's (Template Schemas §9 item 4, §1.2 item 6
+/// constraint 5): a Service's entries resolve in its template scope, which
+/// has the Job symbols and its own `let` bindings but no `Step.Name`.
+/// Without SERVICE pass 12 rejects `services`, and there are none.
+fn known_service_entries(f: &FsCtx<'_>, services: &[Service]) -> Vec<Vec<Option<bool>>> {
+    let job_scope = f.job_scope();
+    services
+        .iter()
+        .filter(|_| f.service)
+        .map(|svc| {
+            let has_expression = svc
+                .dependencies
+                .iter()
+                .flatten()
+                .any(|d| matches!(d.enable_if, Some(ExprField::Expression(_))));
+            // Pass 8 reports the Service's `let` errors.
+            let symtab = if has_expression {
+                f.service_let_scope(svc, &job_scope, &[], &mut ValidationErrors::default())
+                    .symtab
+            } else {
+                SymbolTable::new()
+            };
+            svc.dependencies
+                .iter()
+                .flatten()
+                .map(|d| {
+                    if d.environment().is_some() {
+                        expr_field::known_bool(d.enable_if.as_ref(), &symtab, &f.field)
+                    } else {
+                        Some(true)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// [`KnownEnableIfs`] for an Environment Template (RFC 0009, §1.2 item 6
+/// constraint 5): its own `environment`'s `enableIf`
+/// ([`known_environment_template_enable_if`]) in the place of the one Job
+/// Environment, which [`job_environment(0)`](KnownEnableIfs::job_environment)
+/// reads, and the `enableIf` of each `environment:` entry of its Services,
+/// as for a Job Template's Services. It has no Steps.
+pub(crate) fn known_environment_template_enable_ifs(
+    et: &crate::template::EnvironmentTemplate,
+    ctx: &ValidationContext,
+) -> KnownEnableIfs {
+    let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    KnownEnableIfs {
+        job_environments: vec![known_environment_template_enable_if(et, ctx)],
+        entries: Vec::new(),
+        step_environments: Vec::new(),
+        services: known_service_entries(&f, et.services()),
     }
 }
 
@@ -651,7 +865,10 @@ pub(crate) fn known_environment_template_enable_if(
     et: &crate::template::EnvironmentTemplate,
     ctx: &ValidationContext,
 ) -> Option<bool> {
-    let env = &et.environment;
+    // A services-only Environment Template (RFC 0009) has no Environment.
+    let Some(env) = &et.environment else {
+        return Some(true);
+    };
     let Some(field) = &env.enable_if else {
         return Some(true);
     };
@@ -698,8 +915,9 @@ fn validate_env_param_value_fs(
     }
 }
 
-/// Pass-8 checks of a Step's format-string `environment:` entry values
-/// (`ENV_PARAMS`, §3.2) against `symtab`, the Step's template scope. A
+/// Pass-8 checks of a Step's (or, with `SERVICE`, a Job Template
+/// Service's) format-string `environment:` entry values (`ENV_PARAMS`,
+/// §3.2) against `symtab`, the entity's template scope. A
 /// value for a Job Environment's parameter has that parameter's type as
 /// its target type; one for an external Environment, whose definitions are
 /// known only when the Job is created, has none. A value is checked in full
@@ -713,14 +931,13 @@ fn validate_env_param_value_fs(
 fn validate_env_entry_values(
     f: &FsCtx<'_>,
     job_envs: &IndexedJobEnvironments<'_>,
-    step: &StepTemplate,
-    step_index: usize,
-    known: &KnownEnableIfs,
+    dependencies: Option<&[StepDependency]>,
+    known_entry: &dyn Fn(usize) -> Option<bool>,
     symtab: &SymbolTable,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let Some(deps) = &step.dependencies else {
+    let Some(deps) = dependencies else {
         return;
     };
     let deps_path = path_field(step_path, "dependencies");
@@ -729,7 +946,7 @@ fn validate_env_entry_values(
             continue;
         };
         let job_env = job_envs.get(env_name);
-        let entry = KnownEntry::from_known_enable_if(known.entry(step_index, j));
+        let entry = KnownEntry::from_known_enable_if(known_entry(j));
         let resolved = job_env.map(|e| e.certainly_resolved(entry, Some(&params.0)));
         let params_path = path_field(&path_index(&deps_path, j), "parameters");
         for (key, value) in params.iter() {
@@ -763,13 +980,13 @@ fn validate_env_entry_values(
 /// `environment:` entry is reported by pass 6 and not checked here.
 fn validate_enable_if(
     f: &FsCtx<'_>,
-    step: &StepTemplate,
+    dependencies: Option<&[StepDependency]>,
     symtab: &SymbolTable,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
     let deps_path = path_field(step_path, "dependencies");
-    for (j, dep) in step.dependencies.iter().flatten().enumerate() {
+    for (j, dep) in dependencies.into_iter().flatten().enumerate() {
         let (Some(_), Some(enable_if)) = (dep.environment(), &dep.enable_if) else {
             continue;
         };
@@ -895,6 +1112,7 @@ const TIMEOUT_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int 
     max: None,
     parse_msg: "timeout must be a positive integer.",
     nullable: true,
+    beyond_i64_out_of_range: false,
 };
 
 /// §5.3.2 `notifyPeriodInSeconds`: positive integer with a spec-mandated
@@ -905,6 +1123,7 @@ const NOTIFY_PERIOD_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint
     max: Some((600, "notifyPeriodInSeconds must not exceed 600.")),
     parse_msg: "notifyPeriodInSeconds must be a positive integer.",
     nullable: true,
+    beyond_i64_out_of_range: false,
 };
 
 /// A spec-mandated constraint on the value a format string resolves to
@@ -1012,13 +1231,18 @@ enum ResolvedConstraint<'a> {
     /// whole-field `null` resolution means the field is unset (schema
     /// defaults apply) — so a static `{{ 120.0 }}` coerces to the int it
     /// denotes. The messages match the raw-text checks for the literal
-    /// forms of the same fields.
+    /// forms of the same fields: `parse_msg` for text that is not an
+    /// integer, `min_msg` below `min`, and the `max` message above it. An
+    /// integer too large or too small for `i64` gets `parse_msg`, unless
+    /// `beyond_i64_out_of_range` is set, as for the `SERVICE` fields: then
+    /// the `max` message (or `parse_msg` without a `max`) or `min_msg`.
     Int {
         min: i64,
         min_msg: &'static str,
         max: Option<(i64, &'static str)>,
         parse_msg: &'static str,
         nullable: bool,
+        beyond_i64_out_of_range: bool,
     },
     /// An amount capability bound (`min`/`max`): non-negative or
     /// strictly-positive finite float.
@@ -1160,8 +1384,20 @@ impl ResolvedConstraint<'_> {
                 max,
                 parse_msg,
                 nullable,
+                beyond_i64_out_of_range,
             } => check_int(
-                sr, fs, *min, min_msg, *max, parse_msg, *nullable, path, errors,
+                sr,
+                fs,
+                IntRule {
+                    min: *min,
+                    min_msg,
+                    max: *max,
+                    parse_msg,
+                    nullable: *nullable,
+                    beyond_i64_out_of_range: *beyond_i64_out_of_range,
+                },
+                path,
+                errors,
             ),
             Self::Float { positive, msg } => check_float(sr, fs, *positive, msg, path, errors),
             Self::CancelationMode => check_cancelation_mode(sr, path, errors),
@@ -1408,19 +1644,32 @@ fn check_capability_name(
     check_min_len(sr, 100, path, errors);
 }
 
+/// The fields of [`ResolvedConstraint::Int`], as [`check_int`] takes them.
+struct IntRule<'m> {
+    min: i64,
+    min_msg: &'m str,
+    max: Option<(i64, &'m str)>,
+    parse_msg: &'m str,
+    nullable: bool,
+    beyond_i64_out_of_range: bool,
+}
+
 /// [`ResolvedConstraint::Int`].
-#[allow(clippy::too_many_arguments)]
 fn check_int(
     sr: &openjd_expr::StaticResolution,
     fs: &FormatString,
-    min: i64,
-    min_msg: &str,
-    max: Option<(i64, &str)>,
-    parse_msg: &str,
-    nullable: bool,
+    rule: IntRule<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
+    let IntRule {
+        min,
+        min_msg,
+        max,
+        parse_msg,
+        nullable,
+        beyond_i64_out_of_range,
+    } = rule;
     // Stage 1: soft character bound, not counting white space (§7.5). No
     // exact maximum exists (leading zeros), but a resolution this long
     // cannot be a reasonable integer.
@@ -1450,8 +1699,16 @@ fn check_int(
         Some(ExprValue::Int(v)) => *v,
         Some(other) => match other.to_display_string().trim().parse::<i64>() {
             Ok(v) => v,
-            Err(_) => {
-                errors.add(path, parse_msg);
+            Err(e) => {
+                // An integer too large or too small for `i64` reads as its
+                // literal form does: out of range for the `SERVICE` fields
+                // (`service::int_in_range`), not an integer for the rest.
+                let message = match (beyond_i64_out_of_range, e.kind(), max) {
+                    (true, std::num::IntErrorKind::PosOverflow, Some((_, max_msg))) => max_msg,
+                    (true, std::num::IntErrorKind::NegOverflow, _) => min_msg,
+                    _ => parse_msg,
+                };
+                errors.add(path, message);
                 return;
             }
         },
@@ -2063,7 +2320,11 @@ fn validate_action_timing_fs(
 /// variables seeded — that is what makes round-trip forwarding
 /// (`timeout: "{{WrappedAction.Timeout}}"`,
 /// `mode: "{{WrappedAction.Cancelation.Mode}}"`) possible — so they see
-/// that scope too, unresolved.
+/// that scope too, unresolved, with the hook's companion group
+/// (`WrappedEnv.Name`, `WrappedStep.Name`, or the RFC 0009
+/// `WrappedService.*`): the runtime resolves a hook's timing fields
+/// against the same symbol table as its command and args, so the two
+/// scopes must agree.
 fn validate_env_actions_timing_fs(
     script: &EnvironmentScript,
     template_symtab: &SymbolTable,
@@ -2071,18 +2332,25 @@ fn validate_env_actions_timing_fs(
     actions_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let wrap_hook_names: [&str; 3] = ["onWrapEnvEnter", "onWrapTaskRun", "onWrapEnvExit"];
+    let wrap_hook_scopes: Vec<(&str, WrapHookScope)> = script
+        .actions
+        .wrap_hooks()
+        .iter()
+        .map(|(name, _, extra)| (*name, *extra))
+        .collect();
     for (name, action) in script.actions.iter_named() {
         let action_path = path_field(actions_path, name);
         let scoped_symtab: SymbolTable;
-        let field_symtab: &SymbolTable = if wrap_hook_names.contains(&name) {
-            let mut st = template_symtab.clone();
-            add_wrapped_action_scope(&mut st);
-            scoped_symtab = st;
-            &scoped_symtab
-        } else {
-            template_symtab
-        };
+        let field_symtab: &SymbolTable =
+            if let Some((_, extra)) = wrap_hook_scopes.iter().find(|(hook, _)| *hook == name) {
+                let mut st = template_symtab.clone();
+                add_wrapped_action_scope(&mut st);
+                add_wrap_hook_scope(&mut st, *extra);
+                scoped_symtab = st;
+                &scoped_symtab
+            } else {
+                template_symtab
+            };
         validate_action_timing_fs(action, field_symtab, template_ev, &action_path, errors);
     }
 }
@@ -2411,10 +2679,11 @@ fn add_coercion_error(
 /// creation, as the only error for it. A list of lists, or a choice of
 /// lists of lists and the empty list ([`always_list_of_lists`]), is
 /// rejected with job creation's coercion message, for a Step's
-/// `hostRequirements` and an Environment's alike. Job creation resolves
-/// each for every Job: a Step's for the Step, and an Environment's for
-/// the Steps whose Sessions enter it and the Steps for which it is
-/// superseded, or, when that is no Step, once for the Job (§4
+/// `hostRequirements`, an Environment's and, with `SERVICE`, a Service's
+/// alike. Job creation resolves each for every Job: a Step's for the
+/// Step, a Service's for the Service, and an Environment's for the Steps
+/// and Services whose Sessions enter it and those for which it is
+/// superseded, or, when that is none, once for the Job (§4
 /// `<Environment>` items 5 and 7, §7.4.1 step 8, from
 /// openjd-specifications#243). It fails for every value of the parameters
 /// the expression reads, so §7.6 rule 6 lets template validation report
@@ -2532,7 +2801,8 @@ struct HostRequirementsRules {
 /// Pass-8 checks of one `hostRequirements` object (§3.3) at `hr_path`,
 /// against `hr_symtab`, the scope its format strings resolve in: a Step's
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
-/// `let`), or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
+/// `let`), a Service's (RFC 0009: its job-creation scope and its `let`),
+/// or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
 fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,
@@ -2769,7 +3039,8 @@ fn validate_host_requirements_fs(
 }
 
 /// Pass 8 for a Job Template: its `name`; each Step's `let` bindings and
-/// `hostRequirements`; each Job Environment ([`validate_environment`]); each
+/// `hostRequirements`; each Job Environment ([`validate_environment`]);
+/// with `SERVICE`, each Service ([`validate_service_format_strings`]); each
 /// Step's other fields ([`validate_step`]); and, with `EXPR`, the
 /// comprehension-variable rules of every Environment's script.
 pub fn validate_format_strings(
@@ -2779,11 +3050,22 @@ pub fn validate_format_strings(
     job_envs: &IndexedJobEnvironments<'_>,
     errors: &mut ValidationErrors,
 ) {
+    let base = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
+    // RFC 0009: Services are walked, and are in scope, only when the
+    // extension is declared; without it pass 12 rejects the lists outright
+    // and nothing inside them is examined.
+    let (services, requirements) = if base.service {
+        (jt.services(), jt.external_services())
+    } else {
+        (&[][..], &[][..])
+    };
     let f = FsCtx {
         // `create_job` takes this from the template too, since its context
         // may enable more extensions than the template declares.
         template_expr: jt.profile().has_extension(ModelExtension::Expr),
-        ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
+        services,
+        requirements,
+        ..base
     };
     validate_fs_with(
         &jt.name,
@@ -2840,7 +3122,7 @@ pub fn validate_format_strings(
     let default_scope = f.env_default_scope();
     let envs_path = path_field(&[], "jobEnvironments");
     let defaults_taken = if f.env_params {
-        super::env_params::defaults_taken(jt, job_envs, known)
+        super::env_params::defaults_taken(&jt.steps, jt.services(), job_envs, known)
     } else {
         Vec::new()
     };
@@ -2854,6 +3136,22 @@ pub fn validate_format_strings(
             &job_scope,
             &default_scope,
             &env_path,
+            errors,
+        );
+    }
+    // RFC 0009: each Service, in the job scope; it may reference the inline
+    // and required Services it lists in its `dependencies` (§9 scope item
+    // 2, §9.8 item 2; the dependency graph's acyclicity is pass 12's
+    // concern).
+    let services_path = path_field(&[], "services");
+    for (k, svc) in f.services.iter().enumerate() {
+        validate_service_format_strings(
+            &f,
+            svc,
+            &job_scope,
+            Some(job_envs),
+            &|j| known.service_entry(k, j),
+            &path_index(&services_path, k),
             errors,
         );
     }
@@ -2978,10 +3276,22 @@ fn validate_step(
     }
     if f.env_params {
         validate_env_entry_values(
-            f, job_envs, step, step_index, known, step_scope, step_path, errors,
+            f,
+            job_envs,
+            step.dependencies.as_deref(),
+            &|j| known.entry(step_index, j),
+            step_scope,
+            step_path,
+            errors,
         );
         // `enableIf` has the same scope (§7.3.2).
-        validate_enable_if(f, step, step_scope, step_path, errors);
+        validate_enable_if(
+            f,
+            step.dependencies.as_deref(),
+            step_scope,
+            step_path,
+            errors,
+        );
     }
     let step_lets = step.let_bindings.as_deref();
     let mut task_scope = f.task_scope(step, step_scope);
@@ -3182,6 +3492,7 @@ fn validate_parameter_space(
                             max: None,
                             parse_msg: "defaultTaskCount must be an integer.",
                             nullable: false,
+                            beyond_i64_out_of_range: false,
                         }),
                         errors,
                     );
@@ -3200,6 +3511,7 @@ fn validate_parameter_space(
                             max: None,
                             parse_msg: "targetRuntimeSeconds must be an integer.",
                             nullable: true,
+                            beyond_i64_out_of_range: false,
                         }),
                         errors,
                     );
@@ -3207,6 +3519,279 @@ fn validate_parameter_space(
             }
         }
     }
+}
+
+/// §9.3 `<ServicePort>.port` (`<posintstring>`, RFC 0009): the resolved
+/// value must be a TCP port number; whole-field `null` means "runtime
+/// allocates".
+const SERVICE_PORT_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
+    min: 1,
+    min_msg: "must be between 1 and 65535.",
+    max: Some((65535, "must be between 1 and 65535.")),
+    parse_msg: "must be an integer.",
+    nullable: true,
+    beyond_i64_out_of_range: true,
+};
+
+/// §9.4 `readinessIntervalSeconds` / `readinessTimeoutSeconds` /
+/// `healthIntervalSeconds` / `failureThreshold` (`<posintstring>`):
+/// positive; whole-field `null` means the §9.4 default applies (for a
+/// `STDOUT` check's `healthIntervalSeconds`, no heartbeat). Its maximum is
+/// `i64::MAX`, so a larger integer gets the message the literal form does.
+const SERVICE_SECONDS_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
+    min: 1,
+    min_msg: "must be > 0.",
+    max: Some((i64::MAX, super::service::ABOVE_I64_MAX_MESSAGE)),
+    parse_msg: "must be an integer.",
+    nullable: true,
+    beyond_i64_out_of_range: true,
+};
+
+/// §9.5 `maxRestarts` (`<intstring>`): non-negative; whole-field `null`
+/// means the default of 0. Its maximum is `i64::MAX`, as for
+/// [`SERVICE_SECONDS_CONSTRAINT`].
+const SERVICE_MAX_RESTARTS_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
+    min: 0,
+    min_msg: "must be >= 0.",
+    max: Some((i64::MAX, super::service::ABOVE_I64_MAX_MESSAGE)),
+    parse_msg: "must be an integer.",
+    nullable: true,
+    beyond_i64_out_of_range: true,
+};
+
+/// Pass 8 for one `<Service>` (RFC 0009, Template Schemas §9) at `path`
+/// (`services[k]` of either template kind).
+///
+/// Two scopes, following the `@fmtstring` stage annotations:
+///
+/// - **Job-creation scope** — `job_scope` (the document's job scope:
+///   `Param.*` without PATH, `RawParam.*`, `Job.Name`, `Job.EnvNames` with
+///   `ENV_PARAMS`) plus the `<Service>.let` bindings
+///   ([`FsCtx::service_let_scope`]). Used for `<Service>.let` itself, the
+///   `environment:` entries' values and `enableIf` (with `job_envs`, a Job
+///   Template's Service; `known_entry(j)` is what the `enableIf` of
+///   `dependencies[j]` is known to be), `hostRequirements`, the numeric
+///   `@fmtstring` fields (`port`, the health-check seconds and threshold,
+///   `maxRestarts`; target `int?`) and every action's `timeout` /
+///   cancelation fields. Never `Session.*`, `Service.*`, `Step.*`, or
+///   `Task.*` (§9 item 3).
+/// - **Service-execution scope** — the host scope plus the `<Service>.let`
+///   values, this Service's `Service.File.*`, its own
+///   `Service.<name>.<port>.*` (including `bindAddress`), the `port` /
+///   `connectAddress` of every other Service it lists in its
+///   `dependencies` (§9 scope item 2) and of every `externalServices`
+///   entry it lists (§9.8 item 2), and the `<ServiceScript>.let` bindings.
+///   Used for `variables`, every action's `command` / `args`, and
+///   embedded-file `data`. `Task.*` and `Step.*` are never in scope within
+///   a Service.
+fn validate_service_format_strings(
+    f: &FsCtx<'_>,
+    svc: &Service,
+    job_scope: &SymbolTable,
+    job_envs: Option<&IndexedJobEnvironments<'_>>,
+    known_entry: &dyn Fn(usize) -> Option<bool>,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    // ── Job-creation scope: <Service>.let ──
+    let StepLetScope {
+        symtab: template_symtab,
+        names: service_let_names,
+    } = f.service_let_scope(svc, job_scope, path, errors);
+
+    // `environment:` entry values and `enableIf` (Template Schemas §9 item
+    // 4), for a Job Template's Service: resolved at job creation in the
+    // Service's template scope.
+    if let (true, Some(job_envs)) = (f.env_params, job_envs) {
+        validate_env_entry_values(
+            f,
+            job_envs,
+            svc.dependencies.as_deref(),
+            known_entry,
+            &template_symtab,
+            path,
+            errors,
+        );
+        validate_enable_if(
+            f,
+            svc.dependencies.as_deref(),
+            &template_symtab,
+            path,
+            errors,
+        );
+    }
+
+    // A Service's own requirements follow a Step's (Template Schemas §9
+    // item 5), including the checks of values known here (§7.6 rule 6).
+    if let Some(hr) = &svc.host_requirements {
+        let hr_path = path_field(path, "hostRequirements");
+        validate_host_requirements_fs(
+            f,
+            hr,
+            &template_symtab,
+            &hr_path,
+            HostRequirementsRules {
+                env_params: f.env_params,
+                known_value_checks: true,
+            },
+            errors,
+        );
+    }
+
+    // Numeric @fmtstring fields (§9.5.1): job-creation scope, `int?`.
+    let ports_path = path_field(path, "ports");
+    for (i, port) in svc.ports.iter().enumerate() {
+        if let Some(number) = &port.port {
+            validate_fs_with(
+                number,
+                &template_symtab,
+                &f.template,
+                &path_field(&path_index(&ports_path, i), "port"),
+                Some(&SERVICE_PORT_CONSTRAINT),
+                errors,
+            );
+        }
+    }
+    if let Some(declared) = &svc.health_check {
+        let hc_path = path_field(path, "healthCheck");
+        for (name, value) in declared.numeric_fields() {
+            if let Some(value) = value {
+                validate_fs_with(
+                    value,
+                    &template_symtab,
+                    &f.template,
+                    &path_field(&hc_path, name),
+                    Some(&SERVICE_SECONDS_CONSTRAINT),
+                    errors,
+                );
+            }
+        }
+    }
+    if let Some(attempts) = svc
+        .restart_policy
+        .as_ref()
+        .and_then(|p| p.max_restarts.as_ref())
+    {
+        validate_fs_with(
+            attempts,
+            &template_symtab,
+            &f.template,
+            &path_field(&path_field(path, "restartPolicy"), "maxRestarts"),
+            Some(&SERVICE_MAX_RESTARTS_CONSTRAINT),
+            errors,
+        );
+    }
+
+    // ── Service-execution scope ──
+    let mut session_symtab = f.service_scope(svc, &template_symtab, &service_let_names);
+    let script_path = path_field(path, "script");
+    f.validate_lets(
+        svc.script.let_bindings.as_deref(),
+        &path_field(&script_path, "let"),
+        &service_let_names,
+        &mut session_symtab,
+        &f.host,
+        errors,
+    );
+    validate_service_body(f, svc, &session_symtab, &template_symtab, path, errors);
+
+    // Comprehension loop variables may not shadow any `let` name in scope.
+    if f.expr {
+        let mut all_let_names = service_let_names;
+        all_let_names.extend(let_names(svc.script.let_bindings.as_deref()));
+        if !all_let_names.is_empty() {
+            let actions_path = path_field(&script_path, "actions");
+            for (name, action) in svc.script.actions.iter_named() {
+                let action_path = path_field(&actions_path, name);
+                if let Err(e) = action.command.validate_comprehension_vars(&all_let_names) {
+                    errors.add(&path_field(&action_path, "command"), e.to_string());
+                }
+                for (j, arg) in action.args.iter().flatten().enumerate() {
+                    if let Err(e) = arg.validate_comprehension_vars(&all_let_names) {
+                        errors.add(
+                            &path_index(&path_field(&action_path, "args"), j),
+                            e.to_string(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The format strings of a Service's body at `path`: its `variables`
+/// values and every action's `command` and `args` in `symtab`, its
+/// service-execution scope; every action's `timeout` and `cancelation` in
+/// `template_symtab`, its job-creation scope; each embedded file's `data`
+/// in `symtab`. Pass 8 and job creation's re-check
+/// ([`check_carried_forward_service`]) both run it.
+fn validate_service_body(
+    f: &FsCtx<'_>,
+    svc: &Service,
+    symtab: &SymbolTable,
+    template_symtab: &SymbolTable,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let vars_path = path_field(path, "variables");
+    for (name, value) in svc.variables.iter().flatten() {
+        let var_path = path_field(&vars_path, name);
+        // §4.4.2 applies through §9 item 9 (same schema as
+        // `<Environment>.variables`).
+        validate_fs_with(
+            value,
+            symtab,
+            &f.host,
+            &var_path,
+            Some(&ResolvedConstraint::Text {
+                max_len: f.limits.max_env_var_value_len,
+                forbid_control_chars: false,
+                forbid_empty: false,
+            }),
+            errors,
+        );
+    }
+    let script_path = path_field(path, "script");
+    let actions_path = path_field(&script_path, "actions");
+    let max_arg_len = f.ctx.caller_limits.max_resolved_arg_len;
+    for (name, action) in svc.script.actions.iter_named() {
+        let action_path = path_field(&actions_path, name);
+        validate_action_fs(action, symtab, &f.host, &action_path, max_arg_len, errors);
+        // `timeout` and the cancelation fields are plain @fmtstring:
+        // resolved at job creation in the <Service>.let scope.
+        validate_action_timing_fs(action, template_symtab, &f.template, &action_path, errors);
+    }
+    check_embedded_files_data(
+        f,
+        svc.script.embedded_files.as_deref(),
+        symtab,
+        &script_path,
+        errors,
+    );
+}
+
+/// Job-creation resolved-value checks for a Service (RFC 0009): the body
+/// pass 8 checks ([`validate_service_body`]), in pass 8's order — the
+/// Service counterpart of [`check_carried_forward_environment`].
+///
+/// `symtab` is the service-execution check table: concrete `Param.*` /
+/// `RawParam.*` / `Job.Name` / service-level `let` values, with
+/// `Unresolved` placeholders for `Session.*`, PATH `Param.*`,
+/// `Service.File.*`, and the in-scope `Service.<name>.<port>.*` endpoints,
+/// and the `<ServiceScript>.let` bindings evaluated in. `template_symtab`
+/// is the Service's job-creation table (`Param.*` without PATH,
+/// `RawParam.*`, `Job.Name`, the `<Service>.let` values) the timing fields
+/// resolve against, as at pass 8.
+pub(crate) fn check_carried_forward_service(
+    svc: &Service,
+    symtab: &SymbolTable,
+    template_symtab: &SymbolTable,
+    ctx: &ValidationContext,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let f = FsCtx::new(ctx, None);
+    validate_service_body(&f, svc, symtab, template_symtab, path, errors);
 }
 
 /// Format string validation for a standalone environment template.
@@ -3217,27 +3802,63 @@ fn validate_parameter_space(
 /// session scope, and action `timeout` and `notifyPeriodInSeconds` (plain
 /// `@fmtstring`, resolved at job creation) in template scope with `Job.*`.
 /// `Step.Name` is in neither: an environment template is not attached to a
-/// step.
+/// step. With `SERVICE`, its Services first
+/// ([`validate_service_format_strings`]), whose `environment:` entries are
+/// typed against the document's own `environment` as a Job Template
+/// Service's are against its Job Environments (§1.2 item 6 constraint 5;
+/// `own_env` is [`own_environment_index`](super::env_params::own_environment_index)'s,
+/// and `known` [`known_environment_template_enable_ifs`]'s). A `default` of
+/// the document's `environment` is checked in full where one of its
+/// Services is known to take it; no Step is known to take one.
 pub fn validate_format_strings_environment_template(
     et: &EnvironmentTemplate,
     ctx: &ValidationContext,
+    known: &KnownEnableIfs,
+    own_env: &IndexedJobEnvironments<'_>,
     errors: &mut ValidationErrors,
 ) {
-    let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    let base = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    let services: &[Service] = if base.service { et.services() } else { &[] };
+    let f = FsCtx { services, ..base };
+    let job_scope = f.job_scope();
+    // Template Schemas §1.2.2: each Service of the document, in the job
+    // scope (an Environment Template's Services are Job-scoped, so
+    // `Job.Name` is in scope and `Step.Name` is not); each sees the
+    // Services of the document it lists in its `dependencies`.
+    let services_path = path_field(&[], "services");
+    for (k, svc) in f.services.iter().enumerate() {
+        validate_service_format_strings(
+            &f,
+            svc,
+            &job_scope,
+            Some(own_env),
+            &|j| known.service_entry(k, j),
+            &path_index(&services_path, k),
+            errors,
+        );
+    }
+    // A services-only Environment Template (RFC 0009) has no environment
+    // body to walk.
+    let Some(env) = &et.environment else {
+        return;
+    };
     let env_path = path_field(&[], "environment");
-    // No Step is known to take a `default` of an Environment Template
-    // validated alone.
+    let taken = if f.env_params {
+        super::env_params::defaults_taken(&[], f.services, own_env, known)
+    } else {
+        Vec::new()
+    };
     validate_environment(
         &f,
-        &et.environment,
-        &|_| false,
-        &f.job_scope(),
+        env,
+        &|name| taken.first().is_some_and(|t| t.contains(name)),
+        &job_scope,
         &f.env_default_scope(),
         &env_path,
         errors,
     );
     if f.expr {
-        validate_env_comprehensions(&et.environment, errors);
+        validate_env_comprehensions(env, errors);
     }
 }
 
@@ -3283,18 +3904,16 @@ fn validate_env_body(
         let action_path = path_field(&actions_path, "onEnter");
         validate_action_fs(action, symtab, &f.host, &action_path, max_arg_len, errors);
     }
-    // RFC 0008: all three wrap hooks see `WrappedAction.*`. `onWrapEnvEnter`
-    // and `onWrapEnvExit` also see `WrappedEnv.Name`, and `onWrapTaskRun`
-    // `WrappedStep.Name`. A reference outside the hooks that have it is an
+    // RFC 0008: every wrap hook sees `WrappedAction.*`. `onWrapEnvEnter`
+    // and `onWrapEnvExit` also see `WrappedEnv.Name`, `onWrapTaskRun`
+    // `WrappedStep.Name`, and the four RFC 0009 `onWrapService*` hooks
+    // `WrappedService.*`. A reference outside the hooks that have it is an
     // undefined variable.
     for (hook_name, action_opt, extra) in script.actions.wrap_hooks() {
         if let Some(action) = action_opt {
             let mut st = symtab.clone();
             add_wrapped_action_scope(&mut st);
-            match extra {
-                WrapHookScope::EnvName => add_wrapped_env_name_scope(&mut st),
-                WrapHookScope::StepName => add_wrapped_step_name_scope(&mut st),
-            }
+            add_wrap_hook_scope(&mut st, extra);
             let action_path = path_field(&actions_path, hook_name);
             validate_action_fs(action, &st, &f.host, &action_path, max_arg_len, errors);
         }
@@ -3371,6 +3990,23 @@ fn add_wrapped_step_name_scope(symtab: &mut SymbolTable) {
     symtab
         .set("WrappedStep.Name", ExprValue::unresolved(ExprType::STRING))
         .expect("symtab");
+}
+
+/// Augment with `WrappedService.*` — `Name` (string), `PortNames`
+/// (list[string]), `Ports` (list[int]), `BindAddresses` (list[string]),
+/// `Protocols` (list[string]) — available only in the four
+/// `onWrapService*` hooks (RFC 0009, Template Schemas §4.3.1).
+fn add_wrapped_service_scope(symtab: &mut SymbolTable) {
+    add_unresolved_wrapped_service_symbols(symtab).expect("symtab");
+}
+
+/// Augment with a wrap hook's companion group, by its `scope`.
+fn add_wrap_hook_scope(symtab: &mut SymbolTable, scope: WrapHookScope) {
+    match scope {
+        WrapHookScope::EnvName => add_wrapped_env_name_scope(symtab),
+        WrapHookScope::StepName => add_wrapped_step_name_scope(symtab),
+        WrapHookScope::Service => add_wrapped_service_scope(symtab),
+    }
 }
 
 /// The comprehension-variable rules for an Environment's script against
@@ -3533,10 +4169,12 @@ fn evaluate_let_binding(
 /// Make every concrete value in `symtab` whose type contains `path`
 /// unresolved, for a host-scope check made before the worker is known.
 ///
-/// Those values come from TEMPLATE scope (step-level `let` bindings), where
-/// paths are POSIX. The session converts them to the worker's path format
-/// before host-scope fields use them (`SerializedSymbolTable::to_symtab`
-/// with `PathFormat::host()`), so `C:\a\b` may have one component or
+/// Those values come from TEMPLATE scope (step-level `let` bindings, and
+/// with `SERVICE` a Service's `<Service>.let` bindings), where paths are
+/// POSIX. The Session, or the Service Session on the service host, converts
+/// them to its host's path format before host-scope fields use them
+/// (`SerializedSymbolTable::to_symtab` with `PathFormat::host()`), so
+/// `C:\a\b` may have one component or
 /// three there, and a host-scope check can no more fold them in POSIX than
 /// it can a literal `path()` (specs/model/validation.md § Path Format).
 pub(crate) fn unresolve_template_paths(symtab: &mut SymbolTable) {

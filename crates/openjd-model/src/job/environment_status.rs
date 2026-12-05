@@ -63,8 +63,8 @@ pub enum EnvironmentStatus {
     Entered,
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4). Its own `enableIf`
-    /// is not evaluated for the Step (one that no Step evaluates is
-    /// evaluated once for the Job, §4 item 6). Never an attached Environment whose
+    /// is not evaluated for the Step (one that no Step or Service evaluates
+    /// is evaluated once for the Job, §4 item 6). Never an attached Environment whose
     /// Environment Template does not list `ENV_PARAMS`: it behaves as
     /// `ALWAYS`, and a disabled entry has no effect on it (§4 item 4).
     Declined,
@@ -80,7 +80,7 @@ pub enum EnvironmentStatus {
     /// Given only by [`known_environment_statuses`](crate::known_environment_statuses), before the Job is
     /// created, never by job creation: which of the others it is, or for an
     /// `ON_REQUEST` one whether the Step considers it at all, depends on an
-    /// `enableIf` that is not known before then (§4, after item 10; §7.6
+    /// `enableIf` that is not known before then (§4, after item 11; §7.6
     /// rule 5), or the Step has an error from §7.4.1 steps 2–4, so it has
     /// no fixed set.
     NotKnown,

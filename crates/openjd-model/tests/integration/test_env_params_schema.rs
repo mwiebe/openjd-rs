@@ -8,7 +8,7 @@
 //! prerequisite (§1.1 item 3, §1.2 item 3); `$schema` on an Environment
 //! Template (§1.2 item 2); the `<Environment>` fields
 //! `envParameterDefinitions` (§4 item 3 constraints 1–3 and the paragraph
-//! after item 10), `activation` (§4 item 4), `hostRequirements` (§4 item
+//! after item 11), `activation` (§4 item 4), `hostRequirements` (§4 item
 //! 5), `enableIf` (§4 item 6) and `exclusiveGroup` (§4 item 7), and
 //! `<EnvironmentParameterDefinition>` (§4.5) without its `default`; the
 //! `step:` and `environment:` forms of `<StepDependency>` and its
@@ -385,7 +385,7 @@ fn an_unknown_activation_is_a_decode_error() {
     );
 }
 
-/// The paragraph after §4 item 10: `activation`, `hostRequirements`,
+/// The paragraph after §4 item 11: `activation`, `hostRequirements`,
 /// `exclusiveGroup` and `envParameterDefinitions` are not permitted on a
 /// `stepEnvironments` entry, and `enableIf` is.
 #[test]
@@ -510,7 +510,7 @@ fn exclusive_group() {
     ]);
 }
 
-/// §4 item 3 constraints 1–3, the paragraph after item 10, and the name
+/// §4 item 3 constraints 1–3, the paragraph after item 11, and the name
 /// length: at least one and at most 50 definitions (FEATURE_BUNDLE_1
 /// raises neither), unique names of at most 64 characters, and none on a
 /// `stepEnvironments` entry. At their limits: fifty definitions and a
@@ -927,7 +927,7 @@ steps:
                     let deps = job.steps[*step].dependencies.as_ref().unwrap();
                     assert_eq!(deps.len(), names.len());
                     for (dep, name) in deps.iter().zip(names) {
-                        assert_eq!(dep.depends_on, *name);
+                        assert_eq!(dep.depends_on.as_deref(), Some(*name));
                     }
                 }
             }
@@ -960,7 +960,7 @@ fn a_step_entry_names_a_step_as_depends_on_does() {
     let job = create_job(&jt, &JobParameterValues::new(), &ctx).unwrap();
     let deps = job.steps[1].dependencies.as_ref().unwrap();
     assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0].depends_on, "A");
+    assert_eq!(deps[0].depends_on.as_deref(), Some("A"));
     let graph = StepDependencyGraph::new(&job).unwrap();
     assert_eq!(graph.step_node("B").unwrap().in_edges.len(), 1);
     assert_eq!(

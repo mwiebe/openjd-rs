@@ -768,13 +768,17 @@ impl JobView {
 /// exactly when a document lists `ENV_PARAMS`; its `Entered` entries of
 /// the Job (attached and Job Template ones), in order, are
 /// `entered_job_environments` (`None` standing for every one); and
-/// `job_environment_documents` is `Some` exactly when an Environment
-/// Template is attached.
+/// `job_environment_documents` is `Some` exactly when an attached
+/// Environment Template defines an `environment` (with `SERVICE`, one may
+/// define only `services`).
 pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
     let env_params = openjd_model::ModelExtension::EnvParams;
     let any_lists_env_params = jt.profile().has_extension(env_params)
         || envs.iter().any(|e| e.profile().has_extension(env_params));
-    assert_eq!(job.job_environment_documents.is_some(), !envs.is_empty());
+    assert_eq!(
+        job.job_environment_documents.is_some(),
+        envs.iter().any(|e| e.environment().is_some())
+    );
     let documents = JobView::of(job.clone()).environment_documents;
     let every: Vec<EnvironmentRef> = job
         .job_environments

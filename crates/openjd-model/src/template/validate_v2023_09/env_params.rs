@@ -24,7 +24,7 @@
 //! the structural rules that do not involve format strings:
 //!
 //! - §4 item 3 constraints 1–3: 1–50 definitions with unique names; §4,
-//!   after item 10: no `envParameterDefinitions`, `activation`, or
+//!   after item 11: no `envParameterDefinitions`, `activation`, or
 //!   `hostRequirements` on a `stepEnvironments` entry; §4 item 4: no
 //!   `enableIf` known to be `false` on an Environment with `activation: ALWAYS`,
 //!   which cannot be disabled (§3.2.2 item 6);
@@ -57,6 +57,14 @@
 //! Each `enableIf` is known as [`KnownEnableIfs`] gives it, the same value
 //! that passes 8 and 10 read.
 //!
+//! With `SERVICE` (Template Schemas §3.2, the paragraph before constraint 10) a Job Template's
+//! Services have `environment:` entries too, and every rule above applies
+//! to them as to a Step's. So do an Environment Template's Services (§1.2
+//! item 6 constraint 5), with the document's own `environment` in the place
+//! of the Job Environments ([`own_environment_index`]); an entry that names
+//! any other Environment is resolved and checked at job creation, and pass
+//! 12 adds the rule that an enabled one gives `required: false`.
+//!
 //! §3.2 constraint 1 (exactly one of `dependsOn`, `step`, and
 //! `environment`) is checked with the other dependency rules in pass 6. Format-string
 //! values, `default`s, and `enableIf` expressions are checked against their
@@ -74,8 +82,8 @@ use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::expr_parameters::BoolValue;
 use crate::template::{
     DisabledEntryEffect, Environment, EnvironmentParameterDefinition, EnvironmentParameterValue,
-    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, KnownApplicability, KnownEntry,
-    StepDependency,
+    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, KnownApplicability, KnownEntry, Service,
+    StepDependency, StepTemplate,
 };
 use crate::types::{JobParameterType, ModelExtension, ValidationContext};
 
@@ -140,17 +148,35 @@ impl<'a> EntryNames<'a> {
         attached: impl IntoIterator<Item = &'a str>,
         job: impl IntoIterator<Item = &'a str>,
     ) -> Self {
+        let attached: Vec<&'a str> = attached.into_iter().collect();
+        let n = attached.len();
+        Self::indexed(
+            attached.into_iter().enumerate().map(|(c, name)| (name, c)),
+            job.into_iter().enumerate().map(|(k, name)| (name, n + k)),
+        )
+    }
+
+    /// The names of the attached Environments and of the Environments that
+    /// stand in for Job Environments, each with the index it refers to, in
+    /// order: an entry naming one of the latter refers to the first of that
+    /// name, and an entry naming one of the former to every one of that
+    /// name. An Environment Template's Service (RFC 0009) resolves its
+    /// entries with its own document's `environment` as the one Job
+    /// Environment and the earlier attachments' as the attached ones (§1.2
+    /// item 6 constraint 5).
+    pub(crate) fn indexed(
+        attached: impl IntoIterator<Item = (&'a str, usize)>,
+        job: impl IntoIterator<Item = (&'a str, usize)>,
+    ) -> Self {
         let mut names = Self {
             job: HashMap::new(),
             attached: HashMap::new(),
         };
-        let mut n = 0;
-        for name in attached {
-            names.attached.entry(name).or_default().push(n);
-            n += 1;
+        for (name, c) in attached {
+            names.attached.entry(name).or_default().push(c);
         }
-        for (k, name) in job.into_iter().enumerate() {
-            names.job.entry(name).or_insert(n + k);
+        for (name, c) in job {
+            names.job.entry(name).or_insert(c);
         }
         names
     }
@@ -175,11 +201,26 @@ impl<'a> EntryNames<'a> {
     }
 }
 
-/// The [`IndexedJobEnvironment`] of each `jobEnvironments` entry, looked up by name
-/// as an entry resolves it ([`EntryNames`]).
+/// The [`IndexedJobEnvironment`] of each `jobEnvironments` entry, looked up
+/// by name as an entry resolves it ([`EntryNames`]). For an Environment
+/// Template (RFC 0009) the document's own `environment` stands in for the
+/// one `jobEnvironments` entry ([`own_environment_index`]): its Services'
+/// entries for it are checked as a Job Template Service's entries for a
+/// Job Environment are (§1.2 item 6 constraint 5).
 pub(crate) struct IndexedJobEnvironments<'a> {
     names: EntryNames<'a>,
     envs: Vec<IndexedJobEnvironment<'a>>,
+    /// Which document the Environments are of, for messages.
+    owner: EnvsOwner,
+}
+
+/// The document whose Environments an [`IndexedJobEnvironments`] indexes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvsOwner {
+    /// A Job Template's `jobEnvironments`.
+    JobTemplate,
+    /// An Environment Template's `environment` (RFC 0009).
+    EnvironmentTemplate,
 }
 
 impl<'a> IndexedJobEnvironments<'a> {
@@ -212,6 +253,37 @@ pub(crate) fn index_job_environments<'a>(
     } else {
         &[]
     };
+    index_environments(envs, ctx, known, EnvsOwner::JobTemplate)
+}
+
+/// The [`IndexedJobEnvironments`] of an Environment Template (RFC 0009, §1.2 item 6
+/// constraint 5): its own `environment`, in the place of the one Job
+/// Environment, so that an entry of one of its Services that names it
+/// resolves to it and is checked against it; empty for a document without
+/// an `environment` or one that does not list `ENV_PARAMS`. `known` is
+/// [`known_environment_template_enable_ifs`](super::format_strings::known_environment_template_enable_ifs)'s.
+pub(crate) fn own_environment_index<'a>(
+    et: &'a EnvironmentTemplate,
+    ctx: &ValidationContext,
+    known: &KnownEnableIfs,
+) -> IndexedJobEnvironments<'a> {
+    let envs: &[Environment] = match &et.environment {
+        Some(env) if ctx.profile.has_extension(ModelExtension::EnvParams) => {
+            std::slice::from_ref(env)
+        }
+        _ => &[],
+    };
+    index_environments(envs, ctx, known, EnvsOwner::EnvironmentTemplate)
+}
+
+/// The [`IndexedJobEnvironments`] of `envs`, whose `enableIf`s are known as
+/// [`KnownEnableIfs::job_environment`] gives them.
+fn index_environments<'a>(
+    envs: &'a [Environment],
+    ctx: &ValidationContext,
+    known: &KnownEnableIfs,
+    owner: EnvsOwner,
+) -> IndexedJobEnvironments<'a> {
     let index = |(k, env): (usize, &'a Environment)| {
         let mut defs = HashMap::new();
         let mut names = Vec::new();
@@ -235,6 +307,7 @@ pub(crate) fn index_job_environments<'a>(
     IndexedJobEnvironments {
         names: EntryNames::new([], envs.iter().map(|e| e.name.as_str())),
         envs: envs.iter().enumerate().map(index).collect(),
+        owner,
     }
 }
 
@@ -301,8 +374,9 @@ impl IndexedJobEnvironment<'_> {
     }
 }
 
-/// For each `jobEnvironments` entry, the names of its parameters whose
-/// `default` some Step is known to take (§4.5 item 2): a Step whose first
+/// For each Environment of `job_envs`, the names of its parameters whose
+/// `default` some Step of `steps` (or, with `SERVICE`, some Service of
+/// `services`) is known to take (§4.5 item 2): a Step whose first
 /// `environment:` entry naming the Environment (a second is a constraint 3
 /// error) does not supply the parameter, or that has no such entry, and
 /// for which job creation [certainly resolves](IndexedJobEnvironment::certainly_resolved)
@@ -311,7 +385,8 @@ impl IndexedJobEnvironment<'_> {
 /// One pass over the Steps' `dependencies` entries, each checked against
 /// at most the 50 definitions of the Environment it names.
 pub(crate) fn defaults_taken<'a>(
-    jt: &JobTemplate,
+    steps: &[StepTemplate],
+    services: &[Service],
     job_envs: &IndexedJobEnvironments<'a>,
     known: &KnownEnableIfs,
 ) -> Vec<HashSet<&'a str>> {
@@ -330,9 +405,26 @@ pub(crate) fn defaults_taken<'a>(
                 }
             }
         };
-    for (i, step) in jt.steps.iter().enumerate() {
+    // Every Step, then (Template Schemas §9 item 4) every Service, which
+    // takes defaults as a Step does.
+    type KnownEntryOf<'k> = Box<dyn Fn(usize) -> Option<bool> + 'k>;
+    let requesters: Vec<(Option<&[StepDependency]>, KnownEntryOf<'_>)> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let known_entry: Box<dyn Fn(usize) -> Option<bool>> =
+                Box::new(move |j| known.entry(i, j));
+            (step.dependencies.as_deref(), known_entry)
+        })
+        .chain(services.iter().enumerate().map(|(k, svc)| {
+            let known_entry: Box<dyn Fn(usize) -> Option<bool>> =
+                Box::new(move |j| known.service_entry(k, j));
+            (svc.dependencies.as_deref(), known_entry)
+        }))
+        .collect();
+    for (dependencies, known_entry) in &requesters {
         let mut seen = HashSet::new();
-        for (j, d) in step.dependencies.iter().flatten().enumerate() {
+        for (j, d) in dependencies.iter().copied().flatten().enumerate() {
             let Some(name) = d.environment().filter(|n| seen.insert(*n)) else {
                 continue;
             };
@@ -340,28 +432,29 @@ pub(crate) fn defaults_taken<'a>(
                 continue;
             };
             with_entry[k] += 1;
-            let entry = KnownEntry::from_known_enable_if(known.entry(i, j));
+            let entry = KnownEntry::from_known_enable_if(known_entry(j));
             take(k, entry, d.parameters.as_ref().map(|p| &p.0));
         }
     }
-    // The Steps with no entry take the defaults alike.
+    // The Steps and Services with no entry take the defaults alike.
     for (k, n) in with_entry.into_iter().enumerate() {
         let reached = job_envs.index_of(job_envs.envs[k].env.name.as_str()) == Some(k);
-        if reached && n < jt.steps.len() {
+        if reached && n < requesters.len() {
             take(k, KnownEntry::Absent, None);
         }
     }
     taken
 }
 
-/// The §3.2 constraint 7 message for the Step named `step`: `missing` holds each
-/// Environment's label and its missing parameter names, in order. It
-/// opens with what is wrong (the Step and the parameters it does not
-/// supply), then gives the rule. `why`
-/// says which Environments apply to the Step, and cites the rule. A label
-/// in `disabled` names an Environment the Step has an `environment:` entry
-/// for whose `enableIf` disabled it (§3.2 item 3.2), which its group says,
-/// since a reader would otherwise take the Step's entry as enabled. The
+/// The §3.2 constraint 7 message for the Step or (RFC 0009) Service, as
+/// `noun` says, named `entity`: `missing` holds each Environment's label and
+/// its missing parameter names, in order. It opens with what is wrong (the
+/// entity and the parameters it does not supply), then gives the rule.
+/// `why` says which Environments apply to the entity, and cites the rule.
+/// A label in `disabled` names an Environment the entity has an
+/// `environment:` entry for whose `enableIf` disabled it (§3.2 item 3.2),
+/// which its group says, since a reader would otherwise take the entity's
+/// entry as enabled. The
 /// message also says that the Environments' own `enableIf` does not
 /// matter, since constraint 7 is checked whatever it is (§3.2 constraint
 /// 7).
@@ -375,18 +468,20 @@ pub(crate) fn defaults_taken<'a>(
 /// [`MAX_DECLARED_LIST_CHARS`] characters (the first name is always
 /// listed, however long), then "and N more".
 pub(crate) fn missing_parameters_message<L: AsRef<str>>(
-    step: &str,
+    noun: &str,
+    entity: &str,
     missing: &[(L, Vec<&str>)],
     why: &str,
     disabled: &HashSet<&str>,
 ) -> String {
+    let disabled_note = disabled_note(noun);
     let total: usize = missing.iter().map(|(_, names)| names.len()).sum();
     let mut list = String::new();
     let mut listed = 0usize;
     'groups: for (label, names) in missing {
         let label = label.as_ref();
         let note = if disabled.contains(label) {
-            DISABLED_NOTE
+            disabled_note.as_str()
         } else {
             ""
         };
@@ -425,16 +520,21 @@ pub(crate) fn missing_parameters_message<L: AsRef<str>>(
         "parameters"
     };
     format!(
-        "Step '{step}' does not supply required {parameters} {list}. In an 'environment:' \
-         dependency, a Step must supply every parameter without a default of each Environment \
-         that applies to it ({why}), whatever that Environment's own enableIf is."
+        "{noun} '{entity}' does not supply required {parameters} {list}. In an 'environment:' \
+         dependency, a {noun} must supply every parameter without a default of each \
+         Environment that applies to it ({why}), whatever that Environment's own enableIf is."
     )
 }
 
 /// The note [`missing_parameters_message`] adds to an Environment's group
-/// when the Step's entry for it is disabled by its `enableIf`.
-const DISABLED_NOTE: &str = " (the Step's 'environment:' dependency for it is disabled by its \
-     enableIf, so it supplies nothing; Template Schemas §3.2 item 3.2)";
+/// when the requesting entity's entry for it is disabled by its
+/// `enableIf`; `noun` is `Step` or `Service`.
+fn disabled_note(noun: &str) -> String {
+    format!(
+        " (the {noun}'s 'environment:' dependency for it is disabled by its enableIf, so it \
+         supplies nothing; Template Schemas §3.2 item 3.2)"
+    )
+}
 
 /// The constraint 7 reason for `jobEnvironments` entries, which completes
 /// [`missing_parameters_message`].
@@ -451,9 +551,12 @@ pub(crate) const EVERY_JOB_ENVIRONMENT: &str =
 /// Only the first undeclared key of an entry lists the declared names, so
 /// an entry with many does not repeat the list.
 pub(crate) struct SuppliedKeys<'a> {
-    /// The name of the Step whose entry supplies the keys, which every
-    /// message names first.
-    step: &'a str,
+    /// `Step` or (RFC 0009) `Service`: the kind of entity whose entry
+    /// supplies the keys.
+    noun: &'a str,
+    /// The name of the Step (or Service) whose entry supplies the keys,
+    /// which every message names first.
+    entity: &'a str,
     /// How messages name the Environment: `'Name'`, plus the document for
     /// an attached one.
     label: &'a str,
@@ -467,18 +570,21 @@ pub(crate) struct SuppliedKeys<'a> {
 }
 
 impl<'a> SuppliedKeys<'a> {
-    /// The check of Step `step`'s entry whose `parameters` are at
-    /// `params_path`, for an Environment labelled `label` that declares
-    /// `names`; `list` caches their capped list across entries.
+    /// The check of Step `entity`'s entry (or, with `noun` `Service`,
+    /// Service `entity`'s) whose `parameters` are at `params_path`, for an
+    /// Environment labelled `label` that declares `names`; `list` caches
+    /// their capped list across entries.
     pub(crate) fn new(
-        step: &'a str,
+        noun: &'a str,
+        entity: &'a str,
         label: &'a str,
         names: &'a [&'a str],
         list: &'a OnceCell<String>,
         params_path: Vec<PathElement>,
     ) -> Self {
         Self {
-            step,
+            noun,
+            entity,
             label,
             names,
             list,
@@ -503,9 +609,10 @@ impl<'a> SuppliedKeys<'a> {
         errors.add(
             &self.params_path,
             format!(
-                "Step '{}' supplies {} {} to Environment {}, which declares no parameters, so \
+                "{} '{}' supplies {} {} to Environment {}, which declares no parameters, so \
                  this entry must not supply any.",
-                self.step,
+                self.noun,
+                self.entity,
                 if total == 1 {
                     "parameter"
                 } else {
@@ -521,9 +628,9 @@ impl<'a> SuppliedKeys<'a> {
     /// Report `key`, which names no declared parameter.
     pub(crate) fn report_undeclared(&mut self, key: &str, errors: &mut ValidationErrors) {
         let problem = format!(
-            "Step '{}' supplies parameter '{key}' to Environment {}, which declares no such \
+            "{} '{}' supplies parameter '{key}' to Environment {}, which declares no such \
              parameter.",
-            self.step, self.label
+            self.noun, self.entity, self.label
         );
         let msg = if self.listed {
             problem
@@ -538,16 +645,96 @@ impl<'a> SuppliedKeys<'a> {
     }
 }
 
-/// The message for a Step's disabled `environment:` entry that names an
-/// Environment with `activation: ALWAYS`, reported at the entry's
-/// `enableIf` (§3.2 item 3.2, §3.2.2 item 6): no Step can leave such an
-/// Environment out. `label` names the Environment as constraint 7
-/// messages do (`'Name'`, plus the document for an attached one).
-pub(crate) fn always_entry_disabled_message(step_name: &str, label: &str) -> String {
+/// The message for a disabled `environment:` entry of a Step (or, with
+/// `SERVICE`, a Service) that names an Environment with `activation:
+/// ALWAYS`, reported at the entry's `enableIf` (§3.2 item 3.2, §3.2.2
+/// item 6): no Step can leave such an Environment out, and RFC 0009 has a
+/// Service's entries work exactly as a Step's. `label` names the
+/// Environment as constraint 7 messages do (`'Name'`, plus the document for
+/// an attached one).
+pub(crate) fn always_entry_disabled_message(
+    kind: RequesterKind,
+    name: &str,
+    label: &str,
+) -> String {
+    let noun = kind.noun();
     format!(
-        "is false, so Step '{step_name}' would decline Environment {label}, whose activation is \
-         ALWAYS: no Step can leave out an ALWAYS Environment (Template Schemas §3.2 item 3.2)."
+        "is false, so {noun} '{name}' would decline Environment {label}, whose activation is \
+         ALWAYS: no {noun} can leave out an ALWAYS Environment (Template Schemas §3.2 item 3.2)."
     )
+}
+
+/// The constraint 7 reason for a Service's `jobEnvironments` entries
+/// (Template Schemas §3.2, the paragraph before constraint 10, which
+/// applies RFC 0010's rules to a Service as to a Step), which completes
+/// [`missing_parameters_message`].
+pub(crate) const SERVICE_EVERY_JOB_ENVIRONMENT: &str =
+    "every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT \
+     that the Service does not decline, and each one with activation ON_REQUEST that the \
+     Service requests; Template Schemas §3.2 constraint 7, §9 item 4";
+
+/// The constraint 7 reason for an Environment Template's Service (RFC 0009)
+/// at template validation, which completes [`missing_parameters_message`]:
+/// the document's own `environment` stands in for a `jobEnvironments` entry
+/// (§1.2 item 6 constraint 5).
+pub(crate) const SERVICE_OWN_ENVIRONMENT: &str =
+    "the document's environment when its activation is ALWAYS, when it is BY_DEFAULT and the \
+     Service does not decline it, and when it is ON_REQUEST and the Service requests it; \
+     Template Schemas §3.2 constraint 7, §1.2 item 6 constraint 5";
+
+impl EnvsOwner {
+    /// The constraint 7 reason for an entity of `kind` whose Sessions may
+    /// enter these Environments.
+    fn every_environment(self, kind: RequesterKind) -> &'static str {
+        match self {
+            Self::JobTemplate => kind.every_job_environment(),
+            Self::EnvironmentTemplate => SERVICE_OWN_ENVIRONMENT,
+        }
+    }
+
+    /// The constraint 8 message for an entry naming `env_name`, one of
+    /// these Environments, that gives `required: false`.
+    fn always_present(self, env_name: &str) -> String {
+        match self {
+            Self::JobTemplate => format!(
+                "must not be false: '{env_name}' is a jobEnvironments entry, which is always \
+                 present."
+            ),
+            Self::EnvironmentTemplate => format!(
+                "must not be false: '{env_name}' is this document's environment, which is always \
+                 present (Template Schemas §1.2 item 6 constraint 5)."
+            ),
+        }
+    }
+}
+
+/// The kind of entity that requests Environments with `environment:`
+/// entries (RFC 0010; RFC 0009 adds the Services).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequesterKind {
+    /// A `<StepTemplate>`.
+    Step,
+    /// A `<Service>` (RFC 0009).
+    Service,
+}
+
+impl RequesterKind {
+    /// `Step` or `Service`, for messages.
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Step => "Step",
+            Self::Service => "Service",
+        }
+    }
+
+    /// The constraint 7 reason for the `jobEnvironments` entries that apply
+    /// to an entity of this kind.
+    pub(crate) fn every_job_environment(self) -> &'static str {
+        match self {
+            Self::Step => EVERY_JOB_ENVIRONMENT,
+            Self::Service => SERVICE_EVERY_JOB_ENVIRONMENT,
+        }
+    }
 }
 
 /// The prerequisite of `ENV_PARAMS`: a document that lists it must also
@@ -621,86 +808,187 @@ pub fn validate_env_params_job_template(
             }
         }
 
-        let Some(deps) = &step.dependencies else {
-            continue;
-        };
-        let deps_path = path_field(&step_path, "dependencies");
-        let mut step_ctx = StepCtx {
-            name: &step.name,
-            env_names: step
-                .step_environments
+        check_requester_entries(
+            RequesterKind::Step,
+            &step.name,
+            step.dependencies.as_deref(),
+            |j| known.entry(i, j),
+            &path_field(&step_path, "dependencies"),
+            step.step_environments
                 .iter()
                 .flatten()
                 .map(|e| e.name.as_str())
                 .collect(),
-            seen: HashSet::new(),
-            limits: &limits,
-        };
-        for (j, dep) in deps.iter().enumerate() {
-            let dep_path = path_index(&deps_path, j);
-            // §3.2 item 2: `step` is the ENV_PARAMS synonym of `dependsOn`;
-            // its Step rules are pass 6's.
-            if dep.step.is_some() && !active {
-                errors.add(
-                    &dep_path,
-                    "the 'step' form of a dependency requires the ENV_PARAMS extension.",
-                );
-            }
-            let Some(name) = &dep.environment else {
-                continue;
-            };
-            if !active {
-                errors.add(
-                    &dep_path,
-                    "the 'environment' form of a dependency requires the ENV_PARAMS extension.",
-                );
-                continue;
-            }
-            // §4.1 `<EnvironmentName>`: the name is checked whatever the
-            // entry's form, since an invalid name can never resolve.
-            validate_environment_name(name, &path_field(&dep_path, "environment"), &limits, errors);
-            // A malformed entry (`environment` with `dependsOn` or `step`)
-            // is reported by pass 6; its environment half is not checked.
-            if let Some(env_name) = dep.environment() {
-                check_environment_entry(
-                    dep,
-                    env_name,
-                    known.entry(i, j),
-                    &dep_path,
-                    &mut step_ctx,
-                    job_envs.get(env_name),
-                    errors,
-                );
-            }
-        }
+            job_envs,
+            active,
+            &limits,
+            errors,
+        );
     }
+    // Template Schemas §3.2, the paragraph before constraint 10: a Job
+    // Template's Services request Environments as Steps do. (Without
+    // SERVICE there are none.)
+    check_service_entries(jt.services(), known, job_envs, active, &limits, errors);
 
     if active {
-        check_required_parameters_supplied(jt, job_envs, known, errors);
+        check_required_parameters_supplied(
+            jt.job_environments.as_deref().unwrap_or_default(),
+            &jt.steps,
+            jt.services(),
+            job_envs,
+            known,
+            errors,
+        );
     }
 }
 
-/// Validate `ENV_PARAMS` rules for an Environment Template.
+/// The `environment:` entries of each Service of `services`, a Job
+/// Template's or an Environment Template's, checked as a Step's are
+/// ([`check_requester_entries`]) against `job_envs`.
+fn check_service_entries(
+    services: &[Service],
+    known: &KnownEnableIfs,
+    job_envs: &IndexedJobEnvironments<'_>,
+    active: bool,
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    for (k, svc) in services.iter().enumerate() {
+        check_requester_entries(
+            RequesterKind::Service,
+            &svc.name,
+            svc.dependencies.as_deref(),
+            |j| known.service_entry(k, j),
+            &path_field(&path_index(&path_field(&[], "services"), k), "dependencies"),
+            HashSet::new(),
+            job_envs,
+            active,
+            limits,
+            errors,
+        );
+    }
+}
+
+/// The `environment:` entries of one requesting entity's `dependencies`
+/// (a Step's, or with `SERVICE` a Job Template Service's), at `deps_path`:
+/// the gating of the `step` and `environment` forms, the Environment name,
+/// and [`check_environment_entry`]. `kind` and `name` name the entity for
+/// messages; `known_entry(j)` is what the `enableIf` of `dependencies[j]`
+/// is known to be (§7.6 rule 5); `env_names` are its own
+/// `stepEnvironments` names (none for a Service).
+#[allow(clippy::too_many_arguments)]
+fn check_requester_entries<'a>(
+    kind: RequesterKind,
+    name: &'a str,
+    deps: Option<&'a [StepDependency]>,
+    known_entry: impl Fn(usize) -> Option<bool>,
+    deps_path: &[PathElement],
+    env_names: HashSet<&'a str>,
+    job_envs: &IndexedJobEnvironments<'_>,
+    active: bool,
+    limits: &'a EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let Some(deps) = deps else {
+        return;
+    };
+    let mut step_ctx = StepCtx {
+        kind,
+        name,
+        env_names,
+        seen: HashSet::new(),
+        limits,
+        owner: job_envs.owner,
+    };
+    for (j, dep) in deps.iter().enumerate() {
+        let dep_path = path_index(deps_path, j);
+        // §3.2 item 2: `step` is the ENV_PARAMS synonym of `dependsOn`;
+        // its Step rules are pass 6's.
+        if dep.step.is_some() && !active {
+            errors.add(
+                &dep_path,
+                "the 'step' form of a dependency requires the ENV_PARAMS extension.",
+            );
+        }
+        let Some(env) = &dep.environment else {
+            continue;
+        };
+        if !active {
+            errors.add(
+                &dep_path,
+                "the 'environment' form of a dependency requires the ENV_PARAMS extension.",
+            );
+            continue;
+        }
+        // §4.1 `<EnvironmentName>`: the name is checked whatever the
+        // entry's form, since an invalid name can never resolve.
+        validate_environment_name(env, &path_field(&dep_path, "environment"), limits, errors);
+        // A malformed entry (`environment` with `dependsOn`, `step` or
+        // `service`) is reported by pass 6; its environment half is not
+        // checked.
+        if let Some(env_name) = dep.environment() {
+            check_environment_entry(
+                dep,
+                env_name,
+                known_entry(j),
+                &dep_path,
+                &mut step_ctx,
+                job_envs.get(env_name),
+                errors,
+            );
+        }
+    }
+}
+
+/// Validate `ENV_PARAMS` rules for an Environment Template: its
+/// `environment`, and with `SERVICE` (§1.2 item 6 constraint 5) the
+/// `environment:` entries of its Services, checked as a Job Template
+/// Service's are, with the document's own `environment` in the place of a
+/// Job Environment (`own_env`, [`own_environment_index`]): constraints 2–8,
+/// item 3.2, and constraint 7 for that Environment. An entry that names any
+/// other Environment is resolved among the Environment Templates attached
+/// before this one, which only job creation knows.
 pub fn validate_env_params_environment_template(
     et: &EnvironmentTemplate,
     ctx: &ValidationContext,
+    known: &KnownEnableIfs,
+    own_env: &IndexedJobEnvironments<'_>,
     errors: &mut ValidationErrors,
 ) {
     let active = ctx.profile.has_extension(ModelExtension::EnvParams);
     let limits = EffectiveLimits::from_context(ctx);
-    check_environment(
-        &et.environment,
-        &path_field(&[], "environment"),
-        EnvPlacement::Declaring,
-        active,
-        super::format_strings::known_environment_template_enable_if(et, ctx),
-        &limits,
-        errors,
-    );
+    // A services-only Environment Template (RFC 0009) has no Environment
+    // to check.
+    if let Some(env) = &et.environment {
+        check_environment(
+            env,
+            &path_field(&[], "environment"),
+            EnvPlacement::Declaring,
+            active,
+            known.job_environment(0),
+            &limits,
+            errors,
+        );
+    }
+    // Without SERVICE, pass 12's gate rejects `services`.
+    if !ctx.profile.has_extension(ModelExtension::Service) {
+        return;
+    }
+    check_service_entries(et.services(), known, own_env, active, &limits, errors);
+    if active {
+        check_required_parameters_supplied(
+            et.environment.as_slice(),
+            &[],
+            et.services(),
+            own_env,
+            known,
+            errors,
+        );
+    }
 }
 
 /// The `ENV_PARAMS` fields of one Environment: where each is permitted
-/// (§4 items 3–7, and the paragraph after item 10), then, where they are,
+/// (§4 items 3–7, and the paragraph after item 11), then, where they are,
 /// the rules of `activation` (§4 item 4), `exclusiveGroup` (§4 item 7) and
 /// `envParameterDefinitions` (§4 item 3, §4.5). `enabled` is what its
 /// `enableIf` is known to be (§7.6 rule 5). An `enableIf`'s value, and the
@@ -848,15 +1136,20 @@ fn check_definition(
     }
 }
 
-/// What the checks of one Step's `environment:` entries share.
+/// What the checks of one Step's (or, with `SERVICE`, one Service's)
+/// `environment:` entries share.
 struct StepCtx<'a> {
-    /// The Step's name.
+    /// Whether the entries are a Step's or a Service's, for messages.
+    kind: RequesterKind,
+    /// The Step's or Service's name.
     name: &'a str,
     /// The names of its `stepEnvironments` entries (constraint 2).
     env_names: HashSet<&'a str>,
     /// The Environments its earlier entries name (constraint 3).
     seen: HashSet<&'a str>,
     limits: &'a EffectiveLimits,
+    /// The document of the Environments its entries are checked against.
+    owner: EnvsOwner,
 }
 
 /// §3.2 for one well-formed `environment:` entry of a Step, naming
@@ -889,6 +1182,7 @@ fn check_environment_entry<'a>(
     let label = format!("'{env_name}'");
     let mut keys = job_env.map(|e| {
         SuppliedKeys::new(
+            step.kind.noun(),
             step.name,
             &label,
             &e.names,
@@ -969,17 +1263,14 @@ fn check_entry_as_written<'a>(
     {
         errors.add(
             &path_field(dep_path, "enableIf"),
-            always_entry_disabled_message(step.name, &format!("'{env_name}'")),
+            always_entry_disabled_message(step.kind, step.name, &format!("'{env_name}'")),
         );
     }
     // Constraint 8.
     if job_env.is_some() && dep.required == Some(false) {
         errors.add(
             &path_field(dep_path, "required"),
-            format!(
-                "must not be false: '{env_name}' is a jobEnvironments entry, which is always \
-                 present."
-            ),
+            step.owner.always_present(env_name),
         );
     }
     // Constraint 4.
@@ -1020,8 +1311,11 @@ fn check_key_as_written(
     }
 }
 
-/// §3.2 constraint 7, for Job Environments: every Step supplies every
-/// parameter without a `default` of every `jobEnvironments` entry that
+/// §3.2 constraint 7, for the Environments of `job_envs` (`environments`,
+/// as written): every Step of `steps` and Service of `services` supplies
+/// every parameter without a `default` of every one of them (a
+/// `jobEnvironments` entry, or an Environment Template's own `environment`)
+/// that
 /// [applies](crate::template::EnvironmentActivation::applies) to it by its `activation` and
 /// the Step's entry for it, as far as that entry is known (§7.6 rule 5;
 /// [`KnownEnableIfs::entry`]). Its own `enableIf` (§4 item 6) and
@@ -1039,7 +1333,9 @@ fn check_key_as_written(
 /// elsewhere) is checked once, against the first entry that names the
 /// Environment.
 fn check_required_parameters_supplied(
-    jt: &JobTemplate,
+    environments: &[Environment],
+    steps: &[StepTemplate],
+    services: &[Service],
     job_envs: &IndexedJobEnvironments<'_>,
     known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
@@ -1048,7 +1344,7 @@ fn check_required_parameters_supplied(
     // the names of their parameters without a `default`.
     let mut required: Vec<(&IndexedJobEnvironment<'_>, String, Vec<&str>)> = Vec::new();
     let mut seen = HashSet::new();
-    for env in jt.job_environments.iter().flatten() {
+    for env in environments {
         let Some(index) = job_envs
             .get(env.name.as_str())
             .filter(|_| seen.insert(&env.name))
@@ -1068,15 +1364,42 @@ fn check_required_parameters_supplied(
     if required.is_empty() {
         return;
     }
-    for (i, step) in jt.steps.iter().enumerate() {
+    // The requesting entities: every Step, then (Template Schemas §9 item
+    // 4) every Service, which is held to the same rule.
+    let requesters = steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            (
+                path_index(&path_field(&[], "steps"), i),
+                step.name.as_str(),
+                step.dependencies.as_deref(),
+                RequesterKind::Step,
+                i,
+            )
+        })
+        .chain(services.iter().enumerate().map(|(k, svc)| {
+            (
+                path_index(&path_field(&[], "services"), k),
+                svc.name.as_str(),
+                svc.dependencies.as_deref(),
+                RequesterKind::Service,
+                k,
+            )
+        }));
+    for (entity_path, entity_name, dependencies, kind, i) in requesters {
+        let known_entry = |j: usize| match kind {
+            RequesterKind::Step => known.entry(i, j),
+            RequesterKind::Service => known.service_entry(i, j),
+        };
         // The first entry naming each Environment, matched on the
         // `environment` key as written, so an entry that also has
         // `dependsOn` (reported by pass 6) does not add a second,
         // cascading error here.
         let mut entries: HashMap<&str, (&StepDependency, Option<bool>)> = HashMap::new();
-        for (j, d) in step.dependencies.iter().flatten().enumerate() {
+        for (j, d) in dependencies.into_iter().flatten().enumerate() {
             if let Some(env) = d.environment.as_deref() {
-                entries.entry(env).or_insert((d, known.entry(i, j)));
+                entries.entry(env).or_insert((d, known_entry(j)));
             }
         }
         let mut missing: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -1106,8 +1429,14 @@ fn check_required_parameters_supplied(
         }
         if !missing.is_empty() {
             errors.add(
-                &path_index(&path_field(&[], "steps"), i),
-                missing_parameters_message(&step.name, &missing, EVERY_JOB_ENVIRONMENT, &disabled),
+                &entity_path,
+                missing_parameters_message(
+                    kind.noun(),
+                    entity_name,
+                    &missing,
+                    job_envs.owner.every_environment(kind),
+                    &disabled,
+                ),
             );
         }
     }
@@ -1479,7 +1808,7 @@ mod tests {
     fn supplied_keys_to_an_environment_that_declares_none() {
         let list = OnceCell::new();
         let path = path_field(&[], "parameters");
-        let keys = SuppliedKeys::new("S", "'E'", &[], &list, path);
+        let keys = SuppliedKeys::new("Step", "S", "'E'", &[], &list, path);
         let mut errors = ValidationErrors::default();
         assert!(!keys.report_if_none_declared([].into_iter(), &mut errors));
         assert!(errors.errors.is_empty());
@@ -1499,7 +1828,7 @@ mod tests {
     fn only_the_first_undeclared_key_lists_the_declared_names() {
         let list = OnceCell::new();
         let names = ["X", "Y"];
-        let mut keys = SuppliedKeys::new("S", "'E' (t.yaml)", &names, &list, vec![]);
+        let mut keys = SuppliedKeys::new("Step", "S", "'E' (t.yaml)", &names, &list, vec![]);
         let mut errors = ValidationErrors::default();
         assert!(!keys.report_if_none_declared(["Z"].into_iter(), &mut errors));
         keys.report_undeclared("Z", &mut errors);
@@ -1536,7 +1865,7 @@ mod tests {
     #[test]
     fn missing_parameters_list_counts_every_character_up_to_512() {
         let msg = |pairs: &[(&str, &str)]| {
-            missing_parameters_message("S", &groups(pairs), "X", &HashSet::new())
+            missing_parameters_message("Step", "S", &groups(pairs), "X", &HashSet::new())
         };
         let prefix = "Step 'S' does not supply required parameters ";
         let rule = " In an 'environment:' dependency, a Step must supply every parameter without \
@@ -1579,11 +1908,12 @@ mod tests {
         // 'E'<note>" is 512 bytes, so both names fit; one more does not.
         let disabled: HashSet<&str> = ["'E'"].into_iter().collect();
         let noted = |pairs: &[(&str, &str)]| {
-            missing_parameters_message("S", &groups(pairs), "X", &disabled)
+            missing_parameters_message("Step", "S", &groups(pairs), "X", &disabled)
         };
-        let room = 512 - DISABLED_NOTE.len() - "'', '' of Environment 'E'".len();
+        let dnote = disabled_note("Step");
+        let room = 512 - dnote.len() - "'', '' of Environment 'E'".len();
         let (n1, n2) = ("p".repeat(room / 2), "q".repeat(room - room / 2));
-        let list = format!("'{n1}', '{n2}' of Environment 'E'{DISABLED_NOTE}");
+        let list = format!("'{n1}', '{n2}' of Environment 'E'{dnote}");
         assert_eq!(list.len(), 512);
         assert_eq!(
             noted(&[("'E'", &n1), ("'E'", &n2)]),
@@ -1592,12 +1922,12 @@ mod tests {
         let n2 = format!("{n2}q");
         assert_eq!(
             noted(&[("'E'", &n1), ("'E'", &n2)]),
-            format!("{prefix}'{n1}' of Environment 'E'{DISABLED_NOTE}; and 1 more.{rule}")
+            format!("{prefix}'{n1}' of Environment 'E'{dnote}; and 1 more.{rule}")
         );
         // Only the disabled Environment's group gets the note.
         assert_eq!(
             noted(&[("'A'", "a"), ("'E'", "e")]),
-            format!("{prefix}'a' of Environment 'A'; 'e' of Environment 'E'{DISABLED_NOTE}.{rule}")
+            format!("{prefix}'a' of Environment 'A'; 'e' of Environment 'E'{dnote}.{rule}")
         );
         // The first name is listed however long it is.
         let long = "z".repeat(600);

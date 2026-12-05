@@ -571,7 +571,7 @@ fn decode_errors_name_their_location() {
             job("bogus: 1\n", "", ""),
             "bogus: unknown field `bogus`, expected one of `specificationVersion`, `$schema`, \
              `extensions`, `name`, `description`, `parameterDefinitions`, `jobEnvironments`, \
-             `steps`"
+             `services`, `externalServices`, `steps`"
                 .to_string(),
         ),
     ];

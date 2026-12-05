@@ -928,7 +928,6 @@ describe("createJob", () => {
         "`extensions` (Template Schemas §1.2 item 3).",
     );
     for (const [field, value] of [
-      ["runScope", "ALL"],
       ["parameterDefinitions", [{ name: "N", type: "INT", default: 1 }]],
     ]) {
       const doc = structuredClone(ENV_PARAMS_JOB);
@@ -937,9 +936,21 @@ describe("createJob", () => {
         `Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] -> ${field}: ` +
           `unknown field \`${field}\`, ` +
           "expected one of `name`, `description`, `envParameterDefinitions`, `activation`, " +
-          "`hostRequirements`, `enableIf`, `exclusiveGroup`, `script`, `variables`",
+          "`hostRequirements`, `enableIf`, `exclusiveGroup`, `dependencies`, `script`, `variables`",
       );
     }
+    // `runScope`, a field of earlier drafts of RFC 0009, is unknown.
+    const runScope = structuredClone(ENV_PARAMS_JOB);
+    runScope.jobEnvironments[0].runScope = ["TASK"];
+    expect(() => mod.decodeJobTemplate(JSON.stringify(runScope))).toThrow(
+      "Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] -> runScope: " +
+        "unknown field `runScope`, expected one of `name`, " +
+        "`description`, `envParameterDefinitions`, `activation`, `hostRequirements`, `enableIf`, " +
+        "`exclusiveGroup`, `dependencies`, `script`, `variables`. 'runScope' is not a property; an Environment's " +
+        "'activation' (ALWAYS, BY_DEFAULT, or ON_REQUEST) and 'enableIf' (ENV_PARAMS), and the " +
+        "'environment:' entries of the Steps and Services that request it, decide which Sessions " +
+        "enter it (RFC 0009).",
+    );
     // The value is case-sensitive, and ALL and ONLY_REQUESTED are unknown.
     for (const value of ["ALL", "ONLY_REQUESTED", "always", "by_default"]) {
       const doc = structuredClone(ENV_PARAMS_JOB);
@@ -1673,13 +1684,14 @@ describe("SymbolTable dotted-key surface (F6)", () => {
 describe("getSupportedExtensions (F8)", () => {
   it("returns the full default allowlist", () => {
     const exts = mod.getSupportedExtensions();
-    expect(exts.length).toBe(6);
+    expect(exts.length).toBe(7);
     expect(exts).toContain("TASK_CHUNKING");
     expect(exts).toContain("REDACTED_ENV_VARS");
     expect(exts).toContain("FEATURE_BUNDLE_1");
     expect(exts).toContain("EXPR");
     expect(exts).toContain("WRAP_ACTIONS");
     expect(exts).toContain("ENV_PARAMS");
+    expect(exts).toContain("SERVICE");
   });
 });
 

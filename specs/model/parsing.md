@@ -97,12 +97,55 @@ Unrecognized versions produce `ModelError::UnsupportedSchema`.
 The value tree, a `serde_json::Value`, is deserialized into the appropriate struct with
 `serde_path_to_error::deserialize`.
 All template types use `#[serde(deny_unknown_fields)]`, so unexpected fields produce errors.
+Fields that an extension adds, such as RFC 0009's `services`, are known fields of every
+document, so writing one without its extension is a validation error that names the extension
+(see validation.md), not an unknown field. serde decodes a present `null` as `None`, the same as
+an absent key, except for the keys that use `deserialize_present` (the ENV_PARAMS keys and every
+key of a `<StepDependency>` but `enableIf`), where it is a decode error at the key. So before
+deserialization, in a document whose `extensions` do not list
+`SERVICE`, `mark_written_service_only_nulls` replaces each `SERVICE`-only key written as `null`
+with a value of its shape (an empty list, a placeholder `<Action>`, or the name `null`), so
+that the `SERVICE` gates report the written key at its path, as for any other value of it. That
+error rejects the document, so the placeholder is never returned. The one message that shows
+the value, the §3.2 form error for a Step dependency that gives both `dependsOn` and `service`,
+shows `service: null`, as written. The function holds the one list of
+these keys: the Job Template's `services` and `externalServices`, an Environment Template's
+`services`, every `<Environment>`'s `dependencies` and `onWrapService*` hooks, and the `service`
+key of a Step's `dependencies` entries. In a document that lists `SERVICE` a `null` key is
+absent, except `service`, which is a decode error at the key (`deserialize_present`, as for the
+other `<StepDependency>` keys). An Environment Template
+whose `extensions` do not list `SERVICE` and that writes no `services` key requires
+`environment`, and a missing or `null` one fails here with the base specification's decode error
+(see validation.md, "Root shape").
 A failure is a `ModelError::DecodeValidation` naming where it is, with the path written as
 model validation errors write it: `'jobtemplate-2023-09' failed checks: steps[1] -> script ->
 actions -> onRun -> bogus: unknown field ...`. An unknown key's path ends at the key (`bogus: unknown field ...` for one at the top), and
 a missing key of the document itself has no path (``failed checks: missing field `steps` ``).
 A value that a custom deserializer below reads whole, such as a task parameter definition, is
 located at that value, not inside it.
+
+A failure at a property an earlier draft of RFC 0009 used, or one RFC 0009 removed, gets a
+**rename hint** after serde's message, on the same line (`template::decode_errors`):
+
+| written | hint |
+|---|---|
+| `jobServices` (job template root) | `'jobServices' is not a property; declare Services in 'services' and put each Step in a Service's scope with 'service: <name>' in the Step's dependencies.` |
+| `stepServices` (a Step) | `'stepServices' is not a property; move the Service to the top-level 'services' list and add 'service: <name>' to this Step's dependencies.` |
+| `serviceEnvironments` (root) | `'serviceEnvironments' is not a property; a Service sets up its own host in 'onEnter', or requests a Job Environment with an 'environment:' entry in its dependencies, as a Step does.` |
+| `runScope` (any `<Environment>`: `jobEnvironments[i]`, `stepEnvironments[j]`, an Environment Template's `environment`; with or without `SERVICE`) | `'runScope' is not a property; an Environment's 'activation' (ALWAYS, BY_DEFAULT, or ON_REQUEST) and 'enableIf' (ENV_PARAMS), and the 'environment:' entries of the Steps and Services that request it, decide which Sessions enter it (RFC 0009).` |
+| `externalServices` (environment template root) | `'externalServices' is a Job Template property; an Environment Template declares the Services it provides in 'services'.` |
+| `readinessCheck` (a Service) | `'readinessCheck' is not a property; the health check is 'healthCheck'.` |
+| `onReadinessCheck` (under `actions`) | `'onReadinessCheck' is not a property; the health check action is 'onHealthCheck'.` |
+| `onWrapServiceReadinessCheck` (under `actions`) | `'onWrapServiceReadinessCheck' is not a property; the hook is 'onWrapServiceHealthCheck'.` |
+| `timeoutSeconds` / `readyTimeoutSeconds` (a health check) | `'<field>' is not a property of a health check; the time allowed to become READY is 'readinessTimeoutSeconds'.` |
+| `intervalSeconds` (a health check) | `'intervalSeconds' is not a property of a health check; use 'readinessIntervalSeconds' for probes before READY and 'healthIntervalSeconds' for probes after.` |
+| `readinessIntervalSeconds` on a `STDOUT` check | `'readinessIntervalSeconds' does not apply to a STDOUT health check: the ready line arrives when it arrives.` |
+| `missing field \`ports\`` on a Service | `A Service declares at least one port in 'ports'; a port-less background process is not a Service.` |
+
+A hint applies only at its site (`readinessCheck` on a Step gets none). `maxAttempts` in a
+`restartPolicy` (renamed `maxRestarts`) is an unknown property with no hint. The pre-pass-3
+failures — a missing or unknown `specificationVersion`, the wrong template kind — remain
+`DecodeValidation` strings.
 
 Custom deserializers handle:
 - **`ExtensionName`** — Validates regex pattern during deserialization
@@ -124,7 +167,9 @@ Custom deserializers handle:
   value is a string in both, so quoting gives the same result in both
 - **`numeric_format_string`** — The fields whose schema is a number or a numeric format
   string: an action `timeout` (§5, and a SimpleAction's in §8), `notifyPeriodInSeconds`
-  (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1) on the template types,
+  (§5.3.2), an amount requirement's `min` and `max` (§3.3.1), and with `SERVICE` a
+  `<ServicePort>`'s `port`, the four numeric `<ServiceHealthCheck>` fields and
+  `<ServiceRestartPolicy>.maxRestarts` (§9.3–§9.5) on the template types,
   and `timeout` and `notifyPeriodInSeconds` on the job types (a job amount holds a resolved
   `f64`). A string is the format string, and a number or boolean becomes its text as Rust
   renders it (`2.50` becomes `2.5`, `30.0` becomes `30`, `true` becomes `true`), so the
@@ -169,7 +214,7 @@ pass 4 with a `DecodeValidation` error. If a template does not use any extension
 
 The deserialized template is passed through the multi-pass validation pipeline
 (see [validation.md](validation.md)). Validation errors are accumulated and returned
-as a single `ModelError::DecodeValidation` or `ModelError::ModelValidation`.
+as a single `ModelError::ModelValidation`.
 
 ## Design Decisions
 

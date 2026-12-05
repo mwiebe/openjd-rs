@@ -6,6 +6,7 @@
 //!
 //! Mirrors Python `_create_job.py` and `_merge_job_parameter.py`.
 
+mod composition;
 mod env_params;
 mod external;
 mod host_requirements;
@@ -32,8 +33,8 @@ use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API
 pub use external::{
-    check_environment_templates, known_environment_statuses, AttachedEnvironmentTemplate,
-    SubmissionWarning,
+    check_environment_templates, known_environment_statuses, known_service_environment_statuses,
+    AttachedEnvironmentTemplate, SubmissionWarning,
 };
 pub use instantiate::{
     convert_environment, convert_environment_with_symtab, evaluate_let_bindings,
@@ -89,13 +90,18 @@ impl EvalBudgets {
 /// `jobEnvironments` entry is an error unless it has `required: false`
 /// (then it has no effect, and the Step's statuses record it), and the
 /// error is reported for `JobTemplate`, at the Job Template's
-/// paths, with every other error.
+/// paths, with every other error. The one exception is the `SERVICE` (RFC
+/// 0009) requirement matching, which relates the Job Template to the
+/// Services of the attachments: `create_job` does not match
+/// `externalServices` entries (a Job Template that requires an external
+/// Service creates a Job without one, §1.2.2 item 2), so the Job's
+/// [`requirement_bindings`](job::Job::requirement_bindings) are empty.
 pub fn create_job(
     job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError> {
-    create_job_with_environment_templates(job_template, &[], job_parameter_values, ctx)
+    create_job_for_submission(job_template, &[], job_parameter_values, ctx, false)
 }
 
 /// Create an instantiated Job from a validated JobTemplate, the
@@ -116,11 +122,34 @@ pub fn create_job(
 /// every path starting with its document, with them. The steps, the error
 /// order and the aborts are in `specs/model/job-creation.md`, "create_job"
 /// and "Error order".
+///
+/// With `SERVICE` (RFC 0009) every Service of the combined Job (the
+/// attachments' `services` first, then the Job Template's) selects
+/// Environments as a Step does, gets its combined host requirements, and
+/// gets its scope over the combined Job; the Job Template's
+/// `externalServices` are matched to the attached Services first, and a
+/// failure there is reported alone (§1.2.2 item 2). See
+/// `specs/model/job-creation.md`, "Services (SERVICE)".
 pub fn create_job_with_environment_templates(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
+) -> Result<job::Job, ModelError> {
+    create_job_for_submission(job_template, attached, job_parameter_values, ctx, true)
+}
+
+/// [`create_job_with_environment_templates`], and with `match_requirements`
+/// false [`create_job`]: the Job Template alone is not a submission for the
+/// RFC 0009 requirement matching (§1.2.2 item 2), which relates its
+/// `externalServices` to the Services of the attached Environment
+/// Templates.
+fn create_job_for_submission(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    job_parameter_values: &JobParameterValues,
+    ctx: &ValidationContext,
+    match_requirements: bool,
 ) -> Result<job::Job, ModelError> {
     let mut staged = StagedErrors::default();
     let sub = Submission::new(
@@ -143,18 +172,15 @@ pub fn create_job_with_environment_templates(
     // `let` binding fails.
     let mut attachment_errors = crate::error::ValidationErrors::default();
     let envs = env_params::Environments {
-        attached: external::Attachments::new(
-            attached,
-            &sub.candidates,
-            sub.lists_env_params,
-            &sub.default_symtab,
-            &mut attachment_errors,
-            &mut warnings,
-        ),
+        attached: external::Attachments::new(&sub, &mut attachment_errors, &mut warnings),
         job: job_envs,
     };
+    // RFC 0009: the Job Template's Services are instantiated before the
+    // Steps, in pass 8's order, but take §7.4.1's steps after them, so that
+    // a decision they share with the Steps names the Steps first.
+    let services = instantiate::instantiate_job_services(&sub, &mut staged)?;
     let mut steps = Vec::with_capacity(job_template.steps.len());
-    let mut states = Vec::with_capacity(job_template.steps.len());
+    let mut states = Vec::with_capacity(job_template.steps.len() + services.len());
     for (index, st) in job_template.steps.iter().enumerate() {
         let Some((mut step, mut state)) =
             instantiate::instantiate_step(st, index, &sub, &mut staged)?
@@ -166,34 +192,69 @@ pub fn create_job_with_environment_templates(
         steps.push(step);
         states.push(state);
     }
-    // A Step whose `let` binding failed cannot be instantiated, so the
-    // attachments are not applied: the other Steps get only §7.4.1 step 2,
-    // and the errors so far are reported.
-    if steps.len() < job_template.steps.len() {
+    let service_count = services.len();
+    let mut own_services = Vec::with_capacity(service_count);
+    for (service, mut state) in services.into_iter().flatten() {
+        take_job_creation_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
+        // The Service keeps the symbols it references, set by
+        // `instantiate_service`; its template scope is not needed after
+        // §7.4.1's steps.
+        state.symtab = openjd_expr::SymbolTable::new();
+        own_services.push(service);
+        states.push(state);
+    }
+    // A Step or Service whose `let` binding failed cannot be instantiated,
+    // so the attachments are not applied: the others get only §7.4.1 step
+    // 2, and the errors so far are reported.
+    if steps.len() < job_template.steps.len() || own_services.len() < service_count {
         staged.discard_after(Stage::Step2);
         staged.finish(sub.model_name())?;
         return Err(ModelError::DecodeValidation(
-            "internal error: a step was skipped without a recorded error".to_string(),
+            "internal error: a step or Service was skipped without a recorded error".to_string(),
         ));
     }
+    // Template Schemas §1.2.2 item 2, against the attached Services: a
+    // failure is reported alone.
+    let bindings = if match_requirements {
+        external::check_services(job_template.external_services(), attached, &sub.job_path)?
+    } else {
+        Vec::new()
+    };
     staged
         .at(Stage::Validation, staged::NO_SINGLE_INDEX, 0)
         .errors
         .extend(attachment_errors.errors);
-    env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
-    let job = sub.job(steps);
-    external::created_job(&sub, job, states, staged)
+    let external =
+        external::AttachedServices::new(&sub, &envs.attached, &mut staged, &mut warnings)?;
+    env_params::report_shared_errors(&envs, &states, &mut staged);
+    let job = sub.job(steps, own_services);
+    external::created_job(&sub, &envs, job, states, external, staged, bindings)
 }
 
-/// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
-/// no fixed set of Environments, so steps 5–8 are not taken for it, at job
-/// creation and before it ([`Submission::before_job_creation`]) alike; at job creation
-/// its Step Environments' `enableIf`s are evaluated once for the Job
-/// instead ([`env_params::evaluate_step_environment_enable_ifs_for_job`]).
+/// §7.4.1 steps 2–7 for one Step or Service (Template Schemas §3.2, the
+/// paragraph before constraint 10), among the Environments `envs` offers
+/// it. One with an error from steps 2–4 has no fixed set of Environments,
+/// so steps 5–8 are not taken for it, at job creation and before it
+/// ([`Submission::before_job_creation`]) alike; at job creation a Step's
+/// Step Environments' `enableIf`s are evaluated once for the Job instead
+/// ([`env_params::evaluate_step_environment_enable_ifs_for_job`]).
 pub(super) fn take_job_creation_steps<'a>(
     sub: &Submission<'_>,
-    envs: &env_params::Environments<'a>,
-    state: &mut env_params::StepState<'a>,
+    envs: &dyn env_params::EnvironmentChoices<'a>,
+    state: &mut env_params::EntityState<'a>,
+    staged: &mut StagedErrors,
+    warnings: &mut Vec<SubmissionWarning>,
+) {
+    take_job_creation_steps_2_to_4(sub, envs, state, staged, warnings);
+    take_job_creation_steps_5_to_7(sub, envs, state, staged);
+}
+
+/// §7.4.1 steps 2–4 of [`take_job_creation_steps`], which set
+/// [`stopped`](env_params::EntityState::stopped).
+pub(super) fn take_job_creation_steps_2_to_4<'a>(
+    sub: &Submission<'_>,
+    envs: &dyn env_params::EnvironmentChoices<'a>,
+    state: &mut env_params::EntityState<'a>,
     staged: &mut StagedErrors,
     warnings: &mut Vec<SubmissionWarning>,
 ) {
@@ -201,6 +262,20 @@ pub(super) fn take_job_creation_steps<'a>(
     env_params::step3_resolve_entries(envs, state, staged, warnings);
     env_params::step4_environment_set(envs, state, staged);
     state.stopped = staged.stopped(state.index);
+}
+
+/// §7.4.1 steps 5–7 of [`take_job_creation_steps`], for an entity that is not
+/// [`stopped`](env_params::EntityState::stopped); for a stopped Step, its
+/// Step Environments' `enableIf`s evaluated once for the Job
+/// ([`env_params::evaluate_step_environment_enable_ifs_for_job`]). An Environment Template's
+/// Service files their errors apart from those of steps 2–4, since they are
+/// reported only when it is used (`external`).
+pub(super) fn take_job_creation_steps_5_to_7<'a>(
+    sub: &Submission<'_>,
+    envs: &dyn env_params::EnvironmentChoices<'a>,
+    state: &mut env_params::EntityState<'a>,
+    staged: &mut StagedErrors,
+) {
     if state.stopped {
         env_params::evaluate_step_environment_enable_ifs_for_job(sub, envs, state, staged);
     } else {
@@ -214,7 +289,8 @@ pub(super) fn take_job_creation_steps<'a>(
 /// attached Environments, in the scheduler's order, then the Job
 /// Template's `jobEnvironments` (§1.1 item 7). Its index in
 /// [`Submission::candidates`] is its position in that order, under which
-/// its errors are filed ([`staged`]).
+/// its errors are filed ([`staged`]). An attached Environment Template
+/// that defines only `services` (RFC 0009) has none.
 pub(super) struct Candidate<'a> {
     /// The Environment as written.
     pub(super) environment: &'a Environment,
@@ -235,6 +311,9 @@ pub(super) struct Candidate<'a> {
     /// so the test may bind it for an Environment that does not read it,
     /// never the other way.
     pub(super) mentions_env_names: bool,
+    /// The index of the attached Environment Template that defines it;
+    /// `None` for a Job Environment.
+    pub(super) attachment: Option<usize>,
 }
 
 /// Whether any field of `env`, as written, mentions `EnvNames`
@@ -242,6 +321,19 @@ pub(super) struct Candidate<'a> {
 /// each expression and format string as its source.
 fn mentions_env_names(env: &Environment) -> bool {
     format!("{env:?}").contains("EnvNames")
+}
+
+/// The validation context under which the content of the attached
+/// Environment Template `att` resolves, at job creation and in
+/// `check_environment_templates` alike: its own profile with the caller's
+/// limits from `ctx`.
+pub(super) fn attachment_context(
+    att: &AttachedEnvironmentTemplate<'_>,
+    ctx: &ValidationContext,
+) -> ValidationContext {
+    att.template
+        .default_validation_context()
+        .with_caller_limits(ctx.caller_limits.clone())
 }
 
 /// The Environments of a Job made from `job_template` and `attached`
@@ -256,16 +348,16 @@ pub(super) fn candidates<'a>(
     attached
         .iter()
         .enumerate()
-        .map(|(doc, att)| Candidate {
-            mentions_env_names: mentions_env_names(att.template.environment()),
-            environment: att.template.environment(),
-            document: job::Document::environment_template(doc, att.label),
-            path: path_field(&docs.path(Some(doc)), "environment"),
-            ctx: Cow::Owned(
-                att.template
-                    .default_validation_context()
-                    .with_caller_limits(ctx.caller_limits.clone()),
-            ),
+        .filter_map(|(doc, att)| {
+            let environment = att.template.environment()?;
+            Some(Candidate {
+                mentions_env_names: mentions_env_names(environment),
+                environment,
+                document: job::Document::environment_template(doc, att.label),
+                path: path_field(&docs.path(Some(doc)), "environment"),
+                ctx: Cow::Owned(attachment_context(att, ctx)),
+                attachment: Some(doc),
+            })
         })
         .chain(
             job_template
@@ -279,6 +371,7 @@ pub(super) fn candidates<'a>(
                     document: job::Document::JobTemplate,
                     path: path_index(&path_field(job_path, "jobEnvironments"), k),
                     ctx: Cow::Borrowed(ctx),
+                    attachment: None,
                 }),
         )
         .collect()
@@ -319,6 +412,10 @@ pub(super) struct Submission<'a> {
     pub(super) expr_symtab: SymbolTable,
     /// The Environments of the Job, in the Job's Environment order.
     pub(super) candidates: Vec<Candidate<'a>>,
+    /// How many of [`candidates`](Self::candidates) are attached
+    /// Environments, which come first: the attachments less those that
+    /// define only `services` (RFC 0009).
+    pub(super) attached_envs: usize,
     /// Whether `ctx` enables `EXPR`.
     pub(super) has_expr: bool,
     /// Whether the template itself lists `EXPR`, which decides how a
@@ -393,6 +490,7 @@ impl<'a> Submission<'a> {
             vec![PathElement::Field("JobTemplate".to_string())]
         };
         let candidates = candidates(job_template, attached, &job_path, ctx);
+        let attached_envs = attached_env_count(&candidates);
         // §7.4.1: the attached Environments are known first, so
         // `Job.EnvNames` is concrete before any TEMPLATE-scope expression.
         let env_names = external::env_names_value(
@@ -431,6 +529,7 @@ impl<'a> Submission<'a> {
             default_symtab,
             expr_symtab,
             candidates,
+            attached_envs,
             has_expr,
             template_expr: job_template.profile().has_extension(ModelExtension::Expr),
             lists_env_params,
@@ -458,17 +557,26 @@ impl<'a> Submission<'a> {
             vec![PathElement::Field("JobTemplate".to_string())]
         };
         let candidates = candidates(job_template, attached, &job_path, ctx);
+        let attached_envs = attached_env_count(&candidates);
         let known = env_params::KnownInputs {
             enable_ifs: crate::template::validate_v2023_09::format_strings::known_enable_ifs(
                 job_template,
                 ctx,
             ),
-            attached: attached
+            attached: candidates[..attached_envs]
                 .iter()
-                .zip(&candidates)
-                .map(|(a, c)| {
+                .map(|c| {
                     crate::template::validate_v2023_09::format_strings::known_environment_template_enable_if(
-                        a.template, &c.ctx,
+                        attached[c.attachment.unwrap_or_default()].template, &c.ctx,
+                    )
+                })
+                .collect(),
+            attached_services: attached
+                .iter()
+                .map(|att| {
+                    crate::template::validate_v2023_09::format_strings::known_environment_template_enable_ifs(
+                        att.template,
+                        &attachment_context(att, ctx),
                     )
                 })
                 .collect(),
@@ -487,6 +595,7 @@ impl<'a> Submission<'a> {
             default_symtab: SymbolTable::new(),
             expr_symtab: SymbolTable::new(),
             candidates,
+            attached_envs,
             has_expr: lists(ModelExtension::Expr),
             template_expr: lists(ModelExtension::Expr),
             lists_env_params: lists(ModelExtension::EnvParams),
@@ -494,6 +603,11 @@ impl<'a> Submission<'a> {
             budgets: EvalBudgets::from_ctx(ctx),
             known: Some(known),
         }
+    }
+
+    /// The document of attachment `doc`.
+    pub(super) fn attachment_document(&self, doc: usize) -> job::Document {
+        job::Document::environment_template(doc, self.attached[doc].label)
     }
 
     /// The model the error is for: `Submission` when Environment Templates
@@ -515,12 +629,16 @@ impl<'a> Submission<'a> {
         &self,
         errors: &mut crate::error::ValidationErrors,
     ) -> Result<(), ModelError> {
-        for c in &self.candidates[self.attached.len()..] {
+        for c in &self.candidates[self.attached_envs..] {
             let base = if instantiate::reads_symbol(c.environment, "Job.EnvNames") {
                 &self.symtab
             } else {
                 &self.env_check_symtab
             };
+            // A Job Environment also sees the `Service.*` endpoints of the
+            // inline and required Services it lists in its `dependencies`
+            // (Template Schemas §9 scope list item 4).
+            let deps = c.environment.dependencies.as_deref();
             let env_symtab = instantiate::build_env_check_symtab(
                 c.environment,
                 base,
@@ -528,6 +646,8 @@ impl<'a> Submission<'a> {
                 self.ctx,
                 &c.path,
                 errors,
+                crate::template::listed_services(deps, self.job_template.services()),
+                crate::template::listed_requirements(deps, self.job_template.external_services()),
             )?;
             crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
                 c.environment,
@@ -573,8 +693,9 @@ impl<'a> Submission<'a> {
     }
 
     /// The Job from the Job Template alone: without the attached
-    /// Environments, and with no Step's `entered_job_environments` set.
-    fn job(&self, steps: Vec<job::Step>) -> job::Job {
+    /// Environments and Services, and with no Step's or Service's
+    /// `entered_job_environments` set. `services` are the Job Template's own (RFC 0009).
+    fn job(&self, steps: Vec<job::Step>, services: Vec<job::Service>) -> job::Job {
         let jt = self.job_template;
         job::Job {
             name: self.job_name.clone(),
@@ -596,8 +717,33 @@ impl<'a> Submission<'a> {
                     .collect()
             }),
             job_environment_documents: None,
+            services: (!services.is_empty()).then_some(services),
+            external_services: jt.external_services.as_ref().map(|reqs| {
+                reqs.iter()
+                    .map(|r| job::ServiceRequirement {
+                        name: r.name.clone(),
+                        ports: r
+                            .ports
+                            .iter()
+                            .map(|p| job::ServiceRequirementPort {
+                                name: p.name.clone(),
+                                protocol: p.protocol,
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            }),
+            requirement_bindings: Vec::new(),
         }
     }
+}
+
+/// How many of `candidates` are attached Environments: they come first.
+fn attached_env_count(candidates: &[Candidate<'_>]) -> usize {
+    candidates
+        .iter()
+        .take_while(|c| c.attachment.is_some())
+        .count()
 }
 
 /// The context must be compatible with what the template declares: the
