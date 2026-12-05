@@ -360,11 +360,12 @@ and their discarded ones, their wrap-hook layers, and the `SelectionError`s foun
 at job creation. A Step pending its `enableIf` keeps it in
 `PendingBinding::environment_selection`, and a loop keeps its body Steps' in
 `Loop::body_environment_selections`. When the `enableIf` is `true` the selection is applied:
-`environment_statuses`, `entered_job_environments` (its `Entered` Job Environments),
-`environment_parameters` and `discarded_host_requirements` are set on the Step, and the host
-requirements and wrap layers move into `environment_host_requirements` and `wrap_layers` until
-the host selection and remaining groups use them; host selection adds the Step's own discarded
-requirements first, and the remaining group its Step Environments' statuses (see
+`environment_statuses`, `entered_job_environments` (its `Entered` Job Environments, or `None`
+when that is every one), `environment_parameters` and `discarded_host_requirements` are set on
+the Step, and the host requirements and wrap layers move into `environment_host_requirements`
+and `wrap_layers` until the host selection and remaining groups use them; host selection adds
+the Step's own discarded requirements first, and the remaining group its Step Environments'
+statuses (see
 [job-creation.md](job-creation.md#environment-selection-control_flow)). A bound Step's
 `entered_job_environments`, `environment_parameters`, and combined `host_requirements` are
 as without `CONTROL_FLOW`. Until its selection is applied, a pending Step's

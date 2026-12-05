@@ -518,7 +518,8 @@ creation. [`known_environment_statuses`] returns the same pass's
 [`StepEnvironmentStatuses`] and reports nothing: one per Step template, in
 `JobTemplate::step_templates()` order, so with `CONTROL_FLOW` a loop's body
 Steps are included. `job::Job::steps` holds only the top-level Steps, so
-the two are not index for index with them when the template has a loop.
+when the template has a loop, the list is not index for index with
+`Job::steps`.
 `openjd check` prints its `Disabled` and `Superseded` items. See
 [job-creation.md](job-creation.md#check_environment_templates).
 
@@ -1658,8 +1659,9 @@ pub struct job::PendingBinding {
 #[serde(rename_all = "camelCase")]
 pub struct job::EnvironmentSelection {
     /// The Job's Environments only (attached and `jobEnvironments`); applied,
-    /// it becomes Step::environment_statuses, whose `Entered` ones are
-    /// Step::entered_job_environments. None when empty or with errors.
+    /// it becomes Step::environment_statuses, whose `Entered` ones
+    /// Step::entered_job_environments lists (None when that is every Job
+    /// Environment). None when empty or with errors.
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     pub host_requirements: Vec<EnvironmentHostRequirements>,
