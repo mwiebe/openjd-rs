@@ -270,6 +270,18 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   serde-wasm-bindgen delivers a JSON object held as `serde_json::Value` as a `Map`.
 - `enteredJobEnvironments`, present only for a Step whose Sessions do not enter every Job Environment: a list
   of `{document, environment}`, the Job Environments it enters.
+- `environmentStatuses`, present exactly when the Job Template lists `ENV_PARAMS`, even for a Step
+  that considered no Environment: `{environments, optionalEntriesNotFound}`, where `environments`
+  lists every Environment the Step considered, in the Job's Environment order, as
+  `{document, environment, scope, status, exclusiveGroup, supersededBy}` (`scope` is `JOB` or
+  `STEP`, `status` is `ENTERED`, `DECLINED`, `DISABLED` or `SUPERSEDED`; `exclusiveGroup` and
+  `supersededBy` only when set), and `optionalEntriesNotFound` lists the `required: false`
+  `environment:` entries that named no Environment as `{dependencyIndex, environment}`, left out
+  when there are none (see [job-types.md](../model/job-types.md#environment-statuses-and-discarded-host-requirements-env_params)).
+- `discardedHostRequirements`, present only for a Step with host requirements that resolved to
+  nothing and were discarded (Template Schemas §3.3): a list of `{environment, kind, name}`, the
+  Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or
+  `ATTRIBUTE`.
 - `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
 - `hostRequirements` is the Step's combined host requirements (Template Schemas §3.3.3), in the
   same `{amounts, attributes}` shape, `undefined` when none are left once the requirements that
@@ -287,8 +299,8 @@ decode error that names `enableIf` and its path (`steps[0] -> dependencies[0] ->
 must be ...`).
 
 `createJob` takes no Environment Templates and returns only the Job (see Job Creation), so the
-Environments an `enableIf` disables or a group supersedes are visible only as the ones missing from
-a Step's `enteredJobEnvironments` and `stepEnvironments`.
+Environments an `enableIf` disables or a group supersedes are left out of a Step's
+`enteredJobEnvironments` and `stepEnvironments`, and its `environmentStatuses` says why.
 
 #### `Step`
 
