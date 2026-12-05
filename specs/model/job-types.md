@@ -251,6 +251,9 @@ created the Job. `Job::job_environment_documents` names each Job Environment's d
 for index, and is `None` when nothing is attached. `Step::environment_statuses` is `Some`
 exactly when the Job Template or an attached Environment Template lists `ENV_PARAMS`, even for a
 Step that considered nothing; `None` means every Environment behaves as `ALWAYS` and is entered.
+With `CONTROL_FLOW`, which requires `ENV_PARAMS`, a Step's statuses and discarded requirements
+come from its Environment selection when it is applied (see below), so `environment_statuses` is
+`None` until then, and for good for a skipped Step.
 `Step::discarded_host_requirements` lists the requirements resolved to nothing (§3.3). Each is
 left out of the JSON when `None` or empty, so a Job without ENV_PARAMS and with nothing attached
 serializes as before. The serialized names are a stored contract; both enums are
@@ -350,20 +353,24 @@ that are not concrete, not counting the enablement group's inputs, which every o
 also waits for: it is empty for a group that waits only for `enableIf`.
 
 `CONTROL_FLOW` requires `ENV_PARAMS`, so each Step has an Environment selection
-(`EnvironmentSelection`: the Job Environments it enters, its Environment parameter values,
-the entered Environments' resolved host requirements as `EnvironmentHostRequirements`,
-their wrap-hook layers, and the `SelectionError`s found), worked out at job creation. A Step
-pending its `enableIf` keeps it in `PendingBinding::environment_selection`, and a loop keeps
-its body Steps' in `Loop::body_environment_selections`. When the `enableIf` is `true` the
-selection is applied: `entered_job_environments` and `environment_parameters` are set on the
-Step, and the host requirements and wrap layers move into `environment_host_requirements` and
-`wrap_layers` until the host selection and remaining groups use them (see
+(`EnvironmentSelection`: the statuses of the Job's Environments it considered and its
+optional entries that named nothing, as `StepEnvironmentStatuses`, its Environment parameter
+values, the entered Environments' resolved host requirements as `EnvironmentHostRequirements`
+and their discarded ones, their wrap-hook layers, and the `SelectionError`s found), worked out
+at job creation. A Step pending its `enableIf` keeps it in
+`PendingBinding::environment_selection`, and a loop keeps its body Steps' in
+`Loop::body_environment_selections`. When the `enableIf` is `true` the selection is applied:
+`environment_statuses`, `entered_job_environments` (its `Entered` Job Environments),
+`environment_parameters` and `discarded_host_requirements` are set on the Step, and the host
+requirements and wrap layers move into `environment_host_requirements` and `wrap_layers` until
+the host selection and remaining groups use them; host selection adds the Step's own discarded
+requirements first, and the remaining group its Step Environments' statuses (see
 [job-creation.md](job-creation.md#environment-selection-control_flow)). A bound Step's
 `entered_job_environments`, `environment_parameters`, and combined `host_requirements` are
 as without `CONTROL_FLOW`. Until its selection is applied, a pending Step's
 `entered_job_environments` is `None`, which `Step::enters_job_environment` reads as every Job
-Environment, and its `environment_parameters` is `None`; a caller enters a Step's
-Environments only once it is bound.
+Environment, and its `environment_parameters` and `environment_statuses` are `None`; a caller
+enters a Step's Environments only once it is bound.
 
 **`OutputConstraints`** holds the constraint properties the definition *declared*, and
 only those. A property that a job parameter of the same type implies when omitted (the

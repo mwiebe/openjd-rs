@@ -517,9 +517,8 @@ the warnings. A submission it accepts can still be rejected at job
 creation. [`known_environment_statuses`] returns the same pass's
 [`StepEnvironmentStatuses`] and reports nothing: one per Step template, in
 `JobTemplate::step_templates()` order, so with `CONTROL_FLOW` a loop's body
-Steps are included. `CreatedJob::environment_statuses` has one per Step of
-`Job::steps` (the top-level Steps), so the two are not index for index
-when the template has a loop.
+Steps are included. `job::Job::steps` holds only the top-level Steps, so
+the two are not index for index with them when the template has a loop.
 `openjd check` prints its `Disabled` and `Superseded` items. See
 [job-creation.md](job-creation.md#check_environment_templates).
 
@@ -653,7 +652,9 @@ Template does not list `ENV_PARAMS` behaves as `ALWAYS` (§4 item 4) and is
 always `Entered`, as is every Environment of a Job Template that does not
 list `ENV_PARAMS`. From `known_environment_statuses`, `superseded_by` is
 `None` when the winner is not known. A Step's `environment_statuses` is
-`Some` exactly when the Job Template or an attachment lists `ENV_PARAMS`. See
+`Some` exactly when the Job Template or an attachment lists `ENV_PARAMS`,
+except that with `CONTROL_FLOW` it is `None` until the Step's Environment
+selection is applied, and for good for a skipped Step. See
 [job-creation.md](job-creation.md#the-result) and
 [job-types.md](job-types.md#environment-statuses-and-discarded-host-requirements-env_params).
 
@@ -1391,8 +1392,8 @@ pub struct job::Step {
     pub output_variables: Option<Vec<OutputVariable>>,
     /// CONTROL_FLOW: the binding state. A pending or skipped Step keeps
     /// `parameter_space`, `host_requirements`, and `resolved_symtab` `None`,
-    /// and, until its `enableIf` is `true`, `entered_job_environments` and
-    /// `environment_parameters` `None` too.
+    /// and, until its `enableIf` is `true`, `entered_job_environments`,
+    /// `environment_parameters` and `environment_statuses` `None` too.
     pub binding: StepBinding,
     /// CONTROL_FLOW: path-typed `Steps.*` values stored in
     /// `resolved_symtab` in submission form, recorded by
@@ -1656,24 +1657,26 @@ pub struct job::PendingBinding {
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::EnvironmentSelection {
-    pub entered_job_environments: Option<Vec<EnvironmentRef>>,  // as Step::entered_job_environments
+    /// The Job's Environments only (attached and `jobEnvironments`); applied,
+    /// it becomes Step::environment_statuses, whose `Entered` ones are
+    /// Step::entered_job_environments. None when empty or with errors.
+    pub environment_statuses: Option<StepEnvironmentStatuses>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     pub host_requirements: Vec<EnvironmentHostRequirements>,
+    /// The entered Environments', after the Step's own once applied.
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
     pub wrap_layers: Vec<String>,
     /// Applying the selection fails the Step's enablement group with these.
     pub errors: Vec<SelectionError>,
-    /// Entry warnings (Template Schemas §3.2.1 item 2), for the
-    /// caller to report when it applies the selection.
-    pub warnings: Vec<SelectionError>,
     /// `JobTemplate`, or `Submission` with Environment Templates attached.
     pub model: String,
 }
 impl job::EnvironmentSelection {
-    /// Nothing to apply: no set, values, host requirements, layers, errors, or warnings.
+    /// Nothing to apply: no statuses, values, host requirements, discards, layers, or errors.
     #[must_use] pub fn is_empty(&self) -> bool;
 }
 
-/// One error or warning of an `EnvironmentSelection`, at its path.
+/// One error of an `EnvironmentSelection`, at its path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::SelectionError {

@@ -1091,6 +1091,10 @@ Job creation returns the combined Job, and reports no warnings
 - `Step::discarded_host_requirements` gives the requirements that resolved to nothing and
   were discarded (`DiscardedHostRequirement`, §3.3): the Step's own first, then each entered
   Environment's in Job order.
+- With `CONTROL_FLOW`, a Step's `environment_statuses`, `entered_job_environments` and
+  `discarded_host_requirements` are set when its Environment selection is applied, at creation
+  or later, and its Step Environments' statuses when its remaining group decides them (see
+  [Environment selection](#environment-selection-control_flow)).
 
 #### Error order
 
@@ -1326,10 +1330,15 @@ creation), and a `StepInputs`:
    skipped Step's `let` may assume that the Step runs, and its Environment
    selection is not applied. `true` (or no `enableIf`) applies the Step's
    Environment selection (see [Environment selection](#environment-selection-control_flow)):
-   its errors fail the Step in this group, and otherwise its Environment set and
-   values move into `job::Step::entered_job_environments` and `environment_parameters`, and
-   its host requirements and wrap layers into the `PendingBinding` for the
-   host selection and remaining groups.
+   its errors fail the Step in this group, and otherwise its statuses become
+   `job::Step::environment_statuses` (an empty list when it has none), whose `Entered` Job
+   Environments are `entered_job_environments` (the helper `create_job` uses), its values
+   `environment_parameters`, its Environments' discarded requirements
+   `discarded_host_requirements`, and its host requirements and wrap layers go into the
+   `PendingBinding` for the host selection and remaining groups. Host selection puts the
+   Step's own discarded requirements before the Environments', and the remaining group adds
+   each Step Environment to the statuses, `Entered` or `Disabled`, once it decides its
+   `enableIf`. A later call copies these fields from the Step it is given.
 3. Then each other group that has not evaluated and whose inputs are concrete,
    in the order above. A group first evaluates the `let` bindings it uses that
    this call has not evaluated yet, in declaration order. A known group is
@@ -1518,20 +1527,18 @@ selection in `PendingBinding::environment_selection`; one with nothing to apply 
 stored (`EnvironmentSelection::is_empty`). A loop's body Steps' selections are kept in
 `job::Loop::body_environment_selections`, body order, when any has something to apply, and
 each body Step instance applies its Step's. A skipped Step never applies its selection, so
-its errors are not reported. A Step's own discarded host requirements (§3.3), found by its
-host selection group, are listed first in `CreatedJob::discarded_host_requirements` when
-that group is evaluated at creation; `advance_step_binding` has nowhere to report them.
-`CreatedJob`'s per-Step lists (`environment_statuses`, `discarded_host_requirements`) are
-for the top-level Steps, and are empty for a Step whose selection was not applied at
-creation. For a Step whose selection was applied, a Step Environment's status is what its
-remaining group decided (`Entered` or `Disabled`) when that group was evaluated at creation;
-when it was not, the Step Environments are left out of `environment_statuses`, since their
-`enableIf` is not decided yet. A warning about a Step's entry (Template Schemas §3.2.1 item 2) is
-part of its selection, so `CreatedJob::warnings` holds it only for a Step whose selection is
-applied at creation, and `check_environment_templates` only for a Step known to be enabled;
-each selection also carries its own in `EnvironmentSelection::warnings`, for the caller to
-report when it applies a selection made later (`openjd run` prints them then);
-one about an attachment (item 4) is reported whatever the Steps' `enableIf`. A `let` binding that an entry reads and that fails at
+its errors are not reported. A selection holds what job creation decided about the Job's
+Environments for the Step (`environment_statuses`, without the Step Environments, `None`
+when empty or when the selection has errors) and the entered Environments' discarded host
+requirements, and applying it keeps them on the Step, as above: at creation, at a later
+binding call, and for each body Step instance. Until then a Step's `environment_statuses` is
+`None`, and a skipped Step's stays `None`. Its Step Environments are listed once its remaining
+group decides them; until then they are left out of `environment_statuses`. Job creation and
+the later binding calls report no warnings. An enabled `required: false` entry that names
+nothing (Template Schemas §3.2.1 item 2) is recorded in the selection's and then the Step's
+`optional_entries_not_found`, and `check_environment_templates` warns about it only for a Step
+known to be enabled; an attachment named like a Job Environment (item 4) only
+`check_environment_templates` reports, whatever the Steps' `enableIf`. A `let` binding that an entry reads and that fails at
 Job creation (`10 // Param.D` with D 0) fails the Step's selection with the binding's error at
 `steps[i] -> let[j]`, as it stops an `ENV_PARAMS` Step before its entries are resolved
 (`binding::creation_scope_symtab`); its entries are then not evaluated, and a skipped Step

@@ -567,7 +567,7 @@ pub(crate) fn created_job(
         super::check_caller_limits(&job.steps, job.job_environments.as_deref(), true, sub.ctx);
     let environments = combined_environments(sub, job.job_environments.take());
     for (step, state) in job.steps.iter_mut().zip(&mut states) {
-        set_step_environments(sub, step, state);
+        set_environment_parameters(step, state);
     }
     check_wrap_layers(sub, &states, |_| true, &mut staged);
     super::host_requirements::combine_step_host_requirements(
@@ -581,8 +581,7 @@ pub(crate) fn created_job(
     limits?;
 
     job.job_environments = (!environments.is_empty()).then_some(environments);
-    job.job_environment_documents = (!sub.attached.is_empty())
-        .then(|| sub.candidates.iter().map(|c| c.document.clone()).collect());
+    job.job_environment_documents = job_environment_documents(sub);
     let any_lists_env_params = sub.lists_env_params
         || sub.attached.iter().any(|a| {
             a.template
@@ -590,7 +589,7 @@ pub(crate) fn created_job(
                 .has_extension(ModelExtension::EnvParams)
         });
     for (step, state) in job.steps.iter_mut().zip(states) {
-        let (statuses, discarded) = step_statuses(sub, state);
+        let (statuses, discarded) = step_statuses(sub, &state);
         step.entered_job_environments = entered_job_environments(&statuses, sub.candidates.len());
         step.environment_statuses = any_lists_env_params.then_some(statuses);
         step.discarded_host_requirements = discarded;
@@ -598,10 +597,16 @@ pub(crate) fn created_job(
     Ok(job)
 }
 
+/// The Job's [`job::Job::job_environment_documents`]: the document of each
+/// of its Environments, index for index, or `None` when nothing is attached.
+pub(super) fn job_environment_documents(sub: &super::Submission<'_>) -> Option<Vec<job::Document>> {
+    (!sub.attached.is_empty()).then(|| sub.candidates.iter().map(|c| c.document.clone()).collect())
+}
+
 /// One Step's [`job::Step::entered_job_environments`], from its `statuses`:
 /// the `Entered` Environments of the Job (attached and Job Template ones),
 /// in order, or `None` when that is all `job_environment_count` of them.
-fn entered_job_environments(
+pub(super) fn entered_job_environments(
     statuses: &job::StepEnvironmentStatuses,
     job_environment_count: usize,
 ) -> Option<Vec<job::EnvironmentRef>> {
@@ -642,34 +647,15 @@ pub(super) fn combined_environments(
     environments
 }
 
-/// Set `step`'s `environment_parameters` (its checked values, taken from
-/// `state`, in the Job's Environment order) and `entered_job_environments` (the Job's
-/// Environments its Sessions enter, or `None` when they enter every one).
-pub(super) fn set_step_environments(
-    sub: &super::Submission<'_>,
-    step: &mut job::Step,
-    state: &mut StepState<'_>,
-) {
+/// Set `step`'s `environment_parameters`: its checked values, taken from
+/// `state`, in the Job's Environment order, or `None` when it has none.
+pub(super) fn set_environment_parameters(step: &mut job::Step, state: &mut StepState<'_>) {
     let values: Vec<_> = state
         .envs
         .iter_mut()
         .filter_map(|e| e.values.take())
         .collect();
     step.environment_parameters = (!values.is_empty()).then_some(values);
-    let entered = || {
-        sub.candidates
-            .iter()
-            .enumerate()
-            .filter(|(c, _)| state.enters(*c))
-    };
-    step.entered_job_environments = (entered().count() < sub.candidates.len()).then(|| {
-        entered()
-            .map(|(_, c)| job::EnvironmentRef {
-                document: c.document.clone(),
-                environment: c.environment.name.clone(),
-            })
-            .collect()
-    });
 }
 
 /// The scope an Environment of the Job has, from its document.
@@ -685,7 +671,7 @@ fn scope_of(document: &job::Document) -> EnvironmentScope {
 /// considered, with its status, and its discarded host requirements.
 pub(super) fn step_statuses(
     sub: &super::Submission<'_>,
-    state: StepState<'_>,
+    state: &StepState<'_>,
 ) -> (StepEnvironmentStatuses, Vec<job::DiscardedHostRequirement>) {
     let attached_and_job = sub
         .candidates
@@ -719,27 +705,37 @@ pub(super) fn step_statuses(
         .iter()
         .flatten()
         .zip(&state.step_environments_enabled)
-        .map(|(env, enabled)| StepEnvironmentStatus {
-            document: job::Document::JobTemplate,
-            environment: env.name.clone(),
-            scope: EnvironmentScope::Step,
-            status: match enabled {
-                Some(true) => EnvironmentStatus::Entered,
-                Some(false) => EnvironmentStatus::Disabled,
-                None => EnvironmentStatus::NotKnown,
-            },
-            // Template validation rejects `exclusiveGroup` on a
-            // `stepEnvironments` entry, so none is superseded.
-            exclusive_group: None,
-            superseded_by: None,
-        });
+        .map(|(env, &enabled)| step_environment_status(env, enabled));
     (
         StepEnvironmentStatuses {
             environments: attached_and_job.chain(step).collect(),
-            optional_entries_not_found: state.not_found,
+            optional_entries_not_found: state.not_found.clone(),
         },
-        state.discarded_host_requirements,
+        state.discarded_host_requirements.clone(),
     )
+}
+
+/// The status item of Step Environment `env`, whose `enableIf` is
+/// `enabled` for the Step: `Entered` or `Disabled`, or `NotKnown` when that
+/// is not decided.
+pub(super) fn step_environment_status(
+    env: &crate::template::Environment,
+    enabled: Option<bool>,
+) -> StepEnvironmentStatus {
+    StepEnvironmentStatus {
+        document: job::Document::JobTemplate,
+        environment: env.name.clone(),
+        scope: EnvironmentScope::Step,
+        status: match enabled {
+            Some(true) => EnvironmentStatus::Entered,
+            Some(false) => EnvironmentStatus::Disabled,
+            None => EnvironmentStatus::NotKnown,
+        },
+        // Template validation rejects `exclusiveGroup` on a
+        // `stepEnvironments` entry, so none is superseded.
+        exclusive_group: None,
+        superseded_by: None,
+    }
 }
 
 /// `Job.EnvNames` as an expression value: a `list[string]`.
@@ -1018,7 +1014,7 @@ fn known_steps(
                 }
                 state.step_environments_enabled.fill(None);
             }
-            step_statuses(&sub, state).0
+            step_statuses(&sub, &state).0
         })
         .collect();
     (result, warnings, statuses)

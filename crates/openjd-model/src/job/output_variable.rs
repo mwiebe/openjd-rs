@@ -595,11 +595,19 @@ pub struct PendingBinding {
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentSelection {
-    /// The Job Environments the Step's Sessions enter, as
-    /// [`Step::entered_job_environments`](super::Step::entered_job_environments)
-    /// gives them.
+    /// What the selection decided about the Job's Environments (the
+    /// attached ones and the Job Template's `jobEnvironments`): each one the
+    /// Step considered, with its status, and the Step's enabled
+    /// `required: false` entries that named no Environment. Applying the
+    /// selection makes it the Step's
+    /// [`environment_statuses`](super::Step::environment_statuses), and the
+    /// Step's [`entered_job_environments`](super::Step::entered_job_environments)
+    /// are its `Entered` items. The Step Environments are added once the
+    /// Step's remaining group decides their `enableIf` (RFC 0011
+    /// `<Environment>` item 4). `None` when it would be empty, and for a
+    /// selection with errors, whose Step has no fixed set of Environments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entered_job_environments: Option<Vec<super::EnvironmentRef>>,
+    pub environment_statuses: Option<super::StepEnvironmentStatuses>,
     /// The Step's effective Environment parameter values, as
     /// [`Step::environment_parameters`](super::Step::environment_parameters)
     /// gives them.
@@ -609,6 +617,13 @@ pub struct EnvironmentSelection {
     /// Step's host selection group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_requirements: Vec<super::EnvironmentHostRequirements>,
+    /// The entered Environments' host requirements that resolved to nothing
+    /// and were discarded (Template Schemas §3.3), in the Job's Environment
+    /// order. Applying the selection puts them in the Step's
+    /// [`discarded_host_requirements`](super::Step::discarded_host_requirements),
+    /// after the Step's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discarded_host_requirements: Vec<super::DiscardedHostRequirement>,
     /// The wrap-hook layers the Step's Sessions enter from the Job's
     /// Environments, for the Step's remaining group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -617,13 +632,6 @@ pub struct EnvironmentSelection {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<SelectionError>,
-    /// The warnings about the Step's entries the selection found (an
-    /// enabled `required: false` entry that names nothing; Template Schemas
-    /// §3.2.1 item 2), for the caller to report when it applies the
-    /// selection, since job creation reports only those of the selections
-    /// it applies.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<SelectionError>,
     /// What the errors are reported for: `JobTemplate` when no Environment
     /// Template is attached, and `Submission` otherwise, as job creation's
     /// errors are.
@@ -632,22 +640,21 @@ pub struct EnvironmentSelection {
 }
 
 impl EnvironmentSelection {
-    /// Whether applying the selection changes nothing: no Environment set
-    /// or values, no host requirements, no wrap layers, and no errors or
-    /// warnings, as
-    /// for a Step of a Job with no Environments.
+    /// Whether applying the selection changes nothing: no statuses, values,
+    /// host requirements, discarded requirements or wrap layers, and no
+    /// errors, as for a Step of a Job with no Environments.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entered_job_environments.is_none()
+        self.environment_statuses.is_none()
             && self.environment_parameters.is_none()
             && self.host_requirements.is_empty()
+            && self.discarded_host_requirements.is_empty()
             && self.wrap_layers.is_empty()
             && self.errors.is_empty()
-            && self.warnings.is_empty()
     }
 }
 
-/// One error or warning of an [`EnvironmentSelection`], at its path in
+/// One error of an [`EnvironmentSelection`], at its path in
 /// the submission.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

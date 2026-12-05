@@ -260,9 +260,7 @@ fn job_env_names_at_step_input_binding_lists_the_attached_environments() {
     let params = job_params_with(&jt, &[], &envs);
     let ctx = jt.default_validation_context();
     let attached: Vec<_> = envs.iter().map(AttachedEnvironmentTemplate::new).collect();
-    let job = create_job_with_environment_templates(&jt, &attached, &params, &ctx)
-        .unwrap()
-        .job;
+    let job = create_job_with_environment_templates(&jt, &attached, &params, &ctx).unwrap();
     let names = ExprValue::make_list(
         ["Att", "A", "B"]
             .iter()

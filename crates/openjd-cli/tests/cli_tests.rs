@@ -10187,11 +10187,12 @@ steps:
         assert_eq!(reasons(task_then_exit), [r("S", "FAILED", "a Task failed")]);
     }
 
-    /// A body Step instance pending its `enableIf` prints its entry
-    /// warnings once, when it is enabled, and none when it is skipped.
+    /// A body Step instance pending its `enableIf` prints no warning for
+    /// an optional entry that names nothing, enabled or skipped: Job
+    /// creation and the later bindings report no warnings.
     #[test]
-    fn a_pending_body_step_instance_prints_its_warnings_once_enabled() {
-        for (ok, warnings) in [("true", 1), ("false", 0)] {
+    fn a_pending_body_step_instance_prints_no_entry_warnings() {
+        for ok in ["true", "false"] {
             let job = write(&format!(
                 r#"specificationVersion: jobtemplate-2023-09
 extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
@@ -10217,7 +10218,7 @@ steps:
             ));
             let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
             assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-            assert_eq!(stderr.matches("WARNING:").count(), warnings, "{stderr}");
+            assert!(!stderr.contains("WARNING:"), "{ok}: {stderr}");
         }
     }
 
@@ -10282,10 +10283,10 @@ steps:
     }
 
     /// A Step whose Environment selection is applied at step input
-    /// binding, and each body Step instance, prints its entry warnings
-    /// then.
+    /// binding, and each body Step instance, prints no warning for an
+    /// optional entry that names nothing when it is applied.
     #[test]
-    fn entry_warnings_are_printed_when_a_selection_is_applied_later() {
+    fn no_entry_warnings_are_printed_when_a_selection_is_applied_later() {
         let job = write(
             r#"specificationVersion: jobtemplate-2023-09
 extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
@@ -10320,21 +10321,12 @@ steps:
         );
         let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
         assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-        let warning = |path: &str, name: &str| {
-            format!(
-                "WARNING: {path} -> environment: names Environment '{name}', which is not a \
-                 jobEnvironments entry of the Job Template, and no Environment Template is \
-                 attached. The entry has 'required: false', so it has no effect.\n"
-            )
-        };
-        assert_eq!(
-            stderr,
-            warning("steps[1] -> dependencies[1]", "Missing")
-                + &warning(
-                    "steps[2] -> loop -> steps[1] -> dependencies[0]",
-                    "Missing2"
-                ),
+        assert_eq!(stderr, "");
+        assert!(
+            has(&stdout, "Step 'B': enabled (enableIf is true)"),
+            "{stdout}"
         );
+        assert!(has(&stdout, "Running step 'L[0].C'"), "{stdout}");
     }
 
     /// `check` lists the Environments a literal `enableIf: false` disables
