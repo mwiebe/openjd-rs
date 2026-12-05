@@ -1595,8 +1595,10 @@ pub fn advance_step_binding(
 ```
 
 The public wrapper over the core for a pending Step of an existing Job. It
-rebuilds the job table from the parameter values and `job.name`, and the
-limits and budgets from `ctx`. It returns a new Step for the caller to swap
+rebuilds the job table from the parameter values, `job.name` and, as job
+creation binds it only for a Job Template that lists ENV_PARAMS, `Job.EnvNames`
+from the names of `job.job_environments` (the attached Environments first, as
+at Job creation), and the limits and budgets from `ctx`. It returns a new Step for the caller to swap
 in: more known, `Bound`, or `Skipped`; a `Bound` or `Skipped` Step, or a
 call with no new inputs, comes back unchanged. On every call, `inputs` must
 hold each producer in the Step's `input_producers()` whose state is known
