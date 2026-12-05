@@ -741,8 +741,10 @@ fn step_json(
 /// run still reads of it: its name, whether it declares outputs (an empty
 /// list), and whether it was skipped. Everything else, which can hold
 /// values as large as an expression may build (Environment parameter
-/// values, a parameter space, a resolved symbol table) or the template's
-/// script and embedded files, is dropped. What is left, the `Step` and its
+/// values, a parameter space, a resolved symbol table), the template's
+/// script and embedded files, or what Job creation decided about its
+/// Environments (their statuses and discarded host requirements), is
+/// dropped. What is left, the `Step` and its
 /// record, counts toward the history budget ([`instance_bytes`]).
 fn reduce_to_name(step: &mut Step) {
     let declares_outputs = step.output_variables.is_some();
@@ -763,6 +765,8 @@ fn reduce_to_name(step: &mut Step) {
     step.resolved_symtab = None;
     step.environment_parameters = None;
     step.entered_job_environments = None;
+    step.environment_statuses = None;
+    step.discarded_host_requirements = Vec::new();
     step.output_variables = declares_outputs.then(Vec::new);
     step.binding = if skipped {
         StepBinding::Skipped
@@ -4430,7 +4434,9 @@ steps:
     - name: B
       description: d
       dependencies: [{environment: JE, parameters: {N: "{{1}}"}}]
-      hostRequirements: {amounts: [{name: amount.worker.vcpu, min: 1}]}
+      hostRequirements:
+        amounts: [{name: amount.worker.vcpu, min: 1}]
+        attributes: [{name: custom:attr.gone, anyOf: "{{null}}"}]
       stepEnvironments: [{name: SE, variables: {Y: y}}]
       outputVariables: [{name: V, type: INT}]
       script:
@@ -4470,6 +4476,7 @@ steps:
         assert!(b.step_environments.is_some() && b.host_requirements.is_some());
         assert!(b.dependencies.is_some() && b.environment_parameters.is_some());
         assert!(b.entered_job_environments.is_some() && !b.path_inputs.is_empty());
+        assert!(b.environment_statuses.is_some() && !b.discarded_host_requirements.is_empty());
         reduce_to_name(&mut b);
         assert_eq!(b.name, "B");
         assert_eq!(b.output_variables.as_deref(), Some(&[][..]));
@@ -4483,6 +4490,7 @@ steps:
         assert!(b.dependencies.is_none() && b.environment_parameters.is_none());
         assert!(b.entered_job_environments.is_none() && b.path_inputs.is_empty());
         assert!(b.parameter_space.is_none() && b.resolved_symtab.is_none());
+        assert!(b.environment_statuses.is_none() && b.discarded_host_requirements.is_empty());
         // A skipped instance stays skipped.
         b.binding = StepBinding::Skipped;
         reduce_to_name(&mut b);

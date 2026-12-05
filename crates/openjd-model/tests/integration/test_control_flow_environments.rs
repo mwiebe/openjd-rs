@@ -570,6 +570,9 @@ fn a_pending_steps_selection_errors_fail_it_when_its_enable_if_becomes_true() {
         .as_ref()
         .expect("B keeps its selection");
     assert_eq!(selection.errors.len(), 1);
+    // A selection with errors has no fixed set of Environments.
+    assert_eq!(selection.environment_statuses, None);
+    assert!(selection.discarded_host_requirements.is_empty());
     let err = advance(
         &jt,
         &[],
@@ -4383,8 +4386,9 @@ fn a_job_environment_enable_if_known_to_be_true_is_known_to_be_entered() {
 // ── Decisions kept on the Step when its selection is applied later ──
 
 /// The template of the tests below: `B` requests `E`, whose `custom:attr.e`
-/// resolves to nothing, names a missing optional Environment, and has a
-/// requirement of its own and a Step Environment that wait on `P`.
+/// resolves to nothing, and not `G`, names a missing optional Environment,
+/// and has a requirement of its own and a Step Environment that wait on
+/// `P`.
 fn decisions_after_creation(steps: &str) -> JobTemplate {
     jt_ok(
         &format!(
@@ -4395,6 +4399,9 @@ jobEnvironments:
   hostRequirements:
     attributes: [{{name: custom:attr.e, anyOf: '{{{{null}}}}'}}, {{name: custom:attr.f, anyOf: [f]}}]
   script: {{actions: {{onEnter: {{command: echo, args: [e]}}}}}}
+- name: G
+  activation: ON_REQUEST
+  script: {{actions: {{onEnter: {{command: echo, args: [g]}}}}}}
 steps:
 {steps}"#
         ),
@@ -4447,8 +4454,9 @@ fn p_succeeded(p: &Step) -> StepInputs {
     inputs
 }
 
-/// What `B` keeps once bound: `E` and `SB` entered, the missing optional
-/// entry, and its own discarded requirement before `E`'s.
+/// What `B` keeps once bound: `E` and `SB` entered (`G`, which it does not
+/// request, is not considered), the missing optional entry, and its own
+/// discarded requirement before `E`'s.
 fn assert_b_bound(b: &Step) {
     assert_eq!(b.binding, StepBinding::Bound);
     assert_eq!(
@@ -4474,9 +4482,13 @@ fn assert_b_bound(b: &Step) {
             (Some("E".to_string()), "custom:attr.e".to_string()),
         ]
     );
+    // It enters E of the two Job Environments.
     assert_eq!(
-        b.entered_job_environments, None,
-        "E is the only Job Environment"
+        b.entered_job_environments,
+        Some(vec![openjd_model::job::EnvironmentRef {
+            document: openjd_model::job::Document::JobTemplate,
+            environment: "E".to_string(),
+        }])
     );
 }
 
