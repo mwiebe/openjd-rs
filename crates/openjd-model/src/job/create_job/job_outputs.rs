@@ -136,7 +136,8 @@ pub fn evaluate_job_output(
             "job output {output_index} of the Job is '{name}', but {theirs}; pass the template the Job was created from."
         )));
     }
-    let (mut symtab, _) = super::binding::job_symbol_table(job_parameter_values, ctx, job)?;
+    let (mut symtab, _) =
+        super::binding::job_symbol_table(job_template, job_parameter_values, ctx, job)?;
     for sym in steps_inputs(output) {
         if inputs.get(&sym).is_none() && inputs.refusal(&sym).is_none() {
             return Err(ModelError::Compatibility(format!(

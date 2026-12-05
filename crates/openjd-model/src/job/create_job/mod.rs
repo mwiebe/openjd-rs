@@ -959,9 +959,8 @@ impl<'a> Submission<'a> {
         let env_check_symtab = symtab.clone();
         // §7.3.1, §7.4.1: concrete before any TEMPLATE-scope expression,
         // including a Step's `let` bindings, and listing the attached
-        // Environments first. Template validation rejects a reference
-        // without ENV_PARAMS, which lists EXPR, so the Job Template's scope
-        // binds it only then; only an attached field that reads it gets
+        // Environments first. The Job Template's scope binds it only by
+        // `binds_job_env_names`; only an attached field that reads it gets
         // `attached_symtab`.
         let names: Vec<String> = candidates
             .iter()
@@ -973,7 +972,7 @@ impl<'a> Submission<'a> {
             attached_symtab = default_symtab.clone();
             attached_symtab.set("Job.EnvNames", env_names.clone())?;
         }
-        if lists_env_params {
+        if binds_job_env_names(job_template) {
             symtab.set("Job.EnvNames", env_names)?;
         }
 
@@ -1036,7 +1035,7 @@ impl<'a> Submission<'a> {
         let mut attached_symtab = SymbolTable::new();
         // `Job.EnvNames` is a valid symbol name.
         let _ = attached_symtab.set("Job.EnvNames", env_names.clone());
-        if lists_env_params {
+        if binds_job_env_names(job_template) {
             let _ = symtab.set("Job.EnvNames", env_names.clone());
         }
         let known = env_params::KnownInputs {
@@ -1328,6 +1327,17 @@ fn env_names_value(names: &[String]) -> ExprValue {
     )
     // A list of strings is always constructible.
     .unwrap_or(ExprValue::Null)
+}
+
+/// Whether a Job's template scope binds `Job.EnvNames` (Template Schemas
+/// §7.3.1): only for a Job Template that lists `ENV_PARAMS`, which lists
+/// `EXPR`, since template validation rejects a reference without it. Job
+/// creation ([`Submission`]) and step input binding
+/// ([`binding::job_symbol_table`]) both bind it by this rule.
+pub(super) fn binds_job_env_names(job_template: &JobTemplate) -> bool {
+    job_template
+        .profile()
+        .has_extension(ModelExtension::EnvParams)
 }
 
 /// The context must be compatible with what the template declares: the

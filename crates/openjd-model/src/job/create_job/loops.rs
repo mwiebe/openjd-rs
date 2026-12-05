@@ -862,7 +862,8 @@ pub fn advance_loop_binding(
     if !matches!(job_loop.binding, LoopBinding::PendingInputs(_)) {
         return Ok(job_loop.clone());
     }
-    let (symtab, has_expr) = job_symbol_table(job_parameter_values, ctx, job).map_err(misuse)?;
+    let (symtab, has_expr) =
+        job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(misuse)?;
     let limits = EffectiveLimits::from_context(ctx);
     let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits);
     bind_loop(&cx, job_loop.entry_index, l, Some(job_loop), inputs).map_err(|f| {
@@ -1095,7 +1096,8 @@ pub fn start_iteration(
     // A caller error before the body Steps are built is the loop's.
     let misuse = |e| binding_misuse(&name, e);
     let (job_loop, l, _) = running_loop(job_template, job, loop_index, progress).map_err(misuse)?;
-    let (symtab, has_expr) = job_symbol_table(job_parameter_values, ctx, job).map_err(misuse)?;
+    let (symtab, has_expr) =
+        job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(misuse)?;
     let limits = EffectiveLimits::from_context(ctx);
     let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits);
     let entry = job_loop.entry_index;
@@ -1284,7 +1286,7 @@ pub fn advance_body_step_binding(
         return Ok(step.clone());
     }
     let (symtab, has_expr) =
-        job_symbol_table(job_parameter_values, ctx, job).map_err(instance_err)?;
+        job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(instance_err)?;
     let limits = EffectiveLimits::from_context(ctx);
     let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits);
     // A pending instance keeps its selection in its binding.
@@ -1494,7 +1496,7 @@ pub fn evaluate_iteration_boundary(
     let budgets = EvalBudgets::from_ctx(ctx);
 
     // The job table and every `Steps.*` symbol the boundary reads.
-    let (mut base, _) = job_symbol_table(job_parameter_values, ctx, job)
+    let (mut base, _) = job_symbol_table(job_template, job_parameter_values, ctx, job)
         .map_err(|e| fail(LoopErrorField::Inputs, e))?;
     let read = boundary_steps_symbols(job_template, l);
     for sym in &read {
