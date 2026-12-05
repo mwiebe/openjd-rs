@@ -1212,8 +1212,9 @@ impl<'a> Submission<'a> {
 /// Whether a Job's template scope binds `Job.EnvNames` (Template Schemas
 /// §7.3.1): only for a Job Template that lists `ENV_PARAMS`, which lists
 /// `EXPR`, since template validation rejects a reference without it. Job
-/// creation ([`Submission`]) and step input binding
-/// ([`binding::job_symbol_table`]) both bind it by this rule.
+/// creation ([`Submission`]) and every later evaluation on the Job, at step
+/// input binding, in a loop, and of a Job output
+/// ([`binding::job_symbol_table`]), bind it by this rule.
 pub(super) fn binds_job_env_names(job_template: &JobTemplate) -> bool {
     job_template
         .profile()
