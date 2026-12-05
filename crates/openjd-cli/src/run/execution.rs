@@ -120,11 +120,19 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
         &revision_ctx,
     )
     .map_err(|e| format!("{e}\n\n{}", crate::help::format_help(&job_template, path)))?;
-    crate::common::print_submission_warnings(&created.warnings);
+    let environment_documents = created
+        .job_environment_documents
+        .clone()
+        .unwrap_or_else(|| {
+            vec![
+                openjd_model::job::Document::JobTemplate;
+                created.job_environments.iter().flatten().count()
+            ]
+        });
 
     Ok(PreparedRun {
-        job: created.job,
-        environment_documents: created.environment_documents,
+        job: created,
+        environment_documents,
         param_values,
         path_rules,
         revision_profile,

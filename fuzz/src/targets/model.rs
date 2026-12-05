@@ -263,6 +263,28 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
+    // Nothing is attached here, so job creation names no Environment's
+    // document, and records statuses exactly for a Job Template that lists
+    // ENV_PARAMS, and discards host requirements only then.
+    oracle!(
+        job.job_environment_documents.is_none(),
+        "a Job with nothing attached names its Environments' documents"
+    );
+    let lists_env_params = template
+        .profile()
+        .has_extension(openjd_model::ModelExtension::EnvParams);
+    for step in &job.steps {
+        oracle!(
+            step.environment_statuses.is_some() == lists_env_params,
+            "step {:?}: environment statuses present is not the template listing ENV_PARAMS",
+            step.name
+        );
+        oracle!(
+            lists_env_params || step.discarded_host_requirements.is_empty(),
+            "step {:?} without ENV_PARAMS discards host requirements",
+            step.name
+        );
+    }
     surface(template, &job, &ctx);
     check_dependencies(&job);
     for step in &job.steps {

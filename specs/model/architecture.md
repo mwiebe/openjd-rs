@@ -88,11 +88,9 @@ The crate re-exports a curated public API from `lib.rs`:
 - `TaskParameterDefinition` — Task parameter definition (from template module)
 - `MergedParameterDefinition` — Merged parameter from multiple templates
 - `PathParameterOptions` — Options for PATH parameter resolution
-- `AttachedEnvironmentTemplate`, `CreatedJob`,
-  `StepEnvironmentStatuses`, `StepEnvironmentStatus`, `SupersedingEnvironment`, `EnvironmentScope`,
-  `EnvironmentStatus`, `OptionalEntryNotFound`, `DiscardedHostRequirement`,
-  `HostRequirementKind`, `SubmissionWarning` — inputs and outputs of
-  `create_job_with_environment_templates`
+- `AttachedEnvironmentTemplate` — an input of `create_job_with_environment_templates`;
+  `SubmissionWarning` — what `check_environment_templates` returns. The per-Step results of job
+  creation (`StepEnvironmentStatuses` and its types, `DiscardedHostRequirement`) are in `job::`
 - `FormatString`, `SymbolTable` — Re-exported from `openjd-expr`
 - `format_string`, `symbol_table` — Modules re-exported wholesale from `openjd-expr`
 - From `types` module: `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,

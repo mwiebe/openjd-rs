@@ -508,10 +508,15 @@ steps:
         rendered_values(&created.job.steps[1]),
         ["EnvironmentTemplate[0]/Conda: Channel=string:defaults, Mounts=list[path]:[], Packages=string:"]
     );
-    let warnings: Vec<String> = created.warnings.iter().map(ToString::to_string).collect();
+    // The optional entry that names nothing has no effect, and the Step's
+    // statuses record it.
+    let not_found = &created.environment_statuses[0].optional_entries_not_found;
     assert_eq!(
-        warnings,
-        ["JobTemplate -> steps[0] -> dependencies[2] -> environment: names Environment 'Docker', which is not a jobEnvironments entry of the Job Template, and none of the attached Environment Templates (EnvironmentTemplate[0]) defines it. The entry has 'required: false', so it has no effect."]
+        not_found
+            .iter()
+            .map(|n| (n.dependency_index, n.environment.as_str()))
+            .collect::<Vec<_>>(),
+        [(2, "Docker")]
     );
 }
 

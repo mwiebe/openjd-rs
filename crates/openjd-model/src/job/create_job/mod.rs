@@ -33,9 +33,7 @@ use staged::{Stage, StagedErrors};
 // Re-exports — preserve the existing public API
 pub use external::{
     check_environment_templates, known_environment_statuses, AttachedEnvironmentTemplate,
-    CreatedJob, DiscardedHostRequirement, EnvironmentScope, EnvironmentStatus, HostRequirementKind,
-    OptionalEntryNotFound, StepEnvironmentStatus, StepEnvironmentStatuses, SubmissionWarning,
-    SupersedingEnvironment,
+    SubmissionWarning,
 };
 pub use instantiate::{
     convert_environment, convert_environment_with_symtab, evaluate_let_bindings,
@@ -85,12 +83,12 @@ impl EvalBudgets {
 /// Create an instantiated Job from a validated JobTemplate and preprocessed
 /// parameter values, with no Environment Templates attached.
 ///
-/// This is [`create_job_with_environment_templates`] with no attachments,
-/// returning only the Job; `specs/model/job-creation.md`, "create_job",
-/// gives every rule. In particular, with
+/// This is [`create_job_with_environment_templates`] with no attachments;
+/// `specs/model/job-creation.md`, "create_job", gives every rule. In particular, with
 /// `ENV_PARAMS` an enabled `environment:` entry that names no
-/// `jobEnvironments` entry is an error unless it has `required: false`,
-/// and the error is reported for `JobTemplate`, at the Job Template's
+/// `jobEnvironments` entry is an error unless it has `required: false`
+/// (then it has no effect, and the Step's statuses record it), and the
+/// error is reported for `JobTemplate`, at the Job Template's
 /// paths, with every other error.
 pub fn create_job(
     job_template: &JobTemplate,
@@ -98,7 +96,6 @@ pub fn create_job(
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError> {
     create_job_with_environment_templates(job_template, &[], job_parameter_values, ctx)
-        .map(|created| created.job)
 }
 
 /// Create an instantiated Job from a validated JobTemplate, the
@@ -110,7 +107,10 @@ pub fn create_job(
 /// extensions, or the result is a `Compatibility` error; its caller limits
 /// apply to every document. Job creation takes the steps of §7.4.1 over the
 /// Job Template and the attachments together, and returns the combined Job,
-/// with the attached Environments first ([`CreatedJob`]). Every check failure
+/// with the attached Environments first, and each Step's decisions on it
+/// ([`job::Step::environment_statuses`]). It reports no warnings:
+/// [`check_environment_templates`] reports an attached Environment named
+/// like a Job Environment (§3.2.1 item 4). Every check failure
 /// is reported in one `ModelError::ModelValidation`: for `JobTemplate`, at
 /// the Job Template's paths, with no attachments, and for `Submission`, with
 /// every path starting with its document, with them. The steps, the error
@@ -121,7 +121,7 @@ pub fn create_job_with_environment_templates(
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError> {
+) -> Result<job::Job, ModelError> {
     let mut staged = StagedErrors::default();
     let sub = Submission::new(
         job_template,
@@ -134,6 +134,10 @@ pub fn create_job_with_environment_templates(
     // before any Step, since one that fails is an error even when no Step
     // takes it.
     let job_envs = env_params::job_environments(&sub, staged.at(Stage::Validation, 0, 0));
+    // The warnings that the shared steps collect are what
+    // `check_environment_templates` reports; job creation reports none
+    // (§3.2.1 items 2 and 4 say an implementation should warn, and that
+    // function is where openjd-rs does), so these are dropped.
     let mut warnings = Vec::new();
     // The attachments' literal `default`s, filed below unless a Step's
     // `let` binding fails.
@@ -178,7 +182,7 @@ pub fn create_job_with_environment_templates(
         .extend(attachment_errors.errors);
     env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
     let job = sub.job(steps);
-    external::created_job(&sub, job, states, staged, warnings)
+    external::created_job(&sub, job, states, staged)
 }
 
 /// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
@@ -221,6 +225,23 @@ pub(super) struct Candidate<'a> {
     /// Its document's validation context: an attachment's own profile with
     /// the caller's limits, or the Job Template's `ctx`.
     pub(super) ctx: Cow<'a, ValidationContext>,
+    /// Whether any field of the Environment, as written, mentions
+    /// `EnvNames`, so that it may read `Job.EnvNames`. Only then is the
+    /// list bound for its `enableIf`, its `hostRequirements` and the
+    /// conversion of an attached one ([`Submission::env_names_scope`]), so
+    /// the cost of those does not grow with the number of Environments
+    /// times the length of the list, as for a Job Environment's
+    /// carried-forward checks. A field reads the symbol only by naming it,
+    /// so the test may bind it for an Environment that does not read it,
+    /// never the other way.
+    pub(super) mentions_env_names: bool,
+}
+
+/// Whether any field of `env`, as written, mentions `EnvNames`
+/// ([`Candidate::mentions_env_names`]). The `Debug` text holds every field,
+/// each expression and format string as its source.
+fn mentions_env_names(env: &Environment) -> bool {
+    format!("{env:?}").contains("EnvNames")
 }
 
 /// The Environments of a Job made from `job_template` and `attached`
@@ -236,6 +257,7 @@ pub(super) fn candidates<'a>(
         .iter()
         .enumerate()
         .map(|(doc, att)| Candidate {
+            mentions_env_names: mentions_env_names(att.template.environment()),
             environment: att.template.environment(),
             document: job::Document::environment_template(doc, att.label),
             path: path_field(&docs.path(Some(doc)), "environment"),
@@ -252,6 +274,7 @@ pub(super) fn candidates<'a>(
                 .flatten()
                 .enumerate()
                 .map(|(k, env)| Candidate {
+                    mentions_env_names: mentions_env_names(env),
                     environment: env,
                     document: job::Document::JobTemplate,
                     path: path_index(&path_field(job_path, "jobEnvironments"), k),
@@ -313,6 +336,23 @@ pub(super) struct Submission<'a> {
     /// known before any Job Parameter value is, which §7.4.1's steps read
     /// in place of the values.
     pub(super) known: Option<env_params::KnownInputs>,
+}
+
+impl Submission<'_> {
+    /// The table Environment `c` resolves in where `Job.EnvNames` and the
+    /// Job Parameters' defaults' scope apply (its `enableIf` for an
+    /// attached one, its `hostRequirements`, and the conversion of an
+    /// attached one): [`expr_symtab`](Self::expr_symtab) when the
+    /// Environment may read `Job.EnvNames`, else
+    /// [`default_symtab`](Self::default_symtab), which differs from it only
+    /// by that symbol.
+    pub(super) fn env_names_scope(&self, c: usize) -> &SymbolTable {
+        if self.candidates[c].mentions_env_names {
+            &self.expr_symtab
+        } else {
+            &self.default_symtab
+        }
+    }
 }
 
 impl<'a> Submission<'a> {
@@ -555,6 +595,7 @@ impl<'a> Submission<'a> {
                     .map(|e| instantiate::convert_environment_with_symtab(e, Some(&self.symtab)))
                     .collect()
             }),
+            job_environment_documents: None,
         }
     }
 }
