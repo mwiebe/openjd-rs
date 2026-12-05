@@ -602,7 +602,8 @@ pub struct EnvironmentSelection {
     /// selection makes it the Step's
     /// [`environment_statuses`](super::Step::environment_statuses), and the
     /// Step's [`entered_job_environments`](super::Step::entered_job_environments)
-    /// are its `Entered` items. The Step Environments are added once the
+    /// list its `Entered` items, or are `None` when those are every Job
+    /// Environment. The Step Environments are added once the
     /// Step's remaining group decides their `enableIf` (RFC 0011
     /// `<Environment>` item 4). `None` when it would be empty, and for a
     /// selection with errors, whose Step has no fixed set of Environments.
