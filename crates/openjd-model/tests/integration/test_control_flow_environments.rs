@@ -27,7 +27,7 @@ use openjd_model::{
 use crate::env_params_common::{
     assert_errors, env_ok, job_params_with, missing_attached_parameters_message,
     missing_parameters_message, none_declared, rendered_values, template_ctx, undeclared, yaml,
-    DISABLED_NOTE,
+    DISABLED_NOTE, ENV_HEAD,
 };
 
 /// The extensions the tests decode with.
@@ -4608,11 +4608,10 @@ steps:
     assert_eq!(selection.discarded_host_requirements, []);
 }
 
-/// A selection stored in an earlier shape, with `enteredJobEnvironments`
-/// and no `environmentStatuses`, is rejected when read, not applied as a
-/// Step that enters no Job Environment.
+/// A selection with a key it does not have, such as
+/// `enteredJobEnvironments` or `warnings`, is rejected when read.
 #[test]
-fn a_selection_in_an_earlier_shape_is_rejected_when_read() {
+fn a_selection_with_an_unknown_key_is_rejected_when_read() {
     let old = serde_json::json!({
         "enteredJobEnvironments": [{"document": {"kind": "JobTemplate"}, "environment": "E"}],
         "model": "JobTemplate"
@@ -4620,15 +4619,22 @@ fn a_selection_in_an_earlier_shape_is_rejected_when_read() {
     let err = serde_json::from_value::<openjd_model::job::EnvironmentSelection>(old)
         .unwrap_err()
         .to_string();
-    assert!(
-        err.starts_with("unknown field `enteredJobEnvironments`"),
-        "{err}"
+    assert_eq!(
+        err,
+        "unknown field `enteredJobEnvironments`, expected one of `environmentStatuses`, \
+         `environmentParameters`, `hostRequirements`, `discardedHostRequirements`, `wrapLayers`, \
+         `errors`, `model`"
     );
     let warnings = serde_json::json!({"warnings": [], "model": "JobTemplate"});
     let err = serde_json::from_value::<openjd_model::job::EnvironmentSelection>(warnings)
         .unwrap_err()
         .to_string();
-    assert!(err.starts_with("unknown field `warnings`"), "{err}");
+    assert_eq!(
+        err,
+        "unknown field `warnings`, expected one of `environmentStatuses`, \
+         `environmentParameters`, `hostRequirements`, `discardedHostRequirements`, `wrapLayers`, \
+         `errors`, `model`"
+    );
 }
 
 /// The caller limits measure the Job Template's own Environments with
@@ -4657,11 +4663,11 @@ fn the_environment_size_limit_measures_the_job_templates_own_environments() {
         let err = create_job_with_environment_templates(&jt, &attached, &values, &ctx)
             .unwrap_err()
             .to_string();
-        assert!(
-            err.ends_with(
-                "Template: Environment 'Own' size (89 bytes) exceeds caller limit of 1 bytes."
-            ),
-            "{header}: {err}"
+        assert_eq!(
+            err,
+            "Model validation error: 1 validation error for Template\nTemplate: Environment \
+             'Own' size (89 bytes) exceeds caller limit of 1 bytes.",
+            "{header}"
         );
     }
 }
@@ -4775,4 +4781,75 @@ steps:
             environment: "G".to_string(),
         }])
     );
+}
+
+/// A loop body Step instance counts the attached Environments among the
+/// Job's Environments: with `X` and `Y` attached and the Job Template's
+/// own `E` not requested, `B` lists the two it enters, for a loop bound at
+/// creation and one bound later.
+#[test]
+fn a_body_step_instance_lists_the_attached_environments_it_enters() {
+    let x = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: X\n  activation: ON_REQUEST\n  variables: {{V: x}}\n"
+    ));
+    let y = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: Y\n  variables: {{V: y}}\n"
+    ));
+    let envs = [x, y];
+    for later in [false, true] {
+        let (producer, enable_if) = if later {
+            (
+                "- name: A\n  outputVariables: [{name: Ok, type: BOOL}]\n  script: {actions: {onRun: {command: echo, args: [a]}}}\n",
+                "  dependencies: [{dependsOn: A}]\n  enableIf: \"Steps.A.Output.Ok\"\n",
+            )
+        } else {
+            ("", "")
+        };
+        let jt = jt_ok(
+            &format!(
+                "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  variables: {{W: e}}\nsteps:\n{producer}- name: L\n{enable_if}  loop:\n    until: \"true\"\n    maxIterations: 1\n    steps:\n    - name: B\n      dependencies: [{{environment: X}}]\n      script: {{actions: {{onRun: {{command: echo, args: [b]}}}}}}\n"
+            ),
+            HEADER,
+        );
+        let mut job = create_with(&jt, &envs, &[]).unwrap();
+        let values = job_params_with(&jt, &[], &envs);
+        let ctx = template_ctx(&jt);
+        if later {
+            let task: TaskOutputs = [("Ok".to_string(), ExprValue::Bool(true))]
+                .into_iter()
+                .collect();
+            let mut inputs = StepInputs::default();
+            inputs
+                .add_producer(
+                    step(&job, "A"),
+                    ProducerState::Succeeded {
+                        task_outputs: &[task],
+                    },
+                )
+                .unwrap();
+            job.loops[0] =
+                openjd_model::advance_loop_binding(&jt, &values, &ctx, &job, 0, &inputs).unwrap();
+        }
+        let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
+        let it = openjd_model::start_iteration(
+            &jt,
+            &values,
+            &ctx,
+            &job,
+            0,
+            &progress,
+            &StepInputs::default(),
+            0,
+        )
+        .unwrap();
+        let attached = |index: usize, name: &str| openjd_model::job::EnvironmentRef {
+            document: openjd_model::job::Document::environment_template(index, None),
+            environment: name.to_string(),
+        };
+        assert_eq!(
+            it.steps[0].entered_job_environments,
+            Some(vec![attached(0, "X"), attached(1, "Y")]),
+            "later: {later}"
+        );
+    }
 }
