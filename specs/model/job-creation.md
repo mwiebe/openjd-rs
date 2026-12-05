@@ -397,16 +397,17 @@ finished, which drops its template scope before the next Step's is built.
      result is unchanged.
    - Step-level let bindings (template scope; a failure is reported at
      `steps[i] -> let[j]` — see the carried-forward checks below)
-3. With EXPR extension: inject `Job.Name` and `Job.EnvNames` (before step instantiation)
-   and `Step.Name` (per step) into the symbol table. `Job.EnvNames` (ENV_PARAMS, Template
+3. With EXPR extension: inject `Job.Name` (before step instantiation) and `Step.Name` (per
+   step) into the symbol table, and with ENV_PARAMS `Job.EnvNames`. `Job.EnvNames` (Template
    Schemas §7.3.1) is a `list[string]` of the names of the Environments of the Job, in the
    Job's Environment order, whatever their `activation`; a shared name repeats, and Step
    Environments are not listed. The attachments are known before anything else (§7.4.1), so it
-   is concrete before any TEMPLATE-scope expression, including a Step's `let`. It is bound with
-   `EXPR` alone: template validation rejects a reference without ENV_PARAMS, and every
-   `resolved_symtab` keeps only the symbols a field references, so a Job that does not use it
-   is unchanged. It is not in the scope of the Job name or of an Environment parameter
-   `default`.
+   is concrete before any TEMPLATE-scope expression, including a Step's `let`. A Job
+   Environment's carried-forward checks (item 5) are given it only when the Environment's
+   fields read it, so the checks of Environments that do not read it cost the same however many
+   Job Environments there are. Each Environment that reads it is checked with, and keeps in its
+   `resolved_symtab`, the whole list. It is not in the scope of the Job name or of an
+   Environment parameter `default`.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via

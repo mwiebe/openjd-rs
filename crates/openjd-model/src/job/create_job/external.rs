@@ -856,17 +856,20 @@ fn check_wrap_layers(
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
         // By `(document, name)`, as a Step's `entered_job_environments` names them.
-        let enters = |cand: &super::Candidate<'_>| {
-            sub.candidates.iter().enumerate().any(|(d, other)| {
-                state.enters(d)
-                    && other.document == cand.document
-                    && other.environment.name == cand.environment.name
-            })
-        };
+        let entered: HashSet<(&job::Document, &str)> = sub
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(d, _)| state.enters(*d))
+            .map(|(_, cand)| (&cand.document, cand.environment.name.as_str()))
+            .collect();
         let mut layers: Vec<String> = sub
             .candidates
             .iter()
-            .filter(|cand| cand.environment.defines_wrap_hooks() && enters(cand))
+            .filter(|cand| {
+                cand.environment.defines_wrap_hooks()
+                    && entered.contains(&(&cand.document, cand.environment.name.as_str()))
+            })
             .map(|cand| match &cand.document {
                 job::Document::JobTemplate => format!("'{}'", cand.environment.name),
                 other => format!("'{}' ({other})", cand.environment.name),
