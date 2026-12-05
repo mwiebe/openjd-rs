@@ -321,8 +321,8 @@ left out of the Step's sets.
 `<Identifier>` at its own path. The superseding rule (§4 item 7) ignores the group of an
 `ALWAYS` Environment, so a template that breaks §4 item 7 constraint 1 and reaches job
 creation anyway never has its `ALWAYS` Environment superseded. No job type records the group
-either; job creation reports it in each `StepEnvironmentStatus::exclusive_group` of
-`CreatedJob::environment_statuses`, with `superseded_by` naming the Environment that won (see
+either; job creation records it in each `StepEnvironmentStatus::exclusive_group` of
+`job::Step::environment_statuses`, with `superseded_by` naming the Environment that won (see
 [public-api.md](public-api.md)).
 
 Template validation, job creation and `check_environment_templates` share one crate-private

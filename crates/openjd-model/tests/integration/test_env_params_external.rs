@@ -7,30 +7,35 @@
 //! (Template Schemas §3.2.1), computing their effective values (§3.2.2),
 //! and checking constraints 5–7 over the combined Job.
 
+use crate::env_params_common::JobView;
 use openjd_model::job::{Document, Job};
-use openjd_model::{AttachedEnvironmentTemplate, CreatedJob, ModelError};
+use openjd_model::{AttachedEnvironmentTemplate, ModelError};
 
 use crate::env_params_common::{
     ambiguous, assert_errors, at, attached_env, below_minimum, check_err_and_create_err,
-    check_err_same_as_create, create_err, create_ok, env, env_ok, ext_attachment, ext_missing,
-    job_env_ref, jt, left_out_refs, missing_attached_parameters_message, missing_entry,
-    none_declared, rendered_values, requests_ext, submission, table, template_ctx, undeclared,
-    warnings, Submission, CONDA, ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
+    check_err_same_as_create, check_ok, create_err, create_ok, env, env_ok, ext_attachment,
+    ext_missing, job_env_ref, jt, left_out_refs, missing_attached_parameters_message,
+    missing_entry, none_declared, rendered_values, requests_ext, submission, table, template_ctx,
+    undeclared, Submission, CONDA, ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
 };
 
-/// The created Job and its warnings' text, which must succeed.
+/// The created Job, and the text of the warnings `check_environment_templates`
+/// reports for the same submission (job creation reports none); both must
+/// succeed.
 fn combined(s: &Submission) -> (Job, Vec<String>) {
     let created = s
         .create()
         .unwrap_or_else(|e| panic!("create_job_with_environment_templates failed:\n{e}"));
-    let warnings = warnings(&created);
+    let warnings = s
+        .check()
+        .unwrap_or_else(|e| panic!("check_environment_templates failed:\n{e}"));
     (created.job, warnings)
 }
 
 /// Create the Job with attachment `i` labelled `labels[i]` when that is
 /// given and `Some`, which the shared `Submission::create_with` cannot
 /// leave out before a later label.
-fn create_labelled(s: &Submission, labels: &[Option<&str>]) -> Result<CreatedJob, ModelError> {
+fn create_labelled(s: &Submission, labels: &[Option<&str>]) -> Result<JobView, ModelError> {
     let attached: Vec<AttachedEnvironmentTemplate<'_>> = s
         .envs
         .iter()
@@ -46,6 +51,7 @@ fn create_labelled(s: &Submission, labels: &[Option<&str>]) -> Result<CreatedJob
         &s.params,
         &template_ctx(&s.jt),
     )
+    .map(JobView::of)
 }
 
 /// Step `Solve`'s optional entry for `Conda` supplies `Packages`; Step
@@ -167,7 +173,7 @@ fn an_entry_resolves_to_the_attached_environment_of_its_name() {
         &[("CondaChannels", "bioconda")],
     );
     let applied = s.create().unwrap();
-    assert!(applied.warnings.is_empty());
+    assert!(s.check().unwrap().is_empty());
     assert_eq!(
         applied.environment_documents,
         [Document::environment_template(0, None)]
@@ -547,20 +553,18 @@ steps:
 fn an_unreachable_on_request_attachment_is_not_an_error() {
     // Named like a Job Environment, so no entry can request it; no Session
     // enters it, so its parameter without a default needs no value.
-    let created = create_ok(
-        &requests_ext().replace(
-            "environment: Ext, parameters: {Product: maya}",
-            "environment: Own",
-        ),
-        &[&attached_env(
-            "Own",
-            "ON_REQUEST",
-            "  envParameterDefinitions: [{name: Product, type: STRING}]\n  variables: {V: v}\n",
-        )],
-        &[],
+    let jt = requests_ext().replace(
+        "environment: Ext, parameters: {Product: maya}",
+        "environment: Own",
     );
+    let env = attached_env(
+        "Own",
+        "ON_REQUEST",
+        "  envParameterDefinitions: [{name: Product, type: STRING}]\n  variables: {V: v}\n",
+    );
+    let created = create_ok(&jt, &[&env], &[]);
     assert_eq!(
-        warnings(&created),
+        check_ok(&jt, &[&env]),
         ["EnvironmentTemplate[0] -> environment -> name: Environment 'Own' has the same name as a jobEnvironments entry of the Job Template, so no 'environment:' dependency of the Job Template can reach it (Template Schemas §3.2.1 item 4)."]
     );
     assert_eq!(
@@ -1105,7 +1109,7 @@ fn an_attachment_is_evaluated_with_posix_paths_under_the_callers_limits() {
     );
 }
 
-// ── The combined Job: CreatedJob and Document ────────────────────────
+// ── The combined Job: JobView and Document ────────────────────────
 
 #[test]
 fn combined_job_environments_are_attachments_then_the_jobs_own() {

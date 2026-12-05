@@ -2,7 +2,7 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `CreatedJob::environment_statuses`: for each Step, every Environment it
+//! `JobView::environment_statuses`: for each Step, every Environment it
 //! considered, in the Job's Environment order (attached Environments, then
 //! `jobEnvironments`, then the Step's `stepEnvironments`), with whether its
 //! Sessions enter it or which Template Schemas §7.4.1 decision left it out,
@@ -24,16 +24,17 @@
 //! `known_environment_statuses` gives the same before any Job Parameter
 //! value is known, with `NotKnown` where job creation decides.
 
-use openjd_model::job::Document;
-use openjd_model::{
-    check_environment_templates, create_job, known_environment_statuses, CreatedJob,
-    EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatuses,
+use openjd_model::job::{
+    Document, EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatuses,
     SupersedingEnvironment,
 };
+use openjd_model::{check_environment_templates, create_job, known_environment_statuses};
+
+use crate::env_params_common::JobView;
 
 use crate::env_params_common::{
-    assert_errors, env, job_ok, job_params_with, jt, submission, table, template_ctx,
-    two_wrap_layers, warnings, HEAD, PLAIN_HEAD, RUN, STEP, WRAP, WRAP_HEAD,
+    assert_errors, check_ok, env, job_ok, job_params_with, jt, submission, table, template_ctx,
+    two_wrap_layers, HEAD, PLAIN_HEAD, RUN, STEP, WRAP, WRAP_HEAD,
 };
 
 /// The `envParameterDefinitions` and `enableIf` of an Environment that is
@@ -44,7 +45,7 @@ const TOGGLE: &str = "envParameterDefinitions: [{name: On, type: INT, default: 1
 /// Create the Job from `jt_src` with `env_srcs` attached, in order, each
 /// labelled by the matching `labels` entry when there is one, and check
 /// [`check_invariants`] and that what was known before agrees.
-fn create_labelled(jt_src: &str, env_srcs: &[&str], labels: &[&str]) -> CreatedJob {
+fn create_labelled(jt_src: &str, env_srcs: &[&str], labels: &[&str]) -> JobView {
     let s = submission(jt_src, env_srcs, &[]);
     let ctx = template_ctx(&s.jt);
     let created = s
@@ -58,13 +59,22 @@ fn create_labelled(jt_src: &str, env_srcs: &[&str], labels: &[&str]) -> CreatedJ
 
 /// What was known before the Job was created holds: every status job
 /// creation gives is known, or `NotKnown`, and so is each winner; and
-/// every known Environment that is not `NotKnown` was considered.
-fn check_known_agrees(known: &[StepEnvironmentStatuses], created: &CreatedJob) {
+/// every known Environment that is not `NotKnown` was considered. A Job
+/// whose Steps have no statuses (no document lists ENV_PARAMS) has
+/// nothing to compare.
+fn check_known_agrees(known: &[StepEnvironmentStatuses], created: &JobView) {
     assert_eq!(known.len(), created.environment_statuses.len());
-    for (k, c) in known.iter().zip(&created.environment_statuses) {
-        let same = |a: &openjd_model::StepEnvironmentStatus,
-                    b: &openjd_model::StepEnvironmentStatus| {
-            (&a.name, &a.document, a.scope) == (&b.name, &b.document, b.scope)
+    for ((k, c), step) in known
+        .iter()
+        .zip(&created.environment_statuses)
+        .zip(&created.job.steps)
+    {
+        if step.environment_statuses.is_none() {
+            continue;
+        }
+        let same = |a: &openjd_model::job::StepEnvironmentStatus,
+                    b: &openjd_model::job::StepEnvironmentStatus| {
+            (&a.environment, &a.document, a.scope) == (&b.environment, &b.document, b.scope)
         };
         for st in &c.environments {
             let k = k.environments.iter().find(|x| same(x, st));
@@ -94,7 +104,7 @@ fn known(jt_src: &str, env_srcs: &[&str], step: usize) -> Vec<String> {
     lines(&known[step])
 }
 
-fn create(jt_src: &str, env_srcs: &[&str]) -> CreatedJob {
+fn create(jt_src: &str, env_srcs: &[&str]) -> JobView {
     create_labelled(jt_src, env_srcs, &[])
 }
 
@@ -103,13 +113,14 @@ fn scope_name(scope: EnvironmentScope) -> &'static str {
         EnvironmentScope::Attached => "attached",
         EnvironmentScope::Job => "job",
         EnvironmentScope::Step => "step",
+        other => panic!("unexpected scope {other:?}"),
     }
 }
 
 /// Step `step`'s statuses, one `scope name@document: status` string each,
 /// with ` [group]` after the document for one with an `exclusiveGroup`
 /// and ` by scope name@document` after a superseded one's status.
-fn statuses(created: &CreatedJob, step: usize) -> Vec<String> {
+fn statuses(created: &JobView, step: usize) -> Vec<String> {
     lines(&created.environment_statuses[step])
 }
 
@@ -124,27 +135,33 @@ fn lines(s: &StepEnvironmentStatuses) -> Vec<String> {
                 EnvironmentStatus::Disabled => "disabled",
                 EnvironmentStatus::Superseded => "superseded",
                 EnvironmentStatus::NotKnown => "undetermined",
+                other => panic!("unexpected status {other:?}"),
             };
             let group = s
                 .exclusive_group
                 .as_ref()
                 .map_or(String::new(), |g| format!(" [{g}]"));
             let by = s.superseded_by.as_ref().map_or(String::new(), |w| {
-                format!(" by {} {}@{}", scope_name(w.scope), w.name, w.document)
+                format!(
+                    " by {} {}@{}",
+                    scope_name(w.scope),
+                    w.environment,
+                    w.document
+                )
             });
             format!(
                 "{} {}@{}{group}: {status}{by}",
                 scope_name(s.scope),
-                s.name,
+                s.environment,
                 s.document
             )
         })
         .collect()
 }
 
-fn not_found(created: &CreatedJob, step: usize) -> Vec<(usize, &str)> {
+fn not_found(created: &JobView, step: usize) -> Vec<(usize, &str)> {
     created.environment_statuses[step]
-        .not_found
+        .optional_entries_not_found
         .iter()
         .map(|n| (n.dependency_index, n.environment.as_str()))
         .collect()
@@ -152,11 +169,16 @@ fn not_found(created: &CreatedJob, step: usize) -> Vec<(usize, &str)> {
 
 /// What every result must satisfy: one entry per Step; the `Entered`
 /// Job-level ones are exactly the ones each Step's Sessions enter, and its
-/// `Entered` Step-level ones its `step_environments`.
-fn check_invariants(created: &CreatedJob) {
+/// `Entered` Step-level ones its `step_environments`. A Step without
+/// statuses (no document lists ENV_PARAMS) is checked by
+/// `assert_statuses_agree` alone.
+fn check_invariants(created: &JobView) {
     let job = &created.job;
     assert_eq!(created.environment_statuses.len(), job.steps.len());
     for (step, s) in job.steps.iter().zip(&created.environment_statuses) {
+        if step.environment_statuses.is_none() {
+            continue;
+        }
         let entered: Vec<(&Document, &str)> = job
             .job_environments
             .iter()
@@ -170,7 +192,7 @@ fn check_invariants(created: &CreatedJob) {
             .iter()
             .filter(|s| s.scope != EnvironmentScope::Step)
             .filter(|s| s.status == EnvironmentStatus::Entered)
-            .map(|s| (&s.document, s.name.as_str()))
+            .map(|s| (&s.document, s.environment.as_str()))
             .collect();
         assert_eq!(entered, entered_by_status, "Step {}", step.name);
         let step_envs: Vec<&str> = step
@@ -184,7 +206,7 @@ fn check_invariants(created: &CreatedJob) {
             .iter()
             .filter(|s| s.scope == EnvironmentScope::Step)
             .filter(|s| s.status == EnvironmentStatus::Entered)
-            .map(|s| s.name.as_str())
+            .map(|s| s.environment.as_str())
             .collect();
         assert_eq!(step_envs, step_entered, "Step {}", step.name);
         for (k, st) in s.environments.iter().enumerate() {
@@ -218,8 +240,8 @@ fn check_invariants(created: &CreatedJob) {
                     })
                     .unwrap_or_else(|| panic!("no entered member before {st:?}"));
                 assert_eq!(
-                    (&first.name, &first.document, first.scope),
-                    (&w.name, &w.document, w.scope),
+                    (&first.environment, &first.document, first.scope),
+                    (&w.environment, &w.document, w.scope),
                     "Step {}: {st:?}",
                     step.name
                 );
@@ -273,23 +295,27 @@ fn plain() -> String {
 }
 
 #[test]
-fn without_env_params_every_environment_is_entered() {
-    // A Job Template without ENV_PARAMS has no activation, enableIf or
-    // exclusiveGroup, so every Environment of each Step is entered.
+fn without_env_params_no_step_has_statuses() {
+    // A Job Template without ENV_PARAMS, with nothing attached, has no
+    // activation, enableIf or exclusiveGroup, so every Environment of each
+    // Step is entered, and job creation records no statuses, no Job
+    // Environment documents and nothing discarded; the Job's JSON has none
+    // of their keys.
     let created = create(&plain(), &[]);
-    assert_eq!(
-        statuses(&created, 0),
-        [
-            "job A@JobTemplate: entered",
-            "job B@JobTemplate: entered",
-            "step L@JobTemplate: entered",
-        ]
-    );
-    assert_eq!(
-        statuses(&created, 1),
-        ["job A@JobTemplate: entered", "job B@JobTemplate: entered"]
-    );
-    assert!(not_found(&created, 0).is_empty());
+    for step in &created.job.steps {
+        assert_eq!(step.environment_statuses, None, "{}", step.name);
+        assert_eq!(step.entered_job_environments, None, "{}", step.name);
+        assert!(step.discarded_host_requirements.is_empty(), "{}", step.name);
+    }
+    assert_eq!(created.job.job_environment_documents, None);
+    let json = serde_json::to_string(&created.job).unwrap();
+    for key in [
+        "environmentStatuses",
+        "jobEnvironmentDocuments",
+        "discardedHostRequirements",
+    ] {
+        assert!(!json.contains(key), "{key}: {json}");
+    }
     // `create_job` is this route with nothing attached: the same Job.
     let jt = job_ok(&plain());
     let job = create_job(&jt, &job_params_with(&jt, &[], &[]), &template_ctx(&jt)).unwrap();
@@ -484,7 +510,6 @@ fn an_optional_entry_for_an_environment_that_declares_none_still_requests_and_de
     for step in 0..3 {
         assert!(not_found(&created, step).is_empty());
     }
-    assert!(created.warnings.is_empty(), "{:?}", created.warnings);
 }
 
 /// Each status of attached Environments: Q1 ALWAYS; Q2 BY_DEFAULT
@@ -615,7 +640,7 @@ fn each_group_in_the_job_template_names_its_own_winner() {
     assert_eq!(
         t[5].superseded_by,
         Some(SupersedingEnvironment {
-            name: "A2".into(),
+            environment: "A2".into(),
             document: Document::JobTemplate,
             scope: EnvironmentScope::Job,
         })
@@ -652,7 +677,7 @@ fn the_winner_is_told_apart_from_a_job_environment_of_the_same_name() {
         ]
     );
     let winner = SupersedingEnvironment {
-        name: "Conda".into(),
+        environment: "Conda".into(),
         document: Document::environment_template(0, Some("queue/conda.yaml")),
         scope: EnvironmentScope::Attached,
     };
@@ -809,7 +834,8 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
         statuses(&created, 0),
         ["attached Docker@EnvironmentTemplate[0]: entered"]
     );
-    // Each one also produced a warning.
+    // Job creation reports no warning; check_environment_templates warns
+    // for each.
     let warning = |i: usize, name: &str| {
         format!(
             "JobTemplate -> steps[0] -> dependencies[{i}] -> environment: names Environment \
@@ -818,7 +844,10 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
              'required: false', so it has no effect."
         )
     };
-    assert_eq!(warnings(&created), [warning(0, "Gpu"), warning(3, "Cache")]);
+    assert_eq!(
+        check_ok(&optional(), &[&env("name: Docker, activation: ON_REQUEST")]),
+        [warning(0, "Gpu"), warning(3, "Cache")]
+    );
     // An optional entry that names an attachment is not in the list, even
     // when the attachment is then disabled for the Step.
     let created = create(
@@ -829,7 +858,7 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
         ],
     );
     assert_eq!(
-        created.environment_statuses[0].not_found,
+        created.environment_statuses[0].optional_entries_not_found,
         [OptionalEntryNotFound {
             dependency_index: 3,
             environment: "Cache".into(),
@@ -857,7 +886,7 @@ fn an_optional_entry_names_nothing_with_no_attachment() {
     let created = create(&jt, &[]);
     assert_eq!(not_found(&created, 0), [(1, "Gpu")]);
     assert_eq!(
-        warnings(&created),
+        check_ok(&jt, &[]),
         [
             "steps[0] -> dependencies[1] -> environment: names Environment 'Gpu', which is not a \
           jobEnvironments entry of the Job Template, and no Environment Template is attached. The \
@@ -1190,4 +1219,57 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         "JobTemplate",
         &[&two_wrap_layers("steps[0]", &["'JG'", "'JG'"])],
     );
+}
+
+/// What job creation keeps on the Job survives a round trip through its
+/// JSON: each Step's statuses, with an `exclusiveGroup` and a superseding
+/// Environment, and the Job's per-Environment documents.
+#[test]
+fn statuses_and_documents_survive_a_json_round_trip() {
+    let created = create(
+        &plain(),
+        &[
+            &env("name: Q1, enableIf: false"),
+            &env("name: Q2, exclusiveGroup: G"),
+            &env("name: Q3, exclusiveGroup: G"),
+        ],
+    );
+    let json: serde_json::Value = serde_json::to_value(&created.job).unwrap();
+    assert_eq!(
+        json["jobEnvironmentDocuments"],
+        serde_json::json!([
+            {"kind": "EnvironmentTemplate", "index": 0},
+            {"kind": "EnvironmentTemplate", "index": 1},
+            {"kind": "EnvironmentTemplate", "index": 2},
+            {"kind": "JobTemplate"},
+            {"kind": "JobTemplate"},
+        ])
+    );
+    let documents: Vec<Document> =
+        serde_json::from_value(json["jobEnvironmentDocuments"].clone()).unwrap();
+    assert_eq!(Some(documents), created.job.job_environment_documents);
+    assert_eq!(
+        json["steps"][0]["environmentStatuses"]["environments"][2],
+        serde_json::json!({
+            "document": {"kind": "EnvironmentTemplate", "index": 2},
+            "environment": "Q3",
+            "scope": "ATTACHED",
+            "status": "SUPERSEDED",
+            "exclusiveGroup": "G",
+            "supersededBy": {
+                "document": {"kind": "EnvironmentTemplate", "index": 1},
+                "environment": "Q2",
+                "scope": "ATTACHED",
+            },
+        })
+    );
+    for (step, step_json) in created
+        .job
+        .steps
+        .iter()
+        .zip(json["steps"].as_array().unwrap())
+    {
+        let back: openjd_model::job::Step = serde_json::from_value(step_json.clone()).unwrap();
+        assert_eq!(&back, step);
+    }
 }

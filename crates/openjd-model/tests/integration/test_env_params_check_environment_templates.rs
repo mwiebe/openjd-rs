@@ -10,25 +10,56 @@
 //! `create_job_with_environment_templates` reports for the same submission,
 //! so `openjd check --environment` and `openjd run` give the same messages.
 
-use openjd_model::{check_environment_templates, EnvironmentStatus, ModelError};
+use openjd_model::job::EnvironmentStatus;
+use openjd_model::{check_environment_templates, ModelError};
 
 use crate::env_params_common::{
     always_disabled, ambiguous, amount_conflict, assert_errors, at, attached_env,
     attribute_conflict, check, check_err, check_err_same_as_create, check_ok, create, create_err,
     create_ok, ext_attachment, ext_missing, job_err, job_ok, missing_attached_parameters_message,
     missing_entry, model, none_declared, rendered_values, requests_ext, submission, table,
-    template_ctx, two_wrap_layers, undeclared, unreachable_by_name, warnings, Submission, CONDA,
-    DOCKER, ENV_HEAD, HEAD, PLAIN_HEAD, RUN, STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
+    template_ctx, two_wrap_layers, undeclared, unreachable_by_name, Submission, CONDA, DOCKER,
+    ENV_HEAD, HEAD, PLAIN_HEAD, RUN, STEP, VIDEO, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
 };
 
-/// What `openjd run` reports for the same submission: the warnings of
-/// `create_job_with_environment_templates`, with `params`.
+/// What job creation records for the same submission, with `params`, of
+/// what `check` warns about: the path of each optional entry that named
+/// no Environment, from each Step's statuses. Job creation reports no
+/// warnings.
 fn apply(
     jt_src: &str,
     env_srcs: &[&str],
     params: &[(&str, &str)],
 ) -> Result<Vec<String>, ModelError> {
-    create(jt_src, env_srcs, params).map(|c| warnings(&c))
+    let prefix = if env_srcs.is_empty() {
+        ""
+    } else {
+        "JobTemplate -> "
+    };
+    create(jt_src, env_srcs, params).map(|c| {
+        c.environment_statuses
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| {
+                s.optional_entries_not_found.iter().map(move |n| {
+                    format!(
+                        "{prefix}steps[{i}] -> dependencies[{}] -> environment",
+                        n.dependency_index
+                    )
+                })
+            })
+            .collect()
+    })
+}
+
+/// The paths of `check`'s `warnings` that are about an optional entry
+/// that named no Environment, which job creation records ([`apply`]).
+fn not_found_paths(warnings: &[String]) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|w| w.split(": ").next().unwrap().to_string())
+        .filter(|p| p.contains("-> dependencies["))
+        .collect()
 }
 
 /// `check_environment_templates` with attachment `i` labelled `labels[i]`.
@@ -133,7 +164,7 @@ fn gives((jt, envs, gives): &Case) {
         Gives::Checked(expected) => check_err(jt, &envs, model, &strs(expected)),
         Gives::Warns(expected) => {
             assert_eq!(check_ok(jt, &envs), *expected);
-            assert_eq!(apply(jt, &envs, &[]).unwrap(), *expected);
+            assert_eq!(apply(jt, &envs, &[]).unwrap(), not_found_paths(expected));
         }
         Gives::Deferred(creations) => {
             assert_eq!(check_ok(jt, &envs), Vec::<String>::new());
@@ -325,7 +356,7 @@ fn the_sample_job_passes_with_each_sample_environment_and_with_none() {
     ] {
         let warnings = check_ok(VIDEO, envs);
         assert_eq!(warnings.len(), warned, "{warnings:?}");
-        assert_eq!(warnings, apply(VIDEO, envs, &[]).unwrap());
+        assert_eq!(not_found_paths(&warnings), apply(VIDEO, envs, &[]).unwrap());
     }
     let docker_warning = "steps[0] -> dependencies[1] -> environment: names \
          Environment 'Docker', which is not a jobEnvironments entry of the Job Template, and no \
@@ -338,7 +369,7 @@ fn the_sample_job_passes_with_each_sample_environment_and_with_none() {
          is attached. The entry has 'required: false', so it has no effect."
     );
     assert_eq!(warnings[1], docker_warning);
-    assert_eq!(warnings, apply(VIDEO, &[], &[]).unwrap());
+    assert_eq!(not_found_paths(&warnings), apply(VIDEO, &[], &[]).unwrap());
 }
 
 #[test]
@@ -634,7 +665,12 @@ fn an_environment_that_declares_none_rejects_an_optional_entrys_parameters_whate
         let env = bare_conda(&format!(" activation: {activation},"));
         assert_eq!(check_ok(&jt, &[&env]), Vec::<String>::new(), "{activation}");
         let created = create_ok(&jt, &[&env], &[]);
-        assert_eq!(warnings(&created), Vec::<String>::new(), "{activation}");
+        assert!(
+            created.environment_statuses[0]
+                .optional_entries_not_found
+                .is_empty(),
+            "{activation}"
+        );
         assert_eq!(
             created.environment_statuses[0].environments[0].status,
             EnvironmentStatus::Entered,
@@ -673,8 +709,8 @@ fn a_job_environment_that_declares_none_rejects_an_entrys_parameters() {
 #[test]
 fn warnings_keep_step_and_entry_order_in_check_and_job_creation() {
     // An unreachable attachment's warning comes first, then each Step's
-    // entries' warnings in Step and entry order, in both check and job
-    // creation.
+    // entries' warnings in Step and entry order; job creation records the
+    // entries in the same order.
     let jt = [
         HEAD,
         r#"jobEnvironments:
@@ -702,7 +738,7 @@ steps:
     };
     let checked = check_ok(&jt, &envs);
     let applied = apply(&jt, &envs, &[]).unwrap();
-    assert_eq!(checked, applied);
+    assert_eq!(not_found_paths(&checked), applied);
     assert_eq!(
         paths(checked),
         [

@@ -306,18 +306,9 @@ fn each_step_enters_conda_with_its_own_values() {
             "All actions completed successfully!",
         ],
     );
-    // Every Step's Docker entry is `required: false`, and no Docker
-    // Environment is attached.
-    assert_eq!(count(&stderr, "WARNING: "), 4, "{stderr}");
-    assert_contains(
-        &stderr,
-        &format!(
-            "WARNING: JobTemplate -> steps[1] -> dependencies[2] -> environment: names \
-             Environment 'Docker', which is not a jobEnvironments entry of the Job Template, and \
-             none of the attached Environment Templates ({conda}) defines it. The entry has \
-             'required: false', so it has no effect."
-        ),
-    );
+    // Job creation reports no warnings; `openjd check` with the same
+    // Environment Templates shows them.
+    assert_eq!(stderr, "");
 }
 
 #[test]
@@ -393,18 +384,9 @@ fn docker_wraps_each_step_with_its_own_image_and_mapped_mounts() {
             "All actions completed successfully!",
         ],
     );
-    // Every Step's Conda entry is `required: false`, and no Conda
-    // Environment is attached.
-    assert_eq!(count(&stderr, "WARNING: "), 4, "{stderr}");
-    assert_contains(
-        &stderr,
-        &format!(
-            "WARNING: JobTemplate -> steps[0] -> dependencies[0] -> environment: names \
-             Environment 'Conda', which is not a jobEnvironments entry of the Job Template, and \
-             none of the attached Environment Templates ({docker}) defines it. The entry has \
-             'required: false', so it has no effect."
-        ),
-    );
+    // Job creation reports no warnings; `openjd check` with the same
+    // Environment Templates shows them.
+    assert_eq!(stderr, "");
 }
 
 #[test]
@@ -487,15 +469,9 @@ fn optional_entries_are_satisfied_without_any_environment() {
             "All actions completed successfully!",
         ],
     );
-    // One warning per `required: false` entry: four Steps, two entries.
-    assert_eq!(count(&stderr, "WARNING: "), 8, "{stderr}");
-    assert_contains(
-        &stderr,
-        "WARNING: steps[0] -> dependencies[0] -> environment: names \
-             Environment 'Conda', which is not a jobEnvironments entry of the Job Template, and \
-             no Environment Template is attached. The entry has 'required: false', so it has no \
-             effect.",
-    );
+    // Job creation reports no warnings; `openjd check` with the same
+    // Environment Templates shows them.
+    assert_eq!(stderr, "");
 }
 
 #[test]
@@ -554,14 +530,9 @@ fn an_attached_environment_named_like_a_job_environment_keeps_its_own_values() {
             "Step A ran",
         ],
     );
-    assert_eq!(
-        stderr,
-        format!(
-            "WARNING: {seats} -> environment -> name: Environment 'Seats' has the same name as a \
-             jobEnvironments entry of the Job Template, so no 'environment:' dependency of the \
-             Job Template can reach it (Template Schemas §3.2.1 item 4).\n"
-        )
-    );
+    // Job creation reports no warnings; `openjd check` with the same
+    // Environment Templates shows them.
+    assert_eq!(stderr, "");
 }
 
 /// `openjd run` maps `Env.Param.<name>` with the Session's rules and leaves
@@ -2064,7 +2035,7 @@ fn summary_says_why_each_environment_is_not_entered() {
     // One Step with each reason: Def is declined, G2 superseded by the
     // attached Att of its group (whose enableIf is false), Off disabled by
     // its enableIf, the Step Environment L disabled, and an optional entry
-    // for Gpu names nothing (CreatedJob::environment_statuses). Off is the
+    // for Gpu names nothing (job::Step::environment_statuses). Off is the
     // only member of its own group H, so its JSON item carries the group
     // but no winner.
     let dir = tempfile::tempdir().unwrap();
@@ -2092,16 +2063,9 @@ fn summary_says_why_each_environment_is_not_entered() {
          Optional entries not found:\n  - dependencies[1]: Gpu\n"
     );
     assert_contains(&stdout, &expected);
-    // The entry's warning still goes to stderr.
-    assert_eq!(
-        stderr,
-        format!(
-            "WARNING: JobTemplate -> steps[0] -> dependencies[1] -> environment: names \
-             Environment 'Gpu', which is not a jobEnvironments entry of the Job Template, and \
-             none of the attached Environment Templates ({env}) defines it. The entry has \
-             'required: false', so it has no effect.\n"
-        )
-    );
+    // Job creation reports no warnings; `openjd check` with the same
+    // Environment Templates shows them.
+    assert_eq!(stderr, "");
     let json = run_json(&[
         "summary",
         &job,
@@ -2210,7 +2174,9 @@ fn summary_shows_each_steps_effective_values() {
     }
     // The environment listings stay those of the Job Template.
     assert_contains(&stdout, "Total environments: 0");
-    assert_eq!(count(&stderr, "WARNING: "), 4, "{stderr}");
+    // Job creation reports no warnings; `openjd check` with the same
+    // Environment Templates shows them.
+    assert_eq!(stderr, "");
 
     let json = run_json(&[
         "summary",

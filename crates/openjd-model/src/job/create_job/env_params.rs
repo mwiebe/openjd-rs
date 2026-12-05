@@ -39,17 +39,15 @@ use crate::template::{
 };
 use crate::types::{JobParameterType, ValidationContext};
 
-use super::external::{
-    Attachments, EnvironmentStatus, OptionalEntryNotFound, SubmissionWarning,
-    EVERY_ATTACHED_ENVIRONMENT,
-};
+use super::external::{Attachments, SubmissionWarning, EVERY_ATTACHED_ENVIRONMENT};
 use super::host_requirements::{
     evaluated_for_steps_note, with_note, ENABLE_IF_FOR_THE_JOB_NOTE,
     STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
 };
 use super::parameters::coerce_from_str;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
-use super::{DiscardedHostRequirement, EvalBudgets, Submission};
+use super::{EvalBudgets, Submission};
+use crate::job::{DiscardedHostRequirement, EnvironmentStatus, OptionalEntryNotFound};
 use crate::template::validate_v2023_09::helpers::{steps_phrase, ByValues};
 
 /// The context and evaluation budgets every value conversion reads.
@@ -1043,7 +1041,7 @@ impl Submission<'_> {
     fn scope(&self, c: usize) -> (ResolvePolicy<'_>, &SymbolTable) {
         let policy = ResolvePolicy::new(&self.candidates[c].ctx);
         if c < self.attached.len() {
-            (policy, &self.expr_symtab)
+            (policy, self.env_names_scope(c))
         } else {
             (policy, &self.symtab)
         }

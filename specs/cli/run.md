@@ -106,7 +106,7 @@ execute(args).await
   │   ├── preprocess_job_parameters() → param_values
   │   └── create_job_with_environment_templates() with the --environment
   │       templates → Job, whose job_environments start with the attached
-  │       Environments; print its warnings to stderr
+  │       Environments
   │
   ├── 2. SELECTION AND PREFLIGHT
   │   ├── Resolve step selection (explicit / auto-select / all)
@@ -322,8 +322,8 @@ Environments, fixes each Step's Environment set, and computes each Step's effect
 
 What the CLI adds:
 
-- Job creation's warnings are printed to stderr as `WARNING: <path>: <message>` before the
-  Session starts.
+- Job creation reports no warnings, so `openjd run` prints none; `openjd check` with the same
+  `--environment` templates prints the submission's warnings.
 - A job-creation error fails the run with exit code 1 before any Session starts. With
   `--environment` it is one `Submission` validation error whose paths start with the
   document, and without it a `JobTemplate` validation error with the Job Template's own

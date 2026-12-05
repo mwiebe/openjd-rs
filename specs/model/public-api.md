@@ -239,7 +239,7 @@ pub fn create_job_with_environment_templates(
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError>;
+) -> Result<job::Job, ModelError>;
 
 // The checks of create_job_with_environment_templates that need no Job
 // Parameter values, and what they know of each Step's Environments.
@@ -294,16 +294,18 @@ be compatible with the Job Template, as for `create_job`, and its caller
 limits apply to every document; each attachment is read under its own
 profile ([`EnvironmentTemplate::profile`]). It takes the Template Schemas
 §7.4.1 steps for every Job Template, whether or not it lists `ENV_PARAMS`,
-and returns a [`CreatedJob`] (below). Every check failure is reported in
+and returns the combined [`job::Job`], with each Step's decisions on it
+(below). It reports no warnings; [`check_environment_templates`] does. Every check failure is reported in
 one `ModelError::ModelValidation`, in §7.4.1 order. Its message is titled `for JobTemplate`, with
 the Job Template's paths, when nothing is attached, and `for Submission`,
 with every path starting with its document, when something is. A caller
 limit, checked only when there is no other error, and a failure to resolve
 a Step's own host requirements or parameter space keep their own error
 forms. [`create_job`] is this
-function with no attachments, returning only the Job, so in it an enabled
+function with no attachments, so in it an enabled
 `environment:` entry that names no Job Environment is an error unless it
-has `required: false`. The steps, their checks and the error order are in
+has `required: false`, when it has no effect and the Step's statuses record
+it. The steps, their checks and the error order are in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
 
 [`check_environment_templates`] runs the checks of
@@ -366,37 +368,6 @@ impl<'a> AttachedEnvironmentTemplate<'a> {
 }
 impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a>; // new
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct CreatedJob {
-    /// The combined Job: `job_environments` are the attached Environments,
-    /// in attachment order, then the Job Template's own (the Job's
-    /// Environment order, Template Schemas §1.1 item 7).
-    pub job: job::Job,
-    /// The document of each `job.job_environments` entry, index for index.
-    pub environment_documents: Vec<job::Document>,
-    /// In the order found: an attachment named like a Job Environment
-    /// (§3.2.1 item 4, only when the Job Template lists ENV_PARAMS), and an
-    /// enabled `required: false` entry that names no Environment (§3.2.1
-    /// item 2).
-    pub warnings: Vec<SubmissionWarning>,
-    /// Per Step of `job`, index for index.
-    pub environment_statuses: Vec<StepEnvironmentStatuses>,
-    /// Per Step of `job`, index for index, the host requirements that
-    /// resolved to nothing and were discarded (§3.3): the Step's own
-    /// first, then each entered Environment's, in Job order.
-    pub discarded_host_requirements: Vec<Vec<DiscardedHostRequirement>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscardedHostRequirement {
-    pub environment: Option<job::EnvironmentRef>, // None for the Step's own
-    pub kind: HostRequirementKind,
-    pub name: String,                             // the resolved capability name
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HostRequirementKind { Amount, Attribute }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmissionWarning {
     pub path: Vec<PathElement>, // with the same document rule as the errors
@@ -404,43 +375,59 @@ pub struct SubmissionWarning {
 }
 impl std::fmt::Display for SubmissionWarning; // "path: message"
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StepEnvironmentStatuses {
+// What job creation keeps on the Job (`job::`, serde camelCase; enum
+// variants upper case, `#[non_exhaustive]`):
+//   job::Job::job_environment_documents: Option<Vec<job::Document>>
+//   job::Step::environment_statuses: Option<job::StepEnvironmentStatuses>
+//   job::Step::discarded_host_requirements: Vec<job::DiscardedHostRequirement>
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct job::StepEnvironmentStatuses {
     /// The Environments the Step considered, in the Job's Environment order.
     pub environments: Vec<StepEnvironmentStatus>,
     /// The Step's enabled `required: false` entries that named no
-    /// Environment, in `dependencies` order; each is also a warning.
-    pub not_found: Vec<OptionalEntryNotFound>,
+    /// Environment, in `dependencies` order; each has no effect. Skipped
+    /// when empty.
+    pub optional_entries_not_found: Vec<OptionalEntryNotFound>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct StepEnvironmentStatus {
-    pub name: String,
-    pub document: job::Document,
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct job::StepEnvironmentStatus {
+    pub document: Document,
+    pub environment: String,
     pub scope: EnvironmentScope,                       // Attached exactly when document is an Environment Template
     pub status: EnvironmentStatus,
-    pub exclusive_group: Option<String>,               // whatever the status; None for a Step Environment
-    pub superseded_by: Option<SupersedingEnvironment>, // only for Superseded
+    pub exclusive_group: Option<String>,               // whatever the status; None for a Step Environment; skipped when None
+    pub superseded_by: Option<SupersedingEnvironment>, // only for Superseded; skipped when None
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SupersedingEnvironment {
-    pub name: String,
-    pub document: job::Document,
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct job::SupersedingEnvironment {
+    pub document: Document,
+    pub environment: String,
     pub scope: EnvironmentScope, // Attached or Job
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentScope { Attached, Job, Step }
+#[non_exhaustive]
+pub enum job::EnvironmentScope { Attached, Job, Step }   // "ATTACHED", "JOB", "STEP"
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentStatus { Entered, Declined, Disabled, Superseded, NotKnown }
+#[non_exhaustive]
+pub enum job::EnvironmentStatus { Entered, Declined, Disabled, Superseded, NotKnown } // "ENTERED", ...
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct OptionalEntryNotFound {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct job::OptionalEntryNotFound {
     pub dependency_index: usize, // 0-based, in the Step's `dependencies`
     pub environment: String,     // the name the entry gives
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct job::DiscardedHostRequirement {
+    pub environment: Option<EnvironmentRef>, // None for the Step's own; skipped when None
+    pub kind: HostRequirementKind,
+    pub name: String,                        // the resolved capability name
+}
+
+pub enum job::HostRequirementKind { Amount, Attribute } // "AMOUNT", "ATTRIBUTE"
 ```
 
 A Step *considers* every `ALWAYS` and `BY_DEFAULT` Environment of the Job,
@@ -462,8 +449,10 @@ The `Entered` items of scope `Attached` and `Job` are the Job Environments
 Template does not list `ENV_PARAMS` behaves as `ALWAYS` (§4 item 4) and is
 always `Entered`, as is every Environment of a Job Template that does not
 list `ENV_PARAMS`. From `known_environment_statuses`, `superseded_by` is
-`None` when the winner is not known. See
-[job-creation.md](job-creation.md#the-result).
+`None` when the winner is not known. A Step's `environment_statuses` is
+`Some` exactly when the Job Template or an attachment lists `ENV_PARAMS`. See
+[job-creation.md](job-creation.md#the-result) and
+[job-types.md](job-types.md#environment-statuses-and-discarded-host-requirements-env_params).
 
 ## Template Types (Unresolved)
 

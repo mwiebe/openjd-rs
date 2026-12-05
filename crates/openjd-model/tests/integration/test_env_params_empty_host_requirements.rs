@@ -10,10 +10,10 @@
 //! empties stay errors, and without `ENV_PARAMS` the base rules hold.
 
 use openjd_model::job::{
-    AmountRequirement, AttributeRequirement, Document, EnvironmentRef, HostRequirements,
+    AmountRequirement, AttributeRequirement, DiscardedHostRequirement, Document, EnvironmentRef,
+    HostRequirementKind, HostRequirements,
 };
 use openjd_model::template::AttributeValues;
-use openjd_model::{DiscardedHostRequirement, HostRequirementKind};
 
 use crate::env_params_common::{
     all_of, amount, any_of, assert_message, at, create, create_err, create_ok, decode_table,

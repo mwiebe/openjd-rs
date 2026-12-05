@@ -168,7 +168,7 @@ pub(super) fn instantiate_step<'a>(
             let discarded = resolved
                 .discarded
                 .into_iter()
-                .map(|(kind, name)| super::DiscardedHostRequirement {
+                .map(|(kind, name)| crate::job::DiscardedHostRequirement {
                     environment: None,
                     kind: kind.into(),
                     name,
@@ -235,6 +235,8 @@ pub(super) fn instantiate_step<'a>(
         // Set once the Environments are decided.
         environment_parameters: None,
         entered_job_environments: None,
+        environment_statuses: None,
+        discarded_host_requirements: Vec::new(),
     };
     let state = super::env_params::StepState::new(
         sub,

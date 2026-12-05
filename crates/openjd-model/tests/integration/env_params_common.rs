@@ -12,12 +12,16 @@
 use openjd_model::job::{
     AmountRequirement, AttributeRequirement, Document, EnvironmentRef, HostRequirements, Job,
 };
+use openjd_model::job::{
+    DiscardedHostRequirement, EnvironmentScope, EnvironmentStatus, HostRequirementKind,
+    StepEnvironmentStatuses,
+};
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     check_environment_templates, create_job_with_environment_templates,
     decode_environment_template, decode_job_template, AttachedEnvironmentTemplate, CallerLimits,
-    CreatedJob, DiscardedHostRequirement, HostRequirementKind, ModelError, ValidationContext,
+    ModelError, ValidationContext,
 };
 
 // ---------------------------------------------------------------------
@@ -614,12 +618,19 @@ impl Submission {
         &'a self,
         labels: &[&'a str],
         ctx: &ValidationContext,
-    ) -> Result<CreatedJob, ModelError> {
-        create_job_with_environment_templates(&self.jt, &self.attached(labels), &self.params, ctx)
+    ) -> Result<JobView, ModelError> {
+        let job = create_job_with_environment_templates(
+            &self.jt,
+            &self.attached(labels),
+            &self.params,
+            ctx,
+        )?;
+        assert_statuses_agree(&self.jt, &self.envs, &job);
+        Ok(JobView::of(job))
     }
 
     /// Create the Job under the Job Template's own context.
-    pub fn create(&self) -> Result<CreatedJob, ModelError> {
+    pub fn create(&self) -> Result<JobView, ModelError> {
         self.create_with(&[], &template_ctx(&self.jt))
     }
 
@@ -655,12 +666,12 @@ pub fn create(
     jt_src: &str,
     env_srcs: &[&str],
     params: &[(&str, &str)],
-) -> Result<CreatedJob, ModelError> {
+) -> Result<JobView, ModelError> {
     submission(jt_src, env_srcs, params).create()
 }
 
 /// [`create`], which must succeed.
-pub fn create_ok(jt_src: &str, env_srcs: &[&str], params: &[(&str, &str)]) -> CreatedJob {
+pub fn create_ok(jt_src: &str, env_srcs: &[&str], params: &[(&str, &str)]) -> JobView {
     create(jt_src, env_srcs, params).unwrap_or_else(|e| panic!("job creation failed:\n{e}"))
 }
 
@@ -716,9 +727,84 @@ pub fn check_err_and_create_err(
     create_err(jt_src, env_srcs, &[], "Submission", created);
 }
 
-/// The text of each of job creation's warnings.
-pub fn warnings(created: &CreatedJob) -> Vec<String> {
-    created.warnings.iter().map(ToString::to_string).collect()
+/// A created Job, with what its Steps and its Job carry gathered per Step,
+/// index for index, so a test can read them as a table: each Job
+/// Environment's document, each Step's statuses (empty when the Job has
+/// none, without ENV_PARAMS) and its discarded host requirements.
+#[derive(Debug, Clone)]
+pub struct JobView {
+    pub job: Job,
+    pub environment_documents: Vec<Document>,
+    pub environment_statuses: Vec<StepEnvironmentStatuses>,
+    pub discarded_host_requirements: Vec<Vec<DiscardedHostRequirement>>,
+}
+
+impl JobView {
+    pub fn of(job: Job) -> Self {
+        let environment_documents = job.job_environment_documents.clone().unwrap_or_else(|| {
+            vec![Document::JobTemplate; job.job_environments.iter().flatten().count()]
+        });
+        let environment_statuses = job
+            .steps
+            .iter()
+            .map(|s| s.environment_statuses.clone().unwrap_or_default())
+            .collect();
+        let discarded_host_requirements = job
+            .steps
+            .iter()
+            .map(|s| s.discarded_host_requirements.clone())
+            .collect();
+        Self {
+            job,
+            environment_documents,
+            environment_statuses,
+            discarded_host_requirements,
+        }
+    }
+}
+
+/// That each Step of `job`, created from `jt` with `envs` attached,
+/// records its Environments consistently: `environment_statuses` is `Some`
+/// exactly when a document lists `ENV_PARAMS`; its `Entered` entries of
+/// the Job (attached and Job Template ones), in order, are
+/// `entered_job_environments` (`None` standing for every one); and
+/// `job_environment_documents` is `Some` exactly when an Environment
+/// Template is attached.
+pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
+    let env_params = openjd_model::ModelExtension::EnvParams;
+    let any_lists_env_params = jt.profile().has_extension(env_params)
+        || envs.iter().any(|e| e.profile().has_extension(env_params));
+    assert_eq!(job.job_environment_documents.is_some(), !envs.is_empty());
+    let documents = JobView::of(job.clone()).environment_documents;
+    let every: Vec<EnvironmentRef> = job
+        .job_environments
+        .iter()
+        .flatten()
+        .zip(&documents)
+        .map(|(e, d)| EnvironmentRef {
+            document: d.clone(),
+            environment: e.name.clone(),
+        })
+        .collect();
+    for step in &job.steps {
+        let Some(statuses) = &step.environment_statuses else {
+            assert!(!any_lists_env_params, "Step {} has no statuses", step.name);
+            assert_eq!(step.entered_job_environments, None, "Step {}", step.name);
+            continue;
+        };
+        assert!(any_lists_env_params, "Step {} has statuses", step.name);
+        let by_status: Vec<EnvironmentRef> = statuses
+            .environments
+            .iter()
+            .filter(|s| s.scope != EnvironmentScope::Step && s.status == EnvironmentStatus::Entered)
+            .map(|s| EnvironmentRef {
+                document: s.document.clone(),
+                environment: s.environment.clone(),
+            })
+            .collect();
+        let entered = step.entered_job_environments.as_ref().unwrap_or(&every);
+        assert_eq!(*entered, by_status, "Step {}", step.name);
+    }
 }
 
 /// What one job creation of a [`ValidationThenCreation`] gives.
@@ -851,7 +937,7 @@ pub fn label(document: &Document, name: &str) -> String {
 }
 
 /// The Job Environments Step `step` enters, in the Job's order, by [`label`].
-pub fn entered(created: &CreatedJob, step: usize) -> Vec<String> {
+pub fn entered(created: &JobView, step: usize) -> Vec<String> {
     let job: &Job = &created.job;
     job.job_environments
         .iter()
@@ -874,37 +960,38 @@ pub fn entered_own(job: &Job, step: usize) -> Vec<String> {
 
 /// The attached and Job Environments job creation left out of Step `step`
 /// (`Disabled` or `Superseded`), in the Job's Environment order.
-pub fn left_out_refs(created: &CreatedJob, step: usize) -> Vec<EnvironmentRef> {
+pub fn left_out_refs(created: &JobView, step: usize) -> Vec<EnvironmentRef> {
     created.environment_statuses[step]
         .environments
         .iter()
-        .filter(|s| s.scope != openjd_model::EnvironmentScope::Step && is_left_out(s.status))
+        .filter(|s| s.scope != openjd_model::job::EnvironmentScope::Step && is_left_out(s.status))
         .map(|s| EnvironmentRef {
             document: s.document.clone(),
-            environment: s.name.clone(),
+            environment: s.environment.clone(),
         })
         .collect()
 }
 
 /// The Step Environments job creation left out of Step `step`.
-pub fn left_out_step_environments(created: &CreatedJob, step: usize) -> Vec<String> {
+pub fn left_out_step_environments(created: &JobView, step: usize) -> Vec<String> {
     created.environment_statuses[step]
         .environments
         .iter()
-        .filter(|s| s.scope == openjd_model::EnvironmentScope::Step && is_left_out(s.status))
-        .map(|s| s.name.clone())
+        .filter(|s| s.scope == openjd_model::job::EnvironmentScope::Step && is_left_out(s.status))
+        .map(|s| s.environment.clone())
         .collect()
 }
 
-fn is_left_out(status: openjd_model::EnvironmentStatus) -> bool {
+fn is_left_out(status: openjd_model::job::EnvironmentStatus) -> bool {
     matches!(
         status,
-        openjd_model::EnvironmentStatus::Disabled | openjd_model::EnvironmentStatus::Superseded
+        openjd_model::job::EnvironmentStatus::Disabled
+            | openjd_model::job::EnvironmentStatus::Superseded
     )
 }
 
 /// [`left_out_refs`], by [`label`].
-pub fn left_out(created: &CreatedJob, step: usize) -> Vec<String> {
+pub fn left_out(created: &JobView, step: usize) -> Vec<String> {
     left_out_refs(created, step)
         .iter()
         .map(|r| label(&r.document, &r.environment))
@@ -1076,14 +1163,14 @@ pub enum Expect {
     /// [`requirement_names`] of the Step is exactly this.
     RequirementNames(usize, &'static [&'static str]),
     /// The statuses of the Step's Environments are exactly these, in order.
-    Statuses(usize, Vec<openjd_model::EnvironmentStatus>),
-    /// Job creation warns nothing.
-    NoWarnings,
+    Statuses(usize, Vec<openjd_model::job::EnvironmentStatus>),
+    /// No Step records an optional entry that named no Environment.
+    NoneNotFound,
 }
 
 impl Expect {
     /// Assert this of `created`.
-    fn check(&self, created: &CreatedJob) {
+    fn check(&self, created: &JobView) {
         let steps = &created.job.steps;
         let attributes = |s: usize| {
             steps[s]
@@ -1127,7 +1214,14 @@ impl Expect {
                     .collect();
                 assert_eq!(found, *statuses);
             }
-            Expect::NoWarnings => assert_eq!(created.warnings, []),
+            Expect::NoneNotFound => assert!(
+                created
+                    .environment_statuses
+                    .iter()
+                    .all(|s| s.optional_entries_not_found.is_empty()),
+                "{:?}",
+                created.environment_statuses
+            ),
         }
     }
 }

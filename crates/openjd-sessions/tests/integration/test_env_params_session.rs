@@ -88,9 +88,15 @@ fn submit(jt_src: &str, env_srcs: &[&str]) -> Result<Submitted, String> {
         envs.iter().map(AttachedEnvironmentTemplate::new).collect();
     let created = create_job_with_environment_templates(&jt, &attached, &params, &ctx)
         .map_err(|e| e.to_string())?;
+    let documents = created
+        .job_environment_documents
+        .clone()
+        .unwrap_or_else(|| {
+            vec![Document::JobTemplate; created.job_environments.iter().flatten().count()]
+        });
     Ok(Submitted {
-        job: created.job,
-        documents: created.environment_documents,
+        job: created,
+        documents,
         params,
     })
 }
