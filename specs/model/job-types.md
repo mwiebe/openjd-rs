@@ -162,10 +162,47 @@ Both fields are `#[serde(default, skip_serializing_if = "Option::is_none")]`, so
 have no Environment parameter values and enter every Job Environment serializes with neither key.
 They take part in the derived `PartialEq` and `Hash` of `Step`.
 
-The Job records which Environments a Step enters, not why the others are left out. Job creation
-returns that beside the Job, in `CreatedJob::environment_statuses` (see
-[public-api.md](public-api.md#submission-results-env_params)), since it describes one submission's
-decisions and no Session needs it.
+### Environment statuses and discarded host requirements (ENV_PARAMS)
+
+```rust
+pub struct Job { /* ... */ pub job_environment_documents: Option<Vec<Document>> }
+pub struct Step {
+    /* ... */
+    pub environment_statuses: Option<StepEnvironmentStatuses>,       // "environmentStatuses"
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,  // "discardedHostRequirements"
+}
+pub struct StepEnvironmentStatuses {
+    pub environments: Vec<StepEnvironmentStatus>,
+    pub optional_entries_not_found: Vec<OptionalEntryNotFound>,     // skipped when empty
+}
+pub struct StepEnvironmentStatus {        // {"document": {...}, "environment": "A",
+    pub document: Document,               //  "scope": "ATTACHED", "status": "SUPERSEDED",
+    pub environment: String,              //  "exclusiveGroup": "G", "supersededBy": {...}}
+    pub scope: EnvironmentScope,          // ATTACHED | JOB | STEP, #[non_exhaustive]
+    pub status: EnvironmentStatus,        // ENTERED | DECLINED | DISABLED | SUPERSEDED | NOT_KNOWN
+    pub exclusive_group: Option<String>,  // skipped when None
+    pub superseded_by: Option<SupersedingEnvironment>, // skipped when None
+}
+pub struct SupersedingEnvironment { pub document: Document, pub environment: String, pub scope: EnvironmentScope }
+pub struct OptionalEntryNotFound { pub dependency_index: usize, pub environment: String }
+pub struct DiscardedHostRequirement {     // {"environment": {...}, "kind": "AMOUNT", "name": ...}
+    pub environment: Option<EnvironmentRef>, pub kind: HostRequirementKind, pub name: String,
+}
+```
+
+Job creation keeps on the Job what it decided, so a scheduler has it after the call that
+created the Job. `Job::job_environment_documents` names each Job Environment's document, index
+for index, and is `None` when nothing is attached. `Step::environment_statuses` is `Some`
+exactly when the Job Template or an attached Environment Template lists `ENV_PARAMS`, even for a
+Step that considered nothing; `None` means every Environment behaves as `ALWAYS` and is entered.
+`Step::discarded_host_requirements` lists the requirements resolved to nothing (§3.3). Each is
+left out of the JSON when `None` or empty, so a Job without ENV_PARAMS and with nothing attached
+serializes as before. The serialized names are a stored contract; both enums are
+`#[non_exhaustive]`, and a reader built before a variant was added rejects JSON that holds it.
+`NOT_KNOWN` is given only by `known_environment_statuses`, never by job creation.
+`entered_job_environments` is built from the same statuses: their `Entered` Environments of the
+Job, in order, or `None` when that is every one. Job creation reports no warnings;
+`check_environment_templates` returns them.
 
 **Equality.** A Session may run Tasks of two Steps without exiting and entering Job Environments
 between them only when they enter the same Job Environments (`Step::enters_same_job_environments`) and their
@@ -414,7 +451,7 @@ appear more than once: an `allOf` entry, then `anyOf` entries of two or more val
 item 2.2). A Step none of whose entered Environments has requirements keeps its own. In a document
 that lists ENV_PARAMS, a requirement that resolves to nothing is discarded (§3.3), an empty
 `amounts` or `attributes` list is `None`, and a Step left with no requirements has
-`host_requirements: None`; `CreatedJob::discarded_host_requirements` lists what was discarded. See
+`host_requirements: None`; `Step::discarded_host_requirements` lists what was discarded. See
 [job-creation.md](job-creation.md#step-8-combined-host-requirements).
 
 ### StepDependency

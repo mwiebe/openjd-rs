@@ -263,48 +263,26 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
-    // A Job Template the targets decode does not list ENV_PARAMS, so it has
-    // no `environment:` entries and no Environment parameters, every Step
-    // enters every Job Environment, and job creation records no statuses.
+    // Nothing is attached here, so job creation names no Environment's
+    // document, and records statuses exactly for a Job Template that lists
+    // ENV_PARAMS, and discards host requirements only then.
+    oracle!(
+        job.job_environment_documents.is_none(),
+        "a Job with nothing attached names its Environments' documents"
+    );
+    let lists_env_params = template
+        .profile()
+        .has_extension(openjd_model::ModelExtension::EnvParams);
     for step in &job.steps {
         oracle!(
-            step.environment_statuses.is_none(),
-            "step {:?} without ENV_PARAMS has environment statuses",
+            step.environment_statuses.is_some() == lists_env_params,
+            "step {:?}: environment statuses present is not the template listing ENV_PARAMS",
             step.name
         );
         oracle!(
-            step.environment_parameters.is_none(),
-            "step {:?} without ENV_PARAMS has Environment parameter values",
+            lists_env_params || step.discarded_host_requirements.is_empty(),
+            "step {:?} without ENV_PARAMS discards host requirements",
             step.name
-        );
-        oracle!(
-            step.environment_parameters_equal(&job.steps[0]),
-            "steps without ENV_PARAMS have different Environment parameter values"
-        );
-        oracle!(
-            job.entered_job_environments(step).len()
-                == job.job_environments.as_ref().map_or(0, Vec::len),
-            "step {:?} without ENV_PARAMS leaves out a Job Environment",
-            step.name
-        );
-        for env in job.job_environments.iter().flatten() {
-            oracle!(
-                step.enters_job_environment(&Document::JobTemplate, &env.name),
-                "step {:?} does not enter {:?}",
-                step.name,
-                env.name
-            );
-            oracle!(
-                step.environment_parameters_for(&Document::JobTemplate, &env.name)
-                    .is_none(),
-                "step {:?} has values for {:?} without ENV_PARAMS",
-                step.name,
-                env.name
-            );
-        }
-        oracle!(
-            step.enters_same_job_environments(&job.steps[0]),
-            "steps without ENV_PARAMS enter different Job Environments"
         );
     }
     surface(template, &job, &ctx);

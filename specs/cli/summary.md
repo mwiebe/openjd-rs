@@ -62,12 +62,13 @@ execute(args)
   ├── preprocess_job_parameters() → param_values (merging the Environment
   │     Templates' Job Parameters)
   ├── create_job_with_environment_templates() with the --environment
-  │     templates, as `openjd run` does → Job; print its warnings to stderr.
+  │     templates, as `openjd run` does → Job (job creation reports no
+  │     warnings; `openjd check` with the templates shows them).
   │     context: job_template.default_validation_context() with
   │     common::caller_limits() layered on, as for `openjd run` (see
   │     run.md § Session Configuration / check.md § Caller-Limits Policy).
   │     The Job's job_environments are filtered back to the Job Template's
-  │     own (by CreatedJob::environment_documents)
+  │     own (by Job::job_environment_documents)
   │
   └── Dispatch on --step
       ├── Some(step_name) → output_step_summary(&job, step_name, output_format)
@@ -139,8 +140,8 @@ Environment disabled for some or every Step is counted and listed, since the Job
 ### Environment sections (ENV_PARAMS)
 
 When the Job Template or an `--environment` template lists `ENV_PARAMS`, each Step shows
-these sections, in this order, from `CreatedJob::environment_statuses`,
-`job::Step::host_requirements`, and `CreatedJob::discarded_host_requirements`. When no
+these sections, in this order, from the combined Job's `job::Step::environment_statuses`,
+`job::Step::host_requirements`, and `job::Step::discarded_host_requirements`. When no
 document lists it, none is shown and the summary is the same as without the extension.
 Environments are written `Name (source)`, where the source is the declaring document
 (`JobTemplate`, or the `--environment` path) or `stepEnvironments`, and are listed in the

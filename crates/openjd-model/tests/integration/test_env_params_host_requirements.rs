@@ -8,8 +8,7 @@
 //! §7.3.2, resolution per entering Step at job creation, and the
 //! §3.3.3 normalization and conflicts.
 
-use openjd_model::job::{AttributeRequirement, HostRequirements, Job};
-use openjd_model::HostRequirementKind;
+use openjd_model::job::{AttributeRequirement, HostRequirementKind, HostRequirements, Job};
 
 use crate::env_params_common::{
     all_of, amount, amount_conflict, any_of, assert_errors, at, attribute_conflict, create_err,
