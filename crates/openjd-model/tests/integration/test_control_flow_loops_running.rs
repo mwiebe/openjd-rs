@@ -1049,6 +1049,59 @@ fn conformance_max_iterations_from_param() {
     }
 }
 
+/// A loop's `maxIterations`, its variables' `initial` and `next`, its
+/// `until`, and a body Step's parameter space read `Job.EnvNames`, with the
+/// names of the Job's two Environments.
+#[test]
+fn a_loop_reads_job_env_names() {
+    let tpl = template(
+        "jobEnvironments:\n- {name: A, variables: {V: a}}\n- {name: B, variables: {V: b}}\n",
+        &format!(
+            "- name: L
+  loop:
+    variables:
+    - {{name: Num, type: INT, initial: '{{{{len(Job.EnvNames)}}}}', next: '{{{{Loop.Num + len(Job.EnvNames)}}}}'}}
+    until: 'Loop.Num >= 3 * len(Job.EnvNames)'
+    maxIterations: '{{{{len(Job.EnvNames) + 3}}}}'
+    steps:
+{}  outputVariables:
+  - {{name: Ns, type: 'LIST[INT]', collect: APPEND, value: '{{{{Loop.Num}}}}'}}
+",
+            body_step(
+                "W",
+                "      parameterSpace:\n        taskParameterDefinitions:\n        - {name: E, type: STRING, range: '{{Job.EnvNames}}'}\n",
+            )
+        ),
+    );
+    let fx = Fixture::new(&tpl, &[]);
+    let job = fx.job();
+    let LoopBinding::Bound(b) = &job.loops[0].binding else {
+        panic!("expected L to be bound at Job creation")
+    };
+    assert_eq!(b.max_iterations, 5);
+    let mut seen = Vec::new();
+    let run = run_loop(&fx, &job, "L", &StepInputs::new(), |call| {
+        seen.push(format!(
+            "{}: {}",
+            call.instance,
+            call.params["E"].to_display_string()
+        ));
+        Ok(TaskOutputs::new())
+    });
+    assert_eq!(out(run.result(), "Ns"), &ints(&[2, 4, 6]));
+    assert_eq!(
+        seen,
+        [
+            "L[0].W: A",
+            "L[0].W: B",
+            "L[1].W: A",
+            "L[1].W: B",
+            "L[2].W: A",
+            "L[2].W: B"
+        ]
+    );
+}
+
 #[test]
 fn conformance_max_iterations_reached_by_condition_succeeds() {
     let fx = Fixture::new(

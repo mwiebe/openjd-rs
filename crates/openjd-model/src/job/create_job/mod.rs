@@ -1065,10 +1065,8 @@ impl<'a> Submission<'a> {
             .profile()
             .has_extension(ModelExtension::EnvParams);
         // §7.3.1, §7.4.1: concrete before any TEMPLATE-scope expression,
-        // including a Step's `let` bindings. Template validation rejects a
-        // reference without ENV_PARAMS, which lists EXPR, so it is bound only
-        // then.
-        if lists_env_params {
+        // including a Step's `let` bindings.
+        if binds_job_env_names(job_template) {
             symtab.set("Job.EnvNames", env_names.clone())?;
         }
 
@@ -1269,6 +1267,17 @@ impl<'a> Submission<'a> {
             outputs: None,
         }
     }
+}
+
+/// Whether a Job's template scope binds `Job.EnvNames` (Template Schemas
+/// §7.3.1): only for a Job Template that lists `ENV_PARAMS`, which lists
+/// `EXPR`, since template validation rejects a reference without it. Job
+/// creation ([`Submission`]) and step input binding
+/// ([`binding::job_symbol_table`]) both bind it by this rule.
+pub(super) fn binds_job_env_names(job_template: &JobTemplate) -> bool {
+    job_template
+        .profile()
+        .has_extension(ModelExtension::EnvParams)
 }
 
 /// The context must be compatible with what the template declares: the
