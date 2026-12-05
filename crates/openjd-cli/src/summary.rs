@@ -103,7 +103,7 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
     // host requirements (Template Schemas §3.3, §4 items 4, 6 and 7), from
     // the combined Job, whose Steps carry them. With `CONTROL_FLOW`, a
     // skipped Step has no Environment set, and one whose `enableIf` is
-    // decided at run time makes its Environment selection then (RFC 0011
+    // decided at run time applies its Environment selection then (RFC 0011
     // `<Environment>` item 3), so neither is listed ([`StepDetails::of`]).
     let details = lists_env_params(&combined, &env_templates);
     let mut the_job = combined.clone();

@@ -504,8 +504,10 @@ fn control_flow_job(
             .map_err(|e| binding::for_submission(e, !sub.attached.is_empty()))?;
 
     let mut job = sub.job(Vec::new());
+    // The caller limits measure the Job Template's own Environments, as
+    // without CONTROL_FLOW (`external::created_job`).
+    check_caller_limits(&steps, job.job_environments.as_deref(), false, sub.ctx)?;
     let environments = external::combined_environments(sub, job.job_environments.take());
-    check_caller_limits(&steps, Some(&environments), false, sub.ctx)?;
     // Every Step's script and Step Environments as written, top-level and
     // a loop's body Steps alike (RFC 0013 §Limits item 3): a body Step's
     // instances share its script, and whether one of its Step Environments
