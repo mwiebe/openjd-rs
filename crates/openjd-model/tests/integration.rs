@@ -33,6 +33,8 @@ mod test_control_flow_binding;
 mod test_control_flow_environments;
 #[path = "integration/test_control_flow_evaluated_for_the_job.rs"]
 mod test_control_flow_evaluated_for_the_job;
+#[path = "integration/test_control_flow_job_env_names.rs"]
+mod test_control_flow_job_env_names;
 #[path = "integration/test_control_flow_job_outputs.rs"]
 mod test_control_flow_job_outputs;
 #[path = "integration/test_control_flow_job_types.rs"]

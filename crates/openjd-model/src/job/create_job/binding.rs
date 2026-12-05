@@ -39,8 +39,8 @@ use crate::types::{JobParameterValues, ValidationContext};
 pub(super) struct BindContext<'a> {
     pub(super) jt: &'a JobTemplate,
     pub(super) ctx: &'a ValidationContext,
-    /// The job symbol table: `Param.*`, `RawParam.*`, and with `EXPR`
-    /// `Job.Name`.
+    /// The job symbol table: `Param.*`, `RawParam.*`, with `EXPR`
+    /// `Job.Name`, and with `ENV_PARAMS` `Job.EnvNames`.
     pub(super) symtab: &'a SymbolTable,
     pub(super) has_expr: bool,
     pub(super) limits: &'a EffectiveLimits,
@@ -1416,11 +1416,14 @@ pub(super) fn step_creation_inputs(
     )
 }
 
-/// The job symbol table a Job was created with (`Param.*`, `RawParam.*`, and
-/// with `EXPR` `Job.Name` and `Job.EnvNames`, the names of the Job's
-/// Environments in its Environment order, RFC 0010's Template Schemas
-/// §7.3.1), and whether `EXPR` is enabled.
+/// The job symbol table a Job was created with from `job_template`
+/// (`Param.*`, `RawParam.*`, with `EXPR` `Job.Name`, and with `ENV_PARAMS`
+/// `Job.EnvNames`, the names of the Job's Environments in its Environment
+/// order, RFC 0010's Template Schemas §7.3.1, as
+/// [`binds_job_env_names`](super::binds_job_env_names) says), and whether
+/// `EXPR` is enabled.
 pub(super) fn job_symbol_table(
+    job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
     job: &job::Job,
@@ -1431,6 +1434,8 @@ pub(super) fn job_symbol_table(
     let mut symtab = super::build_symbol_table(job_parameter_values)?;
     if has_expr {
         symtab.set("Job.Name", ExprValue::String(job.name.clone()))?;
+    }
+    if super::binds_job_env_names(job_template) {
         let names: Vec<String> = job
             .job_environments
             .iter()
@@ -1557,7 +1562,8 @@ pub fn advance_step_binding(
         group: MaterializationGroup::Enablement,
         errors: vec![e],
     };
-    let (symtab, has_expr) = job_symbol_table(job_parameter_values, ctx, job).map_err(to_err)?;
+    let (symtab, has_expr) =
+        job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(to_err)?;
     let limits = EffectiveLimits::from_context(ctx);
     let cx = BindContext {
         jt: job_template,
