@@ -742,9 +742,8 @@ fn step_json(
 /// list), and whether it was skipped. Everything else, which can hold
 /// values as large as an expression may build (Environment parameter
 /// values, a parameter space, a resolved symbol table), the template's
-/// script and embedded files, or what Job creation decided about its
-/// Environments (their statuses and discarded host requirements), is
-/// dropped. What is left, the `Step` and its
+/// script and embedded files, or its Environment statuses and discarded
+/// host requirements, is dropped. What is left, the `Step` and its
 /// record, counts toward the history budget ([`instance_bytes`]).
 fn reduce_to_name(step: &mut Step) {
     let declares_outputs = step.output_variables.is_some();

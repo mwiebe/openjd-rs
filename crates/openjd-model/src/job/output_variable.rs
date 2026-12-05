@@ -592,8 +592,12 @@ pub struct PendingBinding {
 /// 2), so job creation works it out for every Step. It is applied, or its
 /// errors fail the Step, once the Step's `enableIf` is decided `true`; a
 /// Step that is skipped never applies it.
+///
+/// Reading JSON with a key it does not have is an error, so a selection
+/// stored in an earlier shape is rejected rather than applied without the
+/// decisions it held.
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnvironmentSelection {
     /// What the selection decided about the Job's Environments (the
     /// attached ones and the Job Template's `jobEnvironments`): each one the
@@ -622,7 +626,7 @@ pub struct EnvironmentSelection {
     /// and were discarded (Template Schemas §3.3), in the Job's Environment
     /// order. Applying the selection puts them in the Step's
     /// [`discarded_host_requirements`](super::Step::discarded_host_requirements),
-    /// after the Step's own.
+    /// after the Step's own. Empty for a selection with errors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discarded_host_requirements: Vec<super::DiscardedHostRequirement>,
     /// The wrap-hook layers the Step's Sessions enter from the Job's
