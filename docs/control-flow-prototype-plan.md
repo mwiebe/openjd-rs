@@ -678,6 +678,16 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   `enableIf`, a loop or `exclusiveGroup` decides, and an Environment that Job creation resolves for a superseded Step
   or once for the Job because no Step whose selection it applies resolves it (Template Schemas §4 `CONTROL_FLOW`
   rule 3).
+* Restacked onto `env-params-full` at `cef4a74e`, whose Job creation returns the Job, keeps what it decided about
+  each Step's Environments on the Step (`job::Step::environment_statuses` and `discarded_host_requirements`) and the
+  attached Environments' documents on the Job (`job::Job::job_environment_documents`), and reports no warnings.
+  A Step's Environment selection (`job::EnvironmentSelection`) carries its `environmentStatuses` of the Job's
+  Environments in place of `enteredJobEnvironments`, and the entered Environments' discarded requirements; applying
+  it, at Job creation, at a later binding call or for a body Step instance, keeps them on the Step and derives
+  `entered_job_environments` from them. The host selection group adds the Step's own discarded requirements first,
+  and the remaining group each Step Environment's status. Until the selection is applied a Step's
+  `environment_statuses` is `None`. A selection carries no warnings: an optional entry that names nothing is in its
+  `optionalEntriesNotFound`, and `openjd run` prints no `WARNING:` lines.
 
 ### Model specs to update
 

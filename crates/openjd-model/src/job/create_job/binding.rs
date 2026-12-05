@@ -45,17 +45,11 @@ pub(super) struct BindContext<'a> {
     pub(super) has_expr: bool,
     pub(super) limits: &'a EffectiveLimits,
     pub(super) budgets: EvalBudgets,
-    /// At Job creation, where each Step's own discarded host requirements
-    /// (Template Schemas §3.3) go, by Step name, for
-    /// `CreatedJob::discarded_host_requirements`. `None` at step input
-    /// binding, which has nowhere to report them.
-    pub(super) own_discarded: Option<&'a OwnDiscarded>,
+    /// How many Job Environments the Job has, attached ones included, for
+    /// a Step's [`entered_job_environments`](job::Step::entered_job_environments),
+    /// which is `None` when the Step enters every one.
+    pub(super) job_environment_count: usize,
 }
-
-/// Each Step's own discarded host requirements, by Step name, as job
-/// creation's host selection groups find them.
-pub(super) type OwnDiscarded =
-    std::cell::RefCell<Vec<(String, Vec<super::host_requirements::Discarded>)>>;
 
 /// The Step a binding is for: its template, where it is, and for a body Step
 /// instance the values of its iteration's loop.
@@ -172,8 +166,8 @@ impl GroupFailure {
 
 /// Whether `job` was created with attached Environment Templates: its Job
 /// Environments are the attached ones followed by the template's own
-/// ([`CreatedJob::job`](super::CreatedJob)), so it has more than the
-/// template declares.
+/// ([`create_job_with_environment_templates`](super::create_job_with_environment_templates)),
+/// so it has more than the template declares.
 pub(super) fn has_attachments(jt: &JobTemplate, job: &job::Job) -> bool {
     job.job_environments.as_ref().map_or(0, Vec::len)
         > jt.job_environments.as_ref().map_or(0, Vec::len)
@@ -575,6 +569,8 @@ pub(super) fn bind_step(
     if let (Some(prior), Some(p)) = (prior, prior_pending) {
         step.entered_job_environments = prior.entered_job_environments.clone();
         step.environment_parameters = prior.environment_parameters.clone();
+        step.environment_statuses = prior.environment_statuses.clone();
+        step.discarded_host_requirements = prior.discarded_host_requirements.clone();
         environment_host_requirements = p.environment_host_requirements.clone();
         wrap_layers = p.wrap_layers.clone();
         environment_selection = p.environment_selection.clone();
@@ -640,19 +636,24 @@ pub(super) fn bind_step(
         }
         // RFC 0011 `<Environment>` item 3: the Environment selection is
         // part of the enablement group, made once `enableIf` is `true`.
-        if let Some(selection) = environment_selection.take() {
-            if !selection.errors.is_empty() {
-                return Err(GroupFailure {
-                    group: Enablement,
-                    failure: Failure::Selection(selection_error(&selection)),
-                    evaluated: true,
-                });
-            }
-            step.entered_job_environments = selection.entered_job_environments;
-            step.environment_parameters = selection.environment_parameters;
-            environment_host_requirements = selection.host_requirements;
-            wrap_layers = selection.wrap_layers;
+        // Its decisions are kept on the Step (`CONTROL_FLOW` requires
+        // `ENV_PARAMS`, so every applied Step has statuses).
+        let selection = environment_selection.take().unwrap_or_default();
+        if !selection.errors.is_empty() {
+            return Err(GroupFailure {
+                group: Enablement,
+                failure: Failure::Selection(selection_error(&selection)),
+                evaluated: true,
+            });
         }
+        let statuses = selection.environment_statuses.unwrap_or_default();
+        step.entered_job_environments =
+            super::external::entered_job_environments(&statuses, cx.job_environment_count);
+        step.environment_statuses = Some(statuses);
+        step.environment_parameters = selection.environment_parameters;
+        step.discarded_host_requirements = selection.discarded_host_requirements;
+        environment_host_requirements = selection.host_requirements;
+        wrap_layers = selection.wrap_layers;
     }
 
     let mut lets = LetEvaluator::new(cx, st, path);
@@ -706,9 +707,11 @@ pub(super) fn bind_step(
                         GroupFailure::abort(HostSelection, e)
                     })?
                     .and_then(|r| {
-                        if let Some(own) = cx.own_discarded {
-                            own.borrow_mut().push((st.name.clone(), r.discarded));
-                        }
+                        // The Step's own come first (§3.3).
+                        let mut discarded =
+                            super::host_requirements::discarded_records(r.discarded, None);
+                        discarded.append(&mut step.discarded_host_requirements);
+                        step.discarded_host_requirements = discarded;
                         r.requirements
                     });
                 // RFC 0011 `<Environment>` item 5: the Step's own
@@ -1214,6 +1217,23 @@ fn evaluate_remaining(
             &mut errors,
         )?;
     }
+    // The Step's statuses list each Step Environment once its `enableIf` is
+    // decided (RFC 0011 `<Environment>` item 4), after the Job's
+    // Environments, as without CONTROL_FLOW (Template Schemas §7.4.1 step
+    // 6). One whose `enableIf` failed fails the Step, so none is listed.
+    if !enable_if_failed {
+        if let Some(statuses) = &mut step.environment_statuses {
+            statuses.environments.extend(
+                st.step_environments
+                    .iter()
+                    .flatten()
+                    .zip(&enabled_envs)
+                    .map(|(env, &enabled)| {
+                        super::external::step_environment_status(env, Some(enabled))
+                    }),
+            );
+        }
+    }
     // A Step Environment whose `enableIf` is `false` is not entered by the
     // Step's Sessions, so it is left out of the Step, as without
     // CONTROL_FLOW (RFC 0010's Template Schemas §4 item 6).
@@ -1572,7 +1592,7 @@ pub fn advance_step_binding(
         has_expr,
         limits: &limits,
         budgets: EvalBudgets::from_ctx(ctx),
-        own_discarded: None,
+        job_environment_count: job.job_environments.as_ref().map_or(0, Vec::len),
     };
     bind_step(
         &cx,
