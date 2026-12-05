@@ -801,16 +801,19 @@ fn check_wrap_layers(
 /// the single-layer message names them.
 pub(super) fn job_wrap_layers(sub: &super::Submission<'_>, state: &StepState<'_>) -> Vec<String> {
     // By `(document, name)`, as a Step's `entered_job_environments` names them.
-    let enters = |cand: &super::Candidate<'_>| {
-        sub.candidates.iter().enumerate().any(|(d, other)| {
-            state.enters(d)
-                && other.document == cand.document
-                && other.environment.name == cand.environment.name
-        })
-    };
+    let entered: HashSet<(&job::Document, &str)> = sub
+        .candidates
+        .iter()
+        .enumerate()
+        .filter(|(d, _)| state.enters(*d))
+        .map(|(_, cand)| (&cand.document, cand.environment.name.as_str()))
+        .collect();
     sub.candidates
         .iter()
-        .filter(|cand| cand.environment.defines_wrap_hooks() && enters(cand))
+        .filter(|cand| {
+            cand.environment.defines_wrap_hooks()
+                && entered.contains(&(&cand.document, cand.environment.name.as_str()))
+        })
         .map(|cand| wrap_layer_label(&cand.environment.name, &cand.document))
         .collect()
 }
