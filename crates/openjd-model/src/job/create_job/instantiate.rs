@@ -125,15 +125,7 @@ pub(super) fn instantiate_step<'a>(
                     .profile()
                     .has_extension(crate::types::ModelExtension::EnvParams),
             )?;
-            let discarded = resolved
-                .discarded
-                .into_iter()
-                .map(|(kind, name)| crate::job::DiscardedHostRequirement {
-                    environment: None,
-                    kind: kind.into(),
-                    name,
-                })
-                .collect();
+            let discarded = super::host_requirements::discarded_records(resolved.discarded, None);
             (resolved.requirements, discarded)
         }
     };

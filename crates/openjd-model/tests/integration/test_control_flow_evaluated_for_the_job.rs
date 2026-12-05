@@ -20,7 +20,7 @@
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     create_job_with_environment_templates, decode_job_template, AttachedEnvironmentTemplate,
-    CallerLimits, CreatedJob, ModelError,
+    CallerLimits, ModelError,
 };
 
 use crate::env_params_common::{
@@ -77,7 +77,7 @@ fn create_with(
     jt: &JobTemplate,
     envs: &[EnvironmentTemplate],
     params: &[(&str, &str)],
-) -> Result<CreatedJob, ModelError> {
+) -> Result<openjd_model::job::Job, ModelError> {
     let values = job_params_with(jt, params, envs);
     let attached: Vec<AttachedEnvironmentTemplate<'_>> =
         envs.iter().map(AttachedEnvironmentTemplate::new).collect();
