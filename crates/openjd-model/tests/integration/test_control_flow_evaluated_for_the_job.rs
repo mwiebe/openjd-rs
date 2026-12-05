@@ -153,6 +153,38 @@ fn an_enable_if_no_step_requests_is_evaluated_for_the_job_once() {
     );
 }
 
+/// The evaluation once for the Job reads `Job.EnvNames`, with the names of
+/// the Job's Environments: in a Job Environment's `enableIf` that only a
+/// pending Step requests, and in that Step's Step Environment's `enableIf`.
+/// With the one Job Environment and a `Y` of 2, each divides by zero.
+#[test]
+fn the_evaluation_for_the_job_reads_job_env_names() {
+    let expr = "Param.X // (len(Job.EnvNames) + 1 - Param.Y) > 0";
+    let body = format!(
+        "jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  enableIf: {expr}\n  variables: {{V: v}}\nsteps:\n{PRODUCER}- name: C\n  enableIf: Steps.P.Output.Go\n  dependencies: [{{dependsOn: P}}, {{environment: Lic}}]\n  stepEnvironments:\n  - name: CEnv\n    enableIf: {expr}\n    variables: {{V: v}}\n{SCRIPT}"
+    );
+    let caret = format!("{}^{}", "~".repeat(8), "~".repeat(35));
+    creation_fails(
+        &body,
+        &[],
+        &[("Y", "2")],
+        &[
+            &division_error(
+                "jobEnvironments[0] -> enableIf",
+                expr,
+                &caret,
+                ENABLE_IF_NOTE,
+            ),
+            &division_error(
+                "steps[1] -> stepEnvironments[0] -> enableIf",
+                expr,
+                &caret,
+                STEP_NOTE,
+            ),
+        ],
+    );
+}
+
 /// The evaluation once for the Job is filed after every Step's errors of
 /// its stage: the error S's selection finds in Lic2, then Lic's, which only
 /// a pending Step requests, then S's Step Environment's, which S's failed
