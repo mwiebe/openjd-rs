@@ -1561,7 +1561,7 @@ each body Step instance applies its Step's. A skipped Step never applies its sel
 its errors are not reported. A selection holds what job creation decided about the Job's
 Environments for the Step (`environment_statuses`, without the Step Environments, `None`
 when empty or when the selection has errors) and the entered Environments' discarded host
-requirements, and applying it keeps them on the Step, as above: at creation, at a later
+requirements (none when it has errors), and applying it keeps them on the Step, as above: at creation, at a later
 binding call, and for each body Step instance. Until then a Step's `environment_statuses` is
 `None`, and a skipped Step's stays `None`. Its Step Environments are listed once its remaining
 group decides them; until then they are left out of `environment_statuses`. Job creation and
