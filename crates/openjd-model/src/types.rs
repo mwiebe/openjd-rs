@@ -678,7 +678,9 @@ pub struct CallerLimits {
     /// loop's body Steps, whose instances share their script.
     pub max_step_script_size: Option<usize>,
     /// Maximum JSON-encoded size of an environment, in bytes, checked in
-    /// `create_job` for every Job Environment and Step Environment. With
+    /// `create_job` for each of the Job Template's own `jobEnvironments`
+    /// (not the attached Environment Templates') and every Step
+    /// Environment. With
     /// `CONTROL_FLOW` that includes each loop's body Steps', and every Step
     /// Environment counts as written, whether or not its `enableIf`
     /// disables it (a body Step's can differ per iteration); without it a

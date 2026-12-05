@@ -593,9 +593,7 @@ pub struct PendingBinding {
 /// errors fail the Step, once the Step's `enableIf` is decided `true`; a
 /// Step that is skipped never applies it.
 ///
-/// Reading JSON with a key it does not have is an error, so a selection
-/// stored in an earlier shape is rejected rather than applied without the
-/// decisions it held.
+/// Reading JSON with a key it does not have is an error.
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnvironmentSelection {

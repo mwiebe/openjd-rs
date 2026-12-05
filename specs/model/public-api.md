@@ -2319,8 +2319,9 @@ pub struct CallerLimits {
     pub max_task_count: Option<u64>,
     /// The Task count of one Step, checked when its Tasks become known.
     pub max_step_task_count: Option<u64>,
-    /// Checked in create_job for every Step's script and every Job and Step
-    /// Environment, a loop's body Steps (CONTROL_FLOW) included. With
+    /// Checked in create_job for every Step's script, the Job Template's own
+    /// jobEnvironments (not attached ones) and every Step Environment, a
+    /// loop's body Steps (CONTROL_FLOW) included. With
     /// CONTROL_FLOW every Step Environment counts as written, disabled or not.
     pub max_step_script_size: Option<usize>,
     pub max_environment_size: Option<usize>,
