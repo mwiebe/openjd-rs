@@ -12,7 +12,7 @@
 //! in `test_control_flow_evaluated_for_the_job.rs`.
 //!
 //! The cost tests check that job creation with `CONTROL_FLOW` stays linear
-//! in the Job Environments, as the base's cost tests in
+//! in the Job Environments, as the cost tests in
 //! `test_env_params_job_creation.rs` do without it.
 
 use openjd_expr::path_mapping::PathFormat;
@@ -41,7 +41,7 @@ fn template(job_outputs: &str, steps: &str) -> String {
   outputVariables: [{{name: Count, type: INT}}]
   script: {{actions: {{onRun: {{command: x}}}}}}
 {steps}",
-        header("[EXPR, ENV_PARAMS, CONTROL_FLOW]")
+        header("[EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]")
     )
 }
 
@@ -76,9 +76,11 @@ fn a_step_enable_if_reads_job_env_names_at_job_creation() {
     assert_eq!(step(&job, "Dropped").binding, StepBinding::Skipped);
 }
 
-/// A pending Step's `enableIf`, `let` binding and parameter space that read
-/// `Job.EnvNames` beside a `Steps.*` value are evaluated at step input
-/// binding with the names of the Job's Environments.
+/// A pending Step's `enableIf`, `let` binding, parameter space, host
+/// requirements and Step Environments' `enableIf` that read `Job.EnvNames`
+/// beside a `Steps.*` value are evaluated at step input binding with the
+/// names of the Job's Environments, and the bound Step keeps the value for
+/// its script.
 #[test]
 fn a_pending_steps_fields_read_job_env_names_at_step_input_binding() {
     let f = Fixture::new(
@@ -94,7 +96,16 @@ fn a_pending_steps_fields_read_job_env_names_at_step_input_binding() {
     - name: E
       type: STRING
       range: \"{{[e + string(Steps.P.Output.Count) for e in Job.EnvNames]}}\"
-  script: {actions: {onRun: {command: x, args: ['{{n}}']}}}
+  hostRequirements:
+    amounts: [{name: amount.worker.gpu, min: '{{Steps.P.Output.Count + len(Job.EnvNames)}}'}]
+  stepEnvironments:
+  - name: SE1
+    enableIf: \"Steps.P.Output.Count == 1 and 'A' in Job.EnvNames\"
+    variables: {V: v}
+  - name: SE2
+    enableIf: \"'Z' in Job.EnvNames\"
+    variables: {V: v}
+  script: {actions: {onRun: {command: x, args: ['{{n}}', '{{Job.EnvNames[1]}}']}}}
 ",
         ),
         &[],
@@ -123,6 +134,21 @@ fn a_pending_steps_fields_read_job_env_names_at_step_input_binding() {
         .unwrap();
     assert_eq!(advanced.binding, StepBinding::Bound);
     assert_eq!(task_values(&advanced), ["A1", "B1"]);
+    let amounts = advanced
+        .host_requirements
+        .as_ref()
+        .unwrap()
+        .amounts
+        .as_ref()
+        .unwrap();
+    assert_eq!(amounts[0].min, Some(3.0));
+    let entered: Vec<&str> = advanced
+        .step_environments
+        .iter()
+        .flatten()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(entered, ["SE1"]);
     let mut inputs = StepInputs::new();
     succeeded(
         &mut inputs,
@@ -137,6 +163,13 @@ fn a_pending_steps_fields_read_job_env_names_at_step_input_binding() {
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.get_value("n"), Some(&ExprValue::Int(3)));
+    // The bound Step keeps the value for its script, which reads it on the worker.
+    assert_eq!(
+        symtab
+            .get_value("Job.EnvNames")
+            .map(|v| v.to_display_string()),
+        Some(r#"["A", "B"]"#.to_string())
+    );
 
     // With a Count of 2, `enableIf` is false: the Step is skipped.
     let mut job = f.job();
