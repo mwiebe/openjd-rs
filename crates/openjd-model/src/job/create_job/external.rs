@@ -959,7 +959,9 @@ fn known_steps(
                 &mut staged,
                 &mut step_warnings,
             );
-            // A Step's entry warnings are part of its Environment selection.
+            // A Step's entry warnings are reported only for a Step known to
+            // be enabled, since whether its entries apply depends on its
+            // `enableIf` (RFC 0011 `<Environment>` item 3).
             if step_runs[i] {
                 kept_warnings.extend(step_warnings);
             } else {
