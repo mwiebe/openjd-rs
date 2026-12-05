@@ -1654,9 +1654,10 @@ pub struct job::PendingBinding {
 /// CONTROL_FLOW with ENV_PARAMS (RFC 0011 `<Environment>` item 3): a Step's
 /// Environment selection, worked out at job creation for every Step and
 /// applied once its `enableIf` is `true`. Each field is skipped when
-/// empty. See [job-creation.md](job-creation.md) § Environment selection.
+/// empty; an unknown key is rejected when read. See
+/// [job-creation.md](job-creation.md) § Environment selection.
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct job::EnvironmentSelection {
     /// The Job's Environments only (attached and `jobEnvironments`); applied,
     /// it becomes Step::environment_statuses, whose `Entered` ones
@@ -1665,7 +1666,7 @@ pub struct job::EnvironmentSelection {
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     pub host_requirements: Vec<EnvironmentHostRequirements>,
-    /// The entered Environments', after the Step's own once applied.
+    /// The entered Environments', after the Step's own once applied; empty with errors.
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
     pub wrap_layers: Vec<String>,
     /// Applying the selection fails the Step's enablement group with these.
