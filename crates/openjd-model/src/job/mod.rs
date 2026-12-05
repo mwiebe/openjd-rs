@@ -244,13 +244,25 @@ pub struct Step {
     /// Step's Sessions enter: [`Step::enters_job_environment`],
     /// [`Step::enters_same_job_environments`] and
     /// [`Job::entered_job_environments`] read them.
+    ///
+    /// With `CONTROL_FLOW` (which requires `ENV_PARAMS`), the decisions are
+    /// the Step's Environment selection, kept on the Step when it is
+    /// applied, once the Step's `enableIf` is `true` (RFC 0011
+    /// `<Environment>` item 3), at job creation or at a later binding call,
+    /// and for a loop body Step instance when the instance is bound. `None`
+    /// until then, and for good for a skipped Step. The Step Environments
+    /// are listed once the Step's remaining group decides their `enableIf`
+    /// (`<Environment>` item 4), each `Entered` or `Disabled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     /// The host requirements that resolved to nothing for this Step and
     /// were discarded (`ENV_PARAMS`, Template Schemas §3.3): the Step's own
     /// first, then each entered Environment's, in the Job's Environment
     /// order, each in written order with amounts first. Empty for a Step
-    /// with none, and then not serialized.
+    /// with none, and then not serialized. With `CONTROL_FLOW`, the entered
+    /// Environments' are added when the Step's Environment selection is
+    /// applied, and the Step's own when its host selection group is
+    /// evaluated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
     /// The Step's output variable declarations (`CONTROL_FLOW`), or `None`
@@ -260,8 +272,9 @@ pub struct Step {
     /// The Step's binding state (`CONTROL_FLOW`): [`StepBinding::Bound`]
     /// unless the Step is pending inputs or skipped. A pending Step keeps
     /// `parameter_space`, `host_requirements`, and `resolved_symtab` as
-    /// `None`, and until its `enableIf` is `true` also `entered_job_environments` and
-    /// `environment_parameters`; a skipped Step keeps them `None` for good.
+    /// `None`, and until its `enableIf` is `true` also `entered_job_environments`,
+    /// `environment_parameters` and `environment_statuses`; a skipped Step
+    /// keeps them `None` for good.
     #[serde(default, skip_serializing_if = "StepBinding::is_bound")]
     pub binding: StepBinding,
     /// The path-typed `Steps.*` values stored in `resolved_symtab` in their

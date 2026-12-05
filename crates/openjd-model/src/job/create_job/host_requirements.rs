@@ -189,6 +189,24 @@ pub(super) fn with_note(message: &str, note: &str) -> String {
 /// (`ENV_PARAMS`, §3.3): its kind and resolved name.
 pub(super) type Discarded = (CapabilityKind, String);
 
+/// `discarded`, the requirements of one `hostRequirements` that resolved to
+/// nothing, as the records a Step keeps
+/// ([`job::Step::discarded_host_requirements`]): `environment` names the
+/// Environment that holds them, or is `None` for the Step's own.
+pub(super) fn discarded_records(
+    discarded: Vec<Discarded>,
+    environment: Option<&job::EnvironmentRef>,
+) -> Vec<job::DiscardedHostRequirement> {
+    discarded
+        .into_iter()
+        .map(|(kind, name)| job::DiscardedHostRequirement {
+            environment: environment.cloned(),
+            kind: kind.into(),
+            name,
+        })
+        .collect()
+}
+
 /// The requirements of an Environment discarded for a Step.
 type Discards = Vec<crate::job::DiscardedHostRequirement>;
 
@@ -1225,16 +1243,8 @@ fn resolve_for_group(
         document: source.document.clone(),
         environment: source.environment.name.clone(),
     });
-    let discarded = resolved.discarded.into_iter().map(|(kind, name)| {
-        let environment = environment.clone();
-        let kind = kind.into();
-        crate::job::DiscardedHostRequirement {
-            environment,
-            kind,
-            name,
-        }
-    });
-    Ok((resolved.requirements, discarded.collect()))
+    let discarded = discarded_records(resolved.discarded, environment.as_ref());
+    Ok((resolved.requirements, discarded))
 }
 
 /// An Environment's resolved requirements as a source of a combination.

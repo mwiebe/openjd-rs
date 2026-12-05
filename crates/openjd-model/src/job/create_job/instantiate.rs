@@ -117,15 +117,7 @@ pub(super) fn instantiate_step<'a>(
                 budgets,
                 sub.lists_env_params,
             )?;
-            let discarded = resolved
-                .discarded
-                .into_iter()
-                .map(|(kind, name)| crate::job::DiscardedHostRequirement {
-                    environment: None,
-                    kind: kind.into(),
-                    name,
-                })
-                .collect();
+            let discarded = super::host_requirements::discarded_records(resolved.discarded, None);
             (resolved.requirements, discarded)
         }
     };

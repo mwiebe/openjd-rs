@@ -14,13 +14,14 @@
 //! Failure tests assert each error's full path and message.
 
 use openjd_expr::ExprValue;
-use openjd_model::job::{Job, ProducerState, Step, StepBinding, StepInputs};
+use openjd_model::job::{
+    EnvironmentScope, EnvironmentStatus, Job, ProducerState, Step, StepBinding, StepInputs,
+};
 use openjd_model::outputs::TaskOutputs;
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     advance_step_binding, check_environment_templates, create_job_with_environment_templates,
-    decode_job_template, AttachedEnvironmentTemplate, CallerLimits, CreatedJob, EnvironmentScope,
-    EnvironmentStatus, ModelError,
+    decode_job_template, AttachedEnvironmentTemplate, CallerLimits, ModelError,
 };
 
 use crate::env_params_common::{
@@ -65,14 +66,14 @@ fn create_with(
     jt: &JobTemplate,
     envs: &[EnvironmentTemplate],
     params: &[(&str, &str)],
-) -> Result<CreatedJob, ModelError> {
+) -> Result<Job, ModelError> {
     let values = job_params_with(jt, params, envs);
     let attached: Vec<AttachedEnvironmentTemplate<'_>> =
         envs.iter().map(AttachedEnvironmentTemplate::new).collect();
     create_job_with_environment_templates(jt, &attached, &values, &template_ctx(jt))
 }
 
-fn created(jt: &JobTemplate, params: &[(&str, &str)]) -> CreatedJob {
+fn created(jt: &JobTemplate, params: &[(&str, &str)]) -> Job {
     create_with(jt, &[], params).unwrap_or_else(|e| panic!("job creation failed:\n{e}"))
 }
 
@@ -81,6 +82,33 @@ fn step<'a>(job: &'a Job, name: &str) -> &'a Step {
         .iter()
         .find(|s| s.name == name)
         .unwrap_or_else(|| panic!("no Step {name}"))
+}
+
+/// Step `name`'s Environment statuses, each by name and status, of scope
+/// `Step` only when `step_scope_only`; `None` when it has none.
+fn statuses_of(step: &Step, step_scope_only: bool) -> Option<Vec<(String, EnvironmentStatus)>> {
+    step.environment_statuses.as_ref().map(|statuses| {
+        statuses
+            .environments
+            .iter()
+            .filter(|s| !step_scope_only || s.scope == EnvironmentScope::Step)
+            .map(|s| (s.environment.clone(), s.status))
+            .collect()
+    })
+}
+
+/// Step `step`'s discarded host requirements, each by its Environment's
+/// name (`None` for the Step's own) and its capability name.
+fn discarded_of(step: &Step) -> Vec<(Option<String>, String)> {
+    step.discarded_host_requirements
+        .iter()
+        .map(|d| {
+            (
+                d.environment.as_ref().map(|e| e.environment.clone()),
+                d.name.clone(),
+            )
+        })
+        .collect()
 }
 
 fn index(job: &Job, name: &str) -> usize {
@@ -245,33 +273,28 @@ fn a_default_a_step_takes_is_checked_whatever_it_supplies_to_another_environment
     );
 }
 
-/// `CreatedJob::environment_statuses` and `discarded_host_requirements`
-/// stay index for index with `Job::steps`: a Step whose selection is made
-/// later has empty lists, and the Step after it keeps its own.
+/// A Step whose selection is applied later has no statuses or discards
+/// yet, and the Step after it has its own.
 #[test]
-fn per_step_results_stay_aligned_past_a_step_whose_selection_is_made_later() {
+fn a_step_whose_selection_is_made_later_has_no_statuses_at_creation() {
     let jt = jt_ok(
         "jobEnvironments:\n- name: E\n  variables: {V: v}\nsteps:\n- name: P\n  outputVariables: [{name: Go, type: BOOL}]\n  script: {actions: {onRun: {command: x}}}\n- name: A\n  dependencies: [{dependsOn: P}]\n  enableIf: Steps.P.Output.Go\n  stepEnvironments:\n  - {name: SA, variables: {X: x}}\n  script: {actions: {onRun: {command: x}}}\n- name: B\n  hostRequirements:\n    attributes: [{name: custom:attr.b, anyOf: [a]}, {name: custom:attr.c, anyOf: '{{null}}'}]\n  stepEnvironments:\n  - {name: SB, variables: {X: x}}\n  script: {actions: {onRun: {command: x}}}\n",
         HEADER,
     );
-    let created = created(&jt, &[]);
-    assert_eq!(created.environment_statuses.len(), 3);
-    assert_eq!(created.discarded_host_requirements.len(), 3);
-    let names = |i: usize| -> Vec<String> {
-        created.environment_statuses[i]
-            .environments
-            .iter()
-            .map(|s| s.name.clone())
-            .collect()
-    };
-    assert!(names(1).is_empty(), "{:?}", names(1));
-    assert!(created.discarded_host_requirements[1].is_empty());
-    assert_eq!(names(2), ["E", "SB"]);
-    let discarded: Vec<&str> = created.discarded_host_requirements[2]
-        .iter()
-        .map(|d| d.name.as_str())
-        .collect();
-    assert_eq!(discarded, ["custom:attr.c"]);
+    let job = created(&jt, &[]);
+    let a = step(&job, "A");
+    assert!(matches!(a.binding, StepBinding::PendingInputs(_)));
+    assert_eq!(statuses_of(a, false), None);
+    assert!(a.discarded_host_requirements.is_empty());
+    let b = step(&job, "B");
+    assert_eq!(
+        statuses_of(b, false),
+        Some(vec![
+            ("E".to_string(), EnvironmentStatus::Entered),
+            ("SB".to_string(), EnvironmentStatus::Entered),
+        ])
+    );
+    assert_eq!(discarded_of(b), [(None, "custom:attr.c".to_string())]);
 }
 
 /// A `let` binding read through a property (`p.name`) is read: an entry
@@ -364,7 +387,7 @@ fn selection_checks_wait_for_job_creation_for_a_step_not_known_to_be_enabled() {
     check_environment_templates(&jt, &[], &template_ctx(&jt))
         .unwrap_or_else(|e| panic!("expected no errors before Job creation, got:\n{e}"));
     // Skipped: its selection is never made.
-    let job = created(&jt, &[("F", "false")]).job;
+    let job = created(&jt, &[("F", "false")]);
     assert_eq!(step(&job, "S").binding, StepBinding::Skipped);
     // Enabled at Job creation: its selection fails Job creation. The
     // disabled entry for `ALWAYS` stops the Step (§7.4.1 step 4), so
@@ -491,7 +514,7 @@ steps:
 "#,
         HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     assert_eq!(
         rendered_values(step(&job, "S")),
         ["JobTemplate/E: V=string:a!-a-S-a!?"]
@@ -538,7 +561,7 @@ name: J
 fn a_pending_steps_selection_errors_fail_it_when_its_enable_if_becomes_true() {
     let jt = pending_selection();
     // Job creation does not report B's error: B may be skipped.
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let StepBinding::PendingInputs(p) = &step(&job, "B").binding else {
         panic!("B should be pending");
     };
@@ -577,11 +600,12 @@ fn a_pending_steps_selection_errors_fail_it_when_its_enable_if_becomes_true() {
     assert_eq!(skipped.binding, StepBinding::Skipped);
 }
 
-/// A pending Step's Environment selection names the Job Environments it
-/// enters with the same key as a bound Step, `enteredJobEnvironments`, and
-/// a created Job's JSON reads back with it.
+/// A pending Step's Environment selection records its decisions with the
+/// same key and values as a bound Step, `environmentStatuses`, and a
+/// created Job's JSON reads back with it. Applying it gives the Step its
+/// statuses and the Job Environments they enter.
 #[test]
-fn a_pending_steps_selection_serializes_its_entered_job_environments() {
+fn a_pending_steps_selection_serializes_its_environment_statuses() {
     let jt = jt_ok(
         r#"
 jobEnvironments:
@@ -602,24 +626,47 @@ steps:
 "#,
         HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let b = serde_json::to_value(step(&job, "B")).unwrap();
+    let statuses = serde_json::json!({
+        "environments": [{
+            "document": {"kind": "JobTemplate"},
+            "environment": "E",
+            "scope": "JOB",
+            "status": "ENTERED"
+        }]
+    });
     assert_eq!(
         b["binding"]["environmentSelection"],
-        serde_json::json!({
-            "enteredJobEnvironments": [{"document": {"kind": "JobTemplate"}, "environment": "E"}],
-            "model": "JobTemplate"
-        })
+        serde_json::json!({"environmentStatuses": statuses, "model": "JobTemplate"})
     );
     assert!(b.get("enteredJobEnvironments").is_none(), "{b}");
+    assert!(b.get("environmentStatuses").is_none(), "{b}");
     let read: openjd_model::job::Step = serde_json::from_value(b).unwrap();
     assert_eq!(&read, step(&job, "B"));
+    let bound = advance(
+        &jt,
+        &[],
+        &[],
+        &job,
+        "B",
+        "A",
+        &[("Ok", ExprValue::Bool(true))],
+    )
+    .unwrap();
+    let b = serde_json::to_value(&bound).unwrap();
+    assert_eq!(b["environmentStatuses"], statuses);
+    assert_eq!(
+        b["enteredJobEnvironments"],
+        serde_json::json!([{"document": {"kind": "JobTemplate"}, "environment": "E"}])
+    );
+    assert!(b.get("binding").is_none(), "{b}");
 }
 
 #[test]
 fn a_pending_step_gets_its_environments_and_values_when_its_selection_is_applied() {
     let jt = pending_selection();
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     // Before the selection is applied, C has no values.
     assert!(step(&job, "C").environment_parameters.is_none());
     let c = advance(
@@ -649,7 +696,7 @@ fn a_pending_step_gets_its_environments_and_values_when_its_selection_is_applied
 #[test]
 fn an_environment_host_requirement_conflict_fails_host_selection_at_binding() {
     let jt = pending_selection();
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let err = advance(
         &jt,
         &[],
@@ -742,7 +789,7 @@ environment:
 "#,
     );
     let envs = [w];
-    let job = create_with(&jt, &envs, &[]).unwrap().job;
+    let job = create_with(&jt, &envs, &[]).unwrap();
     let err = advance(
         &jt,
         &envs,
@@ -796,24 +843,32 @@ steps:
 "#,
         HEADER,
     );
-    let created = created(&jt, &[]);
-    let statuses = |i: usize| -> Vec<(String, EnvironmentStatus)> {
-        created.environment_statuses[i]
-            .environments
-            .iter()
-            .filter(|s| s.scope == EnvironmentScope::Step)
-            .map(|s| (s.name.clone(), s.status))
-            .collect()
-    };
+    let job = created(&jt, &[]);
     assert_eq!(
-        statuses(1),
-        [
+        statuses_of(step(&job, "S"), true),
+        Some(vec![
             ("SOFF".to_string(), EnvironmentStatus::Disabled),
             ("SON".to_string(), EnvironmentStatus::Entered),
-        ]
+        ])
     );
     // C's remaining group waits on P, so SE is not decided.
-    assert!(statuses(2).is_empty());
+    assert_eq!(statuses_of(step(&job, "C"), true), Some(vec![]));
+    // It is listed once the group decides it.
+    let c = advance(
+        &jt,
+        &[],
+        &[],
+        &job,
+        "C",
+        "P",
+        &[("Go", ExprValue::Bool(true))],
+    )
+    .unwrap();
+    assert_eq!(c.binding, StepBinding::Bound);
+    assert_eq!(
+        statuses_of(&c, true),
+        Some(vec![("SE".to_string(), EnvironmentStatus::Entered)])
+    );
 }
 
 // ── Item 6: the single-wrap-layer rule ───────────────────────────
@@ -860,7 +915,7 @@ steps:
         ],
     );
     // With W false, B's Sessions enter one wrapping Environment.
-    let job = created(&jt, &[("W", "false")]).job;
+    let job = created(&jt, &[("W", "false")]);
     assert!(matches!(
         step(&job, "B").binding,
         StepBinding::PendingInputs(_)
@@ -905,7 +960,7 @@ steps:
         )
     };
     let plain = jt_ok(&src("\n    variables: {V: v}"), WRAP_HEADER);
-    let job = created(&plain, &[]).job;
+    let job = created(&plain, &[]);
     let bound = advance(
         &plain,
         &[],
@@ -922,7 +977,7 @@ steps:
         bound.binding
     );
     let wrapping = jt_ok(&src(&wrap("    ")), WRAP_HEADER);
-    let job = created(&wrapping, &[]).job;
+    let job = created(&wrapping, &[]);
     let err = advance(
         &wrapping,
         &[],
@@ -991,10 +1046,7 @@ steps:
         ],
     );
     let jt = decode(&src("\"Param.F\"")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        step(&created(&jt, &[]).job, "S").binding,
-        StepBinding::Skipped
-    );
+    assert_eq!(step(&created(&jt, &[]), "S").binding, StepBinding::Skipped);
 }
 
 // ── Round 2 ───────────────────────────────────────────────────────
@@ -1030,18 +1082,9 @@ steps:
 "#,
         FB1_HEADER,
     );
-    let created = created(&jt, &[]);
-    let discarded: Vec<(Option<String>, String)> = created.discarded_host_requirements[0]
-        .iter()
-        .map(|d| {
-            (
-                d.environment.as_ref().map(|e| e.environment.clone()),
-                d.name.clone(),
-            )
-        })
-        .collect();
+    let job = created(&jt, &[]);
     assert_eq!(
-        discarded,
+        discarded_of(step(&job, "S")),
         [
             (None, "amount.worker.vcpu".to_string()),
             (Some("E".to_string()), "amount.worker.gpu".to_string()),
@@ -1216,7 +1259,7 @@ fn a_step_environment_known_to_be_entered_counts_in_the_early_wrap_check() {
     }
     // Not known: B stays pending.
     let jt = early_wrap_template("", "Steps.C.Output.X == 'a'");
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     assert!(matches!(
         step(&job, "B").binding,
         StepBinding::PendingInputs(_)
@@ -1228,7 +1271,7 @@ fn a_let_binding_that_fails_leaves_the_wrap_rule_not_known() {
     // `n` fails for S=a, so the remaining group fails on it; the early
     // check reports nothing in its place.
     let jt = early_wrap_template("\"n = int(Param.S)\", ", "n > 0 or true");
-    let job = created(&jt, &[("S", "a")]).job;
+    let job = created(&jt, &[("S", "a")]);
     assert!(matches!(
         step(&job, "B").binding,
         StepBinding::PendingInputs(_)
@@ -1290,7 +1333,7 @@ steps:
         ),
         FB1_WRAP_HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let s = advance(&jt, &[], &[], &job, "S", "P", &[("N", ExprValue::Int(2))]).unwrap();
     assert_eq!(s.binding, StepBinding::Bound);
     assert_eq!(rendered_values(&s), ["JobTemplate/E: V=string:hello"]);
@@ -1526,23 +1569,16 @@ steps:
 "#,
         HEADER,
     );
-    let created = created(&jt, &[]);
-    let statuses = |i: usize| -> Vec<(String, EnvironmentStatus)> {
-        created.environment_statuses[i]
-            .environments
-            .iter()
-            .map(|s| (s.name.clone(), s.status))
-            .collect()
-    };
+    let job = created(&jt, &[]);
     assert_eq!(
-        statuses(1),
-        [
+        statuses_of(step(&job, "S"), false),
+        Some(vec![
             ("E".to_string(), EnvironmentStatus::Entered),
             ("G".to_string(), EnvironmentStatus::Disabled),
-        ]
+        ])
     );
     // A's selection is not applied at creation.
-    assert!(statuses(2).is_empty());
+    assert_eq!(statuses_of(step(&job, "A"), false), None);
 }
 
 // ── Round 3 ───────────────────────────────────────────────────────
@@ -1568,7 +1604,7 @@ steps:
 "#,
         HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let err = advance(
         &jt,
         &[],
@@ -1680,7 +1716,7 @@ fn an_unrelated_let_that_fails_does_not_stop_the_early_wrap_check() {
     assert_errors(&err.to_string(), "JobTemplate", &[B_TWO_LAYERS]);
     // With a `let` that reads the failing one, the rule is not known either.
     let jt = early_wrap_template("\"n = int(Param.S)\", \"m = n + 1\", ", "m > 0 or true");
-    let job = created(&jt, &[("S", "a")]).job;
+    let job = created(&jt, &[("S", "a")]);
     assert!(matches!(
         step(&job, "B").binding,
         StepBinding::PendingInputs(_)
@@ -1802,7 +1838,7 @@ fn the_early_wrap_check_leaves_out_attribute_reads_of_a_failing_let() {
         (format!("{q}\"m = q.name\", "), "m == 'z' or true"),
     ] {
         let jt = early_wrap_template(&lets, enable_if);
-        let job = created(&jt, &[("S", "a")]).job;
+        let job = created(&jt, &[("S", "a")]);
         assert!(
             matches!(step(&job, "B").binding, StepBinding::PendingInputs(_)),
             "{lets}"
@@ -1838,7 +1874,7 @@ parameterDefinitions:
         ),
         WRAP_HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     assert!(matches!(
         step(&job, "B").binding,
         StepBinding::PendingInputs(_)
@@ -1880,7 +1916,7 @@ steps:
         ),
         WRAP_HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let err = advance(
         &jt,
         &[],
@@ -1998,17 +2034,15 @@ steps:
 "#,
         HEADER,
     );
-    let created = created(&jt, &[]);
+    let job = created(&jt, &[]);
     assert!(matches!(
-        step(&created.job, "S").binding,
+        step(&job, "S").binding,
         StepBinding::PendingInputs(_)
     ));
-    let statuses: Vec<(String, EnvironmentStatus)> = created.environment_statuses[1]
-        .environments
-        .iter()
-        .map(|s| (s.name.clone(), s.status))
-        .collect();
-    assert_eq!(statuses, [("SE".to_string(), EnvironmentStatus::Disabled)]);
+    assert_eq!(
+        statuses_of(step(&job, "S"), false),
+        Some(vec![("SE".to_string(), EnvironmentStatus::Disabled)])
+    );
 }
 
 #[test]
@@ -2062,7 +2096,7 @@ steps:
         ),
         WRAP_HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let err = advance(
         &jt,
         &[],
@@ -2121,9 +2155,7 @@ steps:
             HEADER,
         );
         let envs = [attached_x("ON_REQUEST", ""), attached_x("ON_REQUEST", "")];
-        let job = create_with(&jt, &envs, &[])
-            .unwrap_or_else(|e| panic!("{entry_enable_if}: {e}"))
-            .job;
+        let job = create_with(&jt, &envs, &[]).unwrap_or_else(|e| panic!("{entry_enable_if}: {e}"));
         assert!(
             matches!(step(&job, "A").binding, StepBinding::Skipped),
             "{entry_enable_if}"
@@ -2131,8 +2163,11 @@ steps:
     }
 }
 
+/// `check_environment_templates` warns about an optional entry that names
+/// nothing only for a Step known to be enabled; job creation reports no
+/// warnings, and a Step whose selection it applies records the entries.
 #[test]
-fn an_entry_warning_is_reported_only_for_a_step_whose_selection_is_applied() {
+fn an_entry_warning_is_reported_only_for_a_step_known_to_be_enabled() {
     let src = |enable_if: &str| {
         format!(
             r#"
@@ -2157,10 +2192,9 @@ steps:
     // Skipped at creation, pending, or not known to be enabled: none.
     for enable_if in ["\"Param.F\"", "\"Steps.P.Output.Ok\""] {
         let jt = jt_ok(&src(enable_if), HEADER);
-        assert!(
-            create_with(&jt, &envs, &[]).unwrap().warnings.is_empty(),
-            "{enable_if}"
-        );
+        let job = create_with(&jt, &envs, &[]).unwrap();
+        // Skipped, or pending its `enableIf`: no selection is applied.
+        assert_eq!(step(&job, "A").environment_statuses, None, "{enable_if}");
         let warnings = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap();
         assert!(warnings.is_empty(), "{enable_if}");
     }
@@ -2181,8 +2215,16 @@ steps:
     };
     let expected = [warning(1, "Missing"), warning(2, "Gone")];
     let jt = jt_ok(&src("\"Param.F\""), HEADER);
-    let created = create_with(&jt, &envs, &[("F", "true")]).unwrap();
-    assert_eq!(described(&created.warnings), expected);
+    let job = create_with(&jt, &envs, &[("F", "true")]).unwrap();
+    let not_found: Vec<(usize, &str)> = step(&job, "A")
+        .environment_statuses
+        .as_ref()
+        .unwrap()
+        .optional_entries_not_found
+        .iter()
+        .map(|n| (n.dependency_index, n.environment.as_str()))
+        .collect();
+    assert_eq!(not_found, [(1, "Missing"), (2, "Gone")]);
     let jt = jt_ok(&src("\"true\""), HEADER);
     let warnings = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap();
     assert_eq!(described(&warnings), expected);
@@ -2215,9 +2257,7 @@ steps:
     let attached = [AttachedEnvironmentTemplate::new(&envs[0])];
     check_environment_templates(&jt, &attached, &template_ctx(&jt))
         .unwrap_or_else(|e| panic!("{e}"));
-    let job = create_with(&jt, &envs, &[])
-        .unwrap_or_else(|e| panic!("{e}"))
-        .job;
+    let job = create_with(&jt, &envs, &[]).unwrap_or_else(|e| panic!("{e}"));
     let err = advance(
         &jt,
         &envs,
@@ -2368,8 +2408,11 @@ steps:
     );
 }
 
+/// A pending Step's selection records an enabled `required: false` entry
+/// that names nothing, and the Step keeps the record once its selection is
+/// applied; job creation reports no warning for it.
 #[test]
-fn a_pending_steps_selection_carries_its_entry_warnings() {
+fn a_pending_steps_selection_carries_its_optional_entries_not_found() {
     let jt = jt_ok(
         r#"
 steps:
@@ -2383,26 +2426,42 @@ steps:
 "#,
         HEADER,
     );
-    let created = create_with(&jt, &[attached_x("ON_REQUEST", "")], &[]).unwrap();
-    assert!(created.warnings.is_empty());
-    let StepBinding::PendingInputs(p) = &step(&created.job, "B").binding else {
+    let envs = [attached_x("ON_REQUEST", "")];
+    let job = create_with(&jt, &envs, &[]).unwrap();
+    let StepBinding::PendingInputs(p) = &step(&job, "B").binding else {
         panic!("B should be pending");
     };
-    let warnings: Vec<String> = p
-        .environment_selection
-        .as_ref()
-        .unwrap()
-        .warnings
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
+    let expected = [openjd_model::job::OptionalEntryNotFound {
+        dependency_index: 1,
+        environment: "Missing".to_string(),
+    }];
+    let selection = p.environment_selection.as_ref().unwrap();
     assert_eq!(
-        warnings,
-        [
-            "names Environment 'Missing', which is not a jobEnvironments entry of the Job \
-          Template, and none of the attached Environment Templates (EnvironmentTemplate[0]) \
-          defines it. The entry has 'required: false', so it has no effect."
-        ]
+        selection
+            .environment_statuses
+            .as_ref()
+            .unwrap()
+            .optional_entries_not_found,
+        expected
+    );
+    assert_eq!(step(&job, "B").environment_statuses, None);
+    let b = advance(
+        &jt,
+        &envs,
+        &[],
+        &job,
+        "B",
+        "A",
+        &[("Ok", ExprValue::Bool(true))],
+    )
+    .unwrap();
+    assert_eq!(b.binding, StepBinding::Bound);
+    assert_eq!(
+        b.environment_statuses
+            .as_ref()
+            .unwrap()
+            .optional_entries_not_found,
+        expected
     );
 }
 
@@ -2439,7 +2498,7 @@ environment:
 "#,
     );
     let envs = [r];
-    let job = create_with(&jt, &envs, &[]).unwrap().job;
+    let job = create_with(&jt, &envs, &[]).unwrap();
     let err = advance(
         &jt,
         &envs,
@@ -2570,9 +2629,7 @@ steps:
          EnvironmentTemplate[2]); an entry must match exactly one (Template Schemas §3.2.1 item \
          3)."
     );
-    let job = create_with(&jt, &envs, &[("F", "false")])
-        .unwrap_or_else(|e| panic!("{e}"))
-        .job;
+    let job = create_with(&jt, &envs, &[("F", "false")]).unwrap_or_else(|e| panic!("{e}"));
     let err = advance(
         &jt,
         &envs,
@@ -2693,7 +2750,7 @@ fn a_let_an_entry_reads_that_fails_fails_the_steps_selection() {
         assert_errors(&err.to_string(), "JobTemplate", &[S_LET_ERROR]);
         // Skipped, and a skipped loop's body Step: nothing.
         let jt = failing_let_template(entry, "Param.D > 0", "false");
-        let job = created(&jt, &[]).job;
+        let job = created(&jt, &[]);
         assert_eq!(step(&job, "S").binding, StepBinding::Skipped, "{entry}");
     }
 }
@@ -2705,7 +2762,7 @@ fn a_let_an_entry_reads_that_fails_fails_a_body_step_instance() {
         "Param.D > 0",
         "true",
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let values = job_params_with(&jt, &[], &[]);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let err = openjd_model::start_iteration(
@@ -2751,7 +2808,7 @@ steps:
 "#,
         HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let err = advance(
         &jt,
         &[],
@@ -2897,18 +2954,14 @@ fn an_ambiguous_attachment_no_step_can_supply_fails_only_a_step_it_applies_to_th
     ));
     // Skipped at Job creation: the Job is created.
     let skipped = ambiguous_required_template("\"Param.F\"");
-    let job = create_with(&skipped, &envs, &[])
-        .unwrap_or_else(|e| panic!("{e}"))
-        .job;
+    let job = create_with(&skipped, &envs, &[]).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(step(&job, "S").binding, StepBinding::Skipped);
     // Enabled at Job creation: Job creation fails.
     let err = create_with(&skipped, &envs, &[("F", "true")]).unwrap_err();
     assert_eq!(err.to_string(), expected);
     // Decided at step input binding: S fails then.
     let pending = ambiguous_required_template("\"Steps.P.Output.Ok\"");
-    let job = create_with(&pending, &envs, &[])
-        .unwrap_or_else(|e| panic!("{e}"))
-        .job;
+    let job = create_with(&pending, &envs, &[]).unwrap_or_else(|e| panic!("{e}"));
     let err = advance(
         &pending,
         &envs,
@@ -3104,9 +3157,7 @@ steps:
     let not_known = jt_ok(&src("while: \"Param.F\""), HEADER);
     check_environment_templates(&not_known, &attached, &template_ctx(&not_known))
         .unwrap_or_else(|e| panic!("expected no errors before Job creation, got:\n{e}"));
-    let job = create_with(&not_known, &envs, &[])
-        .unwrap_or_else(|e| panic!("{e}"))
-        .job;
+    let job = create_with(&not_known, &envs, &[]).unwrap_or_else(|e| panic!("{e}"));
     let values = job_params_with(&not_known, &[], &envs);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let err = openjd_model::start_iteration(
@@ -3160,9 +3211,7 @@ steps:
     let attached: Vec<_> = envs.iter().map(AttachedEnvironmentTemplate::new).collect();
     check_environment_templates(&jt, &attached, &template_ctx(&jt))
         .unwrap_or_else(|e| panic!("expected no errors before Job creation, got:\n{e}"));
-    let job = create_with(&jt, &envs, &[])
-        .unwrap_or_else(|e| panic!("{e}"))
-        .job;
+    let job = create_with(&jt, &envs, &[]).unwrap_or_else(|e| panic!("{e}"));
     let b = advance(
         &jt,
         &envs,
@@ -3217,7 +3266,7 @@ extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]
 name: J
 ",
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     let StepBinding::PendingInputs(p) = &step(&job, "D").binding else {
         panic!("D waits on A's output");
     };
@@ -3251,7 +3300,6 @@ steps:
         header,
     );
     let names: Vec<String> = created(&with, &[])
-        .job
         .job_environments
         .expect("the Job has its Environment")
         .iter()
@@ -3266,7 +3314,18 @@ steps:
 ",
         header,
     );
-    assert!(created(&without, &[]).job.job_environments.is_none());
+    assert!(created(&without, &[]).job_environments.is_none());
+    // With an Environment Template attached, the Job names each
+    // Environment's document; without one it names none.
+    assert_eq!(created(&with, &[]).job_environment_documents, None);
+    let job = create_with(&with, &[attached_x("ALWAYS", "")], &[]).unwrap();
+    assert_eq!(
+        job.job_environment_documents,
+        Some(vec![
+            openjd_model::job::Document::environment_template(0, None),
+            openjd_model::job::Document::JobTemplate,
+        ])
+    );
 }
 
 /// A loop pending at Job creation keeps its body Steps' Environment
@@ -3299,7 +3358,7 @@ steps:
 "#,
         HEADER,
     );
-    let job = created(&jt, &[]).job;
+    let job = created(&jt, &[]);
     assert!(matches!(
         job.loops[0].binding,
         openjd_model::job::LoopBinding::PendingInputs(_)
@@ -3359,7 +3418,7 @@ environment:
 "#,
     );
     let range_error = |envs: &[EnvironmentTemplate]| {
-        let job = create_with(&jt, envs, &[]).unwrap().job;
+        let job = create_with(&jt, envs, &[]).unwrap();
         let values = job_params_with(&jt, &[], envs);
         let mut inputs = StepInputs::default();
         let task: TaskOutputs = [("Num".to_string(), ExprValue::Int(-1))]
@@ -3539,7 +3598,7 @@ environment:
     };
     // Each function's error, for a Job created with `envs`.
     let errors = |envs: &[EnvironmentTemplate]| -> Vec<String> {
-        let job = create_with(&jt, envs, &[]).unwrap().job;
+        let job = create_with(&jt, envs, &[]).unwrap();
         let values = job_params_with(&jt, &[], envs);
         let ctx = template_ctx(&jt);
         let start =
@@ -4282,7 +4341,7 @@ environment:
 "#,
     );
     let envs = [w];
-    let job = create_with(&jt, &envs, &[]).unwrap().job;
+    let job = create_with(&jt, &envs, &[]).unwrap();
     let values = job_params_with(&jt, &[], &envs);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let mut ctx = template_ctx(&jt);
@@ -4319,4 +4378,182 @@ fn a_job_environment_enable_if_known_to_be_true_is_known_to_be_entered() {
         "jobEnvironments:\n- name: E\n  enableIf: Param.Run or true\n  hostRequirements:\n    amounts: [{name: amount.custom, min: '{{-1}}'}]\n  variables: {V: v}\nsteps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n- name: T\n  enableIf: Param.Run\n  script: {actions: {onRun: {command: x}}}\n",
         &["jobEnvironments[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative."],
     );
+}
+
+// ── Decisions kept on the Step when its selection is applied later ──
+
+/// The template of the tests below: `B` requests `E`, whose `custom:attr.e`
+/// resolves to nothing, names a missing optional Environment, and has a
+/// requirement of its own and a Step Environment that wait on `P`.
+fn decisions_after_creation(steps: &str) -> JobTemplate {
+    jt_ok(
+        &format!(
+            r#"
+jobEnvironments:
+- name: E
+  activation: ON_REQUEST
+  hostRequirements:
+    attributes: [{{name: custom:attr.e, anyOf: '{{{{null}}}}'}}, {{name: custom:attr.f, anyOf: [f]}}]
+  script: {{actions: {{onEnter: {{command: echo, args: [e]}}}}}}
+steps:
+{steps}"#
+        ),
+        HEADER,
+    )
+}
+
+/// `B`'s fields, indented by `indent`.
+fn decisions_step_b(indent: &str) -> String {
+    [
+        "- name: B",
+        "  dependencies: [{dependsOn: P}, {environment: E}, {environment: Missing, required: false}]",
+        "  hostRequirements:",
+        "    attributes: [{name: custom:attr.b, anyOf: \"{{null if Steps.P.Output.Go else ['b']}}\"}, {name: custom:attr.c, anyOf: [c]}]",
+        "  stepEnvironments:",
+        "  - {name: SB, enableIf: \"Steps.P.Output.Go\", script: {actions: {onEnter: {command: echo, args: [x]}}}}",
+        "  script: {actions: {onRun: {command: echo, args: [b]}}}",
+    ]
+    .iter()
+    .map(|l| format!("{indent}{l}\n"))
+    .collect()
+}
+
+/// `P`'s fields, indented by `indent`.
+fn decisions_step_p(indent: &str) -> String {
+    [
+        "- name: P",
+        "  outputVariables: [{name: Go, type: BOOL}]",
+        "  script: {actions: {onRun: {command: echo, args: [p]}}}",
+    ]
+    .iter()
+    .map(|l| format!("{indent}{l}\n"))
+    .collect()
+}
+
+/// `P` succeeded with `Go: true`.
+fn p_succeeded(p: &Step) -> StepInputs {
+    let task: TaskOutputs = [("Go".to_string(), ExprValue::Bool(true))]
+        .into_iter()
+        .collect();
+    let mut inputs = StepInputs::default();
+    inputs
+        .add_producer(
+            p,
+            ProducerState::Succeeded {
+                task_outputs: &[task],
+            },
+        )
+        .unwrap();
+    inputs
+}
+
+/// What `B` keeps once bound: `E` and `SB` entered, the missing optional
+/// entry, and its own discarded requirement before `E`'s.
+fn assert_b_bound(b: &Step) {
+    assert_eq!(b.binding, StepBinding::Bound);
+    assert_eq!(
+        statuses_of(b, false),
+        Some(vec![
+            ("E".to_string(), EnvironmentStatus::Entered),
+            ("SB".to_string(), EnvironmentStatus::Entered),
+        ])
+    );
+    let not_found: Vec<(usize, &str)> = b
+        .environment_statuses
+        .as_ref()
+        .unwrap()
+        .optional_entries_not_found
+        .iter()
+        .map(|n| (n.dependency_index, n.environment.as_str()))
+        .collect();
+    assert_eq!(not_found, [(2, "Missing")]);
+    assert_eq!(
+        discarded_of(b),
+        [
+            (None, "custom:attr.b".to_string()),
+            (Some("E".to_string()), "custom:attr.e".to_string()),
+        ]
+    );
+    assert_eq!(
+        b.entered_job_environments, None,
+        "E is the only Job Environment"
+    );
+}
+
+/// A top-level Step whose selection is applied at Job creation but whose
+/// host selection and remaining groups wait keeps the selection's
+/// decisions, and adds its own discarded requirement and its Step
+/// Environment when a later binding call evaluates those groups.
+#[test]
+fn a_steps_decisions_made_at_a_later_binding_call_are_kept_on_it() {
+    let jt = decisions_after_creation(&(decisions_step_p("") + &decisions_step_b("")));
+    let job = created(&jt, &[]);
+    let b = step(&job, "B");
+    assert!(matches!(b.binding, StepBinding::PendingInputs(_)));
+    assert_eq!(
+        statuses_of(b, false),
+        Some(vec![("E".to_string(), EnvironmentStatus::Entered)])
+    );
+    assert_eq!(
+        discarded_of(b),
+        [(Some("E".to_string()), "custom:attr.e".to_string())]
+    );
+    let values = job_params_with(&jt, &[], &[]);
+    let bound = advance_step_binding(
+        &jt,
+        &values,
+        &template_ctx(&jt),
+        &job,
+        index(&job, "B"),
+        &p_succeeded(step(&job, "P")),
+        0,
+    )
+    .unwrap();
+    assert_b_bound(&bound);
+    // It reads back from its JSON.
+    let json = serde_json::to_string(&bound).unwrap();
+    let read: Step = serde_json::from_str(&json).unwrap();
+    assert_eq!(read, bound);
+}
+
+/// A loop body Step instance applies its Step's selection when its
+/// iteration starts, keeping its decisions, and adds its own discarded
+/// requirement and its Step Environment when it is bound.
+#[test]
+fn a_body_step_instances_decisions_are_kept_on_it() {
+    let body = decisions_step_p("    ") + &decisions_step_b("    ");
+    let jt = decisions_after_creation(&format!(
+        "- name: L\n  loop:\n    until: \"true\"\n    maxIterations: 1\n    steps:\n{body}"
+    ));
+    let job = created(&jt, &[]);
+    let values = job_params_with(&jt, &[], &[]);
+    let ctx = template_ctx(&jt);
+    let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
+    let none = StepInputs::default();
+    let it =
+        openjd_model::start_iteration(&jt, &values, &ctx, &job, 0, &progress, &none, 0).unwrap();
+    let b = &it.steps[1];
+    assert!(matches!(b.binding, StepBinding::PendingInputs(_)));
+    assert_eq!(
+        statuses_of(b, false),
+        Some(vec![("E".to_string(), EnvironmentStatus::Entered)])
+    );
+    assert_eq!(
+        discarded_of(b),
+        [(Some("E".to_string()), "custom:attr.e".to_string())]
+    );
+    let bound = openjd_model::advance_body_step_binding(
+        &jt,
+        &values,
+        &ctx,
+        &job,
+        0,
+        &progress,
+        &it,
+        1,
+        &p_succeeded(&it.steps[0]),
+        0,
+    )
+    .unwrap();
+    assert_b_bound(&bound);
 }

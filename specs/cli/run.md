@@ -264,10 +264,11 @@ the simulator and is reported as an internal error.
    Environments are entered: a Step Environment whose `enableIf` is `false` was left out of
    the Step by its remaining group, and prints `Step Environment 'E' is disabled by its
    enableIf; not entering it` (for a `CONTROL_FLOW` Job, since the decision may have been made
-   only at step input binding; a Job without `CONTROL_FLOW` prints nothing). When
-   a Step's Environment selection is applied after Job creation (a Step whose `enableIf` is
-   decided at step input binding, and every loop body Step instance), its entry warnings
-   (`EnvironmentSelection::warnings`) are printed then, as `WARNING: <path>: <message>`. Its Tasks then run, and each
+   only at step input binding; a Job without `CONTROL_FLOW` prints nothing). Applying a
+   Step's Environment selection after Job creation (a Step whose `enableIf` is decided at step
+   input binding, and every loop body Step instance) prints no warnings, as Job creation prints
+   none: an optional entry that names nothing is recorded in the Step's `environment_statuses`.
+   Its Tasks then run, and each
    successful Action's `ActionResult.outputs` is recorded per Task, in the Step's
    per-Task iteration order, through the model's `ChunkTaskIndex` (a chunk's outputs are
    keyed by `CHUNK[INT]` value). Each value is printed with its unit after its Action
