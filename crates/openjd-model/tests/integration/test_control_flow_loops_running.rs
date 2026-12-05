@@ -1102,6 +1102,88 @@ fn a_loop_reads_job_env_names() {
     );
 }
 
+/// A loop that waits for step input binding reads `Job.EnvNames` beside a
+/// `Steps.*` value in its variable's `initial` (`advance_loop_binding`),
+/// and a body Step that waits for a body producer reads it in its
+/// `enableIf`, `let` and parameter space (`advance_body_step_binding`),
+/// with the names of the Job's two Environments.
+#[test]
+fn a_pending_loop_and_body_step_read_job_env_names() {
+    let tpl = template(
+        "jobEnvironments:\n- {name: A, variables: {V: a}}\n- {name: B, variables: {V: b}}\n",
+        &format!(
+            "- name: P
+  outputVariables: [{{name: Count, type: INT}}]
+  {SCRIPT}
+- name: L
+  dependencies: [{{dependsOn: P}}]
+  loop:
+    variables:
+    - {{name: Num, type: INT, initial: '{{{{Steps.P.Output.Count + len(Job.EnvNames)}}}}', next: '{{{{Loop.Num + 1}}}}'}}
+    while: 'Loop.Iteration < len(Job.EnvNames)'
+    maxIterations: 5
+    steps:
+{}{}",
+            body_step("W1", "      outputVariables: [{name: K, type: INT}]\n"),
+            "    - name: W2
+      dependencies: [{dependsOn: W1}]
+      enableIf: Steps.W1.Output.K < len(Job.EnvNames)
+      let:
+      - n = Steps.W1.Output.K + len(Job.EnvNames)
+      parameterSpace:
+        taskParameterDefinitions:
+        - name: E
+          type: STRING
+          range: \"{{[e + string(Steps.W1.Output.K) for e in Job.EnvNames]}}\"
+      script: {actions: {onRun: {command: echo, args: ['{{n}}']}}}
+",
+        ),
+    );
+    let fx = Fixture::new(&tpl, &[]);
+    let mut job = fx.job();
+    let li = job.loops.iter().position(|l| l.name == "L").unwrap();
+    assert!(matches!(
+        job.loops[li].binding,
+        LoopBinding::PendingInputs(_)
+    ));
+    let mut deps = StepInputs::new();
+    super::control_flow_binding_support::succeeded(
+        &mut deps,
+        &job,
+        "P",
+        &[outputs(&[("Count", ExprValue::Int(1))])],
+    );
+    let bound = advance_loop_binding(&fx.jt, &fx.params, &fx.ctx, &job, li, &deps).unwrap();
+    let LoopBinding::Bound(b) = &bound.binding else {
+        panic!("expected L to be bound, got {:?}", bound.binding)
+    };
+    assert_eq!(b.start.initial["Num"], ExprValue::Int(3));
+    job.loops[li] = bound;
+    let mut seen = Vec::new();
+    let run = run_loop(&fx, &job, "L", &deps, |call| {
+        if call.step == "W1" {
+            return Ok(outputs(&[("K", ExprValue::Int(0))]));
+        }
+        seen.push(format!(
+            "{}: {} n={}",
+            call.instance,
+            call.params["E"].to_display_string(),
+            call.symtab.get_value("n").unwrap().to_display_string()
+        ));
+        Ok(TaskOutputs::new())
+    });
+    run.result();
+    assert_eq!(
+        seen,
+        [
+            "L[0].W2: A0 n=2",
+            "L[0].W2: B0 n=2",
+            "L[1].W2: A0 n=2",
+            "L[1].W2: B0 n=2"
+        ]
+    );
+}
+
 #[test]
 fn conformance_max_iterations_reached_by_condition_succeeds() {
     let fx = Fixture::new(

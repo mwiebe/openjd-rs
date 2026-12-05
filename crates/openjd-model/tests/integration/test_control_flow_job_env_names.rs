@@ -4,21 +4,30 @@
 
 //! `Job.EnvNames` (Template Schemas §7.3.1) where `CONTROL_FLOW` evaluates
 //! at Job creation and at step input binding: a Step's `enableIf`, its
-//! `let` bindings and parameter space once its inputs are known, and Job
-//! outputs. A `CONTROL_FLOW` template lists `ENV_PARAMS` (RFC 0011), so the
-//! name is bound in each, with the names of the Job's Environments. Loops
-//! are in `test_control_flow_loops_running.rs` and the evaluation once for
-//! the Job in `test_control_flow_evaluated_for_the_job.rs`.
+//! `let` bindings and parameter space once its inputs are known, also with
+//! attached Environment Templates, and Job outputs. A `CONTROL_FLOW`
+//! template lists `ENV_PARAMS` (RFC 0011), so the name is bound in each,
+//! with the names of the Job's Environments. Loops are in
+//! `test_control_flow_loops_running.rs` and the evaluation once for the Job
+//! in `test_control_flow_evaluated_for_the_job.rs`.
+//!
+//! The cost tests check that job creation with `CONTROL_FLOW` stays linear
+//! in the Job Environments, as the base's cost tests in
+//! `test_env_params_job_creation.rs` do without it.
 
 use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::ExprValue;
 use openjd_model::job::{JobOutputValue, StepBinding, StepInputs};
 use openjd_model::{
-    attach_step_inputs, create_job, decode_job_template, evaluate_job_output, CallerLimits,
+    advance_step_binding, attach_step_inputs, create_job, create_job_with_environment_templates,
+    decode_job_template, evaluate_job_output, AttachedEnvironmentTemplate, CallerLimits,
     StepParameterSpaceIterator,
 };
 
-use super::control_flow_binding_support::{header, outputs, step, succeeded, Fixture};
+use super::control_flow_binding_support::{
+    decode, header, index, outputs, step, succeeded, Fixture,
+};
+use super::env_params_common::{env_ok, job_params_with, ENV_HEAD};
 
 /// Job Environments `A` and `B`, a producer `P` with an INT output
 /// `Count`, and `steps` after it.
@@ -192,6 +201,59 @@ fn a_job_output_reads_job_env_names() {
     );
 }
 
+/// With an attached Environment Template, `Job.EnvNames` at step input
+/// binding lists the attached Environment first, as at Job creation:
+/// binding takes the names from the created Job's Environments, and Job
+/// creation from the submission's.
+#[test]
+fn job_env_names_at_step_input_binding_lists_the_attached_environments() {
+    let jt = decode(&template(
+        "jobOutputDefinitions:
+- {name: Names, type: 'LIST[STRING]', value: '{{Job.EnvNames}}'}
+",
+        "- name: C
+  dependencies: [{dependsOn: P}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - name: E
+      type: STRING
+      range: \"{{[e + string(Steps.P.Output.Count) for e in Job.EnvNames]}}\"
+  script: {actions: {onRun: {command: x}}}
+",
+    ));
+    let envs = [env_ok(&format!(
+        "{ENV_HEAD}environment: {{name: Att, variables: {{V: att}}}}\n"
+    ))];
+    let params = job_params_with(&jt, &[], &envs);
+    let ctx = jt.default_validation_context();
+    let attached: Vec<_> = envs.iter().map(AttachedEnvironmentTemplate::new).collect();
+    let job = create_job_with_environment_templates(&jt, &attached, &params, &ctx)
+        .unwrap()
+        .job;
+    let names = ExprValue::make_list(
+        ["Att", "A", "B"]
+            .iter()
+            .map(|n| ExprValue::String(n.to_string()))
+            .collect(),
+        openjd_expr::ExprType::STRING,
+    )
+    .unwrap();
+    assert_eq!(
+        job.outputs.as_ref().unwrap()[0].evaluated,
+        Some(JobOutputValue::Value(names))
+    );
+    let mut inputs = StepInputs::new();
+    succeeded(
+        &mut inputs,
+        &job,
+        "P",
+        &[outputs(&[("Count", ExprValue::Int(1))])],
+    );
+    let advanced =
+        advance_step_binding(&jt, &params, &ctx, &job, index(&job, "C"), &inputs, 0).unwrap();
+    assert_eq!(task_values(&advanced), ["Att1", "A1", "B1"]);
+}
+
 // ── Cost ─────────────────────────────────────────────────────────────
 
 /// Run `f` on its own thread and fail if it does not finish within `limit`.
@@ -252,7 +314,8 @@ fn creates_within(src: &str, limit: std::time::Duration) {
 /// `job_creation_is_linear_in_job_environments_that_do_not_read_job_env_names`,
 /// with `CONTROL_FLOW` and Steps whose selections wait for step input
 /// binding: the Job Environments' carried-forward checks do not copy
-/// `Job.EnvNames` when they do not read it.
+/// `Job.EnvNames` when they do not read it. In a debug build, job creation
+/// takes about 0.6 s, and about 12 s with the copy.
 #[test]
 fn job_creation_with_control_flow_is_linear_in_job_environments_that_do_not_read_job_env_names() {
     creates_within(
@@ -269,7 +332,8 @@ fn job_creation_with_control_flow_is_linear_in_job_environments_that_do_not_read
 /// As `test_env_params_job_creation.rs`'s
 /// `the_single_layer_check_is_linear_in_job_environments_per_step`, with
 /// `CONTROL_FLOW`, where each pending Step's Environment selection also
-/// lists its wrap layers.
+/// lists its wrap layers. In a debug build, job creation takes about 0.8 s,
+/// and about 13 s with a scan of every Job Environment per wrapping one.
 #[test]
 fn the_wrap_layers_of_a_pending_selection_are_linear_in_job_environments_per_step() {
     creates_within(
