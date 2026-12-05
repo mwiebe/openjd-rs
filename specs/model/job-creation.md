@@ -176,12 +176,12 @@ pub fn create_job_with_environment_templates(
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError>
+) -> Result<job::Job, ModelError>
 ```
 
 Full template instantiation pipeline. `create_job` is
-`create_job_with_environment_templates` with no attached Environment Templates, returning only
-the Job; both run every stage below, including [the §7.4.1
+`create_job_with_environment_templates` with no attached Environment Templates; both return
+the Job, report no warnings, and run every stage below, including [the §7.4.1
 steps](#environments-and-their-values-env_params). Environment templates should already be
 merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
 function. `ctx` carries the model profile and the `CallerLimits` that apply to this job
@@ -391,7 +391,7 @@ finished, which drops its template scope before the next Step's is built.
      requirements left. Empty `amounts` and `attributes` lists become `None`, and a
      `hostRequirements` with nothing left becomes `None` on `job::Step`, which means no
      requirements (§3.3 item 4). Each discarded requirement is returned as a
-     `DiscardedHostRequirement` in `CreatedJob::discarded_host_requirements`, the Step's own
+     `DiscardedHostRequirement` in `job::Step::discarded_host_requirements`, the Step's own
      first. Without ENV_PARAMS nothing is discarded: an amount with no bound left is
      "must have at least one of min or max after resolution.", and the shape of the
      result is unchanged.
@@ -676,8 +676,9 @@ lengths.
 - **Unreachable attachments.** No enabled entry can reach an attachment named like a Job
   Environment (§3.2.1 item 4), since an entry with that name refers to the Job Environment, or
   one of two or more attachments with one name (§3.2.1 item 3). An attachment named like a Job
-  Environment gets a warning when the Job Template lists `ENV_PARAMS`; a Job Template without
-  the extension has no entries, so it gets none. An unreachable attachment with `activation:
+  Environment gets a warning from `check_environment_templates` when the Job Template lists
+  `ENV_PARAMS` (job creation reports none); a Job Template without the extension has no
+  entries, so it gets none. An unreachable attachment with `activation:
   ALWAYS` or `BY_DEFAULT` and parameters without a `default` applies to every Step that does not
   decline it, whatever its own `enableIf` or `exclusiveGroup` (§3.2 constraint 7), and no entry
   can supply them, so each such attachment gets one error at `<attachment> -> environment ->
@@ -717,9 +718,10 @@ A disabled entry is resolved to learn the `activation` that decides what it mean
   list `ENV_PARAMS`, is a constraint 5 error.
 - **No match:** for an enabled entry with `required` true or absent, an error at `steps[i] ->
   dependencies[j] -> environment` naming the Environment and the attached documents (or saying
-  that none is attached); with `required: false`, the entry is ignored (§3.2.1 item 2), and
-  openjd-rs adds a warning at the same path. A disabled entry that names nothing has no effect
-  and no warning, whatever `required` says.
+  that none is attached); with `required: false`, the entry is ignored (§3.2.1 item 2): job
+  creation records it in the Step's statuses (`optional_entries_not_found`), and
+  `check_environment_templates` adds a warning at the same path. A disabled entry that names
+  nothing has no effect and is neither recorded nor warned about, whatever `required` says.
 - **Two or more attachments:** an error naming them for an enabled entry (§3.2.1 item 3); a
   disabled entry refers to each of them, with step 4's effect on each.
 
@@ -993,22 +995,24 @@ unresolved." appended. `check_environment_templates` evaluates nothing for the J
 
 #### The result
 
-`CreatedJob { job, environment_documents, warnings, environment_statuses,
-discarded_host_requirements }`:
+Job creation returns the combined Job, and reports no warnings
+(`check_environment_templates` reports them):
 
-- `job` is the combined Job. Its `job_environments` are the attachments, then the Job Template's
+- The combined Job. Its `job_environments` are the attachments, then the Job Template's
   own. Each attachment is converted with `convert_environment_with_symtab`, from a table that
   always holds the merged Job Parameters and `Job.Name` and, only when the attachment's
-  Environment Template lists `EXPR`, `Job.EnvNames`; its `resolved_symtab` keeps the symbols it
+  Environment Template lists `EXPR` and a field of the Environment names `EnvNames`,
+  `Job.EnvNames` (an Environment's own `enableIf` and `hostRequirements` get the list on the same
+  condition, as a Job Environment's carried-forward checks do); its `resolved_symtab` keeps the symbols it
   references. Job creation does not run the carried-forward resolved-value checks on the
   attachments' own format strings. Each Step's `environment_parameters` are its values in that
   order, its `entered_job_environments` lists the Environments of the Job it enters after step 6, or is
   `None` when it enters every one (see [job-types.md](job-types.md#step)), and its
   `host_requirements` are step 8's. The Job's `extensions` are the Job Template's.
-- `environment_documents` gives the document of each of `job.job_environments`, index for index.
-- `warnings` are the `SubmissionWarning { path, message }`s of the steps above, in the order
-  found, with the same paths as the errors. They are returned only with a successful result.
-- `environment_statuses` gives, per Step, every Environment it considered, in the Job's
+- `Job::job_environment_documents` gives the document of each of `job_environments`, index
+  for index, or is `None` when nothing is attached (every one is the Job Template's).
+- `Step::environment_statuses`, when the Job Template or an attachment lists `ENV_PARAMS`
+  (else `None`), gives every Environment it considered, in the Job's
   Environment order (attached, `jobEnvironments`, then its `stepEnvironments`), with its status,
   its `exclusive_group` (`None` for a Step Environment, which may not have one) and, for a
   superseded one, `superseded_by`, the name, document and scope of the member that took the
@@ -1022,11 +1026,11 @@ discarded_host_requirements }`:
   | an earlier member of its `exclusiveGroup` remains (step 6) | `Superseded` |
   | its own `enableIf` is `false` (step 6) | `Disabled` |
 
-  It also lists in `not_found` each enabled `required: false` entry that named no Environment
-  (step 3), the case that records a warning. The entered list on `job::Step::entered_job_environments` and
+  It also lists in `optional_entries_not_found` each enabled `required: false` entry that named
+  no Environment (step 3), which has no effect. The entered list on `job::Step::entered_job_environments` and
   the entered Environments step 7 and step 8 read come from the same statuses, so the three
   cannot disagree. A Step that is stopped fails job creation, so no status of it is returned.
-- `discarded_host_requirements` gives, per Step, the requirements that resolved to nothing and
+- `Step::discarded_host_requirements` gives the requirements that resolved to nothing and
   were discarded (`DiscardedHostRequirement`, §3.3): the Step's own first, then each entered
   Environment's in Job order.
 
@@ -1074,7 +1078,7 @@ built with its document from the start, and the template-validation checks job c
 are given those paths. One `ModelValidation` error is used either way: the two documents' errors
 are interleaved in step order, so they cannot be split into a Job Template error and a
 Submission error that each read in order, and the shape then depends only on the inputs, never on
-which errors occurred. The warnings have the same paths.
+which errors occurred. `check_environment_templates`'s warnings have the same paths.
 
 For example, take a Job Template `lic.yaml` that lists `ENV_PARAMS`, with a BOOL Job Parameter
 `UseLic`, the Job Environment `Lic`, whose `enableIf` is `Param.UseLic`, with the INT parameter

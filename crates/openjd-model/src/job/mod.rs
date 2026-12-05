@@ -23,6 +23,7 @@
 //! `Eq`.
 
 pub mod create_job;
+mod environment_status;
 pub mod step_dependency_graph;
 pub mod step_param_space;
 
@@ -36,6 +37,11 @@ use openjd_expr::value::Float64;
 use openjd_expr::ExprValue;
 use openjd_expr::RangeExpr;
 use serde::{Deserialize, Serialize};
+
+pub use environment_status::{
+    DiscardedHostRequirement, EnvironmentScope, EnvironmentStatus, HostRequirementKind,
+    OptionalEntryNotFound, StepEnvironmentStatus, StepEnvironmentStatuses, SupersedingEnvironment,
+};
 
 use crate::types::{EndOfLine, FileType};
 
@@ -83,6 +89,15 @@ pub struct Job {
     pub parameters: IndexMap<String, JobParameter>,
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
+    /// The document that declares each entry of
+    /// [`job_environments`](Self::job_environments), index for index
+    /// (`ENV_PARAMS`): [`Document::EnvironmentTemplate`] for an attached
+    /// Environment, [`Document::JobTemplate`] for the Job Template's own.
+    /// `None` when every one is the Job Template's, which is every Job
+    /// created with no Environment Template attached; then it is not
+    /// serialized, so such a Job serializes as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_environment_documents: Option<Vec<Document>>,
 }
 
 /// Manual because `IndexMap` has no `Hash`; parameters hash as
@@ -95,6 +110,7 @@ impl Hash for Job {
         hash_map_entries(self.parameters.iter(), state);
         self.steps.hash(state);
         self.job_environments.hash(state);
+        self.job_environment_documents.hash(state);
     }
 }
 
@@ -141,7 +157,7 @@ pub struct Step {
     /// document that lists `ENV_PARAMS`, a requirement that resolved to
     /// nothing was discarded first (Template Schemas §3.3), so this is
     /// `None` when none are left (listed in
-    /// [`CreatedJob::discarded_host_requirements`](crate::CreatedJob::discarded_host_requirements)).
+    /// [`discarded_host_requirements`](Self::discarded_host_requirements)).
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
     /// The step-scope symbols that the `let` bindings and host-side format
@@ -191,6 +207,33 @@ pub struct Step {
     /// entered after these, and are not listed here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entered_job_environments: Option<Vec<EnvironmentRef>>,
+    /// What job creation decided about this Step's Environments
+    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3 to 6): every
+    /// Environment it considered, in the Job's Environment order, with
+    /// whether its Sessions enter it or which decision left it out, and its
+    /// `required: false` `environment:` entries that named no Environment.
+    ///
+    /// `Some` exactly when the Job Template or an attached Environment
+    /// Template lists `ENV_PARAMS`, even when the Step considered no
+    /// Environment (`environments` is then empty). `None` means no document
+    /// of the Job lists `ENV_PARAMS`, where every Environment behaves as
+    /// `ALWAYS` (§4 item 4): the Step's Sessions enter every Job Environment
+    /// and every Step Environment, and no entry can name a missing one.
+    /// `None` is not serialized, so such a Job serializes without the key.
+    ///
+    /// Job creation builds [`entered_job_environments`](Self::entered_job_environments)
+    /// from the same decisions: with `Some`, it lists the `Entered`
+    /// Environments of scope `Attached` and `Job`, in order, or is `None`
+    /// when that is every Job Environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_statuses: Option<StepEnvironmentStatuses>,
+    /// The host requirements that resolved to nothing for this Step and
+    /// were discarded (`ENV_PARAMS`, Template Schemas §3.3): the Step's own
+    /// first, then each entered Environment's, in the Job's Environment
+    /// order, each in written order with amounts first. Empty for a Step
+    /// with none, and then not serialized.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
 }
 
 impl Step {

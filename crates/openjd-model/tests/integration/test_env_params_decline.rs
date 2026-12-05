@@ -23,8 +23,9 @@
 //! matches no attachment has no effect, whatever `required` says, and one
 //! that matches several has its effect on each (item 3).
 
+use crate::env_params_common::JobView;
 use openjd_model::job::Document;
-use openjd_model::{CreatedJob, EnvironmentStatus};
+use openjd_model::job::EnvironmentStatus;
 
 use crate::env_params_common::{
     always_disabled, ambiguous, amount_conflict, at, attached_env, check_err_and_create_err,
@@ -36,7 +37,7 @@ use crate::env_params_common::{
 
 /// Whether Step `step`'s Sessions enter the Environment `name` of
 /// `document`.
-fn enters(created: &CreatedJob, step: usize, document: &Document, name: &str) -> bool {
+fn enters(created: &JobView, step: usize, document: &Document, name: &str) -> bool {
     created.job.steps[step].enters_job_environment(document, name)
 }
 
@@ -590,27 +591,27 @@ steps:
                 "no attachment, false",
                 Stages::of(no_attachment("false"))
                     .checks_clean()
-                    .creates(&[], vec![Expect::NoWarnings]),
+                    .creates(&[], vec![Expect::NoneNotFound]),
             ),
             (
                 "no attachment of its name, false",
                 Stages::of(no_attachment("false"))
                     .attach(&[&other])
                     .checks_clean()
-                    .creates(&[], vec![Expect::NoWarnings]),
+                    .creates(&[], vec![Expect::NoneNotFound]),
             ),
             (
                 "no attachment, expression",
                 Stages::of(no_attachment(MODE_ON))
                     .checks_clean()
-                    .creates(&[], vec![Expect::NoWarnings]),
+                    .creates(&[], vec![Expect::NoneNotFound]),
             ),
             (
                 "no attachment of its name, expression",
                 Stages::of(no_attachment(MODE_ON))
                     .attach(&[&other])
                     .checks_clean()
-                    .creates(&[], vec![Expect::NoWarnings]),
+                    .creates(&[], vec![Expect::NoneNotFound]),
             ),
             (
                 "a Job Environment shadowing an ALWAYS attachment",
@@ -988,11 +989,12 @@ fn a_disabled_entry_has_no_effect_on_an_environment_from_a_document_without_env_
                     assert_eq!(statuses[0].status, EnvironmentStatus::Entered, "{case}");
                 }
                 // A disabled entry supplies nothing, so nothing is ignored
-                // and there is no warning.
+                // and nothing is recorded as not found.
                 assert!(
-                    created.warnings.is_empty(),
-                    "{case}: {:?}",
-                    created.warnings
+                    created.environment_statuses[0]
+                        .optional_entries_not_found
+                        .is_empty(),
+                    "{case}"
                 );
                 assert_eq!(created.job.steps[0].environment_parameters, None, "{case}");
                 assert!(left_out_refs(&created, 0).is_empty(), "{case}");

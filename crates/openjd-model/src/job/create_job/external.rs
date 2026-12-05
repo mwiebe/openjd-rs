@@ -25,6 +25,10 @@ use crate::types::{ModelExtension, ValidationContext};
 
 use super::env_params::{DeclaringEnvironment, ResolvePolicy, StepState};
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
+use crate::job::{
+    EnvironmentScope, EnvironmentStatus, StepEnvironmentStatus, StepEnvironmentStatuses,
+    SupersedingEnvironment,
+};
 use crate::template::validate_v2023_09::env_params::{EntryNames, EntryTarget};
 use crate::template::validate_v2023_09::helpers::capped_name_list;
 use crate::template::validate_v2023_09::wrap_actions::report_wrap_layers;
@@ -90,207 +94,6 @@ impl std::fmt::Display for SubmissionWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", path_to_string(&self.path), self.message)
     }
-}
-
-/// A Job created from a Job Template and the Environment Templates
-/// attached to its submission, returned by
-/// [`create_job_with_environment_templates`](super::create_job_with_environment_templates).
-#[derive(Debug, Clone, PartialEq)]
-pub struct CreatedJob {
-    /// The combined Job: its `job_environments` are the attached
-    /// Environments, in attachment order, followed by the Job Template's
-    /// own, which is the Job's Environment order, the order a Session enters
-    /// them (Template Schemas §1.1 item 7). Each Step's
-    /// `environment_parameters` and `entered_job_environments` cover both.
-    pub job: job::Job,
-    /// The document of each entry of `job.job_environments`, index for
-    /// index: [`job::Document::EnvironmentTemplate`] for the attached ones,
-    /// then [`job::Document::JobTemplate`].
-    pub environment_documents: Vec<job::Document>,
-    /// Conditions to warn about, in the order found: an attached
-    /// Environment named like a Job Environment, which no entry of the Job
-    /// Template can reach (§3.2.1 item 4), when the Job Template lists
-    /// `ENV_PARAMS` (without it no entry exists, and the submission gets
-    /// no warning it did not get before the extension); and an enabled
-    /// `required: false` entry that resolves to no Environment (§3.2.1
-    /// item 2).
-    pub warnings: Vec<SubmissionWarning>,
-    /// For each Step of `job`, index for index, every Environment the Step
-    /// considered, in the Job's Environment order, with whether its
-    /// Sessions enter it or which decision left it out (declined,
-    /// disabled, superseded), and the Step's `required: false` entries that
-    /// named no Environment. `job` leaves the `Disabled` and `Superseded`
-    /// ones out of the Step's [`entered_job_environments`](job::Step::entered_job_environments) and
-    /// [`step_environments`](job::Step::step_environments).
-    pub environment_statuses: Vec<StepEnvironmentStatuses>,
-    /// For each Step of `job`, index for index, the host requirements that
-    /// resolved to nothing for that Step and were discarded (`ENV_PARAMS`,
-    /// Template Schemas §3.3): the Step's own first, then each entered
-    /// Environment's, in Job order, each in written order with amounts
-    /// first. For display; empty for a Step with none.
-    pub discarded_host_requirements: Vec<Vec<DiscardedHostRequirement>>,
-}
-
-/// A host requirement that resolved to nothing for a Step and was
-/// discarded (`ENV_PARAMS`, Template Schemas §3.3): an amount whose `min`
-/// and `max` both resolved to `null`, or an attribute whose `anyOf` and
-/// `allOf`, each written as one expression, resolved to `null`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscardedHostRequirement {
-    /// The Environment whose `hostRequirements` held it, by `(document,
-    /// environment)`; `None` for the Step's own.
-    pub environment: Option<job::EnvironmentRef>,
-    /// Whether it was an amount or an attribute requirement.
-    pub kind: HostRequirementKind,
-    /// Its resolved capability name.
-    pub name: String,
-}
-
-/// The kind of a `hostRequirements` entry (Template Schemas §3.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HostRequirementKind {
-    /// An `amounts` entry (§3.3.1).
-    Amount,
-    /// An `attributes` entry (§3.3.2).
-    Attribute,
-}
-
-impl From<crate::template::validate_v2023_09::helpers::CapabilityKind> for HostRequirementKind {
-    fn from(kind: crate::template::validate_v2023_09::helpers::CapabilityKind) -> Self {
-        match kind {
-            crate::template::validate_v2023_09::helpers::CapabilityKind::Amount => Self::Amount,
-            crate::template::validate_v2023_09::helpers::CapabilityKind::Attribute => {
-                Self::Attribute
-            }
-        }
-    }
-}
-
-/// Whether one Step's Sessions enter an Environment they considered, and
-/// if not, which decision of Template Schemas §7.4.1 left it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentStatus {
-    /// The Step's Sessions enter it.
-    Entered,
-    /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
-    /// the Step declines (§3.2 item 3.2, §7.4.1 step 4). Its own `enableIf`
-    /// is not evaluated for the Step (one that no Step evaluates is
-    /// evaluated once for the Job, §4 item 6). Never an attached Environment whose
-    /// Environment Template does not list `ENV_PARAMS`: it behaves as
-    /// `ALWAYS`, and a disabled entry has no effect on it (§4 item 4).
-    Declined,
-    /// Its own `enableIf` (§4 item 6) is `false` for the Step (§7.4.1 step
-    /// 6).
-    Disabled,
-    /// An earlier Environment of its `exclusiveGroup` remains in the Step's
-    /// set (§4 item 7, §7.4.1 step 6). Its own `enableIf` is still
-    /// evaluated for the Step unless it reads a missing value, and its
-    /// `hostRequirements` resolved unless that is `false` or a value is
-    /// missing, only so that their errors are reported.
-    Superseded,
-    /// Given only by [`known_environment_statuses`], before the Job is
-    /// created, never by job creation: which of the others it is, or for an
-    /// `ON_REQUEST` one whether the Step considers it at all, depends on an
-    /// `enableIf` that is not known before then (§4, after item 10; §7.6
-    /// rule 5), or the Step has an error from §7.4.1 steps 2–4, so it has
-    /// no fixed set.
-    NotKnown,
-}
-
-/// Where an Environment of a Job comes from, the three parts of the Job's
-/// Environment order (Template Schemas §1.1 item 7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentScope {
-    /// An attached Environment Template's `environment`.
-    Attached,
-    /// A `jobEnvironments` entry of the Job Template.
-    Job,
-    /// A `stepEnvironments` entry of the Step.
-    Step,
-}
-
-/// One Environment a Step's Sessions considered, and whether they enter it
-/// ([`StepEnvironmentStatuses`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct StepEnvironmentStatus {
-    /// The Environment's `name`.
-    pub name: String,
-    /// The document that declares it: [`job::Document::EnvironmentTemplate`]
-    /// for an attached one, else [`job::Document::JobTemplate`].
-    pub document: job::Document,
-    /// Its part of the Job's Environment order. `Attached` exactly when
-    /// `document` is an Environment Template.
-    pub scope: EnvironmentScope,
-    /// Whether the Step's Sessions enter it, or why not.
-    pub status: EnvironmentStatus,
-    /// The Environment's `exclusiveGroup` (Template Schemas §4 item 7),
-    /// whatever its `status`; `None` for one without, which includes every
-    /// Step Environment (the field is not permitted there).
-    pub exclusive_group: Option<String>,
-    /// For a `Superseded` one, the member of its `exclusiveGroup` the Step's
-    /// Sessions enter: the earliest one in the Job's Environment order that
-    /// remains in the Step's set (§7.4.1 step 6). `None` for every other
-    /// `status`, and, from [`known_environment_statuses`], when which one
-    /// that is is not known.
-    pub superseded_by: Option<SupersedingEnvironment>,
-}
-
-/// The Environment that superseded another for a Step
-/// ([`StepEnvironmentStatus::superseded_by`]): an attached or Job
-/// Environment, since a Step Environment has no `exclusiveGroup`. `name`
-/// and `document` identify it among the Job's Environments, also when an
-/// attached Environment and a Job Environment share a name; `scope`
-/// follows from `document` and is given so the winner's status item can
-/// be matched on the same three fields.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SupersedingEnvironment {
-    /// The Environment's `name`.
-    pub name: String,
-    /// The document that declares it, as in
-    /// [`StepEnvironmentStatus::document`].
-    pub document: job::Document,
-    /// Its part of the Job's Environment order: `Attached` or `Job`.
-    pub scope: EnvironmentScope,
-}
-
-/// An enabled `environment:` entry with `required: false` that resolved to
-/// no Environment (Template Schemas §3.2.1 item 2), so it has no effect.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct OptionalEntryNotFound {
-    /// The entry's 0-based position in the Step's `dependencies` list.
-    pub dependency_index: usize,
-    /// The Environment name the entry gives.
-    pub environment: String,
-}
-
-/// Every Environment one Step of a [`CreatedJob`] considered, with whether
-/// its Sessions enter it, and its optional entries that named nothing; or,
-/// from [`known_environment_statuses`], what is known of them before the
-/// Job is created.
-///
-/// An Environment is *considered* by a Step when the Step's Sessions would
-/// enter it by its `activation` (Template Schemas §4 item 4): every
-/// `ALWAYS` and `BY_DEFAULT` Environment, every `ON_REQUEST` one an enabled
-/// `environment:` entry of the Step requests, and every Step Environment of
-/// the Step. An `ON_REQUEST` Environment the Step does not request is not
-/// listed. A Job Template without `ENV_PARAMS` has neither `activation`,
-/// `enableIf` nor `exclusiveGroup`, so its own Environments are all
-/// `Entered`; only attached ones can be otherwise. An attached one whose
-/// Environment Template does not list `ENV_PARAMS` behaves as `ALWAYS`
-/// (Template Schemas §4 item 4), so it is `Entered` too.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StepEnvironmentStatuses {
-    /// The considered Environments in the Job's Environment order: attached
-    /// ones in attachment order, then the Job Template's `jobEnvironments`,
-    /// then the Step's `stepEnvironments`, each in written order. The
-    /// `Entered` ones, in this order, are the Environments the Step's
-    /// Sessions enter.
-    pub environments: Vec<StepEnvironmentStatus>,
-    /// The Step's enabled `required: false` entries that named no
-    /// Environment, in `dependencies` order. Each also produced a
-    /// [`SubmissionWarning`] of job creation or
-    /// [`check_environment_templates`].
-    pub not_found: Vec<OptionalEntryNotFound>,
 }
 
 /// The documents of a submission, for naming them in paths.
@@ -693,16 +496,16 @@ pub(crate) fn created_job(
     mut job: job::Job,
     mut states: Vec<StepState<'_>>,
     mut staged: StagedErrors,
-    warnings: Vec<SubmissionWarning>,
-) -> Result<CreatedJob, ModelError> {
+) -> Result<job::Job, ModelError> {
     // The caller limits abort job creation alone, and only when no other
     // error was found, so they are reported after every other check.
     let limits = super::check_caller_limits(&job.steps, job.job_environments.as_deref(), sub.ctx);
     let mut environments: Vec<job::Environment> = sub.candidates[..sub.attached.len()]
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let symtab = if c.ctx.profile.has_extension(ModelExtension::Expr) {
-                &sub.expr_symtab
+                sub.env_names_scope(i)
             } else {
                 &sub.default_symtab
             };
@@ -719,20 +522,6 @@ pub(crate) fn created_job(
             .filter_map(|e| e.values.take())
             .collect();
         step.environment_parameters = (!values.is_empty()).then_some(values);
-        let entered = || {
-            sub.candidates
-                .iter()
-                .enumerate()
-                .filter(|(c, _)| state.enters(*c))
-        };
-        step.entered_job_environments = (entered().count() < sub.candidates.len()).then(|| {
-            entered()
-                .map(|(_, c)| job::EnvironmentRef {
-                    document: c.document.clone(),
-                    environment: c.environment.name.clone(),
-                })
-                .collect()
-        });
     }
     check_wrap_layers(sub, &states, &mut staged);
     super::host_requirements::combine_step_host_requirements(
@@ -745,17 +534,41 @@ pub(crate) fn created_job(
     limits?;
 
     job.job_environments = (!environments.is_empty()).then_some(environments);
-    let (environment_statuses, discarded_host_requirements): (Vec<_>, Vec<_>) = states
-        .into_iter()
-        .map(|state| step_statuses(sub, state))
-        .unzip();
-    Ok(CreatedJob {
-        job,
-        environment_documents: sub.candidates.iter().map(|c| c.document.clone()).collect(),
-        warnings,
-        environment_statuses,
-        discarded_host_requirements,
-    })
+    job.job_environment_documents = (!sub.attached.is_empty())
+        .then(|| sub.candidates.iter().map(|c| c.document.clone()).collect());
+    let any_lists_env_params = sub.lists_env_params
+        || sub.attached.iter().any(|a| {
+            a.template
+                .profile()
+                .has_extension(ModelExtension::EnvParams)
+        });
+    for (step, state) in job.steps.iter_mut().zip(states) {
+        let (statuses, discarded) = step_statuses(sub, state);
+        step.entered_job_environments = entered_job_environments(&statuses, sub.candidates.len());
+        step.environment_statuses = any_lists_env_params.then_some(statuses);
+        step.discarded_host_requirements = discarded;
+    }
+    Ok(job)
+}
+
+/// One Step's [`job::Step::entered_job_environments`], from its `statuses`:
+/// the `Entered` Environments of the Job (attached and Job Template ones),
+/// in order, or `None` when that is all `job_environment_count` of them.
+fn entered_job_environments(
+    statuses: &job::StepEnvironmentStatuses,
+    job_environment_count: usize,
+) -> Option<Vec<job::EnvironmentRef>> {
+    let entered: Vec<job::EnvironmentRef> = statuses
+        .environments
+        .iter()
+        .filter(|s| s.scope != EnvironmentScope::Step)
+        .filter(|s| s.status == EnvironmentStatus::Entered)
+        .map(|s| job::EnvironmentRef {
+            document: s.document.clone(),
+            environment: s.environment.clone(),
+        })
+        .collect();
+    (entered.len() < job_environment_count).then_some(entered)
 }
 
 /// The scope an Environment of the Job has, from its document.
@@ -767,12 +580,12 @@ fn scope_of(document: &job::Document) -> EnvironmentScope {
     }
 }
 
-/// What one Step of `sub` reports in a [`CreatedJob`]: every Environment it
+/// What job creation decided about one Step of `sub`: every Environment it
 /// considered, with its status, and its discarded host requirements.
 fn step_statuses(
     sub: &super::Submission<'_>,
     state: StepState<'_>,
-) -> (StepEnvironmentStatuses, Vec<DiscardedHostRequirement>) {
+) -> (StepEnvironmentStatuses, Vec<job::DiscardedHostRequirement>) {
     let attached_and_job = sub
         .candidates
         .iter()
@@ -784,16 +597,16 @@ fn step_statuses(
                 "a winner is recorded only for a superseded Environment"
             );
             Some(StepEnvironmentStatus {
-                name: c.environment.name.clone(),
                 document: c.document.clone(),
+                environment: c.environment.name.clone(),
                 scope: scope_of(&c.document),
                 status,
                 exclusive_group: c.environment.exclusive_group.clone(),
                 superseded_by: decided.superseded_by.map(|w| {
                     let winner = &sub.candidates[w];
                     SupersedingEnvironment {
-                        name: winner.environment.name.clone(),
                         document: winner.document.clone(),
+                        environment: winner.environment.name.clone(),
                         scope: scope_of(&winner.document),
                     }
                 }),
@@ -806,8 +619,8 @@ fn step_statuses(
         .flatten()
         .zip(&state.step_environments_enabled)
         .map(|(env, enabled)| StepEnvironmentStatus {
-            name: env.name.clone(),
             document: job::Document::JobTemplate,
+            environment: env.name.clone(),
             scope: EnvironmentScope::Step,
             status: match enabled {
                 Some(true) => EnvironmentStatus::Entered,
@@ -822,7 +635,7 @@ fn step_statuses(
     (
         StepEnvironmentStatuses {
             environments: attached_and_job.chain(step).collect(),
-            not_found: state.not_found,
+            optional_entries_not_found: state.not_found,
         },
         state.discarded_host_requirements,
     )

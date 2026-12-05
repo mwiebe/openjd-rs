@@ -150,7 +150,7 @@ pub(super) fn with_note(message: &str, note: &str) -> String {
 pub(super) type Discarded = (CapabilityKind, String);
 
 /// The requirements of an Environment discarded for a Step.
-type Discards = Vec<super::DiscardedHostRequirement>;
+type Discards = Vec<crate::job::DiscardedHostRequirement>;
 
 /// One `hostRequirements` object, resolved.
 pub(super) struct Resolved {
@@ -1067,7 +1067,7 @@ fn resolve_for_group(
     let discarded = resolved.discarded.into_iter().map(|(kind, name)| {
         let environment = environment.clone();
         let kind = kind.into();
-        super::DiscardedHostRequirement {
+        crate::job::DiscardedHostRequirement {
             environment,
             kind,
             name,
@@ -1203,6 +1203,7 @@ pub(super) fn check_literal_combined_host_requirements(
 
 /// The scope of Environment `source`'s `hostRequirements` for a Step with
 /// effective values `values` (§7.3.2): [`Submission::expr_symtab`](super::Submission::expr_symtab)
+/// (without `Job.EnvNames` when the Environment cannot read it)
 /// and the Environment's `Env.RawParam.*` of any type (a path as its
 /// unmapped string) and `Env.Param.*` of types other than PATH and
 /// LIST[PATH]. Template validation has rejected every other reference, so
@@ -1213,7 +1214,13 @@ fn environment_symtab(
     source: &super::Candidate<'_>,
     values: Option<&job::EnvironmentParameterValues>,
 ) -> Result<SymbolTable, ModelError> {
-    let mut symtab = sub.expr_symtab.clone();
+    // `Job.EnvNames` only for an Environment that may read it
+    // (`Candidate::mentions_env_names`), as `Submission::env_names_scope`.
+    let mut symtab = if source.mentions_env_names {
+        sub.expr_symtab.clone()
+    } else {
+        sub.default_symtab.clone()
+    };
     let Some(values) = values else {
         return Ok(symtab);
     };

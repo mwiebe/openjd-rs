@@ -110,14 +110,15 @@ fn check_with_environments(
 /// supersedes, naming the winner when that is known.
 fn left_out_lines(
     jt: &openjd_model::template::JobTemplate,
-    statuses: &[openjd_model::StepEnvironmentStatuses],
+    statuses: &[openjd_model::job::StepEnvironmentStatuses],
 ) -> Vec<String> {
-    use openjd_model::{EnvironmentScope, EnvironmentStatus};
+    use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
     let label =
         |name: &str, scope: EnvironmentScope, document: &openjd_model::job::Document| match scope {
-            EnvironmentScope::Attached => format!("'{name}' ({document})"),
             EnvironmentScope::Job => format!("'{name}' (jobEnvironments)"),
             EnvironmentScope::Step => format!("'{name}' (stepEnvironments)"),
+            // `Attached`, and any later scope, by its document.
+            _ => format!("'{name}' ({document})"),
         };
     let mut lines = Vec::new();
     for (step, statuses) in jt.steps.iter().zip(statuses) {
@@ -125,7 +126,7 @@ fn left_out_lines(
         let disabled: Vec<String> = envs
             .iter()
             .filter(|s| s.status == EnvironmentStatus::Disabled)
-            .map(|s| label(&s.name, s.scope, &s.document))
+            .map(|s| label(&s.environment, s.scope, &s.document))
             .collect();
         if !disabled.is_empty() {
             let noun = if disabled.len() == 1 {
@@ -144,14 +145,14 @@ fn left_out_lines(
             .filter(|s| s.status == EnvironmentStatus::Superseded)
         {
             let winner = s.superseded_by.as_ref().map_or(String::new(), |w| {
-                format!(" with {}", label(&w.name, w.scope, &w.document))
+                format!(" with {}", label(&w.environment, w.scope, &w.document))
             });
             lines.push(format!(
                 "Step '{}': exclusiveGroup '{}' supersedes Environment {}{winner} for its \
                  Sessions.",
                 step.name,
                 s.exclusive_group.as_deref().unwrap_or_default(),
-                label(&s.name, s.scope, &s.document),
+                label(&s.environment, s.scope, &s.document),
             ));
         }
     }

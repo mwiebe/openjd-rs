@@ -27,8 +27,9 @@
 //! template has entries or Environment parameters, that twin is one
 //! template validation would reject, a template built or edited in code.)
 
+use crate::env_params_common::JobView;
 use openjd_model::template::{EnvironmentParameterValue, EnvironmentTemplate, JobTemplate};
-use openjd_model::{CallerLimits, CreatedJob, ModelError};
+use openjd_model::{CallerLimits, ModelError};
 
 use crate::env_params_common::{
     always_false, ambiguous, assert_errors, assert_message, at, env, env_ok, failing, job_ok,
@@ -39,11 +40,7 @@ use crate::env_params_common::{
 
 /// Create the Job from `jt_src` with `env_srcs` attached, in order, and
 /// Job Parameter values `params`.
-fn create(
-    jt_src: &str,
-    env_srcs: &[&str],
-    params: &[(&str, &str)],
-) -> Result<CreatedJob, ModelError> {
+fn create(jt_src: &str, env_srcs: &[&str], params: &[(&str, &str)]) -> Result<JobView, ModelError> {
     let sub = submission(jt_src, env_srcs, params);
     let result = sub.create();
     // Every error order test is also a test of a Job Template without
