@@ -12,7 +12,7 @@ The prototype has since been ported onto the `ENV_PARAMS` prototype (branch `cf-
 at `9ce4c67`), as the spec branch at `1ec05b0` requires: `CONTROL_FLOW` requires `ENV_PARAMS` and `EXPR`, and an
 Environment's `enableIf` is RFC 0010's expression field. See [M7](#m7-on-env_params). Where the sections below
 describe an Environment's `enableIf` as a `BoolOrFormatString` or `job::Environment.enabled`, M7 replaces them.
-The ported prototype, on `env-params-full` `bf2967a6` (the `ENV_PARAMS` branch on `main` `004408fd`), was
+The ported prototype, on `env-params-full` `e1678cf8` (the `ENV_PARAMS` branch on `main` `40bb002a`), was
 last verified against commit `28ea13ce` of the spec branch, on openjd-specifications `mainline` `c8e579a4` (see the
 Conformance paragraph of [Test strategy](#test-strategy)).
 
@@ -688,6 +688,12 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   and the remaining group each Step Environment's status. Until the selection is applied a Step's
   `environment_statuses` is `None`. A selection carries no warnings: an optional entry that names nothing is in its
   `optionalEntriesNotFound`, and `openjd run` prints no `WARNING:` lines.
+* Restacked onto `env-params-full` at `e1678cf8` (on `main` `40bb002a`, with #636 and #637). #637 carries a Step
+  Environment's script `let` bindings in the Step's `resolved_symtab` through `copy_env_refs`,
+  `collect_env_accessed_symbols` and `let_binding_accessed_symbols`, which the prototype had done with its own walk.
+  The prototype uses #637's helpers, so a Step Environment `let` that reads `Steps.*`, `Loop.*` or `RawLoop.*`
+  reaches `resolved_symtab` and `path_inputs` through them (`resolved_step_symtab`, `host_scope_symbols` and
+  `LoopLayer::store_path_values` all call `collect_all_accessed_symbols`).
 
 ### Model specs to update
 
@@ -1407,7 +1413,7 @@ Each PR is one `implement-change` loop on a topic branch from `control-flow-prot
 | 7 | `test(cli): golden tests for the RFC sample templates` | 6 | the sample tests below |
 | 7a | `docs: re-cite CONTROL_FLOW references to RFCs 0011, 0012, and 0013` | 7 | every RFC citation in code, doc comments, messages, help text, `specs/`, golden templates, and `DEVELOPMENT.md`, re-cited with the [citation map](#citation-map-from-the-single-rfc); any non-loop behavior change from the split-era spec edits (M5); the non-loop conformance slice |
 | 8 | `feat(model): loop schema and template validation` | 7a | L1, L2: `StepEntry`, `StepLoop`, `LoopDefinition`, `LoopVariableDefinition`, `LoopOutputVariableDefinition`, the `JobTemplate` helpers, every template-validation rule of RFC 0013 §Validation, and job outputs that read loop outputs. No `job::` instantiation beyond what the types need. The loop `job_templates` conformance tests |
-| 9 | `feat(model): loop instantiation, iterations, and the iteration boundary` | 8 | L3–L6 and the L7 sessions change: `job::Loop`, `LoopBinding`, loop binding in `create_job` and `advance_loop_binding`, `LoopProgress`, `start_iteration`, `advance_body_step_binding`, `evaluate_iteration_boundary`, `end_without_iterations`, `LoopError`, `add_loop_producer`, `expression_inputs`, `max_loop_value_bytes`, and `forward_twin` for `RawLoop.<V>`. Also fixes a pre-existing gap: a Step Environment's script `let` bindings are now among the symbols a Step's `resolved_symtab` carries, so one that reads `Param.*`, `Steps.*`, or `Loop.*` works on the worker |
+| 9 | `feat(model): loop instantiation, iterations, and the iteration boundary` | 8 | L3–L6 and the L7 sessions change: `job::Loop`, `LoopBinding`, loop binding in `create_job` and `advance_loop_binding`, `LoopProgress`, `start_iteration`, `advance_body_step_binding`, `evaluate_iteration_boundary`, `end_without_iterations`, `LoopError`, `add_loop_producer`, `expression_inputs`, `max_loop_value_bytes`, and `forward_twin` for `RawLoop.<V>`. A Step Environment's script `let` bindings are among the symbols a Step's `resolved_symtab` carries (upstream #637), so one that reads `Param.*`, `Steps.*`, or `Loop.*` works on the worker |
 | 10 | `feat(cli): run loops in the openjd run simulator` | 9 | L8: iterations, `<Loop>[<N>].<Step>` naming, the flag rules, `--step-inputs` for loops, `--output json\|yaml`, `openjd summary`; the whole conformance set |
 | 11 | `test(cli): golden tests for the RFC 0013 examples` | 10 | the loop golden tests below, a check that each RFC 0011 and RFC 0012 golden template still matches its RFC text, and the final conformance run |
 
