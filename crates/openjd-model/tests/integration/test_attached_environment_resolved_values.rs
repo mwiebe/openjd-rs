@@ -18,7 +18,9 @@
 
 use openjd_model::CallerLimits;
 
-use crate::env_params_common::{assert_errors, at, check_ok, submission, template_ctx};
+use crate::env_params_common::{
+    assert_errors, at, check_ok, env, env_ok, job_ok, submission, template_ctx, Submission,
+};
 
 /// A Job Template with no extensions and one Step: nothing in it fails.
 const PLAIN_JOB: &str = r#"
@@ -280,4 +282,73 @@ steps:
 fn check_environment_templates_does_not_report_a_value_some_input_avoids() {
     assert!(check_ok(PLAIN_JOB, &[TIMEOUT_ENV]).is_empty());
     assert!(check_ok(PLAIN_JOB, &[VARIABLE_ENV]).is_empty());
+}
+
+/// An attachment's carried-forward failures come after every
+/// attachment's literal `default` failure, whatever their documents'
+/// order (the Validation key of `specs/model/job-creation.md`, "Error
+/// order").
+#[test]
+fn attached_failures_follow_every_attachments_literal_defaults() {
+    // Template validation rejects a literal `default` below its
+    // `minValue`, so the second attachment's is edited after decoding.
+    let mut below = env_ok(&env(
+        "name: Low, envParameterDefinitions: [{name: N, type: INT, minValue: 5, default: 5}]",
+    ));
+    let one = env_ok(&env(
+        "name: One, envParameterDefinitions: [{name: N, type: INT, default: 1}]",
+    ))
+    .environment
+    .env_parameter_definitions
+    .unwrap()[0]
+        .default
+        .clone();
+    below
+        .environment
+        .env_parameter_definitions
+        .as_mut()
+        .unwrap()[0]
+        .default = one;
+    let s = Submission::of(job_ok(PLAIN_JOB), vec![env_ok(TIMEOUT_ENV), below], &[]);
+    assert_errors(
+        &s.create().unwrap_err().to_string(),
+        "Submission",
+        &[
+            &at(
+                "EnvironmentTemplate[1] -> environment -> envParameterDefinitions[0] -> default",
+                "Parameter 'N': value 1 is less than minimum 5",
+            ),
+            &at(
+                "EnvironmentTemplate[0] -> environment -> script -> actions -> onEnter -> timeout",
+                "timeout must be > 0.",
+            ),
+        ],
+    );
+}
+
+/// A Step whose `let` binding fails cannot be instantiated, so the
+/// attachments are not applied, and their carried-forward checks are not
+/// reported either (`specs/model/job-creation.md`, "Error order").
+#[test]
+fn a_failing_step_let_binding_leaves_out_the_attached_checks() {
+    const JOB: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: J
+parameterDefinitions:
+  - { name: Z, type: INT }
+steps:
+  - name: S
+    let: ["r = 1 // Param.Z"]
+    script: { actions: { onRun: { command: x, args: ["{{ r }}"] } } }
+"#;
+    let s = submission(JOB, &[TIMEOUT_ENV], &[("Z", "0")]);
+    assert_errors(
+        &s.create().unwrap_err().to_string(),
+        "Submission",
+        &[&at(
+            "JobTemplate -> steps[0] -> let[0]",
+            "Invalid expression in let binding 'r': Division by zero",
+        )],
+    );
 }
