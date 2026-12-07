@@ -416,9 +416,9 @@ finished, which drops its template scope before the next Step's is built.
    carries a full `StepScript`.
 5. Run the resolved-value checks on the carried-forward fields
    (next section) — job environments first, then each step as it is
-   instantiated, then each attached Environment — accumulating every failure into one collection that
-   is reported once, with the errors of the §7.4.1 steps (see [Error
-   order](#error-order))
+   instantiated, then each attached Environment — accumulating every
+   failure into one collection that is reported once, with the errors
+   of the §7.4.1 steps (see [Error order](#error-order))
 6. Convert environments from template to job types
 7. Build step dependency list from the template's Step entries only: `dependsOn`, and its
    ENV_PARAMS synonym `step` (§3.2 item 2), each a `job::StepDependency` with `dependsOn`.
@@ -497,9 +497,13 @@ a field it checks reads it, as for a Job Environment; its `let`
 bindings are evaluated when its own document lists `EXPR`. Before the
 Job is created, `check_environment_templates` makes none of these
 checks: no Job Parameter value is known, and an error that some value
-would avoid must not be reported then (§7.6 rule 6); template
-validation of the Environment Template already reports the ones that
-fail whatever the values are.
+would avoid must not be reported then (§7.6 rule 6). Template
+validation of the Environment Template makes pass 8's checks, with
+every `Param.*` unresolved, so it does not report a value that fails
+only for the values a parameter's own constraints allow, such as a
+`timeout` from an INT parameter whose `allowedValues` is `[0]`, which
+§7.6 rule 6 permits (it says an implementation should, not must,
+report such an error); job creation reports it.
 
 The check symbol tables mirror what the session runtime binds at run
 time, with everything only a session can know left `Unresolved`:
@@ -1084,8 +1088,9 @@ Job creation returns the combined Job, and reports no warnings
   condition, as a Job Environment's carried-forward checks do); its `resolved_symtab` keeps the symbols it
   references. Job creation runs the carried-forward resolved-value checks on each
   attachment's Environment as on a Job Environment (see [Resolved-value checks on
-  carried-forward fields](#resolved-value-checks-on-carried-forward-fields)). Each Step's `environment_parameters` are its values in that
-  order, its `entered_job_environments` lists the Environments of the Job it enters after step 6, or is
+  carried-forward fields](#resolved-value-checks-on-carried-forward-fields)). Each
+  Step's `environment_parameters` are its values in that order, its
+  `entered_job_environments` lists the Environments of the Job it enters after step 6, or is
   `None` when it enters every one (see [job-types.md](job-types.md#step)), and its
   `host_requirements` are step 8's. The Job's `extensions` are the Job Template's.
 - `Job::job_environment_documents` gives the document of each of `job_environments`, index
@@ -1140,7 +1145,8 @@ A stopped Step's errors under steps 5–8 are dropped, so its value and constrai
 once its step 1–4 errors are fixed; the other Steps are checked in full. A Step-level `let`
 binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
 only the Validation errors and step 2's are reported for them, and the attachments are not
-applied, so no attachment's `default` is reported; the errors keep the order and shape below.
+applied, so neither an attachment's `default` nor its Environment's carried-forward checks are
+reported; the errors keep the order and shape below.
 These abort job creation at once and keep their own forms, which the shape rule below does not
 cover:
 

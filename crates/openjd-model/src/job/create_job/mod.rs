@@ -247,6 +247,24 @@ fn mentions_env_names(env: &Environment) -> bool {
     format!("{env:?}").contains("EnvNames")
 }
 
+/// The base table of `env`'s carried-forward checks: `with_names`, its
+/// document's table with `Job.EnvNames`, when a field those checks read
+/// reads `Job.EnvNames`, else `without_names`, the same table without it.
+/// So an Environment that does not read the list does not copy it, and
+/// the checks of many Environments cost the same however long the list
+/// is.
+fn carried_forward_base<'t>(
+    env: &Environment,
+    with_names: &'t SymbolTable,
+    without_names: &'t SymbolTable,
+) -> &'t SymbolTable {
+    if instantiate::reads_symbol(env, "Job.EnvNames") {
+        with_names
+    } else {
+        without_names
+    }
+}
+
 /// The carried-forward resolved-value checks of Environment `c` (see
 /// `specs/model/job-creation.md`, "Resolved-value checks on carried-forward
 /// fields"), under its document's context, with its `let` bindings
@@ -549,11 +567,7 @@ impl<'a> Submission<'a> {
         errors: &mut crate::error::ValidationErrors,
     ) -> Result<(), ModelError> {
         for c in &self.candidates[self.attached.len()..] {
-            let base = if instantiate::reads_symbol(c.environment, "Job.EnvNames") {
-                &self.symtab
-            } else {
-                &self.env_check_symtab
-            };
+            let base = carried_forward_base(c.environment, &self.symtab, &self.env_check_symtab);
             check_environment_carried_forward(c, base, errors)?;
         }
         Ok(())
@@ -579,11 +593,7 @@ impl<'a> Submission<'a> {
         staged: &mut StagedErrors,
     ) -> Result<(), ModelError> {
         for (doc, c) in self.candidates[..self.attached.len()].iter().enumerate() {
-            let base = if instantiate::reads_symbol(c.environment, "Job.EnvNames") {
-                &self.expr_symtab
-            } else {
-                &self.default_symtab
-            };
+            let base = carried_forward_base(c.environment, &self.expr_symtab, &self.default_symtab);
             check_environment_carried_forward(
                 c,
                 base,
@@ -821,4 +831,36 @@ pub(super) fn check_caller_limits(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn environment(variables: serde_json::Value) -> crate::template::EnvironmentTemplate {
+        crate::decode_environment_template(
+            serde_json::json!({
+                "specificationVersion": "environment-2023-09",
+                "extensions": ["ENV_PARAMS", "EXPR"],
+                "environment": {"name": "E", "variables": variables},
+            }),
+            Some(&["ENV_PARAMS", "EXPR"]),
+            &crate::CallerLimits::default(),
+        )
+        .unwrap()
+    }
+
+    /// Only an Environment whose checked fields read `Job.EnvNames` gets
+    /// the table with the list (`carried_forward_base`).
+    #[test]
+    fn only_an_environment_that_reads_job_env_names_gets_the_list() {
+        let with_names = SymbolTable::new();
+        let without_names = SymbolTable::new();
+        let reads = environment(serde_json::json!({"V": "{{ Job.EnvNames[0] }}"}));
+        let base = carried_forward_base(reads.environment(), &with_names, &without_names);
+        assert!(std::ptr::eq(base, &with_names));
+        let does_not = environment(serde_json::json!({"V": "EnvNames"}));
+        let base = carried_forward_base(does_not.environment(), &with_names, &without_names);
+        assert!(std::ptr::eq(base, &without_names));
+    }
 }
