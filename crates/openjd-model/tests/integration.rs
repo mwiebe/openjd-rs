@@ -13,6 +13,8 @@ mod env_params_common;
 mod expansion_reference;
 #[path = "integration/test_actions_and_steps.rs"]
 mod test_actions_and_steps;
+#[path = "integration/test_attached_environment_resolved_values.rs"]
+mod test_attached_environment_resolved_values;
 #[path = "integration/test_caller_limits.rs"]
 mod test_caller_limits;
 #[path = "integration/test_capabilities.rs"]

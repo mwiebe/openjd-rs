@@ -416,7 +416,7 @@ finished, which drops its template scope before the next Step's is built.
    carries a full `StepScript`.
 5. Run the resolved-value checks on the carried-forward fields
    (next section) — job environments first, then each step as it is
-   instantiated — accumulating every failure into one collection that
+   instantiated, then each attached Environment — accumulating every failure into one collection that
    is reported once, with the errors of the §7.4.1 steps (see [Error
    order](#error-order))
 6. Convert environments from template to job types
@@ -477,8 +477,29 @@ violation that depends only on parameter values —
 decidable and fails at submission instead of on every worker (task
 execution remains the enforcement boundary). The
 walk covers step scripts (`onRun` + embedded files), step environments,
-and job environments — including the RFC 0008 wrap hooks, with their
+job environments, and the Environment of each attached Environment
+Template — including the RFC 0008 wrap hooks, with their
 `WrappedAction.*` scopes seeded unresolved, exactly as in pass 8.
+
+An attached Environment is checked as a Job Environment is, under its
+own document's context: its Environment Template's profile, so the
+extensions that document lists (Template Schemas §1.2 item 3), with the
+caller's limits. Template Schemas §7.4 lists every document of the
+submission and the Job Parameter values as known at job creation, so a
+check that reads only those is made there (§7.6 rule 6), whatever
+extensions the Job Template lists: `timeout: "{{ Param.Wait }}"` in an
+attachment that lists `FEATURE_BUNDLE_1`, submitted with `Wait = 0`,
+fails with `<document> -> environment -> script -> actions -> onEnter ->
+timeout:` / `timeout must be > 0.`, where `<document>` is the
+attachment's label or `EnvironmentTemplate[i]`. Its base table is
+the merged Job Parameters and `Job.Name`, with `Job.EnvNames` only when
+a field it checks reads it, as for a Job Environment; its `let`
+bindings are evaluated when its own document lists `EXPR`. Before the
+Job is created, `check_environment_templates` makes none of these
+checks: no Job Parameter value is known, and an error that some value
+would avoid must not be reported then (§7.6 rule 6); template
+validation of the Environment Template already reports the ones that
+fail whatever the values are.
 
 The check symbol tables mirror what the session runtime binds at run
 time, with everything only a session can know left `Unresolved`:
@@ -521,7 +542,9 @@ instead, and step-level bindings holding a path are bound unresolved; see
 at the binding's path — `steps[i] -> let[j]`,
 `steps[i] -> script -> let[j]`,
 `steps[i] -> stepEnvironments[k] -> script -> let[j]`,
-`jobEnvironments[k] -> script -> let[j]`, or for a SimpleAction
+`jobEnvironments[k] -> script -> let[j]`,
+`<document> -> environment -> script -> let[j]` for an attached
+Environment, or for a SimpleAction
 `steps[i] -> <kind> -> let[j]` — with pass 8's message
 `Invalid expression in let binding '<name>': <error>` and the caret
 aligned to the full `name = expr` binding string, as pass 8 and the
@@ -560,7 +583,7 @@ diagnostic from this stage names a synthesized node.
 
 **Aggregation.** Like pass 8, job creation reports every check failure
 in the template at once: one `ValidationErrors` collection is threaded
-through the job environments and every step and converted to a single
+through the job environments, every step and the attached Environments and converted to a single
 `ModelError::ModelValidation`
 once, together with the errors of the §7.4.1 steps and before them, as the
 Validation key of [Error order](#error-order) says; the caller-limit
@@ -571,7 +594,8 @@ order — its step-level `let`, its script (`let`, `onRun`
 `command`/`args`, `timeout`/`cancelation`, embedded-file `data`), then
 its `stepEnvironments` in order (`let`, `variables`, every action's
 `command`/`args`, every action's `timeout`/`cancelation`, embedded-file
-`data`). **Non-check failures are reported alone.** The job name and
+`data`), then each attached Environment, in the scheduler's order, as a
+Job Environment. **Non-check failures are reported alone.** The job name and
 parameter constraints are checked before any check failure is
 collected, and the caller task-count / size caps are reported only when
 no error at all was found, after every §7.4.1 step, so a cap is never
@@ -1004,8 +1028,9 @@ Job creation returns the combined Job, and reports no warnings
   Environment Template lists `EXPR` and a field of the Environment names `EnvNames`,
   `Job.EnvNames` (an Environment's own `enableIf` and `hostRequirements` get the list on the same
   condition, as a Job Environment's carried-forward checks do); its `resolved_symtab` keeps the symbols it
-  references. Job creation does not run the carried-forward resolved-value checks on the
-  attachments' own format strings. Each Step's `environment_parameters` are its values in that
+  references. Job creation runs the carried-forward resolved-value checks on each
+  attachment's Environment as on a Job Environment (see [Resolved-value checks on
+  carried-forward fields](#resolved-value-checks-on-carried-forward-fields)). Each Step's `environment_parameters` are its values in that
   order, its `entered_job_environments` lists the Environments of the Job it enters after step 6, or is
   `None` when it enters every one (see [job-types.md](job-types.md#step)), and its
   `host_requirements` are step 8's. The Job's `extensions` are the Job Template's.
@@ -1043,7 +1068,7 @@ so the order across keys does not depend on the order the checks run in. Templat
 
 | Key | Errors | Position |
 |-----|--------|----------|
-| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s, then each Step's carried-forward checks and their `let` bindings, then the attachments' literal `default`s | the order they are made |
+| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s, then each Step's carried-forward checks and their `let` bindings, then the attachments' literal `default`s, then each attached Environment's carried-forward checks, in the scheduler's order | the order they are made |
 | Step 2 | an entry's `enableIf` that fails; a duplicate entry | the entry's index |
 | Step 3 | an entry that names no Environment while required, or names several | the entry's index |
 | Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |

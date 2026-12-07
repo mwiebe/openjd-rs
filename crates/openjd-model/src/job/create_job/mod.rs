@@ -180,6 +180,7 @@ pub fn create_job_with_environment_templates(
         .at(Stage::Validation, staged::NO_SINGLE_INDEX, 0)
         .errors
         .extend(attachment_errors.errors);
+    sub.check_attached_environments_carried_forward(&mut staged)?;
     env_params::report_shared_errors(&sub, &envs, &states, &mut staged);
     let job = sub.job(steps);
     external::created_job(&sub, job, states, staged)
@@ -242,6 +243,36 @@ pub(super) struct Candidate<'a> {
 /// each expression and format string as its source.
 fn mentions_env_names(env: &Environment) -> bool {
     format!("{env:?}").contains("EnvNames")
+}
+
+/// The carried-forward resolved-value checks of Environment `c` (see
+/// `specs/model/job-creation.md`, "Resolved-value checks on carried-forward
+/// fields"), under its document's context, with its `let` bindings
+/// evaluated when that context enables `EXPR`. `base` is the table its
+/// TEMPLATE-scope fields resolve in, which its session-scope check table
+/// is built on; failures go to `errors` at `c`'s paths.
+fn check_environment_carried_forward(
+    c: &Candidate<'_>,
+    base: &SymbolTable,
+    errors: &mut crate::error::ValidationErrors,
+) -> Result<(), ModelError> {
+    let env_symtab = instantiate::build_env_check_symtab(
+        c.environment,
+        base,
+        c.ctx.profile.has_extension(ModelExtension::Expr),
+        &c.ctx,
+        &c.path,
+        errors,
+    )?;
+    crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
+        c.environment,
+        &env_symtab,
+        base,
+        &c.ctx,
+        &c.path,
+        errors,
+    );
+    Ok(())
 }
 
 /// The Environments of a Job made from `job_template` and `attached`
@@ -521,22 +552,41 @@ impl<'a> Submission<'a> {
             } else {
                 &self.env_check_symtab
             };
-            let env_symtab = instantiate::build_env_check_symtab(
-                c.environment,
+            check_environment_carried_forward(c, base, errors)?;
+        }
+        Ok(())
+    }
+
+    /// The carried-forward checks of
+    /// [`check_job_environments_carried_forward`](Self::check_job_environments_carried_forward)
+    /// for each attached Environment, under its own document's context
+    /// ([`Candidate::ctx`]: its profile, so its own extensions, with the
+    /// caller's limits), so that a value Template Schemas §7.4 says is
+    /// known at job creation, such as a `FEATURE_BUNDLE_1` `timeout` that
+    /// resolves to `0`, fails at submission as it does in a Job
+    /// Environment, not on the worker. Its base table is
+    /// [`default_symtab`](Self::default_symtab), the merged Job Parameters
+    /// and `Job.Name`, which an attachment's TEMPLATE scope holds
+    /// (§7.3.2), and [`expr_symtab`](Self::expr_symtab), which adds
+    /// `Job.EnvNames`, only when a field it checks reads that, as for a
+    /// Job Environment. Attachment `doc`'s errors are filed after the
+    /// attachments' literal `default`s, under its own position
+    /// (`1 + doc`), at its paths.
+    fn check_attached_environments_carried_forward(
+        &self,
+        staged: &mut StagedErrors,
+    ) -> Result<(), ModelError> {
+        for (doc, c) in self.candidates[..self.attached.len()].iter().enumerate() {
+            let base = if instantiate::reads_symbol(c.environment, "Job.EnvNames") {
+                &self.expr_symtab
+            } else {
+                &self.default_symtab
+            };
+            check_environment_carried_forward(
+                c,
                 base,
-                self.has_expr,
-                self.ctx,
-                &c.path,
-                errors,
+                staged.at(Stage::Validation, staged::NO_SINGLE_INDEX, 1 + doc),
             )?;
-            crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
-                c.environment,
-                &env_symtab,
-                base,
-                self.ctx,
-                &c.path,
-                errors,
-            );
         }
         Ok(())
     }
