@@ -248,7 +248,7 @@ fn control_flow_job(
     // The attached Environments' resolved values, checked once for the Job
     // as without `CONTROL_FLOW`, whichever Steps enter them and whenever
     // their selections are applied: the checks read only the Job
-    // Parameters and `Job.Name`.
+    // Parameters, `Job.Name` and `Job.EnvNames`.
     sub.check_attached_environments_carried_forward(&mut staged)?;
     let step_templates: Vec<_> = jt.step_templates().collect();
     // RFC 0011 `<Environment>` items 2 and 3: every Step's selection, from

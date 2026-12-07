@@ -1154,7 +1154,9 @@ once its step 1–4 errors are fixed; the other Steps are checked in full. A Ste
 binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
 only the Validation errors and step 2's are reported for them, and the attachments are not
 applied, so neither an attachment's `default` nor its Environment's carried-forward checks are
-reported; the errors keep the order and shape below.
+reported; the errors keep the order and shape below. With `CONTROL_FLOW` the binding fails only
+its Step's Environment selection, and both are reported (see [Environment
+selection](#environment-selection-control_flow)).
 These abort job creation at once and keep their own forms, which the shape rule below does not
 cover:
 
@@ -1582,9 +1584,11 @@ at job creation, as without `CONTROL_FLOW` and through the same code
 Environment and whenever their selections are applied: at creation, at a later binding call,
 for a loop's body Step instances, or never, for a skipped Step. They read only the Job
 Parameters, `Job.Name` and `Job.EnvNames`, so no Step's selection repeats them. A Step's
-failed `let` binding fails only that Step's selection, so they are reported with it, as the
-attachments' literal `default`s are, where without `CONTROL_FLOW` the binding leaves the
-attachments unapplied and neither is reported (see [Error order](#error-order)).
+failed `let` binding fails only that Step's selection, so it does not stop them or the
+attachments' literal `default`s: they are reported with it when the Step's selection is
+applied at creation, and on their own, with the binding's error kept in the selection, when it
+is applied later. Without `CONTROL_FLOW` the binding leaves the attachments unapplied and
+neither is reported (see [Error order](#error-order)).
 
 The checks that depend on whether a Step runs are made before job creation only for a Step
 known to be enabled (see [validation.md](validation.md#known-to-be-enabled-control_flow)):
