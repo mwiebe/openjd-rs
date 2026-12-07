@@ -4853,3 +4853,128 @@ fn a_body_step_instance_lists_the_attached_environments_it_enters() {
         );
     }
 }
+
+// ── An attached Environment's resolved-value checks ──────────────
+
+/// An Environment Template that lists `FEATURE_BUNDLE_1`, whose `onEnter`
+/// `timeout` is the Job Parameter `Wait`, entered only by a Step that
+/// requests it.
+const ATTACHED_TIMEOUT: &str = r#"
+specificationVersion: environment-2023-09
+extensions: [ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+parameterDefinitions:
+- {name: Wait, type: INT, default: 0}
+environment:
+  name: Slow
+  activation: ON_REQUEST
+  script:
+    actions:
+      onEnter: {command: echo, args: [enter], timeout: "{{ Param.Wait }}"}
+"#;
+
+/// Job Template bodies, each with one kind of Step that requests `Slow`:
+/// one bound at job creation; one whose `enableIf` waits on another
+/// Step's output, so its selection is applied at step input binding; a
+/// loop's body Step, whose selection is applied for each iteration; and
+/// one whose `enableIf` is `false`, so it is skipped and `Slow` is
+/// evaluated once for the Job (Template Schemas §4 `CONTROL_FLOW`
+/// rule 3).
+const ATTACHED_TIMEOUT_JOBS: &[(&str, &str)] = &[
+    (
+        "bound",
+        "steps:\n- name: S\n  dependencies: [{environment: Slow}]\n  script: {actions: {onRun: {command: x}}}\n",
+    ),
+    (
+        "pending",
+        "steps:\n- name: A\n  outputVariables: [{name: Ok, type: BOOL}]\n  script: {actions: {onRun: {command: x}}}\n- name: B\n  enableIf: \"Steps.A.Output.Ok\"\n  dependencies: [{dependsOn: A}, {environment: Slow}]\n  script: {actions: {onRun: {command: x}}}\n",
+    ),
+    (
+        "loop body",
+        "parameterDefinitions:\n- {name: F, type: BOOL, default: true}\nsteps:\n- name: L\n  loop:\n    maxIterations: 2\n    while: \"Param.F\"\n    steps:\n    - name: Body\n      dependencies: [{environment: Slow}]\n      script: {actions: {onRun: {command: x}}}\n",
+    ),
+    (
+        "skipped",
+        "steps:\n- name: S\n  enableIf: \"false\"\n  dependencies: [{environment: Slow}]\n  script: {actions: {onRun: {command: x}}}\n",
+    ),
+];
+
+/// Job creation checks an attached Environment's resolved values with
+/// `CONTROL_FLOW` as without it, once, whichever kind of Step enters it
+/// and whenever its selection is applied: the values the checks read are
+/// the Job Parameters, known at job creation (Template Schemas §7.4), and
+/// a `timeout` that resolves to `0` is an error whether or not a Session
+/// enters the Environment (§3.2.2).
+#[test]
+fn an_attached_environments_resolved_values_are_checked_once_at_job_creation() {
+    let env = env_ok(ATTACHED_TIMEOUT);
+    for (kind, body) in ATTACHED_TIMEOUT_JOBS {
+        let jt = jt_ok(body, HEADER);
+        let err = create_with(&jt, std::slice::from_ref(&env), &[])
+            .expect_err(kind)
+            .to_string();
+        assert_eq!(
+            err,
+            "Model validation error: 1 validation error for Submission\nEnvironmentTemplate[0] \
+             -> environment -> script -> actions -> onEnter -> timeout:\n\ttimeout must be > 0.",
+            "{kind}"
+        );
+        let job = create_with(&jt, std::slice::from_ref(&env), &[("Wait", "30")])
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        // No Step's selection carries the attachment's checks.
+        for s in &job.steps {
+            if let StepBinding::PendingInputs(p) = &s.binding {
+                if let Some(selection) = &p.environment_selection {
+                    assert_eq!(selection.errors, [], "{kind}");
+                }
+            }
+        }
+        for l in &job.loops {
+            for selection in &l.body_environment_selections {
+                assert_eq!(selection.errors, [], "{kind}");
+            }
+        }
+    }
+}
+
+/// An attachment's checks are filed after every attachment's literal
+/// `default`s, which `CONTROL_FLOW` reports with a Step's failed `let`
+/// binding, where job creation without it reports the `let` binding's
+/// error alone (`test_attached_environment_resolved_values.rs`).
+#[test]
+fn an_attached_environments_checks_are_reported_with_a_failing_step_let_binding() {
+    let jt = jt_ok(
+        "parameterDefinitions:\n- {name: Z, type: INT, default: 0}\nsteps:\n- name: S\n  let: [\"r = 1 // Param.Z\"]\n  dependencies: [{environment: Slow}]\n  script: {actions: {onRun: {command: x, args: [\"{{ r }}\"]}}}\n",
+        HEADER,
+    );
+    // Template validation rejects a literal `default` below its
+    // `minValue`, so the second attachment's is edited after decoding.
+    let mut below = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: Low\n  envParameterDefinitions: [{{name: N, type: INT, minValue: 5, default: 5}}]\n  variables: {{V: x}}\n"
+    ));
+    below
+        .environment
+        .env_parameter_definitions
+        .as_mut()
+        .unwrap()[0]
+        .default = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: One\n  envParameterDefinitions: [{{name: N, type: INT, default: 1}}]\n  variables: {{V: x}}\n"
+    ))
+    .environment
+    .env_parameter_definitions
+    .unwrap()[0]
+        .default
+        .clone();
+    let err = create_with(&jt, &[env_ok(ATTACHED_TIMEOUT), below], &[]).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "Submission",
+        &[
+            "JobTemplate -> steps[0] -> let[0]:\n\tInvalid expression in let binding 'r': \
+             Division by zero\n  r = 1 // Param.Z\n      ~~^~~~~~~~~~",
+            "EnvironmentTemplate[1] -> environment -> envParameterDefinitions[0] -> default:\n\t\
+             Parameter 'N': value 1 is less than minimum 5",
+            "EnvironmentTemplate[0] -> environment -> script -> actions -> onEnter -> timeout:\n\t\
+             timeout must be > 0.",
+        ],
+    );
+}
