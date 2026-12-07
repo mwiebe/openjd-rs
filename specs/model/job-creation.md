@@ -1575,6 +1575,17 @@ Job creation (`10 // Param.D` with D 0) fails the Step's selection with the bind
 (`binding::creation_scope_symtab`); its entries are then not evaluated, and a skipped Step
 reports nothing.
 
+Each attached Environment's carried-forward resolved-value checks (see [Resolved-value checks
+on carried-forward fields](#resolved-value-checks-on-carried-forward-fields)) are made once,
+at job creation, as without `CONTROL_FLOW` and through the same code
+(`Submission::check_attached_environments_carried_forward`), whichever Steps enter the
+Environment and whenever their selections are applied: at creation, at a later binding call,
+for a loop's body Step instances, or never, for a skipped Step. They read only the Job
+Parameters, `Job.Name` and `Job.EnvNames`, so no Step's selection repeats them. A Step's
+failed `let` binding fails only that Step's selection, so they are reported with it, as the
+attachments' literal `default`s are, where without `CONTROL_FLOW` the binding leaves the
+attachments unapplied and neither is reported (see [Error order](#error-order)).
+
 The checks that depend on whether a Step runs are made before job creation only for a Step
 known to be enabled (see [validation.md](validation.md#known-to-be-enabled-control_flow)):
 the error for a disabled entry of an `ALWAYS` Environment, constraints 5–7, the
