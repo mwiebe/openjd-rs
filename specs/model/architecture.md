@@ -60,6 +60,7 @@ src/
 │       │   ├── actions.rs    # Step scripts, Environment bodies, actions and their timing
 │       │   ├── host_requirements.rs # hostRequirements format strings and expressions
 │       │   ├── env_params.rs # ENV_PARAMS: known enableIf values, defaults, entry values, enableIf
+│       │   ├── control_flow.rs # CONTROL_FLOW: Step and loop enableIf, while and until, a loop's expressions, job output values
 │       │   └── carried_forward.rs # Job creation's re-checks of resolved values
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating

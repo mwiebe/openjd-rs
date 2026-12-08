@@ -1242,9 +1242,9 @@ Consequences of the target types worth naming:
   `default` of `jobEnvironments[k]` (Template Schemas §4.5 item 2) as a value that may not be
   evaluated, described below, exactly when a Step not known to be enabled may take it and no
   Step known to be enabled certainly takes it (`job_environment_value_deferred` in
-  `format_strings.rs`, RFC 0011 `<Environment>` item 3 "Before Job creation", Template
-  Schemas §4 `CONTROL_FLOW` rule 3). Otherwise it checks it as `ENV_PARAMS` checks it, in full
-  only where `defaults_taken` says a Step known to be enabled takes it.
+  `format_strings/env_params.rs`, RFC 0011 `<Environment>` item 3 "Before Job creation",
+  Template Schemas §4 `CONTROL_FLOW` rule 3). Otherwise it checks it as `ENV_PARAMS` checks it,
+  in full only where `defaults_taken` says a Step known to be enabled takes it.
   - A Step certainly takes it (`job_environment_taken`, `Environment::certainly_entered`)
     when it certainly enters the Environment by its `activation` and the Step's
     `environment:` entry for it, with the Environment's `enableIf` absent or known to be

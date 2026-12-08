@@ -38,7 +38,7 @@ use env_params::{
 pub(crate) use env_params::{
     known_enable_ifs, known_environment_template_enable_if, KnownEnableIfs,
 };
-pub(crate) use eval::FsEval;
+pub(super) use eval::FsEval;
 use eval::{check_steps_refs_only, validate_fs_with, validate_int_range_fs};
 pub(crate) use host_requirements::check_partially_resolved_host_requirements;
 use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
