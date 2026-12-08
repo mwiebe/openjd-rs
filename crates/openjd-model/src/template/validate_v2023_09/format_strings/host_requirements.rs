@@ -149,6 +149,16 @@ fn resolves_to_no_values(sr: &openjd_expr::StaticResolution) -> bool {
     }
 }
 
+/// How many values a list item of an `anyOf` or `allOf` written as one
+/// expression is known to add (§3.3.2): none for `null` or an unknown
+/// value, a list's length, and one for any other value.
+fn known_value_count(sr: &openjd_expr::StaticResolution) -> usize {
+    match &sr.resolved_value {
+        None | Some(ExprValue::Null) => 0,
+        Some(v) => v.list_len().unwrap_or(1),
+    }
+}
+
 /// An amount bound's value when it is known here, and whether it is
 /// literal: a literal, or a static value, whose text parses as a finite
 /// number, as [`check_float`](super::constraints::check_float) and job creation read it. A static value is
@@ -417,9 +427,8 @@ pub(super) struct HostRequirementsRules {
     /// `anyOf` and `allOf` may be one expression (§3.3.2), and the checks
     /// of a whole requirement's resolved values, an amount's `min` and
     /// `max` compared and an attribute's `anyOf` or `allOf` values
-    /// counted, are made, with `known_value_checks`, where what they need
-    /// is known here: a bound's value, or an item's count, which an item of
-    /// type `string` has whatever its value (§7.6 rule 6).
+    /// counted, are made where the values they need are known here (§7.6
+    /// rule 6).
     pub(super) env_params: bool,
     /// Make the checks of known values. Job creation's check of an
     /// Environment's partially resolved `hostRequirements`
@@ -583,10 +592,8 @@ pub(super) fn validate_host_requirements_fs(
                                 certain += 1;
                                 known_count = known_count.saturating_add(1);
                             } else {
-                                // An item whose count is not known adds
-                                // none it is known to add.
-                                let known = sr.as_ref().and_then(helpers::list_item_value_count);
-                                known_count = known_count.saturating_add(known.unwrap_or(0));
+                                known_count = known_count
+                                    .saturating_add(sr.as_ref().map_or(0, known_value_count));
                             }
                         }
                         // §3.3 item 3: every item is known to resolve to

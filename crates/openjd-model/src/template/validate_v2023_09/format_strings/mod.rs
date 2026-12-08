@@ -39,7 +39,6 @@ pub(crate) use eval::FS_ERROR_PREFIX;
 use eval::{validate_fs_with, validate_int_range_fs};
 pub(crate) use host_requirements::check_partially_resolved_host_requirements;
 use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
-pub(crate) use lets::let_name_strs;
 use lets::let_names;
 pub(crate) use scope::{add_params, env_param_names_and_types, unresolve_template_paths};
 use scope::{FsCtx, RetainedBindings, RETAINED_SCOPE_BUDGET};
