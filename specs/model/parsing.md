@@ -12,6 +12,15 @@ pub fn decode_job_template(
     caller_limits: &CallerLimits,
 ) -> Result<JobTemplate, ModelError>
 
+// decode_job_template, also returning template validation's warnings for a
+// valid template (RFC 0011's null-discard warning; see validation.md
+// § The null-discard warning).
+pub fn decode_job_template_with_warnings(
+    template: serde_json::Value,
+    supported_extensions: Option<&[&str]>,
+    caller_limits: &CallerLimits,
+) -> Result<(JobTemplate, Vec<SubmissionWarning>), ModelError>
+
 pub fn decode_environment_template(
     template: serde_json::Value,
     supported_extensions: Option<&[&str]>,
@@ -47,8 +56,8 @@ pub enum DecodedTemplate {
 
 ## Decode Pipeline
 
-The `decode_*` functions run passes 1–11 of the template processing pipeline. Passes 1–4
-live in the `parse` module; passes 5–11 live in the `validate_v2023_09` module (see
+The `decode_*` functions run passes 1–12 of the template processing pipeline. Passes 1–4
+live in the `parse` module; passes 5–12 live in the `validate_v2023_09` module (see
 [validation.md](validation.md)).
 
 ### Pass 1: Raw Parsing
@@ -153,6 +162,12 @@ Custom deserializers handle:
 - **`BoolValue`** — Accepts boolean, numeric, and string representations
 - **`EnvironmentParameterDefinition`**, **`EnvironmentParameterValue`** (ENV_PARAMS) — see
   [template-types.md](template-types.md#environment-parameters-45-env_params)
+- **`StepEntry`** (`CONTROL_FLOW`, RFC 0013) — A `steps` entry with a `loop` key is a
+  `StepLoop`, any other a `StepTemplate`; a loop body entry with a `loop` key fails because
+  loops do not nest (see [template-types.md](template-types.md) § CONTROL_FLOW Loop Types)
+- **`OutputVariableDefinition`, `JobOutputDefinition`, `LoopVariableDefinition`,
+  `LoopOutputVariableDefinition`** (`CONTROL_FLOW`) — Take their own keys out of the
+  mapping and deserialize the rest as a `JobParameterDefinition`
 
 ### Pass 4: Extension Resolution
 
@@ -167,11 +182,12 @@ Once the extension set is known, pass 4 also applies §2's casing rule: without 
 parameter type names are case-sensitive, so `string` is not a spelling of `STRING`.
 Deserialization matches the `type` tag case-blind, so the names are read from the raw
 document before pass 3, from the top-level `parameterDefinitions` and each Step's
-`taskParameterDefinitions`, and checked here. Environment `envParameterDefinitions` are not
+`taskParameterDefinitions`, including those of loop body Steps (`CONTROL_FLOW`), and checked
+here. Environment `envParameterDefinitions` are not
 read: template validation rejects them unless the document lists ENV_PARAMS, and so EXPR,
 under which names are case-insensitive (see [validation.md](validation.md#entry-points)). A name that matches no
 type is left to the deserializer's "unknown parameter type" error. These errors are returned
-before passes 5–11 run.
+before passes 5–12 run.
 
 An empty `extensions: []` list is rejected for both job and environment templates during
 pass 4 with a `DecodeValidation` error. If a template does not use any extensions, the
@@ -192,7 +208,7 @@ The decode functions accept `serde_json::Value` rather than `&str` because:
 1. Callers may need to inspect the raw value tree before decoding (e.g., to read
    `specificationVersion` for routing)
 2. The same value tree can be used for both JSON and YAML sources
-3. It separates syntax parsing (pass 1) from semantic decoding (passes 2–9)
+3. It separates syntax parsing (pass 1) from semantic decoding (passes 2–12)
 
 ### Comparison with Python
 

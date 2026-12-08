@@ -2,14 +2,18 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+use openjd_expr::eval::ParsedExpression;
 use openjd_expr::function_library::FunctionLibrary;
 use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::symbol_table::SymbolTable;
+use openjd_expr::value::ExprValue;
 use openjd_expr::FormatString;
 
 use crate::error::{path_index, PathElement, ValidationErrors};
 use crate::types::{ModelExtension, ValidationContext};
 
+use super::super::null_discard::{check_null_discard, NullableLets, WholeFieldNull};
+use super::super::steps_scope::{control_flow_ref_errors, StepsRefContext};
 use super::constraints::ResolvedConstraint;
 
 /// Reported at a format string that uses more than a bare reference in a
@@ -44,7 +48,8 @@ const COMPLEX_EXPRESSION_REQUIRES_EXPR: &str = "complex expressions require the 
 /// isn't known yet, and a TEMPLATE-scope path reaching a host-scope
 /// symbol table is unresolved too ([`unresolve_template_paths`](super::scope::unresolve_template_paths); see
 /// specs/model/validation.md § Path Format).
-pub(super) struct FsEval {
+#[derive(Clone)]
+pub(crate) struct FsEval<'a> {
     /// `EXPR`: an interpolation may be any expression. Without it, each
     /// interpolation is a `<ValueReference>`, a bare dotted name
     /// (Template Schemas §7.3).
@@ -53,9 +58,20 @@ pub(super) struct FsEval {
     pub(super) lib: std::sync::Arc<FunctionLibrary>,
     memory_limit: Option<usize>,
     operation_limit: Option<usize>,
+    /// With `CONTROL_FLOW`, where the format strings this evaluates sit, so
+    /// that a `Steps.*`, `Loop.*`, or `RawLoop.*` reference that is not
+    /// available gets a specific message (see [`control_flow_ref_errors`])
+    /// instead of EXPR's generic one. `None` without `CONTROL_FLOW`, and in
+    /// the job-creation re-checks, which only see templates that passed
+    /// this check.
+    steps: Option<StepsRefContext<'a>>,
+    /// With `CONTROL_FLOW`, the `let` bindings in scope that read a
+    /// `Steps.*` value of type `T?`, for the null-discard warning (see
+    /// [`check_null_discard`]). `None` where no `let` binding is in scope.
+    nullable_lets: Option<&'a NullableLets>,
 }
 
-impl FsEval {
+impl<'a> FsEval<'a> {
     /// The evaluator for `ctx`'s profile in `host_context`: `None` for
     /// template scope, `Unresolved` for session and task scopes, where host
     /// functions such as `apply_path_mapping` type-check.
@@ -67,6 +83,62 @@ impl FsEval {
             profile,
             memory_limit: ctx.caller_limits.max_eval_memory_bytes,
             operation_limit: ctx.caller_limits.max_eval_operations,
+            steps: None,
+            nullable_lets: None,
+        }
+    }
+
+    /// This evaluator, checking `Steps.*` references against `steps`.
+    pub(super) fn with_steps(&self, steps: Option<StepsRefContext<'a>>) -> Self {
+        Self {
+            steps,
+            ..self.clone()
+        }
+    }
+
+    /// This evaluator, with `lets` as the `let` bindings in scope that read
+    /// a `Steps.*` value of type `T?`.
+    pub(super) fn with_nullable_lets<'b>(&self, lets: Option<&'b NullableLets>) -> FsEval<'b>
+    where
+        'a: 'b,
+    {
+        FsEval {
+            nullable_lets: lets,
+            ..self.clone()
+        }
+    }
+
+    /// Whether this evaluator checks `Steps.*` references: pass 8 with
+    /// `CONTROL_FLOW`.
+    pub(crate) fn checks_steps(&self) -> bool {
+        self.steps.is_some()
+    }
+
+    /// The `let` bindings in scope that read a `Steps.*` value of type `T?`.
+    pub(crate) fn nullable_lets(&self) -> Option<&'a NullableLets> {
+        self.nullable_lets
+    }
+
+    /// Evaluate one parsed expression against `symtab`, with this
+    /// evaluator's library and budgets, the POSIX path format, and no
+    /// target type.
+    pub(crate) fn evaluate(
+        &self,
+        parsed: &ParsedExpression,
+        symtab: &SymbolTable,
+    ) -> Result<ExprValue, openjd_expr::ExpressionError> {
+        self.budgeted(parsed.with_library(&self.lib))
+            .evaluate(&[symtab])
+    }
+
+    /// The `Steps.*` errors for `symbols`, empty when no check applies.
+    pub(super) fn steps_errors<'s>(
+        &self,
+        symbols: impl IntoIterator<Item = &'s String>,
+    ) -> Vec<String> {
+        match &self.steps {
+            Some(ctx) => control_flow_ref_errors(symbols, ctx),
+            None => Vec::new(),
         }
     }
 
@@ -114,7 +186,7 @@ impl FsEval {
 fn validate_fs(
     fs: &FormatString,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -134,7 +206,7 @@ pub(super) fn validate_int_range_fs(
     range: &crate::template::IntRange,
     item_constraint: Option<&ResolvedConstraint<'_>>,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     range_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -177,9 +249,33 @@ pub(super) fn validate_int_range_fs(
 pub(super) fn validate_fs_with(
     fs: &FormatString,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     path: &[PathElement],
     constraint: Option<&ResolvedConstraint<'_>>,
+    errors: &mut ValidationErrors,
+) -> Option<openjd_expr::StaticResolution> {
+    let whole = constraint.map_or(
+        WholeFieldNull::NotDiscarded,
+        ResolvedConstraint::whole_field_null,
+    );
+    validate_fs_at(fs, symtab, ev, path, constraint, whole, errors)
+}
+
+/// [`validate_fs_with`] for a field whose whole-field `null` is `whole`
+/// rather than what `constraint` implies, because the field has no
+/// constraint unless the caller caps its length: an action `args` element
+/// (a list item), and an action `command` or embedded-file `data` (whose
+/// `null` becomes the empty string). With `CONTROL_FLOW` it also explains
+/// each `Steps.*`, `Loop.*`, or `RawLoop.*` reference the field may not
+/// read, and applies RFC 0011's null-discard warning
+/// ([`check_null_discard`]).
+pub(super) fn validate_fs_at(
+    fs: &FormatString,
+    symtab: &SymbolTable,
+    ev: &FsEval<'_>,
+    path: &[PathElement],
+    constraint: Option<&ResolvedConstraint<'_>>,
+    whole: WholeFieldNull,
     errors: &mut ValidationErrors,
 ) -> Option<openjd_expr::StaticResolution> {
     if fs.is_literal() {
@@ -207,7 +303,19 @@ pub(super) fn validate_fs_with(
     if !ev.expr && fs.has_complex_expressions() {
         errors.add(path, COMPLEX_EXPRESSION_REQUIRES_EXPR);
     }
+    // `Steps.*` references that are not available are explained one by
+    // one, and the field is not evaluated: evaluating it would only add
+    // EXPR's generic "Undefined variable" for the same reference.
+    let steps_errors = ev.steps_errors(&fs.accessed_symbols());
+    if !steps_errors.is_empty() {
+        for message in steps_errors {
+            errors.add(path, message);
+        }
+        return None;
+    }
+    check_null_discard(fs, symtab, ev, path, whole, errors);
     let target = constraint.and_then(ResolvedConstraint::target_type);
+    let deferred = matches!(constraint, Some(ResolvedConstraint::Deferred(_)));
     match fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
         Ok(sr) => {
             if let Some(c) = constraint {
@@ -216,7 +324,13 @@ pub(super) fn validate_fs_with(
             Some(sr)
         }
         Err(e) => {
-            add_fs_validation_error(&e, path, errors);
+            if !deferred
+                || e.expression_error
+                    .as_deref()
+                    .is_none_or(openjd_expr::ExpressionError::is_independent_of_values)
+            {
+                add_fs_validation_error(&e, path, errors);
+            }
             None
         }
     }
@@ -271,4 +385,27 @@ pub(super) fn add_fs_validation_error(
         ),
         detail,
     );
+}
+
+/// Report the unavailable `Steps.*` references of a format string that
+/// pass 8 does not otherwise evaluate: a whole-field expression `range` of a
+/// `STRING`, `PATH`, or `FLOAT` Task parameter. Those fields are checked only
+/// when job creation resolves them, a gap that predates `CONTROL_FLOW`; RFC
+/// 0011's `Steps.*` scope rules are still enforced on them here.
+pub(super) fn check_steps_refs_only(
+    fs: &FormatString,
+    symtab: &SymbolTable,
+    ev: &FsEval<'_>,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let steps_errors = ev.steps_errors(&fs.accessed_symbols());
+    if steps_errors.is_empty() {
+        // A whole-field range is required, so only an expression with text
+        // around it can draw RFC 0011's null-discard warning.
+        check_null_discard(fs, symtab, ev, path, WholeFieldNull::NotDiscarded, errors);
+    }
+    for message in steps_errors {
+        errors.add(path, message);
+    }
 }

@@ -48,6 +48,16 @@ pub enum ModelError {
     #[error("Expression error: {0}")]
     Expression(#[source] openjd_expr::ExpressionError),
 
+    /// The inputs do not fit together: a context that does not cover the
+    /// template (`create_job`), incompatible environment-template parameter
+    /// merges (§1.2.1), or, with `CONTROL_FLOW`, a step input binding call
+    /// whose arguments do not match the Job (`advance_step_binding`,
+    /// `StepInputs::add_producer`, `attach_step_inputs`) or a loop function
+    /// call whose arguments do not match the Job or loop
+    /// (`advance_loop_binding`, `start_iteration`, `advance_body_step_binding`,
+    /// `evaluate_iteration_boundary`, `end_without_iterations`,
+    /// `StepInputs::add_loop_producer`, `Loop::expression_inputs`): a caller
+    /// error, not a failed Step or loop.
     #[error("Compatibility error: {0}")]
     Compatibility(String),
 
@@ -88,7 +98,7 @@ impl From<openjd_expr::FormatStringValidationError> for ModelError {
 }
 
 /// An element in a validation error path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[allow(
     missing_docs,
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
@@ -149,6 +159,25 @@ pub struct ValidationErrors {
     pub errors: Vec<ValidationError>,
     /// Model name used for Display formatting (set by `into_result`).
     model_name: Option<String>,
+    /// Warnings found along the way: conditions to report that do not
+    /// make the template invalid (RFC 0011's null-discard warning). They
+    /// travel with the errors so that a check that runs into a scratch
+    /// collection and re-roots its paths (`extend_remapped`) re-roots its
+    /// warnings too. They count toward neither `len` nor `is_empty`, and
+    /// `into_result` does not report them: template validation returns
+    /// them through `take_warnings`. Boxed, and allocated only once a
+    /// warning is added, so that a collection without warnings, the usual
+    /// case, stays small.
+    warnings: Option<Box<WarningSet>>,
+}
+
+/// The warnings of a [`ValidationErrors`], in the order they were added,
+/// with the `(path, message)` of each so that a repeat is found in
+/// constant time.
+#[derive(Debug, Default)]
+struct WarningSet {
+    list: Vec<crate::SubmissionWarning>,
+    keys: std::collections::HashSet<(Vec<PathElement>, String)>,
 }
 
 impl std::fmt::Display for ValidationErrors {
@@ -224,6 +253,28 @@ impl ValidationErrors {
             err.path = remap(&err.path);
             self.errors.push(err);
         }
+        for warning in other.warnings.map(|w| w.list).unwrap_or_default() {
+            self.warn(&remap(&warning.path), warning.message);
+        }
+    }
+
+    /// Add a warning at the given path. A warning that repeats one already
+    /// added, path and message, is not added again.
+    pub(crate) fn warn(&mut self, path: &[PathElement], msg: impl Into<String>) {
+        let set = self.warnings.get_or_insert_with(Box::default);
+        let key = (path.to_vec(), msg.into());
+        if set.keys.insert(key.clone()) {
+            set.list.push(crate::SubmissionWarning {
+                path: key.0,
+                message: key.1,
+            });
+        }
+    }
+
+    /// Remove and return the warnings added so far, in the order they were
+    /// added.
+    pub(crate) fn take_warnings(&mut self) -> Vec<crate::SubmissionWarning> {
+        self.warnings.take().map(|w| w.list).unwrap_or_default()
     }
 
     #[allow(
@@ -240,6 +291,11 @@ impl ValidationErrors {
                 self.with_model_name(model_name),
             ))
         }
+    }
+
+    /// The model name the errors are reported for, once `into_result` set it.
+    pub(crate) fn model_name(&self) -> Option<&str> {
+        self.model_name.as_deref()
     }
 
     /// Set the model name for Display formatting and return self.
@@ -268,6 +324,13 @@ impl ValidationErrors {
     }
 }
 
+/// `path` as `field[index] -> nested -> leaf`, as validation errors print it.
+pub(crate) fn path_to_string(path: &[PathElement]) -> String {
+    let mut out = String::new();
+    format_path(path, &mut out);
+    out
+}
+
 /// Format a path as `field[index] -> nested -> leaf`.
 fn format_path(path: &[PathElement], out: &mut String) {
     let mut first = true;
@@ -285,14 +348,6 @@ fn format_path(path: &[PathElement], out: &mut String) {
             }
         }
     }
-}
-
-/// Format a path as `field[index] -> nested -> leaf`, as error messages
-/// write it.
-pub(crate) fn path_to_string(path: &[PathElement]) -> String {
-    let mut out = String::new();
-    format_path(path, &mut out);
-    out
 }
 
 /// Helper: extend a path with a field name.

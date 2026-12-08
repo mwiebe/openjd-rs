@@ -28,7 +28,7 @@ pub enum ModelError {
 | `ModelValidation` | Semantic validation failure: template parsed but violates spec rules. Contains structured `ValidationErrors` with per-field paths |
 | `FormatStringError` | Format string interpolation error, with optional source position for diagnostics. `source` holds the `ExpressionError` behind the failure, and `Error::source()` returns it, when `create_job` fails to resolve the job name, or a host-requirement amount or attribute name, an amount bound, or an attribute value in a Step's own `hostRequirements`, and when the error converts from a `FormatStringValidationError` that carries one; otherwise it is `None`. `chunks` field resolution failures, and an amount bound whose multi-segment text is not a valid or finite number, are reported as `Expression` with a message-only error instead. With ENV_PARAMS, the same resolution failure in an Environment's `hostRequirements` is a `ModelValidation` error at the Environment's field (see job-creation.md), with no `source` |
 | `Expression` | Expression evaluation error (from `openjd-expr`) |
-| `Compatibility` | Parameter merge conflicts between templates |
+| `Compatibility` | Parameter merge conflicts between templates; a `create_job` context that does not cover the template; with `CONTROL_FLOW`, a caller error in step input binding (`advance_step_binding`, `StepInputs::add_producer`, `attach_step_inputs`), which says nothing about the Step, or in job output evaluation (`evaluate_job_output`), which says nothing about the Job |
 | `UnsupportedSchema` | Unknown `specificationVersion` value |
 
 Marked `#[non_exhaustive]` to allow adding variants without breaking downstream code.
@@ -70,6 +70,7 @@ Accumulator for collecting multiple validation errors:
 #[derive(Default)]
 pub struct ValidationErrors {
     pub errors: Vec<ValidationError>,
+    // private: model_name; warnings (boxed, allocated on the first warning)
 }
 
 impl ValidationErrors {
@@ -78,8 +79,19 @@ impl ValidationErrors {
     pub fn len(&self) -> usize
     pub fn into_result(self, model_name: &str) -> Result<(), ModelError>
     pub fn format(&self, model_name: &str) -> String
+    pub(crate) fn extend_remapped(&mut self, other: ValidationErrors, remap: impl Fn(&[PathElement]) -> Vec<PathElement>)
+    pub(crate) fn warn(&mut self, path: &[PathElement], msg: impl Into<String>)
+    pub(crate) fn take_warnings(&mut self) -> Vec<SubmissionWarning>
 }
 ```
+
+The collector also carries template validation's warnings (RFC 0011's
+null-discard warning; see [validation.md](validation.md#the-null-discard-warning-control_flow-rfc-0011)).
+`warn` adds one, unless an equal one (path and message) is already there.
+Warnings count toward neither `is_empty` nor `len`, and `into_result` and
+`format` ignore them; the validation entry point removes them with
+`take_warnings` and returns them for a valid template. `extend_remapped`
+re-roots a scratch collection's warnings as it re-roots its errors.
 
 There is no `new()` constructor; use `ValidationErrors::default()` instead.
 

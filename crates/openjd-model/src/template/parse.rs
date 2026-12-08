@@ -247,15 +247,27 @@ fn collect_written_type_names(
     let Some(steps) = template.get("steps").and_then(|v| v.as_array()) else {
         return;
     };
-    for (i, step) in steps.iter().enumerate() {
-        let step_path = path_index(&path_field(&root, "steps"), i);
-        let space_path = path_field(&step_path, "parameterSpace");
+    let collect_step = |step: &serde_json::Value, step_path: &[PathElement], out: &mut Vec<_>| {
+        let space_path = path_field(step_path, "parameterSpace");
         collect_from(
             step.get("parameterSpace")
                 .and_then(|s| s.get("taskParameterDefinitions")),
             &path_field(&space_path, "taskParameterDefinitions"),
-            task_names,
+            out,
         );
+    };
+    for (i, step) in steps.iter().enumerate() {
+        let step_path = path_index(&path_field(&root, "steps"), i);
+        collect_step(step, &step_path, task_names);
+        // A loop's body Steps (RFC 0013).
+        let body = step
+            .get("loop")
+            .and_then(|l| l.get("steps"))
+            .and_then(|b| b.as_array());
+        let body_path = path_field(&path_field(&step_path, "loop"), "steps");
+        for (j, body_step) in body.into_iter().flatten().enumerate() {
+            collect_step(body_step, &path_index(&body_path, j), task_names);
+        }
     }
 }
 
@@ -327,21 +339,104 @@ fn decode_as<T: serde::de::DeserializeOwned>(
                 | serde_path_to_error::Segment::Unknown => None,
             })
             .collect();
+        let mut path = path;
+        let mut message = e.inner().to_string();
+        if let Some((inner, rest)) = split_located(&message) {
+            path.extend(inner);
+            message = rest;
+        }
         let at = if path.is_empty() {
             String::new()
         } else {
             format!("{}: ", path_to_string(&path))
         };
-        ModelError::DecodeValidation(format!("'{version_str}' failed checks: {at}{}", e.inner()))
+        ModelError::DecodeValidation(format!("'{version_str}' failed checks: {at}{message}"))
     })
 }
 
+/// Marks a decode error message that carries the path, below the value
+/// whose deserializer made the error, at which it is: a deserializer that
+/// buffers its input (such as a `steps` entry, which reads its keys to
+/// choose its shape) loses the path `decode_as` tracks below it, so it
+/// writes the path into the message, and `decode_as` puts it back.
+const LOCATED: char = '\u{1e}';
+
+/// A decode error for `e`, an error of deserializing a buffered value, that
+/// keeps the path within that value (see [`LOCATED`]).
+pub(crate) fn located_error<E: serde::de::Error>(
+    e: &serde_path_to_error::Error<serde_json::Error>,
+) -> E {
+    let path: Vec<serde_json::Value> = e
+        .path()
+        .iter()
+        .filter_map(|segment| match segment {
+            serde_path_to_error::Segment::Map { key } => Some(serde_json::Value::from(key.clone())),
+            serde_path_to_error::Segment::Seq { index } => Some(serde_json::Value::from(*index)),
+            serde_path_to_error::Segment::Enum { .. } | serde_path_to_error::Segment::Unknown => {
+                None
+            }
+        })
+        .collect();
+    if path.is_empty() {
+        return E::custom(e.inner());
+    }
+    E::custom(format!(
+        "{LOCATED}{}{LOCATED}{}",
+        serde_json::Value::Array(path),
+        e.inner()
+    ))
+}
+
+/// The path and message of a message [`located_error`] wrote; `None` for
+/// any other message.
+fn split_located(message: &str) -> Option<(Vec<PathElement>, String)> {
+    let rest = message.strip_prefix(LOCATED)?;
+    let (path, message) = rest.split_once(LOCATED)?;
+    let path: Vec<serde_json::Value> = serde_json::from_str(path).ok()?;
+    let path = path
+        .into_iter()
+        .map(|segment| match segment {
+            serde_json::Value::String(key) => Some(PathElement::Field(key)),
+            serde_json::Value::Number(n) => n
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .map(PathElement::Index),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((path, message.to_string()))
+}
+
 /// Decode and validate a job template from a YAML value.
+///
+/// Template validation's warnings are dropped; use
+/// [`decode_job_template_with_warnings`] to get them.
 pub fn decode_job_template(
     template: serde_json::Value,
     supported_extensions: Option<&[&str]>,
     caller_limits: &CallerLimits,
 ) -> Result<JobTemplate, ModelError> {
+    decode_job_template_with_warnings(template, supported_extensions, caller_limits)
+        .map(|(jt, _)| jt)
+}
+
+/// [`decode_job_template`], also returning template validation's warnings
+/// for a valid template, in the order validation found them.
+///
+/// The warnings are conditions that do not make the template invalid. The
+/// one template validation reports today is RFC 0011's null-discard
+/// warning, with `CONTROL_FLOW`: a `{{ }}` expression in a position where
+/// the Expression Language discards a `null` silently (interpolated into
+/// text, a list item, or an optional field), whose static type includes
+/// `nulltype`, and that reads a `Steps.*` value of a Step with an
+/// `enableIf` or a `LAST` output of a loop with `while`, directly or
+/// through a `let` binding. Each path is relative to the Job Template (see
+/// `specs/model/validation.md` § Null-discard warning).
+pub fn decode_job_template_with_warnings(
+    template: serde_json::Value,
+    supported_extensions: Option<&[&str]>,
+    caller_limits: &CallerLimits,
+) -> Result<(JobTemplate, Vec<crate::SubmissionWarning>), ModelError> {
     // Extract specificationVersion
     let version_str = template
         .get("specificationVersion")
@@ -395,9 +490,9 @@ pub fn decode_job_template(
     // declared `specificationVersion`, not from a hardcoded constant.
     let ctx = ValidationContext::with_extensions(version.revision(), extensions)
         .with_caller_limits(caller_limits.clone());
-    validate::validate_job_template(&jt, &ctx)?;
+    let warnings = validate::validate_job_template(&jt, &ctx)?;
 
-    Ok(jt)
+    Ok((jt, warnings))
 }
 
 /// Decode and validate an environment template from a YAML value.

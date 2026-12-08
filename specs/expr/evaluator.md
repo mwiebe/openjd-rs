@@ -513,7 +513,9 @@ typed over an unresolved iterable or filter. All use one helper, `speculate`
 
 - A budget error (`MemoryLimitExceeded` / `OperationLimitExceeded`, directly or
   inside a compound error's sub-errors) is never absorbed. The memory and
-  operations were spent regardless of what a runtime would skip. It propagates
+  operations were spent regardless of what a runtime would skip. A read of a
+  refused symbol (`RefusedSymbol`, symbol-table.md) counts as one: the host
+  refused the value because no expression could read it within its budget. It propagates
   immediately: a conditional whose if-branch exceeds the budget does not evaluate
   the else-branch. `TypeTooDeep` (a type past `MAX_TYPE_DEPTH`, see
   type-system.md § Depth limit) is treated the same way: the sub-expression has

@@ -152,12 +152,14 @@ This mirrors the PyO3 pattern used in the Python bindings where `PyJobTemplate` 
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `decodeJobTemplate` | `(document: string, format?: DocumentType, limits?: CallerLimits, supportedExtensions?: string[]) → JobTemplate` | Parse + validate a job template from a string. `format` defaults to `DocumentType.Yaml` (YAML is a superset of JSON, so this accepts either). `limits` lets the host impose additional caps on top of the spec-defined limits; omit for spec-only behavior. `supportedExtensions` restricts which OpenJD extensions the template may declare; omit to allow every extension `getSupportedExtensions()` lists (`openjd_model::ModelExtension::ALL`, which includes `ENV_PARAMS`), or pass `[]` to disable every extension. Mirrors the Python binding `decode_job_template_str`. Throws on failure. |
+| `decodeJobTemplate` | `(document: string, format?: DocumentType, limits?: CallerLimits, supportedExtensions?: string[]) → JobTemplate` | Parse + validate a job template from a string. `format` defaults to `DocumentType.Yaml` (YAML is a superset of JSON, so this accepts either). `limits` lets the host impose additional caps on top of the spec-defined limits; omit for spec-only behavior. `supportedExtensions` restricts which OpenJD extensions the template may declare; omit to allow every extension `getSupportedExtensions()` lists (`openjd_model::ModelExtension::ALL`, which includes `ENV_PARAMS` and the draft `CONTROL_FLOW`), or pass `[]` to disable every extension. Mirrors the Python binding `decode_job_template_str`. Throws on failure. |
 | `decodeJobTemplateFromObject` | `(obj: object, limits?: CallerLimits, supportedExtensions?: string[]) → JobTemplate` | Parse + validate from a pre-parsed JS object, skipping string parsing. Mirrors the Python binding `decode_job_template_dict`. |
 | `decodeEnvironmentTemplate` | `(document: string, format?: DocumentType, limits?: CallerLimits, supportedExtensions?: string[]) → EnvironmentTemplate` | As above, for environment templates. Mirrors `decode_environment_template_str`. |
 | `decodeEnvironmentTemplateFromObject` | `(obj: object, limits?: CallerLimits, supportedExtensions?: string[]) → EnvironmentTemplate` | As above, for environment templates. Mirrors `decode_environment_template_dict`. |
 
 Callers who want non-throwing validation use `try { decodeJobTemplate(...) } catch (e) { ... }` — matching how the Python bindings handle validation errors. There is no separate `validateTemplate` function.
+
+Template validation's warnings (RFC 0011's null-discard warning with `CONTROL_FLOW`, which `openjd_model::decode_job_template_with_warnings` returns) are not surfaced: `decodeJobTemplate` and `decodeJobTemplateFromObject` call `openjd_model::decode_job_template`, which drops them. Exposing them needs a new JS return shape, and is left for when the bindings take up `CONTROL_FLOW` beyond parsing.
 
 `DocumentType` is a top-level enum with variants `Yaml` and `Json`. Mirrors `openjd_model::parse::DocumentType` and the Python `openjd._openjd_rs.DocumentType`.
 
@@ -165,10 +167,10 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `maxStepCount` | `number` | Max number of steps in a job template. |
+| `maxStepCount` | `number` | Max number of steps in a job template; each top-level Step, loop, and loop body Step (`CONTROL_FLOW`, RFC 0013) counts once. |
 | `maxEnvCount` | `number` | Max number of environments (job + all step environments combined). |
 | `maxStepEnvironmentEntries` | `number` | Max number of `environment:` entries (`ENV_PARAMS`) in one Step's `dependencies`, counted as written: disabled and `required: false` entries count, `dependsOn` and `step` entries do not. Checked at template validation only, so `createJob` ignores it. |
-| `maxTaskCount` | `bigint` | Max total task count across all steps (checked after parameter spaces resolve). |
+| `maxTaskCount` | `bigint` | Max total task count across all steps (checked after parameter spaces resolve; with `CONTROL_FLOW`, across the Steps whose Tasks are known at job creation). The Rust per-Step limit `max_step_task_count` is not exposed. |
 | `maxStepScriptSize` | `number` | Max JSON-encoded size of a step script, in bytes. |
 | `maxEnvironmentSize` | `number` | Max JSON-encoded size of an environment, in bytes. |
 | `maxTemplateSize` | `number` | Max total template document size, in bytes. Checked before parsing begins. |
@@ -176,6 +178,15 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 | `maxResolvedDataLen` | `number` | Opt-in cap on each resolved embedded-file `data` value (§6.1.2 sets no spec limit). |
 | `maxEvalMemoryBytes` | `number` | Evaluation memory budget per format-string expression, in bytes. Omit for the spec-recommended 100 MB default. |
 | `maxEvalOperations` | `number` | Evaluation operation budget per format-string expression. Omit for the spec-recommended 10 M default. |
+
+The Rust fields `max_task_output_bytes` (the per-Task `CONTROL_FLOW` output size limit a
+runtime applies), `max_loop_value_bytes` (the RFC 0013 loop value limit, checked as a
+loop is bound and runs) and `max_loop_memory_bytes` (openjd-rs's limit on the memory a
+loop's values take) are not exposed: the bindings parse and create Jobs but run no Tasks
+and refuse loops, so all three are always `None`. Nor is `max_job_output_bytes` (the RFC
+0011 job output total), which is always `None` too: `createJob` evaluates only the job
+outputs concrete at creation, and the bindings do not expose `evaluateJobOutput` for the
+rest.
 
 `CallerLimits` is exposed as a plain object rather than an exported class: callers construct object literals and reuse them across calls with no `.free()` ceremony. Resolves review finding F4.
 
@@ -189,7 +200,7 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `createJob` | `(template: JobTemplate, params: Record<string, string>, pathOptions: PathParameterOptions, limits?: CallerLimits) → Job` | Create a fully resolved Job from a template and parameter values. Resolves all format strings, expands parameter spaces. `limits.maxTaskCount` is checked after expansion. `pathOptions` applies to Job Parameters only: `ENV_PARAMS` Environment parameter values evaluate with POSIX semantics (Expression Language §1.2.1), and a PATH value of any form is used as given (Template Schemas §4.5 item 3). `createJob` takes no Environment Templates: it calls the Rust `create_job`, so an enabled `environment:` dependency naming no Job Environment is an error unless it has `required: false`, in which case it has no effect. |
+| `createJob` | `(template: JobTemplate, params: Record<string, string>, pathOptions: PathParameterOptions, limits?: CallerLimits) → Job` | Create a fully resolved Job from a template and parameter values. Resolves all format strings, expands parameter spaces. `limits.maxTaskCount` is checked after expansion. `pathOptions` applies to Job Parameters only: `ENV_PARAMS` Environment parameter values evaluate with POSIX semantics (Expression Language §1.2.1), and a PATH value of any form is used as given (Template Schemas §4.5 item 3). `createJob` takes no Environment Templates: it calls the Rust `create_job`, so an enabled `environment:` dependency naming no Job Environment is an error unless it has `required: false`, in which case it has no effect. With `CONTROL_FLOW`, a Step may come back pending inputs (its `binding` names what it waits for, and its parameter space, host requirements, and resolved symbol table are absent) or skipped; the bindings do not expose `advanceStepBinding` to finish one. The Job's `toJSON()` includes its job outputs (`outputs`), each with `evaluated` when `createJob` evaluated it; the bindings do not expose `evaluateJobOutput` for the rest. A job output that fails at creation makes `createJob` throw. A Job with a loop (`CONTROL_FLOW`, RFC 0013) makes it throw `createJob does not support loops (CONTROL_FLOW, RFC 0013) yet: the Job has loop '<name>'.`, because the bindings expose only Steps; `JobTemplate` validation accepts loops. |
 | `preprocessJobParameters` | `(template: JobTemplate, rawValues: Record<string, string>, pathOptions: PathParameterOptions) → Map<string, ExprValue>` | Coerce raw string parameter values to typed ExprValues per the parameter definitions. |
 | `mergeJobParameterDefinitions` | `(templates: (JobTemplate \| EnvironmentTemplate)[]) → JobParameterDefinition[]` | Merge parameter definitions from multiple templates per the spec's merging rules. |
 | `evaluateLetBindings` | `(bindings: string[], symbols: SymbolTable) → SymbolTable` | Evaluate `let` bindings and add results to the symbol table. |
@@ -257,6 +268,7 @@ Returned by `createJob`. All format strings are resolved.
 | `steps` | `Step[]` |
 | `jobEnvironments` | `Environment[]` |
 | `parameters` | `Map<string, ExprValue>` |
+| `outputs` | `object[] \| undefined` — `CONTROL_FLOW` job outputs, in `toJSON()` (`name`, `type`, `unit`, `constraints`, `objectType`, `description`, `value`, and `evaluated`: absent while pending, `{state: "VALUE", value: ...}`, or `{state: "NULL"}` for no value) |
 
 `Job.enteredJobEnvironments(stepIndex)` returns the Job Environments the Step at that 0-based index
 enters, as `{document, environment}[]` (see below).
@@ -289,6 +301,10 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or
   `ATTRIBUTE`.
 - `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
+- With `CONTROL_FLOW`, a Step pending its `enableIf` has neither `environments` nor
+  `environmentParameters` yet: its Environment selection, made at Job creation, is in
+  `binding.environmentSelection` and is applied once the `enableIf` is `true`, which the bindings
+  do not expose.
 - `hostRequirements` is the Step's combined host requirements (Template Schemas §3.3.3), in the
   same `{amounts, attributes}` shape, `undefined` when none are left once the requirements that
   resolve to nothing are discarded (§3.3). A conflict makes `createJob` throw.
@@ -404,7 +420,7 @@ Environments an `enableIf` disables or a group supersedes are left out of
 
 #### `StepParameterSpaceIterator`
 
-| Constructor | `new StepParameterSpaceIterator(job: Job, stepName: string)` — the tasks of the named step; throws `Job has no step named '<name>'` for an unknown name. A step with no parameter space has one task with no parameters. |
+| Constructor | `new StepParameterSpaceIterator(job: Job, stepName: string)` — the tasks of the named step; throws `Job has no step named '<name>'` for an unknown name. A step with no parameter space has one task with no parameters. A `CONTROL_FLOW` step that `createJob` returned pending inputs gives its Tasks once they are known (its Task enumeration group has evaluated while another group waits), and before then throws `Step '<name>' is pending inputs (CONTROL_FLOW), so its Tasks are not known yet.`; a skipped step throws `Step '<name>' is skipped (CONTROL_FLOW), so it has no Tasks.` |
 |-------------|------|
 | `count` (getter) | `bigint` — Total task count (chunks, for a `CHUNK[INT]` parameter); `0n` for adaptive chunking (`targetRuntimeSeconds > 0`), whose chunk count depends on sizes chosen while running |
 | `get(index: bigint)` | `Map<string, string>` — Task `index`'s parameter values as display strings. Throws `Index <n> out of range` for a negative index, one past the last task, and any index under adaptive chunking, which has no random access; throws `Index must be a bigint` for a non-`bigint`. The index is range-checked as a `bigint`, never wrapped modulo 2^64. |
@@ -526,6 +542,32 @@ All errors extend ECMAScript's `Error` class with a `.message` property.
 | `ActionStatus` / `SessionStatus` | Runtime-only concept |
 
 Sessions are excluded because they manage OS processes and filesystem I/O, which are not available in the browser WASM sandbox. The sessions crate could be exposed in a future Node.js (non-browser) target via wasi or napi.
+
+### Loops (`CONTROL_FLOW`, RFC 0013): not supported for now
+
+The bindings do not support loops, and this is a decision, not an omission to fill in
+piecemeal. `decodeJobTemplate` validates a template with loops, as the Rust model does,
+but `createJob` refuses a Job that has one (`createJob does not support loops
+(CONTROL_FLOW, RFC 0013) yet: the Job has loop '<name>'.`), and `JobTemplate.stepCount`
+counts the top-level entries of `steps`, so a loop's body Steps are not in it.
+
+The reasons:
+
+- Supporting loops means a new JS surface, not a flag: a Job's loops, their bindings, and
+  their body Steps, plus the loop functions a caller drives (`advanceLoopBinding`,
+  `startIteration`, `evaluateIterationBoundary`, and the rest). The bindings expose only
+  Steps (`stepNames`, the Step accessors, and `StepParameterSpaceIterator` know only
+  `job.steps`), and do not expose `advanceStepBinding` or `evaluateJobOutput` either, so a
+  JS caller could not run a loop even if `createJob` returned one.
+- The crate is experimental, and the JS bindings are outside the scope of the
+  `CONTROL_FLOW` RFCs (0011, 0012, and 0013), which specify templates and runtimes, not
+  language bindings. Their first users (template viewers and validators) need
+  `decodeJobTemplate`, which already handles loops.
+- Refusing is better than returning a Job whose loops a caller cannot see: a JS caller
+  would otherwise read a Job that silently lacks the loop's Steps.
+
+This is to be revisited before the `CONTROL_FLOW` RFCs go upstream. Adding loop support
+would also make `stepCount` include body Steps, or add a count that does.
 
 ## Size Budget
 

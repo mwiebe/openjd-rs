@@ -1889,3 +1889,24 @@ fn repr_python_escapes_inside_a_nested_list() {
         r"ExprValue([['a\nb']], type='list[list[string]]')"
     );
 }
+
+#[test]
+fn kept_spelling_len_is_the_kept_spellings_byte_length() {
+    // 25 bytes, past a 16-byte block boundary, so an off-by-one shows.
+    let spelling = "1.00000000000000000000000";
+    assert_eq!(spelling.len(), 25);
+    assert_eq!(
+        Float64::with_str(1.0, spelling.to_string())
+            .unwrap()
+            .kept_spelling_len(),
+        Some(25)
+    );
+    // A signed zero keeps its unsigned text.
+    assert_eq!(
+        Float64::with_str(-0.0, "-0.0".to_string())
+            .unwrap()
+            .kept_spelling_len(),
+        Some(3)
+    );
+    assert_eq!(Float64::new(1.5).unwrap().kept_spelling_len(), None);
+}

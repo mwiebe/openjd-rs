@@ -13,6 +13,10 @@ use crate::template::expr_field::ExprFieldEval;
 use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
 
+use super::super::null_discard::NullableLets;
+use super::super::steps_scope::{
+    add_control_flow_scope, StepsFieldScope, StepsReader, StepsRefContext,
+};
 use super::eval::FsEval;
 use super::host_requirements::HostRequirementsStandards;
 use super::lets::{let_names, validate_let_bindings};
@@ -148,7 +152,7 @@ fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &Sy
 }
 
 /// A step's template-scope symtab with its step-level `let` bindings
-/// evaluated in, built by [`FsCtx::step_let_scope`] (or from [`RetainedBindings`])
+/// evaluated in, built by [`FsCtx::step_let_scope_for`] (or from [`RetainedBindings`])
 /// and shared by the sites of one step when evaluating them reported
 /// nothing.
 pub(super) struct StepLetScope {
@@ -237,9 +241,17 @@ fn exact_heap_size(value: &ExprValue) -> Option<usize> {
 /// document's own Job Parameters, the extensions that change a scope, the
 /// evaluators, the limits and the standard capabilities. Its methods build
 /// the scopes of Template Schemas §7.3.2.
+#[derive(Clone)]
 pub(super) struct FsCtx<'a> {
     pub(super) ctx: &'a ValidationContext,
     pub(super) params: Option<&'a [JobParameterDefinition]>,
+    /// `CONTROL_FLOW`, set by [`validate_format_strings`](super::validate_format_strings) for a Job
+    /// Template: its fields see the `Steps.*`, `Loop.*`, and `RawLoop.*`
+    /// symbols their location allows, and a reference that is not
+    /// available is explained ([`steps_scope`](super::super::steps_scope)).
+    /// `None` for an Environment Template and the job-creation re-checks,
+    /// which only see templates that passed this check.
+    pub(super) cf: Option<&'a JobTemplate>,
     /// `EXPR`: `let`, `Job.*`, `Step.Name`, the comprehension-variable
     /// rules, and the whole-field STRING, PATH and FLOAT `range`.
     /// [`FsEval`] carries the same flag for expressions beyond a reference.
@@ -252,9 +264,9 @@ pub(super) struct FsCtx<'a> {
     /// Environment Template, which has no Steps.
     pub(super) template_expr: bool,
     /// Template scope: no host functions.
-    pub(super) template: FsEval,
+    pub(super) template: FsEval<'a>,
     /// Session and task scopes: host functions type-check, unresolved.
-    pub(super) host: FsEval,
+    pub(super) host: FsEval<'a>,
     /// Expression fields (`enableIf`), in template scope.
     pub(super) field: ExprFieldEval,
     pub(super) limits: super::EffectiveLimits,
@@ -282,6 +294,7 @@ impl<'a> FsCtx<'a> {
         Self {
             ctx,
             params,
+            cf: None,
             expr: ctx.profile.has_extension(ModelExtension::Expr),
             env_params,
             template_expr: false,
@@ -293,8 +306,66 @@ impl<'a> FsCtx<'a> {
                 amounts,
                 attribute_names: attributes.iter().map(|(name, _)| *name).collect(),
                 attributes,
+                values_checked: true,
             },
         }
+    }
+
+    /// Add the `Steps.*`, `Loop.*`, and `RawLoop.*` symbols `reader` may
+    /// read in `scope` to `symtab`, with `CONTROL_FLOW`.
+    pub(super) fn seed_steps(
+        &self,
+        symtab: &mut SymbolTable,
+        reader: StepsReader,
+        scope: StepsFieldScope,
+    ) {
+        if let Some(jt) = self.cf {
+            add_control_flow_scope(symtab, jt, reader, scope).expect("symtab");
+        }
+    }
+
+    /// The `Steps.*` reference context for `reader` in `scope`, with
+    /// `CONTROL_FLOW`.
+    pub(super) fn steps_ref(
+        &self,
+        reader: StepsReader,
+        scope: StepsFieldScope,
+    ) -> Option<StepsRefContext<'a>> {
+        self.cf.map(|jt| StepsRefContext { jt, reader, scope })
+    }
+
+    /// This context with `lets` as the session- and task-scope `let`
+    /// bindings that read a `Steps.*` value of type `T?`.
+    pub(super) fn with_host_lets<'b>(&self, lets: &'b NullableLets) -> FsCtx<'b>
+    where
+        'a: 'b,
+    {
+        let mut f: FsCtx<'b> = self.clone();
+        f.host = self.host.with_nullable_lets(Some(lets));
+        f
+    }
+
+    /// This context for the fields of `reader`: its evaluators explain a
+    /// `Steps.*` reference `reader` may not read, and know `lets`, the
+    /// `let` bindings in scope that read a `Steps.*` value of type `T?`.
+    pub(super) fn for_reader<'b>(
+        &self,
+        reader: StepsReader,
+        lets: Option<&'b NullableLets>,
+    ) -> FsCtx<'b>
+    where
+        'a: 'b,
+    {
+        let mut f: FsCtx<'b> = self.clone();
+        f.template = self
+            .template
+            .with_steps(self.steps_ref(reader, StepsFieldScope::Template))
+            .with_nullable_lets(lets);
+        f.host = self
+            .host
+            .with_steps(self.steps_ref(reader, StepsFieldScope::Host))
+            .with_nullable_lets(lets);
+        f
     }
 
     /// The template scope (§7.3.2): `RawParam.*` and the non-PATH
@@ -334,18 +405,34 @@ impl<'a> FsCtx<'a> {
     }
 
     /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
-    /// with, under `EXPR`, the Step's `let` bindings evaluated in by
-    /// `validate_let_bindings`, which reports into `errors`. The scope of
-    /// the Step's `hostRequirements`, `parameterSpace`, `environment:`
-    /// entries, `timeout`s, and Step Environment `enableIf`s. Without
-    /// `EXPR` it evaluates nothing, and the Step body reports the `let`.
-    pub(super) fn step_let_scope(
+    /// with `reader`'s `Steps.*`, `Loop.*`, and `RawLoop.*` symbols
+    /// ([`seed_steps`](Self::seed_steps)) and, under `EXPR`, the Step's
+    /// `let` bindings evaluated in by `validate_let_bindings`, which reports
+    /// into `errors`. The scope of the Step's `hostRequirements`,
+    /// `parameterSpace`, `environment:` entries, `timeout`s, and Step
+    /// Environment `enableIf`s. Without `EXPR` it evaluates nothing, and the
+    /// Step body reports the `let`.
+    pub(super) fn step_let_scope_for(
         &self,
+        step: &StepTemplate,
+        reader: StepsReader,
+        step_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> StepLetScope {
+        let mut base = self.step_base_scope();
+        self.seed_steps(&mut base, reader, StepsFieldScope::Template);
+        self.step_let_scope_from(base, step, step_path, errors)
+    }
+
+    /// `base` with, under `EXPR`, `step`'s `let` bindings evaluated in.
+    fn step_let_scope_from(
+        &self,
+        base: SymbolTable,
         step: &StepTemplate,
         step_path: &[PathElement],
         errors: &mut ValidationErrors,
     ) -> StepLetScope {
-        let mut symtab = self.step_base_scope();
+        let mut symtab = base;
         let mut names = HashSet::new();
         if let (true, Some(bindings)) = (self.expr, &step.let_bindings) {
             validate_let_bindings(
@@ -468,7 +555,7 @@ impl<'a> FsCtx<'a> {
         let_path: &[PathElement],
         enclosing: &HashSet<String>,
         symtab: &mut SymbolTable,
-        ev: &FsEval,
+        ev: &FsEval<'_>,
         errors: &mut ValidationErrors,
     ) {
         let Some(bindings) = bindings else { return };
@@ -579,7 +666,7 @@ mod tests {
         let jt = crate::template::test_support::template_with_every_task_parameter_type();
         let ctx = jt.default_validation_context();
         let f = FsCtx::new(&ctx, jt.parameter_definitions.as_deref());
-        let step = &jt.steps[0];
+        let step = jt.steps[0].as_step().unwrap();
         let symtab = f.task_scope(step, &SymbolTable::new());
         let defs = &step
             .parameter_space

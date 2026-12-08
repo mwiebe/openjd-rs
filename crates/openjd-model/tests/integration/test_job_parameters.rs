@@ -287,6 +287,25 @@ fn test_int_param_default_not_int() {
     );
 }
 
+/// A number outside the `i64` range is an error, not clamped to `i64::MAX`
+/// or `i64::MIN` (`FlexInt`).
+#[test]
+fn test_int_param_number_outside_i64() {
+    for (value, shown) in [("1e20", "1e+20"), ("-1e19", "-1e+19")] {
+        check_err(
+            &job_with_param(&format!(
+                r#"{{"name": "Foo", "type": "INT", "default": {value}}}"#
+            )),
+            &[&format!(
+                "Expected an integer from -9223372036854775808 to 9223372036854775807, got {shown}"
+            )],
+        );
+    }
+    decode_ok(&job_with_param(
+        r#"{"name": "Foo", "type": "INT", "default": -9223372036854775808, "maxValue": 4.0}"#,
+    ));
+}
+
 #[test]
 fn test_int_param_min_greater_than_max() {
     check_err(

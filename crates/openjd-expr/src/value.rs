@@ -243,6 +243,14 @@ impl Float64 {
     pub fn value(&self) -> f64 {
         self.value
     }
+    /// The byte length of the spelling this value keeps on the heap (what
+    /// [`with_str`](Self::with_str) keeps of the literal: the literal itself,
+    /// except that a signed zero keeps its unsigned text), or `None` when it
+    /// keeps none and displays its value's shortest form.
+    pub fn kept_spelling_len(&self) -> Option<usize> {
+        self.original.as_ref().map(|s| s.len())
+    }
+
     /// Byte length of the preserved display representation without allocating.
     pub(crate) fn display_len(&self) -> usize {
         self.original.as_ref().map_or_else(

@@ -92,7 +92,7 @@ impl From<SymbolTableError> for crate::error::ExpressionError {
     }
 }
 
-/// Entry in a symbol table: either a nested table or a value.
+/// Entry in a symbol table: a nested table, a value, or a refused symbol.
 #[derive(Debug, Clone)]
 #[allow(
     missing_docs,
@@ -101,6 +101,12 @@ impl From<SymbolTableError> for crate::error::ExpressionError {
 pub enum SymbolTableEntry {
     Table(SymbolTable),
     Value(ExprValue),
+    /// A symbol that exists but whose value the host refused to build, with
+    /// the reason (see [`SymbolTable::set_refused`]). An expression that
+    /// reads it fails with
+    /// [`ExpressionErrorKind::RefusedSymbol`](crate::error::ExpressionErrorKind::RefusedSymbol);
+    /// one that only mentions it, in a branch it does not take, does not.
+    Refused(String),
 }
 
 /// Hierarchical symbol table mapping names to values or nested tables.
@@ -172,6 +178,38 @@ impl SymbolTable {
     }
 
     fn set_value(&mut self, key: &str, value: ExprValue) -> Result<(), SymbolTableError> {
+        self.set_entry(key, SymbolTableEntry::Value(value))
+    }
+
+    /// Mark the symbol at a dotted path as refused, with `reason`: it exists,
+    /// but it has no value, and an expression that reads it fails with
+    /// [`ExpressionErrorKind::RefusedSymbol`](crate::error::ExpressionErrorKind::RefusedSymbol),
+    /// `'<key>' cannot be read: <reason>`. A host uses this for a value it
+    /// will not build, such as one too large for any expression to read, so
+    /// that an expression fails only when it reads the value, as it would if
+    /// the value were there. The failure propagates as a budget error does:
+    /// a construct that absorbs a value error in a branch it cannot decide
+    /// does not absorb it.
+    ///
+    /// Errors as [`set`](Self::set) does.
+    pub fn set_refused(
+        &mut self,
+        key: &str,
+        reason: impl Into<String>,
+    ) -> Result<(), SymbolTableError> {
+        self.set_entry(key, SymbolTableEntry::Refused(reason.into()))
+    }
+
+    /// The reason the symbol at a dotted path was refused, if it was (see
+    /// [`set_refused`](Self::set_refused)).
+    pub fn refusal(&self, key: &str) -> Option<&str> {
+        match self.get(key) {
+            Some(SymbolTableEntry::Refused(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    fn set_entry(&mut self, key: &str, value: SymbolTableEntry) -> Result<(), SymbolTableError> {
         let Some((prefix, last)) = key.rsplit_once('.') else {
             if matches!(self.table.get(key), Some(SymbolTableEntry::Table(_))) {
                 return Err(SymbolTableError {
@@ -179,8 +217,7 @@ impl SymbolTable {
                     conflict: key.to_string(),
                 });
             }
-            self.table
-                .insert(key.to_string(), SymbolTableEntry::Value(value));
+            self.table.insert(key.to_string(), value);
             return Ok(());
         };
         let mut current = self;
@@ -216,7 +253,7 @@ impl SymbolTable {
                 conflict: last,
             });
         }
-        current.table.insert(last, SymbolTableEntry::Value(value));
+        current.table.insert(last, value);
         Ok(())
     }
 
@@ -238,7 +275,9 @@ impl SymbolTable {
                     current = t;
                     part = next;
                 }
-                (Some(_), SymbolTableEntry::Value(_)) => return None,
+                (Some(_), SymbolTableEntry::Value(_) | SymbolTableEntry::Refused(_)) => {
+                    return None
+                }
             }
         }
     }
@@ -273,7 +312,8 @@ impl SymbolTable {
         self.table.keys().map(|s| s.as_str())
     }
 
-    /// Collect all leaf symbol paths (dotted names) in this table.
+    /// Collect all leaf symbol paths (dotted names) in this table: its
+    /// values and its refused symbols.
     ///
     /// If `prefix` is non-empty, each returned path is prefixed with
     /// `"{prefix}."`. Use `""` for a top-level walk.
@@ -299,7 +339,7 @@ impl SymbolTable {
                 format!("{prefix}.{key}")
             };
             match entry {
-                SymbolTableEntry::Value(_) => out.push(path),
+                SymbolTableEntry::Value(_) | SymbolTableEntry::Refused(_) => out.push(path),
                 SymbolTableEntry::Table(sub) => sub.collect_paths(&path, out),
             }
         }
@@ -309,9 +349,8 @@ impl SymbolTable {
     pub fn merge_from(&mut self, other: &SymbolTable) {
         for (key, entry) in &other.table {
             match entry {
-                SymbolTableEntry::Value(v) => {
-                    self.table
-                        .insert(key.clone(), SymbolTableEntry::Value(v.clone()));
+                SymbolTableEntry::Value(_) | SymbolTableEntry::Refused(_) => {
+                    self.table.insert(key.clone(), entry.clone());
                 }
                 SymbolTableEntry::Table(sub) => match self.table.get_mut(key) {
                     Some(SymbolTableEntry::Table(existing)) => existing.merge_from(sub),
@@ -329,26 +368,28 @@ impl serde::Serialize for SymbolTable {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let paths = self.all_paths("");
-        // Collect only resolved values — skip Unresolved entries
-        let entries: Vec<_> = paths
+        // Collect resolved values and refused symbols — skip Unresolved
+        // entries. A refused symbol is `{"name", "refused": <reason>}`.
+        let entries: Vec<serde_json::Value> = paths
             .iter()
-            .filter_map(|p| {
-                self.get_value(p).and_then(|v| {
-                    if matches!(v, ExprValue::Unresolved(_)) {
-                        None
-                    } else {
-                        Some((p, v))
-                    }
-                })
+            .filter_map(|p| match self.get(p)? {
+                SymbolTableEntry::Value(ExprValue::Unresolved(_)) | SymbolTableEntry::Table(_) => {
+                    None
+                }
+                SymbolTableEntry::Value(value) => Some(serde_json::json!({
+                    "name": p,
+                    "value": value.transport_value(),
+                    "type": value.expr_type().to_string(),
+                })),
+                SymbolTableEntry::Refused(why) => Some(serde_json::json!({
+                    "name": p,
+                    "refused": why,
+                })),
             })
             .collect();
         let mut seq = s.serialize_seq(Some(entries.len()))?;
-        for (path, value) in entries {
-            seq.serialize_element(&serde_json::json!({
-                "name": path,
-                "value": value.transport_value(),
-                "type": value.expr_type().to_string(),
-            }))?;
+        for entry in entries {
+            seq.serialize_element(&entry)?;
         }
         seq.end()
     }
@@ -370,6 +411,11 @@ impl<'de> serde::Deserialize<'de> for SymbolTable {
                 .get("name")
                 .and_then(|n| n.as_str())
                 .ok_or_else(|| serde::de::Error::missing_field("name"))?;
+            if let Some(why) = refused_reason(entry).map_err(serde::de::Error::custom)? {
+                st.set_refused(name, why)
+                    .map_err(serde::de::Error::custom)?;
+                continue;
+            }
             let type_str = entry
                 .get("type")
                 .and_then(|t| t.as_str())
@@ -387,6 +433,16 @@ impl<'de> serde::Deserialize<'de> for SymbolTable {
             st.set(name, value).map_err(serde::de::Error::custom)?;
         }
         Ok(st)
+    }
+}
+
+/// The reason of a transport entry for a refused symbol
+/// (`{"name", "refused": <reason>}`), `None` for a value entry.
+fn refused_reason(entry: &serde_json::Value) -> Result<Option<&str>, String> {
+    match entry.get("refused") {
+        None => Ok(None),
+        Some(serde_json::Value::String(why)) => Ok(Some(why)),
+        Some(_) => Err("SerializedSymbolTable: 'refused' must be a string".to_string()),
     }
 }
 
@@ -448,12 +504,16 @@ impl SerializedSymbolTable {
     }
 
     /// The transport array's entries, each `{name, type, value}` with its
-    /// name and type read and its value not yet decoded.
+    /// name and type read and its value not yet decoded. A refused symbol's
+    /// entry (`{name, refused}`, see [`SymbolTable::set_refused`]) has no
+    /// type or value and is not listed; [`to_symtab`](Self::to_symtab)
+    /// restores it.
     ///
     /// Returns an error, before reading any entry, if the transport value
     /// is not an array or holds more than [`MAX_SYMBOL_TABLE_ENTRIES`]
-    /// entries. Each entry is then read in turn: its `name` and `type` must
-    /// be strings, `type` must parse as an [`ExprType`], and `value` must be
+    /// entries. Each entry is then read in turn: its `name` must be a
+    /// string, a `refused` reason must be a string, and otherwise its `type`
+    /// must be a string that parses as an [`ExprType`], and `value` must be
     /// present.
     pub fn entries(
         &self,
@@ -461,6 +521,19 @@ impl SerializedSymbolTable {
         impl Iterator<Item = Result<SerializedSymbolTableEntry<'_>, SerializedSymbolTableError>>,
         SerializedSymbolTableError,
     > {
+        Ok(self
+            .raw_entries()?
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match read_entry(index, entry) {
+                Ok(RawEntry::Value(e)) => Some(Ok(e)),
+                Ok(RawEntry::Refused { .. }) => None,
+                Err(e) => Some(Err(e)),
+            }))
+    }
+
+    /// The transport array, checked against [`MAX_SYMBOL_TABLE_ENTRIES`].
+    fn raw_entries(&self) -> Result<&[serde_json::Value], SerializedSymbolTableError> {
         let arr = self
             .0
             .as_array()
@@ -468,33 +541,15 @@ impl SerializedSymbolTable {
         if arr.len() > MAX_SYMBOL_TABLE_ENTRIES {
             return Err(SerializedSymbolTableError::TooManyEntries(arr.len()));
         }
-        Ok(arr.iter().enumerate().map(|(index, entry)| {
-            let name = entry
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or(SerializedSymbolTableError::NoName(index))?;
-            let type_str = entry
-                .get("type")
-                .and_then(|t| t.as_str())
-                .ok_or_else(|| SerializedSymbolTableError::NoType(name.to_string()))?;
-            let ty =
-                ExprType::parse(type_str).map_err(|e| SerializedSymbolTableError::BadType {
-                    name: name.to_string(),
-                    type_str: type_str.to_string(),
-                    reason: e.to_string(),
-                })?;
-            let value = entry
-                .get("value")
-                .ok_or_else(|| SerializedSymbolTableError::NoValue(name.to_string()))?;
-            Ok(SerializedSymbolTableEntry { name, ty, value })
-        }))
+        Ok(arr)
     }
 
     /// Deserialize to a `SymbolTable` with the given path format.
     ///
     /// Path values in the transport format are plain strings; this method
     /// reconstructs them as `ExprValue::Path` with separators normalized
-    /// to the specified format.
+    /// to the specified format. A refused symbol's entry becomes a refused
+    /// symbol ([`SymbolTable::set_refused`]).
     ///
     /// Returns an error if [`entries`](Self::entries) does, or if a value
     /// does not decode to its type.
@@ -503,13 +558,22 @@ impl SerializedSymbolTable {
         path_format: crate::path_mapping::PathFormat,
     ) -> Result<SymbolTable, String> {
         let mut st = SymbolTable::new();
-        for entry in self.entries().map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let value = entry
-                .decode(path_format)
-                .map_err(|e| format!("SerializedSymbolTable: {e}"))?;
-            st.set(entry.name, value)
-                .map_err(|e| format!("SerializedSymbolTable: {e}"))?;
+        for (index, raw) in self
+            .raw_entries()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .enumerate()
+        {
+            match read_entry(index, raw).map_err(|e| e.to_string())? {
+                RawEntry::Refused { name, reason } => st.set_refused(name, reason),
+                RawEntry::Value(entry) => {
+                    let value = entry
+                        .decode(path_format)
+                        .map_err(|e| format!("SerializedSymbolTable: {e}"))?;
+                    st.set(entry.name, value)
+                }
+            }
+            .map_err(|e| format!("SerializedSymbolTable: {e}"))?;
         }
         Ok(st)
     }
@@ -550,6 +614,48 @@ impl SerializedSymbolTableEntry<'_> {
     }
 }
 
+/// One entry of a transport array, as [`read_entry`] reads it.
+enum RawEntry<'a> {
+    /// A `{name, type, value}` entry.
+    Value(SerializedSymbolTableEntry<'a>),
+    /// A refused symbol's `{name, refused}` entry.
+    Refused { name: &'a str, reason: &'a str },
+}
+
+/// Read the transport entry at `index`: its name, then a `refused` reason
+/// if it has one, otherwise its type and value.
+fn read_entry(
+    index: usize,
+    entry: &serde_json::Value,
+) -> Result<RawEntry<'_>, SerializedSymbolTableError> {
+    let name = entry
+        .get("name")
+        .and_then(|n| n.as_str())
+        .ok_or(SerializedSymbolTableError::NoName(index))?;
+    if let Some(reason) = refused_reason(entry)
+        .map_err(|_| SerializedSymbolTableError::BadRefusal(name.to_string()))?
+    {
+        return Ok(RawEntry::Refused { name, reason });
+    }
+    let type_str = entry
+        .get("type")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| SerializedSymbolTableError::NoType(name.to_string()))?;
+    let ty = ExprType::parse(type_str).map_err(|e| SerializedSymbolTableError::BadType {
+        name: name.to_string(),
+        type_str: type_str.to_string(),
+        reason: e.to_string(),
+    })?;
+    let value = entry
+        .get("value")
+        .ok_or_else(|| SerializedSymbolTableError::NoValue(name.to_string()))?;
+    Ok(RawEntry::Value(SerializedSymbolTableEntry {
+        name,
+        ty,
+        value,
+    }))
+}
+
 /// Why [`SerializedSymbolTable::entries`] rejected a transport value or one
 /// of its entries, naming the entry by index or name. `Display` gives the
 /// message [`SerializedSymbolTable::to_symtab`] reports.
@@ -575,6 +681,8 @@ pub enum SerializedSymbolTableError {
     },
     /// The entry with this name has no `value`.
     NoValue(String),
+    /// The entry with this name has a `refused` reason that is not a string.
+    BadRefusal(String),
 }
 
 impl std::fmt::Display for SerializedSymbolTableError {
@@ -592,6 +700,7 @@ impl std::fmt::Display for SerializedSymbolTableError {
                 type_str, reason, ..
             } => write!(f, "bad type '{type_str}': {reason}"),
             Self::NoValue(_) => f.write_str("missing 'value' field"),
+            Self::BadRefusal(_) => f.write_str("'refused' must be a string"),
         }
     }
 }

@@ -16,6 +16,7 @@ pub(crate) mod helper_binary;
 pub mod let_bindings;
 pub mod limits;
 pub mod logging;
+pub(crate) mod output_vars;
 pub mod runner;
 pub mod session;
 pub mod session_user;
@@ -54,6 +55,10 @@ mod helper_framer;
 #[path = "helper/src/protocol.rs"]
 #[allow(dead_code)]
 mod helper_protocol;
+// `helper_protocol`'s own tests name the framer as `crate::framer`, as the
+// helper crate does.
+#[cfg(test)]
+use helper_framer as framer;
 
 /// Crate-internal parsers exposed for the fuzz harness in `fuzz/`.
 ///
@@ -84,7 +89,10 @@ pub mod fuzzing {
     }
 
     /// `subprocess::process_line`: run one decoded output line through the
-    /// filter exactly as the subprocess reader does. Returns the display
+    /// filter exactly as the subprocess reader does for an Action that
+    /// reports no output values (`CONTROL_FLOW`'s `openjd_output_var`
+    /// directives are then ordinary output, so the line has no
+    /// [`LineOutcome`](crate::output_vars::LineOutcome)). Returns the display
     /// line, whether it passes through to the log, every `ActionMessage`
     /// the line produced, and whether it reported `openjd_fail`.
     pub fn process_line(
@@ -95,7 +103,7 @@ pub mod fuzzing {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut saw_fail = false;
         let (display, pass_through) =
-            crate::subprocess::process_line(line, filter, session_id, &tx, &mut saw_fail);
+            crate::subprocess::process_line(line, None, filter, session_id, &tx, &mut saw_fail);
         drop(tx);
         let mut messages = Vec::new();
         while let Ok(m) = rx.try_recv() {
@@ -104,11 +112,19 @@ pub mod fuzzing {
         (display, pass_through, messages, saw_fail)
     }
 }
+// Recognizing `@` output directives and reading their files is shared with
+// the cross-user helper, which does it as the job user; a same-user Session
+// does it here. Same `#[path]` technique as the framer above.
+// The `@` recognizer is the helper's; this crate only tests it, against the
+// model's parser.
+#[path = "helper/src/output_file.rs"]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod output_file;
 
 // Re-export path mapping from openjd-expr (mirrors Python where sessions re-exports from expr)
 pub use openjd_expr::path_mapping;
 
-pub use action::{ActionMessage, ActionResult, ActionState};
+pub use action::{ActionMessage, ActionOutputs, ActionResult, ActionState};
 pub use action_status::ActionStatus;
 pub use error::SessionError;
 pub use limits::SessionLimits;
@@ -116,7 +132,8 @@ pub use logging::LogContent;
 pub use openjd_expr::path_mapping::{PathFormat, PathMappingRule};
 pub use runner::{CancelMethod, ScriptRunnerState};
 pub use session::{
-    EnvironmentIdentifier, Session, SessionCancelHandle, SessionConfig, SessionState,
+    EnvironmentIdentifier, EnvironmentOptions, EnvironmentOrigin, OutputCallbackType,
+    RunTaskOptions, Session, SessionCancelHandle, SessionConfig, SessionState,
 };
 #[cfg(windows)]
 pub use session_user::BadCredentialsError;

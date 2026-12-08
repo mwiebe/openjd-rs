@@ -539,7 +539,9 @@ fn decode_errors_name_their_location() {
         (
             "an unknown key in a later Step's action",
             job("", "", "        bogus: 1\n"),
-            format!("steps[1] -> script -> actions -> onRun -> bogus: unknown field `bogus`, {fields}"),
+            format!(
+                "steps[1] -> script -> actions -> onRun -> bogus: unknown field `bogus`, {fields}"
+            ),
         ),
         (
             "a value of the wrong type",
@@ -551,9 +553,10 @@ fn decode_errors_name_their_location() {
         (
             "an unknown key in a Step",
             job("", "  bogus: 1\n", ""),
-            "steps[1] -> bogus: unknown field `bogus`, expected one of `name`, `description`, `let`, \
-             `dependencies`, `stepEnvironments`, `hostRequirements`, `parameterSpace`, `script`, \
-             `bash`, `python`, `cmd`, `powershell`, `node`"
+            "steps[1] -> bogus: unknown field `bogus`, expected one of `name`, `description`, \
+             `enableIf`, `let`, `dependencies`, `stepEnvironments`, `hostRequirements`, \
+             `parameterSpace`, `outputVariables`, `script`, `bash`, `python`, `cmd`, `powershell`, \
+             `node`"
                 .to_string(),
         ),
         (
@@ -570,8 +573,8 @@ fn decode_errors_name_their_location() {
             "an unknown key at the top level",
             job("bogus: 1\n", "", ""),
             "bogus: unknown field `bogus`, expected one of `specificationVersion`, `$schema`, \
-             `extensions`, `name`, `description`, `parameterDefinitions`, `jobEnvironments`, \
-             `steps`"
+             `extensions`, `name`, `description`, `parameterDefinitions`, `jobOutputDefinitions`, \
+             `jobEnvironments`, `steps`"
                 .to_string(),
         ),
     ];

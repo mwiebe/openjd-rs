@@ -310,7 +310,9 @@ pub struct ChunkIntTaskParameterDefinition {
 ///   `IntOrFormatString::FormatString(fs)`
 ///
 /// Rejects any other string (including a malformed format string), a
-/// non-integral float, a boolean, null, an array, and an object.
+/// non-integral float, a number outside the `i64` range (rather than clamping
+/// it), a boolean, null, an array, and an object. An integer-valued float is
+/// accepted on purpose, as a YAML or JSON number that names an integer.
 #[derive(Debug, Clone)]
 #[allow(
     missing_docs,
@@ -335,21 +337,9 @@ impl<'de> Deserialize<'de> for IntOrFormatString {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let val = serde_json::Value::deserialize(deserializer)?;
         match &val {
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Ok(Self::Int(i))
-                } else if let Some(f) = n.as_f64() {
-                    if f.fract() == 0.0 {
-                        Ok(Self::Int(f as i64))
-                    } else {
-                        Err(serde::de::Error::custom(format!(
-                            "Expected integer, got float: {f}"
-                        )))
-                    }
-                } else {
-                    Err(serde::de::Error::custom("Invalid number"))
-                }
-            }
+            serde_json::Value::Number(n) => super::parameters::int_from_number(n)
+                .map(Self::Int)
+                .map_err(serde::de::Error::custom),
             serde_json::Value::String(s) => {
                 // If it contains format string interpolation, treat as FormatString
                 if s.contains("{{") {

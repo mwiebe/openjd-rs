@@ -132,10 +132,32 @@ fn check_values_for_static_name(
 
 /// The standard capability tables a `hostRequirements` check needs
 /// (§3.3.1.1, §3.3.2.1, §3.3.2.2), for the document's profile.
+#[derive(Clone)]
 pub(super) struct HostRequirementsStandards {
     pub(super) amounts: &'static [&'static str],
     pub(super) attribute_names: Vec<&'static str>,
     pub(super) attributes: &'static [(&'static str, &'static [&'static str])],
+    /// The values the format strings resolve to here are checked: always,
+    /// except for a Job Environment's in a Job Template that lists
+    /// `CONTROL_FLOW` when no Step known to be enabled certainly enters it
+    /// ([`job_environment_taken`]). RFC 0011 `<Environment>` item 3
+    /// ("Before Job creation") resolves an Environment's `hostRequirements`
+    /// per Step, so an error in its resolved values is made before Job
+    /// creation only for such a Step; the rest is checked as for a value job
+    /// creation may not evaluate ([`ResolvedConstraint::Deferred`]).
+    pub(super) values_checked: bool,
+}
+
+impl HostRequirementsStandards {
+    /// `c`, or [`ResolvedConstraint::Deferred`] of it when the values are
+    /// not checked here.
+    fn constraint<'c>(&self, c: &'c ResolvedConstraint<'c>) -> ResolvedConstraint<'c> {
+        if self.values_checked {
+            c.clone()
+        } else {
+            ResolvedConstraint::Deferred(c)
+        }
+    }
 }
 
 /// Whether a list item of an attribute's `anyOf` or `allOf` is known to
@@ -330,7 +352,7 @@ fn add_coercion_error(
 fn validate_attribute_values_expression(
     fs: &FormatString,
     hr_symtab: &SymbolTable,
-    template_ev: &FsEval,
+    template_ev: &FsEval<'_>,
     field_path: &[PathElement],
     constraint: &ResolvedConstraint<'_>,
     errors: &mut ValidationErrors,
@@ -440,6 +462,9 @@ pub(super) struct HostRequirementsRules {
 /// against `hr_symtab`, the scope its format strings resolve in: a Step's
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
 /// `let`), or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
+///
+/// With [`HostRequirementsStandards::values_checked`] false, nothing that
+/// depends on the resolved values is reported.
 pub(super) fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,
@@ -453,11 +478,13 @@ pub(super) fn validate_host_requirements_fs(
         known_value_checks,
     } = rules;
     let template_ev = &f.template;
+    let standards = &f.standards;
     let standard_amounts = f.standards.amounts;
     let standard_attr_names = &f.standards.attribute_names;
     let standard_attrs = f.standards.attributes;
-    // The whole-requirement checks of known values, made with ENV_PARAMS.
-    let known_value_checks = env_params && known_value_checks;
+    // The whole-requirement checks of known values, made with ENV_PARAMS,
+    // and only where the resolved values are checked.
+    let known_value_checks = env_params && known_value_checks && standards.values_checked;
     // §3.3.1.1 / §3.3.2.1: a capability name is `@fmtstring`, and its
     // constraints apply to the resolved name. The name's
     // expressions are checked against the symbols available when it
@@ -479,7 +506,7 @@ pub(super) fn validate_host_requirements_fs(
                 hr_symtab,
                 template_ev,
                 &path_field(&amt_path, "name"),
-                Some(&name_constraint),
+                Some(&standards.constraint(&name_constraint)),
                 errors,
             );
             let mut present = false;
@@ -499,7 +526,7 @@ pub(super) fn validate_host_requirements_fs(
                         hr_symtab,
                         template_ev,
                         &path_field(&amt_path, field),
-                        Some(&ResolvedConstraint::Float { positive, msg }),
+                        Some(&standards.constraint(&ResolvedConstraint::Float { positive, msg })),
                         errors,
                     );
                     present |= certainly_present(bound, bound_sr.as_ref());
@@ -523,12 +550,14 @@ pub(super) fn validate_host_requirements_fs(
                 env_params && amt.is_nullable(),
             ));
         }
-        check_known_names_unique(
-            &known_names,
-            helpers::CapabilityKind::Amount,
-            &amounts_path,
-            errors,
-        );
+        if standards.values_checked {
+            check_known_names_unique(
+                &known_names,
+                helpers::CapabilityKind::Amount,
+                &amounts_path,
+                errors,
+            );
+        }
     }
     if let Some(attrs) = &hr.attributes {
         let attrs_path = path_field(hr_path, "attributes");
@@ -544,16 +573,21 @@ pub(super) fn validate_host_requirements_fs(
                 hr_symtab,
                 template_ev,
                 &path_field(&attr_path, "name"),
-                Some(&name_constraint),
+                Some(&standards.constraint(&name_constraint)),
                 errors,
             );
             let known = known_capability_name(&attr.name, sr.as_ref());
             // The values are checked against the name when it is
             // known here, and against the resolved name at job
             // creation otherwise.
-            let capability_name = known.as_ref().map_or("", |k| k.name.as_str());
+            let capability_name = known
+                .as_ref()
+                .filter(|_| standards.values_checked)
+                .map_or("", |k| k.name.as_str());
             if let Some(k) = known.as_ref().filter(|k| !k.literal) {
-                check_values_for_static_name(&k.name, attr, standard_attrs, &attr_path, errors);
+                if standards.values_checked {
+                    check_values_for_static_name(&k.name, attr, standard_attrs, &attr_path, errors);
+                }
             }
             let attr_constraint = ResolvedConstraint::AttributeValue {
                 capability_name,
@@ -583,7 +617,7 @@ pub(super) fn validate_host_requirements_fs(
                                 hr_symtab,
                                 template_ev,
                                 &path_index(&field_path, k),
-                                Some(&attr_constraint),
+                                Some(&standards.constraint(&attr_constraint)),
                                 errors,
                             );
                             may_have_values |=
@@ -654,7 +688,7 @@ pub(super) fn validate_host_requirements_fs(
                             hr_symtab,
                             template_ev,
                             &field_path,
-                            &constraint,
+                            &standards.constraint(&constraint),
                             errors,
                         );
                         present |= certainly_present(fs, sr.as_ref());
@@ -666,11 +700,13 @@ pub(super) fn validate_host_requirements_fs(
             let kept = !env_params || present;
             known_names.push(compared_name(known, kept, env_params && attr.is_nullable()));
         }
-        check_known_names_unique(
-            &known_names,
-            helpers::CapabilityKind::Attribute,
-            &attrs_path,
-            errors,
-        );
+        if standards.values_checked {
+            check_known_names_unique(
+                &known_names,
+                helpers::CapabilityKind::Attribute,
+                &attrs_path,
+                errors,
+            );
+        }
     }
 }

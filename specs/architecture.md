@@ -37,6 +37,7 @@ openjd-rs/
 │   │       ├── template/       # The 2023-09 template model types and parsing (parse.rs)
 │   │       │   ├── validation/         # Revision-neutral validation entry points, limits and rules types
 │   │       │   └── validate_v2023_09/  # The 2023-09 validation passes
+│   │       ├── outputs/        # CONTROL_FLOW output directive parser and collector
 │   │       └── job/            # Instantiated job types, parameter space iteration, step dependency graph
 │   │           └── create_job/ # create_job: parameter resolution and template instantiation
 │   ├── openjd-sessions/        # Session runtime
@@ -50,7 +51,7 @@ openjd-rs/
 │   │           └── tests/      # Helper protocol tests
 │   ├── openjd-cli/             # The `openjd` binary
 │   │   └── src/                # main.rs (subcommand dispatch), check, summary, help, shared helpers
-│   │       └── run/            # `openjd run`: parameters, execution, result reporting
+│   │       └── run/            # `openjd run`: parameters, execution, result reporting, the CONTROL_FLOW scheduler simulator
 │   ├── openjd-snapshots/       # Job attachments snapshots (experimental)
 │   │   └── src/                # lib.rs plus manifest types, the codec (v2023 and v2025 encode and decode),
 │   │       │                   #   hashing, caches, and S3 helpers
@@ -131,6 +132,25 @@ Core template library. Depends on openjd-expr. Provides:
 - Capability definitions for host requirements
 - All v2023-09 model types
 - Re-exports of `format_string` and `symbol_table` from openjd-expr
+- `CONTROL_FLOW` output values: the `openjd_output_var` directive parser and collector
+- `CONTROL_FLOW` progressive step input binding: `create_job` decides each Step's
+  `enableIf` and evaluates each of its materialization groups (Task enumeration, host
+  selection, remaining) whose `Steps.*` inputs are concrete, in dependency order, leaving
+  the rest of the Step `PENDING_INPUTS`; `advance_step_binding` evaluates each further group
+  as upstream values arrive (assembled with `StepInputs::add_producer`) and fails the Step at
+  the first error; `attach_step_inputs` supplies a bound Step's host-scope `Steps.*` values
+  before its Tasks run
+- `CONTROL_FLOW` job outputs: `create_job` evaluates each `jobOutputDefinitions` entry whose
+  `Steps.*` inputs are concrete at creation (failing Job creation on an error), and a caller
+  evaluates the rest with `evaluate_job_output` as the Steps they read finish
+- `CONTROL_FLOW` loops (RFC 0013), with two evaluation stages of their own: `create_job`
+  and `advance_loop_binding` bind a loop (its `enableIf`, `maxIterations`, `initial`
+  values, and first `while`); at **iteration start**, `start_iteration` creates an instance
+  of every body Step with the iteration's `Loop.*` values, bound by the Step binding core,
+  and `advance_body_step_binding` advances them; at the **iteration boundary**,
+  `evaluate_iteration_boundary` evaluates the loop outputs, `until`, `next`, `while`, and
+  the bound, and decides whether the loop continues. Every loop failure the model returns
+  is final; the caller keeps each loop's progress
 
 ### openjd-sessions
 Runtime library. Depends on openjd-model and openjd-expr. Provides:
@@ -138,11 +158,25 @@ Runtime library. Depends on openjd-model and openjd-expr. Provides:
 - Action execution (subprocess management, process tree termination)
 - Running actions as another OS user through an embedded helper binary
 - Embedded files, session temp directories, and action output filtering and logging
+- `CONTROL_FLOW` output values: recognizing `openjd_output_var` directives in an action's
+  output, reading `@` files (as the job user, through the cross-user helper, when the
+  Session runs as another user), collecting each Task's values with the model's
+  `OutputCollector`, and returning them in `ActionResult::outputs`; and forward-mapping a
+  consumer's path-typed `Steps.*` inputs and a loop body Step instance's path-typed
+  `RawLoop.*` values (RFC 0013)
 - Re-exports path mapping from openjd-expr
 
 ### openjd-cli
 Binary crate (`openjd`). Depends on openjd-sessions, openjd-model, and openjd-expr.
 Commands: `check` (validate templates), `summary` (job/step summary), `run` (execute jobs locally).
+For a `CONTROL_FLOW` Job, `run` simulates a scheduler: it advances pending Steps with
+`advance_step_binding` as their producers finish, attaches `Steps.*` inputs, records each
+Task's outputs, and evaluates job outputs as their inputs become concrete; `summary` reports
+what is known of each pending Step and job output (see `cli/run.md`, `cli/summary.md`).
+`run` runs a loop's iterations one after another with `start_iteration`,
+`advance_body_step_binding`, and `evaluate_iteration_boundary`, naming each body Step
+instance `<Loop>[<N>].<Step>`; `summary` shows a loop's condition, bound, and body
+(RFC 0013).
 
 ### openjd-snapshots
 Job attachments library (experimental, see [Crate Status](#crate-status)). No dependency

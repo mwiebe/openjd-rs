@@ -216,12 +216,41 @@ Path mapping rules are JSON-only (no YAML support) because the `pathmapping-1.0`
 is defined as a JSON format in the OpenJD specification. The Python CLI also only accepts
 JSON for path mapping rules.
 
+## Step Inputs (`--step-inputs`, CONTROL_FLOW)
+
+`parse_step_inputs()` reads the `Steps.*` output values that a Step or loop run alone
+reads (see [run.md](run.md) § CONTROL_FLOW and § CONTROL_FLOW: loops for how they are
+checked and used). It accepts:
+
+- `file://path`: JSON when the file name ends in `.json`, YAML otherwise, read with the
+  same `MAX_FILE_INPUT_SIZE` cap as the other `file://` inputs;
+- inline JSON otherwise.
+
+The decoded value must be a map from `Steps.<Step>.Output.<Name>` to a value. A `PATH`
+or `LIST[PATH]` value is taken as the stored value, in the submission path context (the
+`RawOutput` form, RFC 0012 §Path values): it is not reverse-mapped with
+`--path-mapping-rules`, and its `Output` form is mapped forward with them, as a stored
+value is. It is checked as a reported value is, on this host, so it must be absolute in the
+host's path format: a Windows submission path such as `P:\x` cannot be given on a POSIX host
+(it is refused as relative), although a full run with a WINDOWS-source rule stores that
+form. Errors:
+
+- not valid inline JSON: `--step-inputs argument must be a JSON encoded map or a string
+  with the file:// prefix.`
+- decodes to something other than a map: `--step-inputs argument must be a map from
+  Steps.<Step>.Output.<Name> to a value when decoded.`
+- a missing or unreadable file: `Provided step inputs file '<path>' does not exist.` or
+  `Cannot read step inputs file '<path>': <error>`;
+- a file that does not parse: `Cannot parse step inputs file '<path>': <error>`.
+
 ## Extension Parsing
 
 The three commands that accept `--extensions` (`check`, `summary`, `run`) share one parser
 in `common.rs`. It trims and
 uppercases each comma-separated name, drops empty ones, and rejects any name not in
-`ModelExtension::ALL` with `Unsupported Open Job Description extension(s): <names>`.
+`ModelExtension::ALL` with `Unsupported Open Job Description extension(s): <names>`. With no
+`--extensions`, every `ModelExtension::ALL` name is enabled, including the draft
+`CONTROL_FLOW`; an empty `--extensions ""` enables none.
 
 Three cases:
 - `--extensions ""` → No extensions (strict base spec)

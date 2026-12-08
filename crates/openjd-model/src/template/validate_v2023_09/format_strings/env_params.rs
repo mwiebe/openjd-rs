@@ -2,6 +2,9 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+use std::collections::HashSet;
+
+use openjd_expr::eval::ParsedExpression;
 use openjd_expr::symbol_table::SymbolTable;
 use openjd_expr::types::ExprType;
 use openjd_expr::FormatString;
@@ -9,9 +12,12 @@ use openjd_expr::FormatString;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::expr_field;
 use crate::template::*;
-use crate::types::ValidationContext;
+use crate::types::{ModelExtension, ValidationContext};
 
+use super::super::steps_scope::{StepLocation, StepsReader};
 use super::eval::{add_fs_validation_error, FsEval};
+use super::host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
+use super::lets::evaluate_let_binding;
 use super::scope::FsCtx;
 use super::IndexedJobEnvironments;
 
@@ -33,15 +39,32 @@ pub(crate) struct KnownEnableIfs {
     entries: Vec<Vec<Option<bool>>>,
     /// Per Step, per `stepEnvironments` entry.
     step_environments: Vec<Vec<Option<bool>>>,
+    /// Per Step: whether it is known to be enabled (`CONTROL_FLOW`, RFC
+    /// 0011 `<Environment>` item 3, "Known to be enabled"): its `enableIf`
+    /// is absent or known to be `true` by §7.6 rule 5, with `Steps.*`,
+    /// `Loop.*`, and `RawLoop.*` not yet known, and for a body Step its
+    /// loop's `enableIf` is too and the loop has no `while` or one known to
+    /// be `true`. `true` for every Step without `CONTROL_FLOW`.
+    steps_known_enabled: Vec<bool>,
 }
 
 impl KnownEnableIfs {
+    /// Whether Step `i` (its index in [`JobTemplate::step_templates`]) is
+    /// known to be enabled before Job creation. The checks of RFC 0010
+    /// whose outcome depends on whether a Step runs or on which
+    /// Environments its Sessions enter are made before Job creation only
+    /// for such a Step (RFC 0011 `<Environment>` item 3).
+    pub(crate) fn step_known_enabled(&self, i: usize) -> bool {
+        self.steps_known_enabled.get(i).copied().unwrap_or(true)
+    }
+
     /// The `enableIf` of `jobEnvironments[k]`.
     pub(crate) fn job_environment(&self, k: usize) -> Option<bool> {
         self.job_environments.get(k).copied().unwrap_or(Some(true))
     }
 
-    /// The `enableIf` of `steps[i] -> dependencies[j]`.
+    /// The `enableIf` of Step `i`'s `dependencies[j]` (`i` is its index in
+    /// [`JobTemplate::step_templates`]).
     pub(crate) fn entry(&self, i: usize, j: usize) -> Option<bool> {
         self.entries
             .get(i)
@@ -50,7 +73,7 @@ impl KnownEnableIfs {
             .unwrap_or(Some(true))
     }
 
-    /// The `enableIf` of `steps[i] -> stepEnvironments[j]`.
+    /// The `enableIf` of Step `i`'s `stepEnvironments[j]`.
     pub(crate) fn step_environment(&self, i: usize, j: usize) -> Option<bool> {
         self.step_environments
             .get(i)
@@ -59,7 +82,7 @@ impl KnownEnableIfs {
             .unwrap_or(Some(true))
     }
 
-    /// What `steps[i]`'s first well-formed `environment:` entry naming
+    /// What Step `i`'s first well-formed `environment:` entry naming
     /// `name` is known to be (§3.2 constraint 3 forbids a second; template
     /// validation does not check it).
     pub(crate) fn entry_in_step(&self, i: usize, step: &StepTemplate, name: &str) -> KnownEntry {
@@ -92,9 +115,16 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
             }
         })
         .collect();
-    let mut entries = Vec::with_capacity(jt.steps.len());
-    let mut step_environments = Vec::with_capacity(jt.steps.len());
-    for step in &jt.steps {
+    let control_flow = ctx.profile.has_extension(ModelExtension::ControlFlow);
+    let f = FsCtx {
+        cf: control_flow.then_some(jt),
+        ..f
+    };
+    let mut entries = Vec::new();
+    let mut step_environments = Vec::new();
+    let mut steps_known_enabled = Vec::new();
+    for st in jt.step_templates() {
+        let step = st.step;
         let has_expression = step
             .dependencies
             .iter()
@@ -104,11 +134,23 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
                 .step_environments
                 .iter()
                 .flatten()
-                .any(|e| matches!(e.enable_if, Some(ExprField::Expression(_))));
+                .any(|e| matches!(e.enable_if, Some(ExprField::Expression(_))))
+            || matches!(step.enable_if, Some(ExprField::Expression(_)))
+            || st.step_loop.is_some_and(|l| {
+                matches!(l.enable_if, Some(ExprField::Expression(_)))
+                    || matches!(
+                        l.loop_definition.while_condition,
+                        Some(ExprField::Expression(_))
+                    )
+            });
         // The Step's template scope, built only when an expression needs
-        // it. Pass 8 reports its `let` errors.
+        // it. Pass 8 reports its `let` errors. With CONTROL_FLOW, the
+        // `Steps.*`, `Loop.*`, and `RawLoop.*` symbols its fields may read
+        // are not yet known, so they are `unresolved` of their types (§7.6
+        // rule 5).
+        let reader = StepsReader::Step(StepLocation::of(&st));
         let symtab = if has_expression {
-            f.step_let_scope(step, &[], &mut ValidationErrors::default())
+            f.step_let_scope_for(step, reader, &[], &mut ValidationErrors::default())
                 .symtab
         } else {
             SymbolTable::new()
@@ -134,11 +176,23 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
                 .map(|e| known(e.enable_if.as_ref()))
                 .collect(),
         );
+        // RFC 0011 `<Environment>` item 3: a Step's own `enableIf` (which
+        // reads no `let`), and a body Step's loop's `enableIf` and
+        // `while`, read in the same scope with `Loop.*` not yet known.
+        steps_known_enabled.push(
+            !control_flow
+                || (known(step.enable_if.as_ref()) == Some(true)
+                    && st.step_loop.is_none_or(|l| {
+                        known(l.enable_if.as_ref()) == Some(true)
+                            && known(l.loop_definition.while_condition.as_ref()) == Some(true)
+                    })),
+        );
     }
     KnownEnableIfs {
         job_environments,
         entries,
         step_environments,
+        steps_known_enabled,
     }
 }
 
@@ -178,7 +232,7 @@ fn validate_env_param_value_fs(
     target: Option<&ExprType>,
     full: bool,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -207,6 +261,13 @@ fn validate_env_param_value_fs(
 /// external Environment, for an entry whose `enableIf` is not known to be
 /// `true`, and wherever the Environment may be disabled for the Step and
 /// its own `enableIf` does not read the value.
+///
+/// With `CONTROL_FLOW`, an entry may not read `Steps.*`, `Loop.*`, or
+/// `RawLoop.*`, directly or through a `let` binding (RFC 0011
+/// `<Environment>` item 2), which `scope` reports, and for a Step not known
+/// to be enabled, resolving a value is part of its Environment selection
+/// (RFC 0011 `<Environment>` item 3, "Before Job creation"), so the value is
+/// checked as one that job creation may not evaluate.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_env_entry_values(
     f: &FsCtx<'_>,
@@ -214,10 +275,12 @@ pub(super) fn validate_env_entry_values(
     step: &StepTemplate,
     step_index: usize,
     known: &KnownEnableIfs,
-    symtab: &SymbolTable,
+    scope: &EntryScope,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
+    let symtab = &scope.symtab;
+    let step_runs = known.step_known_enabled(step_index);
     let Some(deps) = &step.dependencies else {
         return;
     };
@@ -237,14 +300,22 @@ pub(super) fn validate_env_entry_values(
             let target = job_env
                 .and_then(|e| e.defs.get(key.as_str()))
                 .map(|d| d.job_param_type().expr_type());
-            let full = resolved.as_ref().is_some_and(|r| r(key));
+            let value_path = path_field(&params_path, key);
+            let run_time = scope.run_time_references(fs.accessed_symbols().into_iter());
+            if !run_time.is_empty() {
+                for message in run_time {
+                    errors.add(&value_path, message);
+                }
+                continue;
+            }
+            let full = step_runs && resolved.as_ref().is_some_and(|r| r(key));
             validate_env_param_value_fs(
                 fs,
                 target.as_ref(),
                 full,
                 symtab,
                 &f.template,
-                &path_field(&params_path, key),
+                &value_path,
                 errors,
             );
         }
@@ -262,7 +333,7 @@ pub(super) fn validate_env_entry_values(
 pub(super) fn validate_enable_if(
     f: &FsCtx<'_>,
     step: &StepTemplate,
-    symtab: &SymbolTable,
+    scope: &EntryScope,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -271,10 +342,121 @@ pub(super) fn validate_enable_if(
         let (Some(_), Some(enable_if)) = (dep.environment(), &dep.enable_if) else {
             continue;
         };
-        if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, symtab, &f.field) {
-            errors.add(&path_field(&path_index(&deps_path, j), "enableIf"), msg);
+        let path = path_field(&path_index(&deps_path, j), "enableIf");
+        let run_time = scope.run_time_references(
+            expr_field::accessed_symbols_with_profile(enable_if, &f.template.profile).into_iter(),
+        );
+        if !run_time.is_empty() {
+            for message in run_time {
+                errors.add(&path, message);
+            }
+            continue;
+        }
+        if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, &scope.symtab, &f.field)
+        {
+            errors.add(&path, msg);
         }
     }
+}
+
+/// The scope of a Step's `environment:` entries' values and `enableIf` at
+/// template validation (§7.3.2): the Step's template scope (`RawParam.*`,
+/// non-PATH `Param.*`, `Job.Name`, `Job.EnvNames`, `Step.Name`, and the
+/// Step's `let` names). With `CONTROL_FLOW` an entry may not read
+/// `Steps.*`, `Loop.*`, or `RawLoop.*`, directly or through a `let` binding
+/// (RFC 0011 `<Environment>` item 2), so those symbols are not in it, and
+/// neither are the bindings that read them, however indirectly
+/// (`run_time_lets`).
+pub(super) struct EntryScope {
+    symtab: SymbolTable,
+    run_time_lets: HashSet<String>,
+}
+
+impl EntryScope {
+    /// The scope for `step`: `step_scope`, its template scope with its
+    /// `let` bindings evaluated, without `CONTROL_FLOW`; with it, the
+    /// Step's base scope with only the bindings that read no run-time
+    /// symbol evaluated in.
+    pub(super) fn of(f: &FsCtx<'_>, step: &StepTemplate, step_scope: &SymbolTable) -> Self {
+        let mut run_time_lets = HashSet::new();
+        if f.cf.is_none() || !f.expr {
+            return Self {
+                symtab: step_scope.clone(),
+                run_time_lets,
+            };
+        }
+        let mut symtab = f.step_base_scope();
+        let mut scratch = ValidationErrors::default();
+        for binding in step.let_bindings.iter().flatten() {
+            let Some(eq_pos) = binding.find('=') else {
+                continue;
+            };
+            let name = binding[..eq_pos].trim();
+            let reads_run_time = ParsedExpression::new(binding[eq_pos + 1..].trim())
+                .map(|p| {
+                    p.accessed_symbols().iter().any(|s| {
+                        is_run_time_symbol(s)
+                            || run_time_lets.contains(s.split('.').next().unwrap_or(s))
+                    })
+                })
+                .unwrap_or(false);
+            if reads_run_time {
+                run_time_lets.insert(name.to_string());
+                continue;
+            }
+            evaluate_let_binding(
+                binding,
+                eq_pos,
+                &[],
+                false,
+                &mut symtab,
+                &f.template,
+                &mut scratch,
+            );
+        }
+        Self {
+            symtab,
+            run_time_lets,
+        }
+    }
+
+    /// The errors for the `symbols` an entry's field reads that it may not:
+    /// a `Steps.*`, `Loop.*`, or `RawLoop.*` symbol, or a `let` binding that
+    /// reads one.
+    fn run_time_references(&self, symbols: impl Iterator<Item = String>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for sym in symbols {
+            if !seen.insert(sym.clone()) {
+                continue;
+            }
+            if is_run_time_symbol(&sym) {
+                out.push(format!(
+                    "'{sym}': an environment entry may not read Steps.*, Loop.*, or RawLoop.* \
+                     (RFC 0011 <Environment> item 2): which Environments a Step's Sessions \
+                     enter, and its Environment parameter values, depend only on values known \
+                     when the Job is created."
+                ));
+            } else if self
+                .run_time_lets
+                .contains(sym.split('.').next().unwrap_or(&sym))
+            {
+                out.push(format!(
+                    "'{sym}' is a let binding that reads Steps.*, Loop.*, or RawLoop.*, which an \
+                     environment entry may not read, directly or through a let binding (RFC 0011 \
+                     <Environment> item 2)."
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// Whether `sym` is a `Steps.*`, `Loop.*`, or `RawLoop.*` symbol.
+fn is_run_time_symbol(sym: &str) -> bool {
+    ["Steps.", "Loop.", "RawLoop."]
+        .iter()
+        .any(|p| sym.starts_with(p))
 }
 
 /// Pass-8 check of an Environment's own `enableIf` (`ENV_PARAMS`, §4 item
@@ -296,8 +478,24 @@ pub(super) fn validate_env_enable_if(
     let Some(enable_if) = &env.enable_if else {
         return;
     };
+    let path = path_field(env_path, "enableIf");
+    // CONTROL_FLOW (RFC 0011 <Environment> item 1): a `Steps.*`,
+    // `Loop.*`, or `RawLoop.*` reference this Environment may not read is
+    // explained one by one, as for a format string.
+    let steps_errors = f
+        .template
+        .steps_errors(&expr_field::accessed_symbols_with_profile(
+            enable_if,
+            &f.template.profile,
+        ));
+    if !steps_errors.is_empty() {
+        for message in steps_errors {
+            errors.add(&path, message);
+        }
+        return;
+    }
     if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, symtab, &f.field) {
-        errors.add(&path_field(env_path, "enableIf"), msg);
+        errors.add(&path, msg);
     }
 }
 
@@ -316,7 +514,7 @@ pub(super) fn validate_env_param_defaults(
     env: &Environment,
     taken: &dyn Fn(&str) -> bool,
     default_symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     env_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -338,4 +536,97 @@ pub(super) fn validate_env_param_defaults(
             errors,
         );
     }
+}
+
+/// Whether a Step known to be enabled certainly enters `jobEnvironments[k]`
+/// of `jt` (RFC 0011 `<Environment>` item 3), and, when `parameter` is
+/// given, takes that parameter's `default`: its entry for the Environment
+/// gives no value for it. Entered is decided by the Environment's
+/// `activation`, the Step's entry for it and the Environment's `enableIf`
+/// as known before Job creation. A Job Environment with an
+/// `exclusiveGroup` is never known to be entered here: an attached
+/// Environment, which comes first in the Job's Environment order, may
+/// supersede it (§4, after item 10).
+pub(super) fn job_environment_taken(
+    jt: &JobTemplate,
+    known: &KnownEnableIfs,
+    k: usize,
+    parameter: Option<&str>,
+) -> bool {
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
+        return false;
+    };
+    if env.effective_exclusive_group().is_some() {
+        return false;
+    }
+    jt.step_templates().enumerate().any(|(i, st)| {
+        let deps = st.step.dependencies.as_deref().unwrap_or(&[]);
+        // An entry whose name is not literal may name the Environment.
+        if !known.step_known_enabled(i)
+            || deps
+                .iter()
+                .any(|d| d.environment().is_some_and(|n| n.contains("{{")))
+        {
+            return false;
+        }
+        let supplied = parameter.is_some_and(|name| {
+            deps.iter().any(|d| {
+                d.environment() == Some(env.name.as_str())
+                    && d.parameters.as_ref().is_some_and(|p| p.get(name).is_some())
+            })
+        });
+        !supplied
+            && env.certainly_entered(
+                known.job_environment(k),
+                known.entry_in_step(i, st.step, &env.name),
+            )
+    })
+}
+
+/// The checks of `jobEnvironments[k]`'s resolved values that pass 8 leaves
+/// to Job creation for a Job Environment with an `exclusiveGroup`
+/// ([`job_environment_taken`]): its `hostRequirements` in full, and the
+/// non-literal `default` of each parameter `takes_default` names. A
+/// validator given the Environment Templates (`check_environment_templates`)
+/// makes them, with `CONTROL_FLOW`, for an Environment it knows a Step known
+/// to be enabled enters, first of its group (RFC 0011 `<Environment>` item
+/// 3, "Before Job creation"). `jt` has passed template validation, so only
+/// errors in the values are new. Paths are relative to the Job Template.
+pub(crate) fn check_grouped_job_environment_values(
+    jt: &JobTemplate,
+    ctx: &ValidationContext,
+    k: usize,
+    takes_default: impl Fn(&str) -> bool,
+) -> ValidationErrors {
+    let mut errors = ValidationErrors::default();
+    let Some(env) = jt.job_environments.as_deref().and_then(|e| e.get(k)) else {
+        return errors;
+    };
+    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
+    let f = f.for_reader(StepsReader::None, None);
+    let env_path = path_index(&path_field(&[], "jobEnvironments"), k);
+    if let Some(hr) = &env.host_requirements {
+        let hr_scope = f.env_host_requirements_scope(env);
+        let hr_path = path_field(&env_path, "hostRequirements");
+        validate_host_requirements_fs(
+            &f,
+            hr,
+            &hr_scope,
+            &hr_path,
+            HostRequirementsRules {
+                env_params: true,
+                known_value_checks: true,
+            },
+            &mut errors,
+        );
+    }
+    validate_env_param_defaults(
+        env,
+        &takes_default,
+        &f.env_default_scope(),
+        &f.template,
+        &env_path,
+        &mut errors,
+    );
+    errors
 }

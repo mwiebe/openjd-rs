@@ -1035,8 +1035,49 @@ impl JobStringParameterDefinition {
     }
 }
 
+/// The `i64` a JSON number written as an integer, or as an integer-valued
+/// float such as `4.0`, stands for. A non-integer float is an error, and so
+/// is a number outside the `i64` range (`9223372036854775808`,
+/// `-9223372036854775809`, `1e20`), rather than being clamped to `i64::MAX`
+/// or `i64::MIN`. A float must be strictly inside the range, so `i64::MIN`
+/// is accepted only written as an integer: the parser gives an integer
+/// below it as a float that rounds to `-2^63`. A float is judged as the
+/// parser gave it: one it rounded to an integer (a float above `2^53`, or
+/// with JSON's parser one such as `1000.0000000000001`) is accepted as that
+/// integer.
+pub(crate) fn int_from_number(n: &serde_json::Number) -> Result<i64, String> {
+    // 2^63, exactly representable as an f64.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if let Some(i) = n.as_i64() {
+        return Ok(i);
+    }
+    if n.is_u64() {
+        return Err(out_of_range(n));
+    }
+    match n.as_f64() {
+        Some(f) if f.fract() != 0.0 => Err(format!("Expected integer, got float: {f}")),
+        // Every integral float strictly between `-2^63` and `2^63` converts
+        // exactly. `-2^63` itself is refused as a float, because an
+        // integer just below `i64::MIN` (`-9223372036854775809`) is parsed
+        // as a float and rounds to it; `i64::MIN` written as an integer is
+        // taken by `as_i64` above.
+        Some(f) if -LIMIT < f && f < LIMIT => Ok(f as i64),
+        Some(_) => Err(out_of_range(n)),
+        None => Err("Invalid number".to_string()),
+    }
+}
+
+fn out_of_range(n: &serde_json::Number) -> String {
+    format!(
+        "Expected an integer from {} to {}, got {n}",
+        i64::MIN,
+        i64::MAX
+    )
+}
+
 /// An `i64` that deserializes from YAML integers, integer-valued floats (e.g. `42.0`), or
-/// numeric strings (e.g. `"42"`). Rejects booleans, nulls, and non-integer floats.
+/// numeric strings (e.g. `"42"`). Rejects booleans, nulls, non-integer floats, and numbers
+/// outside the `i64` range.
 #[derive(Debug, Clone)]
 pub struct FlexInt(pub i64);
 
@@ -1044,21 +1085,9 @@ impl<'de> Deserialize<'de> for FlexInt {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let val = serde_json::Value::deserialize(deserializer)?;
         match &val {
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Ok(FlexInt(i))
-                } else if let Some(f) = n.as_f64() {
-                    if f.fract() == 0.0 {
-                        Ok(FlexInt(f as i64))
-                    } else {
-                        Err(serde::de::Error::custom(format!(
-                            "Expected integer, got float: {f}"
-                        )))
-                    }
-                } else {
-                    Err(serde::de::Error::custom("Invalid number"))
-                }
-            }
+            serde_json::Value::Number(n) => int_from_number(n)
+                .map(FlexInt)
+                .map_err(serde::de::Error::custom),
             serde_json::Value::String(s) => s
                 .trim()
                 .parse::<i64>()

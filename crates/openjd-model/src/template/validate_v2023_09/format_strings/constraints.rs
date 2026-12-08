@@ -2,6 +2,7 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::types::ExprType;
 use openjd_expr::value::ExprValue;
 use openjd_expr::FormatString;
@@ -9,6 +10,7 @@ use openjd_expr::FormatString;
 use crate::error::{PathElement, ValidationErrors};
 use crate::types::fixed_type;
 
+use super::super::null_discard::WholeFieldNull;
 use super::helpers;
 
 /// Soft cap, in characters, on the resolved length of a numeric
@@ -111,6 +113,7 @@ pub(super) const NOTIFY_PERIOD_CONSTRAINT: ResolvedConstraint<'static> = Resolve
 /// opt-in caps ([`Self::ResolvedString`] / [`Self::ArgListItem`]) have no
 /// raw-text pass, so `validate_fs_with` checks a literal field's exact
 /// raw length against them instead.
+#[derive(Clone)]
 pub(super) enum ResolvedConstraint<'a> {
     /// A string field with a maximum resolved length in characters.
     /// `forbid_control_chars` and `forbid_empty` add the §1.1.1 checks
@@ -213,6 +216,23 @@ pub(super) enum ResolvedConstraint<'a> {
     /// resulting entry, with the same certainly-a-string gating as
     /// [`Self::TextListItem`].
     ArgListItem { max_len: usize },
+    /// RFC 0011 `<JobOutputDefinition>` `value`: target type `ty` made
+    /// optional, since a `null` result means the output has no value. A
+    /// fully static multi-segment string must convert to `ty`.
+    JobOutputValue { ty: &'a ExprType },
+    /// RFC 0013 loop `initial`, `next`, and loop output `value`: target
+    /// type `ty`, not made optional, since a `null` result is an error. A
+    /// fully static multi-segment string must convert to `ty`, as for
+    /// [`Self::JobOutputValue`].
+    LoopValue { ty: &'a ExprType },
+    /// The wrapped constraint's target type, for a field whose resolved
+    /// values are checked at a later stage (a Job Environment's
+    /// `hostRequirements` with `CONTROL_FLOW`, see
+    /// [`HostRequirementsStandards::values_checked`]): the field is
+    /// evaluated with the target, and an error is reported only when it
+    /// holds whatever the values not yet known are, as for a value job
+    /// creation may not evaluate ([`validate_env_param_value_fs`]).
+    Deferred(&'a ResolvedConstraint<'a>),
 }
 
 impl ResolvedConstraint<'_> {
@@ -262,6 +282,50 @@ impl ResolvedConstraint<'_> {
                 ExprType::NULLTYPE,
             ]))),
             Self::ResolvedString { .. } | Self::ArgListItem { .. } => None,
+            Self::JobOutputValue { ty } => Some(fixed_type(ExprType::union(vec![
+                (*ty).clone(),
+                ExprType::NULLTYPE,
+            ]))),
+            Self::LoopValue { ty } => Some((*ty).clone()),
+            Self::Deferred(c) => c.target_type(),
+        }
+    }
+
+    /// What a whole-field expression's `null` does in the field (Expression
+    /// Language §1.3.2), for RFC 0011's null-discard warning: a list item
+    /// skips it, an optional field (`int?`, `float?`, `string?`, or
+    /// `list[string]?`) omits it, and in a required field it is an error.
+    /// A `<JobOutputDefinition>` *value*'s `null` is the output's value
+    /// (RFC 0011 §`<JobOutputDefinition>` item 3), not an omitted field.
+    /// An action `command` or embedded-file `data` is required, but this
+    /// implementation resolves it with no target type as one string
+    /// (`resolve_string_with`), so its `null` becomes the empty string;
+    /// those fields pass [`WholeFieldNull::BecomesEmptyString`] whether or
+    /// not the caller caps their length, as `args` elements pass
+    /// [`WholeFieldNull::SkipsListItem`], so the `ResolvedString` and
+    /// `ArgListItem` arms here are fallbacks no call site reaches today.
+    pub(super) fn whole_field_null(&self) -> WholeFieldNull {
+        match self {
+            Self::TextListItem { .. }
+            | Self::NumericListItem { .. }
+            | Self::AttributeValue { .. }
+            | Self::ArgListItem { .. } => WholeFieldNull::SkipsListItem,
+            Self::AttributeValueList { .. } | Self::Float { .. } | Self::CancelationMode => {
+                WholeFieldNull::OmitsField
+            }
+            Self::Int { nullable, .. } => {
+                if *nullable {
+                    WholeFieldNull::OmitsField
+                } else {
+                    WholeFieldNull::NotDiscarded
+                }
+            }
+            Self::ResolvedString { .. } => WholeFieldNull::BecomesEmptyString,
+            Self::Text { .. }
+            | Self::CapabilityName { .. }
+            | Self::JobOutputValue { .. }
+            | Self::LoopValue { .. } => WholeFieldNull::NotDiscarded,
+            Self::Deferred(c) => c.whole_field_null(),
         }
     }
 }
@@ -334,7 +398,44 @@ impl ResolvedConstraint<'_> {
             ),
             Self::Float { positive, msg } => check_float(sr, fs, *positive, msg, path, errors),
             Self::CancelationMode => check_cancelation_mode(sr, path, errors),
+            Self::JobOutputValue { ty } | Self::LoopValue { ty } => {
+                check_converts_value(sr, ty, path, errors)
+            }
+            // The value is checked by the Steps that take the field.
+            Self::Deferred(_) => {}
         }
+    }
+}
+
+/// [`ResolvedConstraint::JobOutputValue`] and
+/// [`ResolvedConstraint::LoopValue`]: a whole-field expression was already
+/// resolved with the target type; a multi-segment string resolves to text,
+/// which is then converted. When the text is fully static it is converted
+/// here; otherwise its type must be one that a string can convert to (not
+/// a list), decided on the type alone.
+fn check_converts_value(
+    sr: &openjd_expr::StaticResolution,
+    ty: &ExprType,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    match &sr.resolved_value {
+        Some(ExprValue::String(text)) => {
+            if *ty != ExprType::STRING {
+                check_string_converts(text, ty, path, errors);
+            }
+        }
+        None if sr.resolved_type == ExprType::STRING => {
+            if let Err(message) =
+                ExprValue::unresolved(ExprType::STRING).coerce(ty, PathFormat::Posix)
+            {
+                errors.add(
+                    path,
+                    format!("resolves to text, which must convert to {ty}: {message}."),
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -688,3 +789,29 @@ fn check_cancelation_mode(
         }
     }
 }
+
+/// EXPR's implicit `string` → `ty` coercion (§1.2.3) applied to the text a
+/// job output or loop value resolves to, reporting a failure at `path`.
+pub(super) fn check_string_converts(
+    text: &str,
+    ty: &ExprType,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if let Err(message) = ExprValue::String(text.to_string()).coerce(ty, PathFormat::Posix) {
+        errors.add(path, format!("must convert to {ty}: {message}."));
+    }
+}
+
+/// RFC 0013 §`<LoopDefinition>` item 4: `maxIterations`, as a format
+/// string, has type `int` and resolves to 1 to 1,000.
+pub(super) const MAX_ITERATIONS_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
+    min: 1,
+    min_msg: "maxIterations must be from 1 to 1000.",
+    max: Some((
+        super::super::control_flow::MAX_ITERATIONS,
+        "maxIterations must be from 1 to 1000.",
+    )),
+    parse_msg: "maxIterations must be an integer.",
+    nullable: false,
+};

@@ -102,8 +102,35 @@ pub(crate) fn check_carried_forward_let_bindings(
     host_context: openjd_expr::HostContext,
     errors: &mut ValidationErrors,
 ) {
+    check_carried_forward_let_bindings_where(
+        bindings,
+        let_path,
+        symtab,
+        ctx,
+        host_context,
+        errors,
+        |_| true,
+    );
+}
+
+/// [`check_carried_forward_let_bindings`] for only the bindings whose index
+/// `include` accepts, in declaration order, each still reported at its own
+/// `let[j]`. Step input binding uses it to evaluate the bindings one
+/// materialization group uses.
+pub(crate) fn check_carried_forward_let_bindings_where(
+    bindings: &[String],
+    let_path: &[PathElement],
+    symtab: &mut SymbolTable,
+    ctx: &ValidationContext,
+    host_context: openjd_expr::HostContext,
+    errors: &mut ValidationErrors,
+    include: impl Fn(usize) -> bool,
+) {
     let ev = FsEval::new(ctx, host_context);
     for (j, binding) in bindings.iter().enumerate() {
+        if !include(j) {
+            continue;
+        }
         let Some(eq_pos) = binding.find('=') else {
             continue;
         };

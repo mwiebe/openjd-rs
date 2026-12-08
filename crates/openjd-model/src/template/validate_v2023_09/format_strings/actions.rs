@@ -7,8 +7,9 @@ use openjd_expr::symbol_table::SymbolTable;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::*;
 
+use super::super::null_discard::{nullable_lets, WholeFieldNull};
 use super::constraints::{ResolvedConstraint, NOTIFY_PERIOD_CONSTRAINT, TIMEOUT_CONSTRAINT};
-use super::eval::{validate_fs_with, FsEval};
+use super::eval::{validate_fs_at, validate_fs_with, FsEval};
 use super::lets::let_names;
 use super::scope::{
     add_wrapped_action_scope, add_wrapped_env_name_scope, add_wrapped_step_name_scope, FsCtx,
@@ -48,6 +49,18 @@ pub(super) fn validate_step_script(
             errors,
         );
     }
+    // The script's `let` bindings, and the Step's, that read a `Steps.*`
+    // value of type `T?` (the null-discard warning).
+    let script_lets = nullable_lets(
+        script
+            .let_bindings
+            .as_deref()
+            .filter(|_| f.expr && f.host.checks_steps()),
+        &f.host.profile,
+        task_symtab,
+        f.host.nullable_lets(),
+    );
+    let f = &f.with_host_lets(&script_lets);
     validate_step_script_body(
         f,
         script,
@@ -132,7 +145,7 @@ pub(super) fn validate_step_script_body(
 fn validate_action_timing_fs(
     action: &Action,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     action_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -190,7 +203,7 @@ fn validate_action_timing_fs(
 fn validate_env_actions_timing_fs(
     script: &EnvironmentScript,
     template_symtab: &SymbolTable,
-    template_ev: &FsEval,
+    template_ev: &FsEval<'_>,
     actions_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -218,7 +231,7 @@ fn validate_env_actions_timing_fs(
 fn validate_action_fs(
     action: &Action,
     symtab: &SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     action_path: &[PathElement],
     max_resolved_arg_len: Option<usize>,
     errors: &mut ValidationErrors,
@@ -227,23 +240,27 @@ fn validate_action_fs(
         max_resolved_arg_len.map(|max_len| ResolvedConstraint::ResolvedString { max_len });
     let arg_constraint =
         max_resolved_arg_len.map(|max_len| ResolvedConstraint::ArgListItem { max_len });
-    validate_fs_with(
+    validate_fs_at(
         &action.command,
         symtab,
         ev,
         &path_field(action_path, "command"),
         command_constraint.as_ref(),
+        WholeFieldNull::BecomesEmptyString,
         errors,
     );
     if let Some(args) = &action.args {
         let args_path = path_field(action_path, "args");
         for (j, arg) in args.iter().enumerate() {
-            validate_fs_with(
+            // An `args` element is a list item whether or not the caller
+            // caps its length (Expression Language §1.3.2).
+            validate_fs_at(
                 arg,
                 symtab,
                 ev,
                 &path_index(&args_path, j),
                 arg_constraint.as_ref(),
+                WholeFieldNull::SkipsListItem,
                 errors,
             );
         }
@@ -269,12 +286,13 @@ fn check_embedded_files_data(
     for (j, file) in files.into_iter().flatten().enumerate() {
         let Some(data) = &file.data else { continue };
         let data_path = path_field(&path_index(&files_path, j), "data");
-        validate_fs_with(
+        validate_fs_at(
             data,
             symtab,
             &f.host,
             &data_path,
             data_constraint.as_ref(),
+            WholeFieldNull::BecomesEmptyString,
             errors,
         );
     }

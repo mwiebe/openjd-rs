@@ -23,6 +23,9 @@ pub openjd_expr::error::ExpressionErrorKind::OperationLimitExceeded::count: usiz
 pub openjd_expr::error::ExpressionErrorKind::OperationLimitExceeded::limit: usize
 pub openjd_expr::error::ExpressionErrorKind::Other(alloc::string::String)
 pub openjd_expr::error::ExpressionErrorKind::ParseError(alloc::string::String)
+pub openjd_expr::error::ExpressionErrorKind::RefusedSymbol
+pub openjd_expr::error::ExpressionErrorKind::RefusedSymbol::name: alloc::string::String
+pub openjd_expr::error::ExpressionErrorKind::RefusedSymbol::reason: alloc::string::String
 pub openjd_expr::error::ExpressionErrorKind::TypeError
 pub openjd_expr::error::ExpressionErrorKind::TypeError::message: alloc::string::String
 pub openjd_expr::error::ExpressionErrorKind::TypeTooDeep
@@ -128,6 +131,7 @@ impl openjd_expr::format_string::FormatString
 pub fn openjd_expr::format_string::FormatString::accessed_symbols(&self) -> std::collections::hash::set::HashSet<alloc::string::String>
 pub fn openjd_expr::format_string::FormatString::copy_used_symtab_values(&self, &openjd_expr::symbol_table::SymbolTable, &mut openjd_expr::symbol_table::SymbolTable)
 pub fn openjd_expr::format_string::FormatString::expression_names(&self) -> alloc::vec::Vec<&str>
+pub fn openjd_expr::format_string::FormatString::expressions(&self) -> impl core::iter::traits::iterator::Iterator<Item = &openjd_expr::ParsedExpression>
 pub fn openjd_expr::format_string::FormatString::has_complex_expressions(&self) -> bool
 pub fn openjd_expr::format_string::FormatString::is_literal(&self) -> bool
 pub fn openjd_expr::format_string::FormatString::literal_segments(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
@@ -420,6 +424,22 @@ impl serde_core::ser::Serialize for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub enum openjd_expr::path_mapping::UnmapError
+pub openjd_expr::path_mapping::UnmapError::NoRoundTrip
+pub openjd_expr::path_mapping::UnmapError::Relative
+pub openjd_expr::path_mapping::UnmapError::TooLong
+impl core::clone::Clone for openjd_expr::path_mapping::UnmapError
+pub fn openjd_expr::path_mapping::UnmapError::clone(&self) -> openjd_expr::path_mapping::UnmapError
+impl core::cmp::Eq for openjd_expr::path_mapping::UnmapError
+impl core::cmp::PartialEq for openjd_expr::path_mapping::UnmapError
+pub fn openjd_expr::path_mapping::UnmapError::eq(&self, &openjd_expr::path_mapping::UnmapError) -> bool
+impl core::error::Error for openjd_expr::path_mapping::UnmapError
+impl core::fmt::Debug for openjd_expr::path_mapping::UnmapError
+pub fn openjd_expr::path_mapping::UnmapError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::path_mapping::UnmapError
+pub fn openjd_expr::path_mapping::UnmapError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for openjd_expr::path_mapping::UnmapError
+impl core::marker::StructuralPartialEq for openjd_expr::path_mapping::UnmapError
 #[non_exhaustive] pub struct openjd_expr::path_mapping::InvalidPathMappingRule
 pub openjd_expr::path_mapping::InvalidPathMappingRule::index: core::option::Option<usize>
 pub openjd_expr::path_mapping::InvalidPathMappingRule::reason: alloc::string::String
@@ -473,6 +493,8 @@ pub fn openjd_expr::path_mapping::PathMappingRule::deserialize<__D>(__D) -> core
 pub const openjd_expr::path_mapping::DEFAULT_MAX_TRIE_BYTES: usize
 pub const openjd_expr::path_mapping::MAX_PATH_LEN: usize
 pub fn openjd_expr::path_mapping::is_uri(&str) -> bool
+pub fn openjd_expr::path_mapping::unapply_rules(&openjd_expr::path_mapping::PathMapper, &str, openjd_expr::path_mapping::PathFormat) -> core::result::Result<alloc::string::String, openjd_expr::path_mapping::UnmapError>
+pub fn openjd_expr::path_mapping::unapply_rules_with_source_format(&openjd_expr::path_mapping::PathMapper, &str, openjd_expr::path_mapping::PathFormat) -> core::result::Result<(alloc::string::String, openjd_expr::path_mapping::PathFormat), openjd_expr::path_mapping::UnmapError>
 pub mod openjd_expr::profile
 #[non_exhaustive] pub enum openjd_expr::profile::ExprExtension
 impl openjd_expr::profile::ExprExtension
@@ -622,7 +644,16 @@ pub fn openjd_expr::range_expr::RangeExprError::fmt(&self, &mut core::fmt::Forma
 pub const openjd_expr::range_expr::MAX_RANGE_EXPR_CHUNKS: usize
 pub const openjd_expr::range_expr::MAX_RANGE_EXPR_LEN: u64
 pub mod openjd_expr::symbol_table
+pub enum openjd_expr::symbol_table::SymbolTableEntry
+pub openjd_expr::symbol_table::SymbolTableEntry::Refused(alloc::string::String)
+pub openjd_expr::symbol_table::SymbolTableEntry::Table(openjd_expr::symbol_table::SymbolTable)
+pub openjd_expr::symbol_table::SymbolTableEntry::Value(openjd_expr::value::ExprValue)
+impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableEntry
+pub fn openjd_expr::symbol_table::SymbolTableEntry::clone(&self) -> openjd_expr::symbol_table::SymbolTableEntry
+impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableEntry
+pub fn openjd_expr::symbol_table::SymbolTableEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum openjd_expr::symbol_table::SerializedSymbolTableError
+pub openjd_expr::symbol_table::SerializedSymbolTableError::BadRefusal(alloc::string::String)
 pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType
 pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType::name: alloc::string::String
 pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType::reason: alloc::string::String
@@ -697,7 +728,9 @@ pub fn openjd_expr::symbol_table::SymbolTable::get_value(&self, &str) -> core::o
 pub fn openjd_expr::symbol_table::SymbolTable::keys(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn openjd_expr::symbol_table::SymbolTable::merge_from(&mut self, &openjd_expr::symbol_table::SymbolTable)
 pub fn openjd_expr::symbol_table::SymbolTable::new() -> Self
+pub fn openjd_expr::symbol_table::SymbolTable::refusal(&self, &str) -> core::option::Option<&str>
 pub fn openjd_expr::symbol_table::SymbolTable::set(&mut self, &str, impl core::convert::Into<openjd_expr::value::ExprValue>) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableError>
+pub fn openjd_expr::symbol_table::SymbolTable::set_refused(&mut self, &str, impl core::convert::Into<alloc::string::String>) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableError>
 pub fn openjd_expr::symbol_table::SymbolTable::set_string(&mut self, &str, &str) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableError>
 pub fn openjd_expr::symbol_table::SymbolTable::set_table(&mut self, &str, openjd_expr::symbol_table::SymbolTable)
 impl core::clone::Clone for openjd_expr::symbol_table::SymbolTable
@@ -939,6 +972,7 @@ pub fn openjd_expr::value::ValueFitError::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::StructuralPartialEq for openjd_expr::value::ValueFitError
 pub struct openjd_expr::value::Float64
 impl openjd_expr::value::Float64
+pub fn openjd_expr::value::Float64::kept_spelling_len(&self) -> core::option::Option<usize>
 pub fn openjd_expr::value::Float64::new(f64) -> core::result::Result<Self, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::value::Float64::to_display_string(&self) -> alloc::string::String
 pub fn openjd_expr::value::Float64::value(&self) -> f64
@@ -1092,6 +1126,9 @@ pub openjd_expr::ExpressionErrorKind::OperationLimitExceeded::count: usize
 pub openjd_expr::ExpressionErrorKind::OperationLimitExceeded::limit: usize
 pub openjd_expr::ExpressionErrorKind::Other(alloc::string::String)
 pub openjd_expr::ExpressionErrorKind::ParseError(alloc::string::String)
+pub openjd_expr::ExpressionErrorKind::RefusedSymbol
+pub openjd_expr::ExpressionErrorKind::RefusedSymbol::name: alloc::string::String
+pub openjd_expr::ExpressionErrorKind::RefusedSymbol::reason: alloc::string::String
 pub openjd_expr::ExpressionErrorKind::TypeError
 pub openjd_expr::ExpressionErrorKind::TypeError::message: alloc::string::String
 pub openjd_expr::ExpressionErrorKind::TypeTooDeep
@@ -1148,6 +1185,7 @@ pub fn openjd_expr::path_mapping::PathFormat::serialize<__S>(&self, __S) -> core
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub enum openjd_expr::SerializedSymbolTableError
+pub openjd_expr::SerializedSymbolTableError::BadRefusal(alloc::string::String)
 pub openjd_expr::SerializedSymbolTableError::BadType
 pub openjd_expr::SerializedSymbolTableError::BadType::name: alloc::string::String
 pub openjd_expr::SerializedSymbolTableError::BadType::reason: alloc::string::String
@@ -1352,6 +1390,7 @@ impl openjd_expr::format_string::FormatString
 pub fn openjd_expr::format_string::FormatString::accessed_symbols(&self) -> std::collections::hash::set::HashSet<alloc::string::String>
 pub fn openjd_expr::format_string::FormatString::copy_used_symtab_values(&self, &openjd_expr::symbol_table::SymbolTable, &mut openjd_expr::symbol_table::SymbolTable)
 pub fn openjd_expr::format_string::FormatString::expression_names(&self) -> alloc::vec::Vec<&str>
+pub fn openjd_expr::format_string::FormatString::expressions(&self) -> impl core::iter::traits::iterator::Iterator<Item = &openjd_expr::ParsedExpression>
 pub fn openjd_expr::format_string::FormatString::has_complex_expressions(&self) -> bool
 pub fn openjd_expr::format_string::FormatString::is_literal(&self) -> bool
 pub fn openjd_expr::format_string::FormatString::literal_segments(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
@@ -1598,7 +1637,9 @@ pub fn openjd_expr::symbol_table::SymbolTable::get_value(&self, &str) -> core::o
 pub fn openjd_expr::symbol_table::SymbolTable::keys(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn openjd_expr::symbol_table::SymbolTable::merge_from(&mut self, &openjd_expr::symbol_table::SymbolTable)
 pub fn openjd_expr::symbol_table::SymbolTable::new() -> Self
+pub fn openjd_expr::symbol_table::SymbolTable::refusal(&self, &str) -> core::option::Option<&str>
 pub fn openjd_expr::symbol_table::SymbolTable::set(&mut self, &str, impl core::convert::Into<openjd_expr::value::ExprValue>) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableError>
+pub fn openjd_expr::symbol_table::SymbolTable::set_refused(&mut self, &str, impl core::convert::Into<alloc::string::String>) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableError>
 pub fn openjd_expr::symbol_table::SymbolTable::set_string(&mut self, &str, &str) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableError>
 pub fn openjd_expr::symbol_table::SymbolTable::set_table(&mut self, &str, openjd_expr::symbol_table::SymbolTable)
 impl core::clone::Clone for openjd_expr::symbol_table::SymbolTable

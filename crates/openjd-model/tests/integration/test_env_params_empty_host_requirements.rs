@@ -17,8 +17,8 @@ use openjd_model::template::AttributeValues;
 
 use crate::env_params_common::{
     all_of, amount, any_of, assert_message, at, create, create_err, create_ok, decode_table,
-    decoding, decoding_with, discarded, env_ok, job_ok, jt, jt_with, reqs, submission, table, yaml,
-    ALLOW, ENV_HEAD, RUN, VARS,
+    decoding, decoding_with, discarded, env_ok, job_err, job_ok, jt, jt_with, reqs, submission,
+    table, yaml, ALLOW, ENV_HEAD, RUN, VARS,
 };
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -734,6 +734,29 @@ fn a_resolved_requirement_the_list_form_rejects_is_an_error() {
             create_err(src, &[], params, "JobTemplate", &e)
         }
     });
+}
+#[test]
+fn a_list_whose_items_are_all_known_to_add_nothing_fails_validation() {
+    // §3.3 item 3, at template validation: every item is a static null or
+    // empty list, on a Step and on an Environment.
+    let message = "resolves to no values: every item resolves to null or an empty list. An \
+                   empty list is not allowed (Template Schemas §3.3.2); to have no \
+                   requirement, write the field as one expression that resolves to null.";
+    job_err(
+        &step_hr(
+            "{attributes: [{name: custom:attr.a, anyOf: [\"{{ null }}\", \"{{ [] }}\"]}, \
+             {name: custom:attr.b, allOf: [\"{{ null }}\", x]}]}",
+        ),
+        &[&format!(
+            "steps[0] -> hostRequirements -> attributes[0] -> anyOf:\n\t{message}"
+        )],
+    );
+    job_err(
+        &env_hr("{attributes: [{name: custom:attr.a, allOf: [\"{{ null }}\"]}]}"),
+        &[&format!(
+            "jobEnvironments[0] -> hostRequirements -> attributes[0] -> allOf:\n\t{message}"
+        )],
+    );
 }
 
 #[test]

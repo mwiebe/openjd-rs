@@ -12,7 +12,9 @@
 //! key order, and in the order they were filed within a key. An error that
 //! is not about one Step, such as an unreachable attachment's, is filed
 //! after the Steps' errors of its step ([`NO_SINGLE_INDEX`]); an error that names
-//! several Steps, such as a failed `enableIf`, is filed under the first.
+//! several Steps, such as a failed `enableIf`, is filed under the first,
+//! except with `CONTROL_FLOW`, where it is filed once per Step it names,
+//! since each Step's Environment selection is applied on its own.
 //!
 //! The checks job creation makes in the template-validation style before
 //! §7.4.1's steps (the carried-forward resolved-value checks and the
@@ -27,7 +29,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::error::ValidationErrors;
+use crate::error::{PathElement, ValidationError, ValidationErrors};
+
+/// `e` with `prefix` put before its path.
+pub(crate) fn prefixed(prefix: &[PathElement], mut e: ValidationError) -> ValidationError {
+    e.path = prefix.iter().cloned().chain(e.path).collect();
+    e
+}
 
 /// Where an error falls in Template Schemas §7.4.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +67,11 @@ pub(crate) enum Stage {
 pub(crate) const NO_SINGLE_INDEX: usize = usize::MAX;
 
 /// A job creation's errors, filed by [`Stage`], Step, and position.
+///
+/// With `CONTROL_FLOW`, the errors filed for a Step under §7.4.1 steps 2
+/// to 8 are its Environment selection's (RFC 0011 `<Environment>` item
+/// 3), which [`drop_steps`](Self::drop_steps) drops for a Step whose
+/// selection is made later.
 #[derive(Default)]
 pub(crate) struct StagedErrors {
     buckets: BTreeMap<(Stage, usize, usize), ValidationErrors>,
@@ -69,6 +82,43 @@ impl StagedErrors {
     /// add to.
     pub(crate) fn at(&mut self, stage: Stage, step: usize, at: usize) -> &mut ValidationErrors {
         self.buckets.entry((stage, step, at)).or_default()
+    }
+
+    /// Drop the errors of the Environment selections of the Steps in
+    /// `steps`: those filed for them under §7.4.1 steps 2 to 8, in one pass.
+    pub(crate) fn drop_steps(&mut self, steps: &std::collections::HashSet<usize>) {
+        self.buckets
+            .retain(|(stage, s, _), _| !(steps.contains(s) && *stage >= Stage::Step2));
+    }
+
+    /// For every Step, the errors of its Environment selection: those filed
+    /// for it under §7.4.1 steps 2 to 8, less
+    /// steps 5 to 8 for a [`stopped`](Self::stopped) Step, copied, in key
+    /// order. One pass over the buckets, so the cost
+    /// does not grow with Steps times buckets.
+    pub(crate) fn errors_by_step(&self) -> std::collections::HashMap<usize, Vec<ValidationError>> {
+        let stopped: std::collections::HashSet<usize> = self
+            .buckets
+            .iter()
+            .filter(|((stage, _, _), errors)| {
+                (Stage::Step2..=Stage::Step4).contains(stage) && !errors.is_empty()
+            })
+            .map(|((_, step, _), _)| *step)
+            .collect();
+        let mut out: std::collections::HashMap<usize, Vec<ValidationError>> =
+            std::collections::HashMap::new();
+        for ((stage, step, _), errors) in &self.buckets {
+            if *stage < Stage::Step2
+                || (*stage >= Stage::Step5 && stopped.contains(step))
+                || errors.is_empty()
+            {
+                continue;
+            }
+            out.entry(*step)
+                .or_default()
+                .extend(errors.errors.iter().cloned());
+        }
+        out
     }
 
     /// Whether Step `step` has an error from §7.4.1 steps 1–4, so that
@@ -198,5 +248,31 @@ mod tests {
             messages(staged, "M"),
             "Model validation error: 3 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/any"
         );
+    }
+
+    /// A Step's Environment selection errors are those of §7.4.1 steps 2 to
+    /// 8 filed for it, less steps 5 to 8 when it is stopped, and none from
+    /// before step 2.
+    #[test]
+    fn errors_by_step_are_a_steps_selection_errors() {
+        let mut staged = StagedErrors::default();
+        staged.at(Stage::Validation, 0, 0).add(&[], "v/0");
+        staged.at(Stage::Step5, 0, 0).add(&[], "5/0");
+        staged.at(Stage::Step3, 1, 0).add(&[], "3/1");
+        staged.at(Stage::Step6, 1, 0).add(&[], "6/1 left out");
+        staged.at(Stage::Step8, 2, 0);
+        let by_step = staged.errors_by_step();
+        let messages = |step: usize| -> Vec<String> {
+            by_step
+                .get(&step)
+                .into_iter()
+                .flatten()
+                .map(|e| e.message.clone())
+                .collect()
+        };
+        assert_eq!(messages(0), ["5/0"]);
+        assert_eq!(messages(1), ["3/1"]);
+        assert!(!by_step.contains_key(&2));
+        assert_eq!(by_step.len(), 2);
     }
 }

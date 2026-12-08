@@ -38,7 +38,7 @@ pub(super) fn validate_let_bindings(
     path: &[PathElement],
     enclosing_names: &HashSet<String>,
     symtab: &mut SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     errors: &mut ValidationErrors,
 ) {
     if bindings.is_empty() {
@@ -116,7 +116,7 @@ pub(super) fn evaluate_let_binding(
     b_path: &[PathElement],
     check_self_reference: bool,
     symtab: &mut SymbolTable,
-    ev: &FsEval,
+    ev: &FsEval<'_>,
     errors: &mut ValidationErrors,
 ) {
     let name = binding[..eq_pos].trim();
@@ -141,6 +141,17 @@ pub(super) fn evaluate_let_binding(
             // rather than heuristic regex matching on the raw expression string.
             if check_self_reference && parsed.accessed_symbols().contains(name) {
                 errors.add(b_path, format!("'{name}' references itself."));
+            }
+            let steps_errors = ev.steps_errors(parsed.accessed_symbols());
+            if !steps_errors.is_empty() {
+                for message in steps_errors {
+                    errors.add(
+                        b_path,
+                        format!("Invalid expression in let binding '{name}': {message}"),
+                    );
+                }
+                let _ = symtab.set(name, ExprValue::unresolved(ExprType::ANY));
+                return;
             }
             match ev
                 .budgeted(parsed.with_library(&ev.lib))

@@ -46,11 +46,14 @@ pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
     let version = version_str.parse::<openjd_model::TemplateSpecificationVersion>();
     match version {
         Ok(v) if v.is_job_template() => {
-            let job_template = parse::decode_job_template(
+            let (job_template, warnings) = parse::decode_job_template_with_warnings(
                 template_value,
                 Some(&supported),
                 &crate::common::caller_limits(),
             )?;
+            // Template validation's warnings (RFC 0011's null-discard
+            // warning), before those of `--environment`.
+            crate::common::print_submission_warnings(&warnings);
             let env_templates =
                 crate::common::read_environment_templates(&args.environments, &supported)?;
             let labels = crate::common::environment_labels(&args.environments);
@@ -121,7 +124,26 @@ fn left_out_lines(
             _ => format!("'{name}' ({document})"),
         };
     let mut lines = Vec::new();
-    for (step, statuses) in jt.steps.iter().zip(statuses) {
+    // `known_environment_statuses` gives one entry per Step, in
+    // `step_templates()` order.
+    for (st, statuses) in jt.step_templates().zip(statuses) {
+        let step = st.step;
+        // A Step, or a loop's body Step, whose own `enableIf` is literally
+        // `false` is skipped and has no Sessions (CONTROL_FLOW, RFC 0011
+        // `<Environment>` item 3).
+        if step.enable_if.as_ref().and_then(|e| e.as_bool()) == Some(false)
+            || st
+                .step_loop
+                .and_then(|l| l.enable_if.as_ref())
+                .and_then(|e| e.as_bool())
+                == Some(false)
+        {
+            continue;
+        }
+        let of_loop = st
+            .step_loop
+            .map(|l| format!(" (body Step of loop '{}')", l.name))
+            .unwrap_or_default();
         let envs = &statuses.environments;
         let disabled: Vec<String> = envs
             .iter()
@@ -135,7 +157,7 @@ fn left_out_lines(
                 "Environments"
             };
             lines.push(format!(
-                "Step '{}': enableIf: false disables {noun} {} for its Sessions.",
+                "Step '{}'{of_loop}: enableIf: false disables {noun} {} for its Sessions.",
                 step.name,
                 disabled.join(", ")
             ));
@@ -148,7 +170,7 @@ fn left_out_lines(
                 format!(" with {}", label(&w.environment, w.scope, &w.document))
             });
             lines.push(format!(
-                "Step '{}': exclusiveGroup '{}' supersedes Environment {}{winner} for its \
+                "Step '{}'{of_loop}: exclusiveGroup '{}' supersedes Environment {}{winner} for its \
                  Sessions.",
                 step.name,
                 s.exclusive_group.as_deref().unwrap_or_default(),
