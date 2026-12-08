@@ -170,8 +170,9 @@ pub(crate) fn known_environment_template_enable_if(
 /// expression that a run may skip, reporting only a name that resolves
 /// nowhere and an exceeded budget
 /// ([`openjd_expr::ExpressionError::is_independent_of_values`]).
-/// The other failures are not reported (Template Schemas §7.4.2, as the
-/// RFC 0011 change to the specification proposes it).
+/// The other failures are not reported here (Template Schemas §7.4.2, as
+/// the RFC 0011 change to the specification proposes it); job creation
+/// reports them where it evaluates the value.
 fn validate_env_param_value_fs(
     fs: &FormatString,
     target: Option<&ExprType>,
@@ -227,7 +228,7 @@ pub(super) fn validate_env_entry_values(
         };
         let job_env = job_envs.get(env_name);
         let entry = KnownEntry::from_known_enable_if(known.entry(step_index, j));
-        let resolved = job_env.map(|e| e.certainly_resolved(entry));
+        let resolved = job_env.map(|e| e.certainly_resolved(entry, Some(&params.0)));
         let params_path = path_field(&path_index(&deps_path, j), "parameters");
         for (key, value) in params.iter() {
             let EnvironmentParameterValue::FormatString(fs) = value else {
