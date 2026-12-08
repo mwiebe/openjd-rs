@@ -704,8 +704,8 @@ enableIf](#environment-enableif-env_params)); RFC 0011 leaves it to `ENV_PARAMS`
 **Entry scope.** An `environment:` entry's values and `enableIf` (RFC 0011
 `<Environment>` item 2) may not read `Steps.*`, `Loop.*`, or `RawLoop.*`, directly or
 through a step `let` binding, so a Step's Environment selection can be worked out at job
-creation (`format_strings::EntryScope`). Each such read is reported at the field, before
-any other check of it: `'Steps.P.Output.N': an environment entry may not read Steps.*,
+creation (`EntryScope` in `format_strings/env_params.rs`). Each such read is reported at the
+field, before any other check of it: `'Steps.P.Output.N': an environment entry may not read Steps.*,
 Loop.*, or RawLoop.* (RFC 0011 <Environment> item 2): which Environments a Step's Sessions
 enter, and its Environment parameter values, depend only on values known when the Job is
 created.`, or, for a binding that reads one, `'B' is a let binding that reads Steps.*,

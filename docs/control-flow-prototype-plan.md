@@ -89,7 +89,7 @@ Each of these was checked against the code at `be266ed`, before the prototype, o
 | `CONTROL_FLOW` is rejected today: `Unsupported extension names: CONTROL_FLOW` | `openjd check` probe |
 | `WRAP_ACTIONS` is the model for an extension that requires `EXPR` | `crates/openjd-model/src/template/validate_v2023_09/wrap_actions.rs:86` |
 | Validation is a fixed sequence of passes 5–10 | `crates/openjd-model/src/template/validate_v2023_09/mod.rs:180` |
-| Validation symbol tables seed `ExprValue::unresolved(T)` per scope | `crates/openjd-model/src/template/validate_v2023_09/format_strings/scope.rs` (`FsCtx`'s scope methods) |
+| Validation symbol tables seed `ExprValue::unresolved(T)` per scope | `format_strings.rs:40`, `:75`, `:112`, `:169` |
 | `create_job` instantiates every Step eagerly, in template order | `crates/openjd-model/src/job/create_job/mod.rs:265` |
 | `instantiate_step` evaluates step `let`, host requirements, and ranges, then serializes a filtered symbol table into `job::Step.resolved_symtab` | `crates/openjd-model/src/job/create_job/instantiate.rs:37` |
 | Computed list ranges are capped at 1024 elements; `IntRangeExpr` is not | `crates/openjd-model/src/job/create_job/ranges.rs:336`, `:475`, `:556`; `validate_v2023_09/mod.rs:41` |
