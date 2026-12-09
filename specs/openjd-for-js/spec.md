@@ -524,8 +524,13 @@ All errors extend ECMAScript's `Error` class with a `.message` property.
 | `CancellationToken` | Runtime-only concept |
 | `SessionCallbacks` | Runtime-only concept |
 | `ActionStatus` / `SessionStatus` | Runtime-only concept |
+| `create_job_with_environment_templates` (ENV_PARAMS / RFC 0009 submission stage) | Not bound; a scheduler-side operation |
 
 Sessions are excluded because they manage OS processes and filesystem I/O, which are not available in the browser WASM sandbox. The sessions crate could be exposed in a future Node.js (non-browser) target via wasi or napi.
+
+### `SERVICE` extension (RFC 0009)
+
+`getSupportedExtensions()` includes `SERVICE`, so `decodeJobTemplate` and `decodeEnvironmentTemplate` accept templates that declare it by default, with every validation rule of Template Schemas §9. `Job.toJSON()` then carries `services` and `externalServices`, each Service with the ENV_PARAMS fields a Step has (`environmentParameters`, `environmentStatuses`, `discardedHostRequirements`, see [above](#jobtojson-with-env_params)); there is no Service form of `Job.enteredJobEnvironments`, so a caller reads the Job Environments a Service enters from its `environmentStatuses` (the `ENTERED` rows of a scope other than `STEP`). `createJob` takes no Environment Templates, so it matches no `externalServices` entry and the Job has no `requirementBindings`. `FunctionLibrary.default()` is built from `ExprProfile::current()`, which has no expression-level extensions, so the `SERVICE` additions to the library — the four string functions (`join_host_port`, `split_host_port`, `is_ipv4`, `is_ipv6`) and the `repr_sh(int)` / `repr_sh(list[int])` signatures — are not in it; a caller evaluating a `SERVICE` template's expressions standalone does not have them.
 
 ## Size Budget
 

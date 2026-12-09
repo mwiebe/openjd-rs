@@ -112,6 +112,7 @@ Spec entry point: `specs/model/README.md`
 Local job execution runtime. Manages session lifecycle, runs actions via subprocess, handles environment setup/teardown.
 
 - **Session** (`src/session.rs`) — Session state machine: enter environments, run task actions, cleanup.
+- **ServiceSession** (`src/service_session.rs`) — RFC 0009 `SERVICE`: runs one Service's `onEnter` / `onRun` / `onHealthCheck` / `onExit` inside the Job's Environments, with `TCP_CONNECT`, `COMMAND`, and `STDOUT` readiness and health probes and per-action log attribution.
 - **Subprocess** (`src/subprocess.rs`) — Process spawning, I/O streaming, signal handling (SIGTERM/SIGKILL), process tree management.
 - **Action filter** (`src/action_filter.rs`) — Real-time stdout/stderr message parsing, redaction, and annotation.
 - **Cross-user** (`src/cross_user_helper.rs`) — Subprocess execution as a different OS user via an embedded helper binary.
@@ -126,7 +127,7 @@ CLI binary (`openjd`) with `check`, `summary`, and `run` subcommands.
 
 - **check** (`src/check.rs`) — Template validation.
 - **summary** (`src/summary.rs`) — Job/step summary display.
-- **run** (`src/run/`) — Local job execution using the sessions runtime.
+- **run** (`src/run/`) — Local job execution using the sessions runtime. `services.rs` and `service_ports.rs` are the single-host Service scheduler (RFC 0009): start Services before the Steps in their scope, gate Tasks on READY, apply the restart policy, stop at scope end.
 - **help** (`src/help.rs`) — Context-aware help text with markdown stripping for terminal display.
 
 Spec entry point: `specs/cli/README.md`
@@ -182,6 +183,7 @@ specs/
 ├── job-attachments-snapshots.md   # Cross-cutting design doc
 ├── snapshots-benchmarking-plan.md # How to benchmark openjd-snapshots
 ├── rust-port-agent-method.md      # Porting methodology from Python
+├── service-extension-status.md    # RFC 0009 (SERVICE) alignment record: status table, gaps, open spec questions
 └── windows-cross-user-helper.md   # Cross-cutting Windows design
 ```
 
@@ -315,7 +317,7 @@ PRs run these checks (all must pass):
 | **Clippy** | `cargo clippy` on Linux, Windows, macOS — includes the helper binary; all features on Linux |
 | **Build** | Release build on all three platforms |
 | **Test** | `cargo test --workspace` + helper tests on all three platforms |
-| **Conformance** | Full OpenJD conformance suite (1,038 tests) on all three platforms |
+| **Conformance** | Full OpenJD conformance suite (1,038 tests) on all three platforms, from the default branch of openjd-specifications without `--include-unreleased`. The unreleased `SERVICE` (RFC 0009) and `ENV_PARAMS` suites do not run in CI; run them locally (see "Running the Conformance Suite") |
 | **MSRV** | `cargo check --workspace` with Rust 1.98.0 |
 | **Documentation** | `cargo doc --no-deps --workspace` with `-D warnings` |
 | **Compliance** | Copyright header check |
@@ -384,6 +386,19 @@ PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2
 
 # Single test
 PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2023-09/EXPR/jobs/expr1.1.3--keyword-attrs-in-exprs.test.yaml'
+```
+
+CI runs only the published suite. The runner skips the suites of unreleased extensions,
+`ENV_PARAMS` and `SERVICE` (RFC 0009), unless it is given `--include-unreleased`, and the
+`SERVICE` suite is only on the RFC 0009 branch of openjd-specifications. To run them, check out
+that branch and run:
+
+```bash
+cd /path/to/openjd-specifications/conformance-tests
+PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py --include-unreleased '2023-09/*'
+
+# Only the SERVICE suite
+PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py --include-unreleased '2023-09/SERVICE/*'
 ```
 
 The test runner expects the CLI to have `check` and `run` subcommands with the same interface as the Python `openjd` CLI.

@@ -693,6 +693,24 @@ let result = self.drive_action(runner.enter(...), &mut rx, &id).await?;
 self.helper = runner.take_helper();
 ```
 
+### A second helper for a concurrent action (RFC 0009)
+
+The protocol runs one command at a time, so a Service Session's
+`onHealthCheck` — which runs while `onRun` holds the Session's helper —
+cannot share it. `Session::spawn_detached_helper()` spawns another helper
+process from the same helper binary (`CrossUserFields::helper_path`, kept
+from construction) with its own auth token and dup'd cancel-pipe writer, and
+`Session::new_detached_runner_base(..)` builds the runner around it without
+touching the Session's helper, with a helper-routed cancel slot of its own.
+The second helper lives as long as that runner. When the health-check
+driver finishes, it shuts the helper down cleanly with an explicit
+`shutdown()`; `Drop`'s kill is left only for a driver that does not reach
+that point. Each invocation registers in that
+slot and gives the runner the `HelperRunGate` it returns, so cancels to the
+second helper go through the check's own `SessionCancelHandle`, routed with
+the second helper's writer (shared as an `Arc<File>`, like the Session's)
+and token, and are ordered against Run exactly as the Session's are.
+
 ### Async helper I/O
 
 Helper stdout is read asynchronously so that `drive_action`'s `select!` loop

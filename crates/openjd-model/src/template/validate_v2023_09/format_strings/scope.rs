@@ -9,6 +9,10 @@ use openjd_expr::types::ExprType;
 use openjd_expr::value::ExprValue;
 
 use crate::error::{path_field, PathElement, ValidationErrors};
+use crate::job::service_symbols::{
+    add_unresolved_requirement_symbols, add_unresolved_service_file_symbols,
+    add_unresolved_service_symbols, add_unresolved_wrapped_service_symbols,
+};
 use crate::template::expr_field::ExprFieldEval;
 use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
@@ -153,7 +157,7 @@ fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &Sy
 /// nothing.
 pub(super) struct StepLetScope {
     pub(super) symtab: SymbolTable,
-    names: HashSet<String>,
+    pub(super) names: HashSet<String>,
 }
 
 /// Most bytes [`RetainedBindings`] may hold across all steps at once. This
@@ -246,6 +250,16 @@ pub(super) struct FsCtx<'a> {
     pub(super) expr: bool,
     /// `ENV_PARAMS`, which requires `EXPR`.
     pub(super) env_params: bool,
+    /// `SERVICE` (RFC 0009): Services are walked and their `Service.*`
+    /// endpoints are in scope only with it.
+    pub(super) service: bool,
+    /// The document's Services (RFC 0009), empty without `SERVICE`: whose
+    /// `Service.<name>.<port>.*` a Step, Service, or Environment that lists
+    /// them may reference (Template Schemas §9 scope items 2–5).
+    pub(super) services: &'a [Service],
+    /// The Job Template's `externalServices` (Template Schemas §9.8), empty
+    /// without `SERVICE` and for an Environment Template.
+    pub(super) requirements: &'a [ServiceRequirement],
     /// Whether the Job Template itself lists `EXPR`, which decides the
     /// target type of a numeric range list element
     /// (`TaskParameterType::range_list_item_target`). `false` for an
@@ -284,6 +298,9 @@ impl<'a> FsCtx<'a> {
             params,
             expr: ctx.profile.has_extension(ModelExtension::Expr),
             env_params,
+            service: ctx.profile.has_extension(ModelExtension::Service),
+            services: &[],
+            requirements: &[],
             template_expr: false,
             template: FsEval::new(ctx, openjd_expr::HostContext::None),
             host: FsEval::new(ctx, openjd_expr::HostContext::Unresolved),
@@ -361,6 +378,40 @@ impl<'a> FsCtx<'a> {
         StepLetScope { symtab, names }
     }
 
+    /// A Service's job-creation scope (Template Schemas §9 item 3): the
+    /// job scope with, under `EXPR`, the Service's `let` bindings evaluated
+    /// in by `validate_let_bindings`, which reports into `errors`. A
+    /// Service belongs to no Step, so `Step.Name` is not in it. The scope
+    /// of the Service's `hostRequirements`, numeric fields, `timeout`s, and
+    /// `environment:` entries. `base` is the document's job scope.
+    pub(super) fn service_let_scope(
+        &self,
+        svc: &Service,
+        base: &SymbolTable,
+        svc_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> StepLetScope {
+        let mut symtab = base.clone();
+        let mut names = HashSet::new();
+        if let Some(bindings) = &svc.let_bindings {
+            let let_path = path_field(svc_path, "let");
+            if self.expr {
+                validate_let_bindings(
+                    bindings,
+                    &let_path,
+                    &HashSet::new(),
+                    &mut symtab,
+                    &self.template,
+                    errors,
+                );
+                names = let_names(Some(bindings));
+            } else {
+                errors.add(&let_path, "'let' requires the EXPR extension.");
+            }
+        }
+        StepLetScope { symtab, names }
+    }
+
     /// The scope of an Environment parameter `default` (`ENV_PARAMS`,
     /// §4.5 item 1, §7.3.2): the template scope of the document's own Job
     /// Parameters, and `Job.Name`. `Job.EnvNames` is not in it.
@@ -405,18 +456,49 @@ impl<'a> FsCtx<'a> {
         symtab
     }
 
+    /// The `port` and `connectAddress` of the inline and required Services
+    /// that `dependencies` lists with the `service` key (RFC 0009, Template
+    /// Schemas §9 scope items 2–5, §9.8 item 2), for a scope that may
+    /// reference them; `bindAddress` is not added. Nothing without
+    /// `SERVICE`. A reference to a Service the entity does not list
+    /// surfaces as an undefined variable, which `service_diagnostics`
+    /// rewrites to name the missing dependency.
+    fn add_listed_services(
+        &self,
+        symtab: &mut SymbolTable,
+        dependencies: Option<&[StepDependency]>,
+    ) {
+        add_unresolved_service_symbols(symtab, listed_services(dependencies, self.services), None)
+            .expect("symtab");
+        add_unresolved_requirement_symbols(
+            symtab,
+            listed_requirements(dependencies, self.requirements),
+        )
+        .expect("symtab");
+    }
+
     /// `env`'s session scope: the host scope, the Environment's `Env.File.*`,
     /// and its own `Env.Param.*` and `Env.RawParam.*` (`ENV_PARAMS`, §7.3.1),
     /// and for a Step Environment, with `EXPR`, `Step.Name` and the Step's
     /// `let` values from `step`, the Step and its template scope. Only the
     /// Environment's own parameters are added, so a reference to another
-    /// Environment's is an undefined variable.
+    /// Environment's is an undefined variable. With `SERVICE` (Template
+    /// Schemas §9 scope list items 3–5), the endpoints of the Services a Step
+    /// Environment's Step lists, or that a Job Environment or an Environment
+    /// Template's `environment` lists in its own `dependencies`: every entity
+    /// whose Sessions enter it depends on each Service it lists, so the
+    /// endpoint is known before it is entered (§4 *dependencies*).
     pub(super) fn session_scope(
         &self,
         env: &Environment,
         step: Option<(&StepTemplate, &SymbolTable)>,
     ) -> SymbolTable {
         let mut symtab = self.host_scope(step.is_some());
+        let listing = match step {
+            Some((step, _)) => step.dependencies.as_deref(),
+            None => env.dependencies.as_deref(),
+        };
+        self.add_listed_services(&mut symtab, listing);
         add_files(
             &mut symtab,
             "Env.",
@@ -435,9 +517,11 @@ impl<'a> FsCtx<'a> {
     /// `Step.Name`, `Task.Param.*`, `Task.RawParam.*` (`string` for PATH),
     /// `Task.File.*`, and the Step's `let` values from `step_scope`, its
     /// template scope. `Env.File.*` is only in an Environment's own scripts
-    /// (§7.3).
+    /// (§7.3). With `SERVICE`, the endpoints of the Services the Step lists
+    /// (Template Schemas §9 scope list item 3, §9.8 item 2).
     pub(super) fn task_scope(&self, step: &StepTemplate, step_scope: &SymbolTable) -> SymbolTable {
         let mut symtab = self.host_scope(true);
+        self.add_listed_services(&mut symtab, step.dependencies.as_deref());
         for tp in step
             .parameter_space
             .iter()
@@ -456,6 +540,44 @@ impl<'a> FsCtx<'a> {
         if self.expr {
             copy_step_lets(&mut symtab, step, step_scope);
         }
+        symtab
+    }
+
+    /// `svc`'s service-execution scope (Template Schemas §9 item 3): the
+    /// host scope (no `Step.Name`), the values of its `<Service>.let`
+    /// bindings (`let_names`) from `template_scope`, its job-creation scope,
+    /// with a path among them unresolved ([`unresolve_template_paths`]),
+    /// its `Service.File.*`, its own `Service.<name>.<port>.*` including
+    /// `bindAddress`, and the `port` and `connectAddress` of each Service it
+    /// lists (§9 scope item 2, §9.8 item 2).
+    pub(super) fn service_scope(
+        &self,
+        svc: &Service,
+        template_scope: &SymbolTable,
+        let_names: &HashSet<String>,
+    ) -> SymbolTable {
+        let mut symtab = self.host_scope(false);
+        add_unresolved_service_file_symbols(&mut symtab, svc).expect("symtab");
+        add_unresolved_service_symbols(
+            &mut symtab,
+            listed_services(svc.dependencies.as_deref(), self.services),
+            Some(svc),
+        )
+        .expect("symtab");
+        add_unresolved_requirement_symbols(
+            &mut symtab,
+            listed_requirements(svc.dependencies.as_deref(), self.requirements),
+        )
+        .expect("symtab");
+        for name in let_names {
+            if let Some(value) = template_scope.get_value(name) {
+                let _ = symtab.set(name, value.clone());
+            }
+        }
+        // The `<Service>.let` values are TEMPLATE-scope; the Service
+        // Session gives a path among them the service host's format, as a
+        // Session does a Step's (Template Schemas §7.4).
+        unresolve_template_paths(&mut symtab);
         symtab
     }
 
@@ -526,7 +648,7 @@ pub(super) fn add_wrapped_action_scope(symtab: &mut SymbolTable) {
 
 /// Augment with `WrappedEnv.Name`, available only in `onWrapEnvEnter` and
 /// `onWrapEnvExit` (RFC 0008).
-pub(super) fn add_wrapped_env_name_scope(symtab: &mut SymbolTable) {
+fn add_wrapped_env_name_scope(symtab: &mut SymbolTable) {
     symtab
         .set("WrappedEnv.Name", ExprValue::unresolved(ExprType::STRING))
         .expect("symtab");
@@ -534,19 +656,38 @@ pub(super) fn add_wrapped_env_name_scope(symtab: &mut SymbolTable) {
 
 /// Augment with `WrappedStep.Name`, available only in `onWrapTaskRun`
 /// (RFC 0008).
-pub(super) fn add_wrapped_step_name_scope(symtab: &mut SymbolTable) {
+fn add_wrapped_step_name_scope(symtab: &mut SymbolTable) {
     symtab
         .set("WrappedStep.Name", ExprValue::unresolved(ExprType::STRING))
         .expect("symtab");
 }
 
+/// Augment with `WrappedService.*` — `Name` (string), `PortNames`
+/// (list[string]), `Ports` (list[int]), `BindAddresses` (list[string]),
+/// `Protocols` (list[string]) — available only in the four
+/// `onWrapService*` hooks (RFC 0009, Template Schemas §4.3.1).
+fn add_wrapped_service_scope(symtab: &mut SymbolTable) {
+    add_unresolved_wrapped_service_symbols(symtab).expect("symtab");
+}
+
+/// Augment with a wrap hook's companion group, by its `scope`.
+pub(super) fn add_wrap_hook_scope(symtab: &mut SymbolTable, scope: WrapHookScope) {
+    match scope {
+        WrapHookScope::EnvName => add_wrapped_env_name_scope(symtab),
+        WrapHookScope::StepName => add_wrapped_step_name_scope(symtab),
+        WrapHookScope::Service => add_wrapped_service_scope(symtab),
+    }
+}
+
 /// Make every concrete value in `symtab` whose type contains `path`
 /// unresolved, for a host-scope check made before the worker is known.
 ///
-/// Those values come from TEMPLATE scope (step-level `let` bindings), where
-/// paths are POSIX. The session converts them to the worker's path format
-/// before host-scope fields use them (`SerializedSymbolTable::to_symtab`
-/// with `PathFormat::host()`), so `C:\a\b` may have one component or
+/// Those values come from TEMPLATE scope (step-level `let` bindings, and
+/// with `SERVICE` a Service's `<Service>.let` bindings), where paths are
+/// POSIX. The Session, or the Service Session on the service host, converts
+/// them to its host's path format before host-scope fields use them
+/// (`SerializedSymbolTable::to_symtab` with `PathFormat::host()`), so
+/// `C:\a\b` may have one component or
 /// three there, and a host-scope check can no more fold them in POSIX than
 /// it can a literal `path()` (specs/model/validation.md § Path Format).
 pub(crate) fn unresolve_template_paths(symtab: &mut SymbolTable) {

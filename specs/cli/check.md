@@ -72,8 +72,9 @@ execute(args)
   │   │       names the file), openjd_model::merge_job_parameter_definitions,
   │   │       then openjd_model::check_environment_templates(job_template, attached, ctx);
   │   │       print its warnings to stderr as "WARNING: <path>: <message>"
-  │   │   └── openjd_model::known_environment_statuses(job_template, attached, ctx);
-  │   │       print the Environments each Step certainly leaves out (see
+  │   │   └── openjd_model::known_environment_statuses(job_template, attached, ctx)
+  │   │       and, with SERVICE, known_service_environment_statuses;
+  │   │       print the Environments each Step and Service certainly leaves out (see
   │   │       [Disabled Environments](#disabled-environments))
   │   └── Environment template → reject --environment, then
   │       parse::decode_environment_template(value, extensions, caller_limits)
@@ -89,11 +90,16 @@ stdout, before the success line, what `openjd_model::known_environment_statuses`
 this for certain before the Job is created, given the `--environment` attachments (none
 without it). For each Step, in order, it prints one line naming the Environments its
 `enableIf` disables, then one line for each Environment that an earlier one of its
-`exclusiveGroup` supersedes, naming the winner when it is known:
+`exclusiveGroup` supersedes, naming the winner when it is known. With `SERVICE` a Service
+selects Environments exactly as a Step does (Template Schemas §4 item 8),
+so after the Steps the same lines follow for each Service, from
+`openjd_model::known_service_environment_statuses`, in the Job's Service order: each
+attached Service as `Service 'X' (<path>)`, then the Job Template's own as `Service 'X'`:
 
 ```
 Step 'S': enableIf: false disables Environments 'Off' (jobEnvironments), 'Scratch' (stepEnvironments) for its Sessions.
 Step 'S': exclusiveGroup 'G' supersedes Environment 'B' (jobEnvironments) with 'A' (jobEnvironments) for its Sessions.
+Service 'Cache': enableIf: false disables Environment 'Off' (jobEnvironments) for its Sessions.
 ```
 
 Environments are named in Session order and labeled by where they come from: an attached
@@ -118,7 +124,13 @@ that does not parse or validate is named in the error (`Environment Template '<p
 2. runs `openjd_model::check_environment_templates`, the checks of job creation that need
    no Job Parameter values (see
    [job-creation.md](../model/job-creation.md#check_environment_templates)), and prints its
-   warnings to stderr as `WARNING: <path>: <message>`.
+   warnings to stderr as `WARNING: <path>: <message>`. With `SERVICE` this first matches each
+   `externalServices` requirement to exactly one Service of the attached Environment
+   Templates, with its ports (RFC 0009, Template Schemas §1.2.2 item 2), and reports a failure
+   alone; it then checks each Job Template Service as a Step, each attached Service's
+   entries, a cycle of the combined dependency graph made of edges that are certain, and, for
+   the Services known to be used, Template Schemas §4.3 WRAP_ACTIONS constraint 6, the
+   single-layer rule, constraint 7 and the literal host requirements.
 
 An error is one `Submission` validation error whose paths start with the document
 (`JobTemplate`, or the Environment Template's path), with the messages `openjd run` reports
@@ -179,7 +191,29 @@ which prints them to stderr and exits with code 1. Error sources:
 
 Validation errors from the model crate include structured paths (e.g.,
 `steps[0] -> script -> actions -> onRun -> command`) that help users locate the problem
-in their template file.
+in their template file. A typed-deserialization failure (an unknown field, a missing field,
+a wrong type) is the model's `Validation error: '<version>' failed checks: <path>: <message>`
+on one line, with the path the deserializer reached, and a rename hint after the message for a
+property an earlier RFC 0009 draft used (`specs/model/parsing.md` "Pass 3"):
+
+```
+ERROR: Validation error: 'jobtemplate-2023-09' failed checks: services[0] -> readinessCheck: unknown field `readinessCheck`, expected one of `name`, `description`, `let`, `dependencies`, `hostRequirements`, `ports`, `healthCheck`, `restartPolicy`, `variables`, `script`. 'readinessCheck' is not a property; the health check is 'healthCheck'.
+```
+
+An error at the top level of the document has no path (``failed checks: missing field
+`steps` ``), and the failures before deserialization (malformed YAML/JSON, a missing or
+unknown `specificationVersion`) are `Validation error: …` messages without one. The errors
+template validation reports after deserialization follow a `Model validation error: N validation
+errors for JobTemplate` line (`1 validation error` for one). An error at a path is two lines,
+the path followed by a colon and then the message indented with a tab. An error about the whole
+document has no path and is one line, `JobTemplate: <message>`:
+
+```
+ERROR: Model validation error: 2 validation errors for JobTemplate
+JobTemplate: dependencies contain a cycle: Step A -> Service X -> Step A.
+steps[0] -> stepEnvironments[0] -> dependencies:
+	a Step Environment follows its Step's dependencies and must not give a dependencies list of its own (Template Schemas §4 item 8 constraint 4).
+```
 
 ## Differences from Python CLI
 

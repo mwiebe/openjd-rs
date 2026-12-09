@@ -96,6 +96,10 @@ Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDes
 | Job execution (REDACTED_ENV_VARS) | 8 |
 | **Total** | **1,038** |
 
+The `SERVICE` extension (RFC 0009) is a prototype here, tested against the 375-test `SERVICE`
+conformance suite on the RFC 0009 branches of openjd-specifications, which the test runner
+includes with `--include-unreleased`, and passes all of them.
+
 ## Architecture
 
 The crate dependency graph (normal dependencies between workspace crates):

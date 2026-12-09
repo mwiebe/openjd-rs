@@ -8,7 +8,7 @@ use crate::error::{path_index, PathElement, ValidationErrors};
 use crate::template::*;
 use crate::types::ValidationContext;
 
-use super::actions::{validate_env_body, validate_step_script_body};
+use super::actions::{validate_env_body, validate_service_body, validate_step_script_body};
 use super::eval::FsEval;
 use super::lets::evaluate_let_binding;
 use super::scope::FsCtx;
@@ -77,6 +77,30 @@ pub(crate) fn check_carried_forward_environment(
 ) {
     let f = FsCtx::new(ctx, None);
     validate_env_body(&f, env, symtab, template_symtab, path, errors);
+}
+
+/// Job-creation resolved-value checks for a Service (RFC 0009): the body
+/// pass 8 checks ([`validate_service_body`]), in pass 8's order — the
+/// Service counterpart of [`check_carried_forward_environment`].
+///
+/// `symtab` is the service-execution check table: concrete `Param.*` /
+/// `RawParam.*` / `Job.Name` / service-level `let` values, with
+/// `Unresolved` placeholders for `Session.*`, PATH `Param.*`,
+/// `Service.File.*`, and the in-scope `Service.<name>.<port>.*` endpoints,
+/// and the `<ServiceScript>.let` bindings evaluated in. `template_symtab`
+/// is the Service's job-creation table (`Param.*` without PATH,
+/// `RawParam.*`, `Job.Name`, the `<Service>.let` values) the timing fields
+/// resolve against, as at pass 8.
+pub(crate) fn check_carried_forward_service(
+    svc: &Service,
+    symtab: &SymbolTable,
+    template_symtab: &SymbolTable,
+    ctx: &ValidationContext,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let f = FsCtx::new(ctx, None);
+    validate_service_body(&f, svc, symtab, template_symtab, path, errors);
 }
 
 /// Job-creation evaluation of a `let` block into a check symbol table

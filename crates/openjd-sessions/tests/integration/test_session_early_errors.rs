@@ -62,6 +62,10 @@ fn env_actions(on_enter: Option<Action>, on_exit: Option<Action>) -> Environment
         on_wrap_env_enter: None,
         on_wrap_task_run: None,
         on_wrap_env_exit: None,
+        on_wrap_service_enter: None,
+        on_wrap_service_run: None,
+        on_wrap_service_health_check: None,
+        on_wrap_service_exit: None,
         on_exit,
     }
 }
@@ -70,6 +74,7 @@ fn env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> Environ
     Environment {
         name: name.into(),
         description: None,
+        dependencies: None,
         script: Some(EnvironmentScript {
             let_bindings: None,
             actions: env_actions(on_enter, on_exit),
@@ -140,6 +145,7 @@ fn session(root: &TempDir, params: JobParameterValues) -> (Session, Seen) {
         cancel_token: None,
         debug_collect_stdout: true,
         echo_openjd_directives: true,
+        log_tag: None,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
     };
     (Session::with_config(config).unwrap(), seen)

@@ -299,12 +299,15 @@ fn attached_failures_follow_every_attachments_literal_defaults() {
         "name: One, envParameterDefinitions: [{name: N, type: INT, default: 1}]",
     ))
     .environment
+    .unwrap()
     .env_parameter_definitions
     .unwrap()[0]
         .default
         .clone();
     below
         .environment
+        .as_mut()
+        .unwrap()
         .env_parameter_definitions
         .as_mut()
         .unwrap()[0]

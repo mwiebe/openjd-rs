@@ -22,7 +22,10 @@ use super::IndexedJobEnvironments;
 /// `Step.Name`, and `Env.Param.*` value as `unresolved[T]` of its type
 /// ([`expr_field::known_bool`]); `None` when it is not known. Every check
 /// before job creation that depends on whether an entry is enabled or an
-/// Environment is disabled reads these, so they all agree.
+/// Environment is disabled reads these, so they all agree. With `SERVICE`
+/// the `environment:` entries of the Job Template's Services are known the
+/// same way, in the Service's template scope (Template Schemas §9 item 4:
+/// no `Step.Name`, and the Service's own `let` bindings).
 #[derive(Debug, Default)]
 pub(crate) struct KnownEnableIfs {
     /// Per `jobEnvironments` entry, in order.
@@ -33,6 +36,9 @@ pub(crate) struct KnownEnableIfs {
     entries: Vec<Vec<Option<bool>>>,
     /// Per Step, per `stepEnvironments` entry.
     step_environments: Vec<Vec<Option<bool>>>,
+    /// Per Service of `services` (RFC 0009), per `dependencies` entry, as
+    /// for `entries`.
+    services: Vec<Vec<Option<bool>>>,
 }
 
 impl KnownEnableIfs {
@@ -63,14 +69,42 @@ impl KnownEnableIfs {
     /// `name` is known to be (§3.2 constraint 3 forbids a second; template
     /// validation does not check it).
     pub(crate) fn entry_in_step(&self, i: usize, step: &StepTemplate, name: &str) -> KnownEntry {
-        let found = step
-            .dependencies
-            .iter()
+        Self::first_entry(step.dependencies.as_deref(), name, |j| self.entry(i, j))
+    }
+
+    /// The `enableIf` of `services[k] -> dependencies[j]` (RFC 0009).
+    pub(crate) fn service_entry(&self, k: usize, j: usize) -> Option<bool> {
+        self.services
+            .get(k)
+            .and_then(|e| e.get(j))
+            .copied()
+            .unwrap_or(Some(true))
+    }
+
+    /// What `services[k]`'s first well-formed `environment:` entry naming
+    /// `name` is known to be (RFC 0009; a second one is a constraint 3
+    /// error).
+    pub(crate) fn entry_in_service(&self, k: usize, svc: &Service, name: &str) -> KnownEntry {
+        Self::first_entry(svc.dependencies.as_deref(), name, |j| {
+            self.service_entry(k, j)
+        })
+    }
+
+    /// What the first well-formed `environment:` entry naming `name` in
+    /// `dependencies` is known to be, with `known(j)` the `enableIf` of
+    /// entry `j`.
+    fn first_entry(
+        dependencies: Option<&[StepDependency]>,
+        name: &str,
+        known: impl Fn(usize) -> Option<bool>,
+    ) -> KnownEntry {
+        let found = dependencies
+            .into_iter()
             .flatten()
             .position(|d| d.environment() == Some(name));
         match found {
             None => KnownEntry::Absent,
-            Some(j) => KnownEntry::from_known_enable_if(self.entry(i, j)),
+            Some(j) => KnownEntry::from_known_enable_if(known(j)),
         }
     }
 }
@@ -139,6 +173,64 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
         job_environments,
         entries,
         step_environments,
+        services: known_service_entries(&f, jt.services()),
+    }
+}
+
+/// [`KnownEnableIfs::services`] for `services`, a Job Template's or an
+/// Environment Template's (Template Schemas §9 item 4, §1.2 item 6
+/// constraint 5): a Service's entries resolve in its template scope, which
+/// has the Job symbols and its own `let` bindings but no `Step.Name`.
+/// Without SERVICE pass 12 rejects `services`, and there are none.
+fn known_service_entries(f: &FsCtx<'_>, services: &[Service]) -> Vec<Vec<Option<bool>>> {
+    let job_scope = f.job_scope();
+    services
+        .iter()
+        .filter(|_| f.service)
+        .map(|svc| {
+            let has_expression = svc
+                .dependencies
+                .iter()
+                .flatten()
+                .any(|d| matches!(d.enable_if, Some(ExprField::Expression(_))));
+            // Pass 8 reports the Service's `let` errors.
+            let symtab = if has_expression {
+                f.service_let_scope(svc, &job_scope, &[], &mut ValidationErrors::default())
+                    .symtab
+            } else {
+                SymbolTable::new()
+            };
+            svc.dependencies
+                .iter()
+                .flatten()
+                .map(|d| {
+                    if d.environment().is_some() {
+                        expr_field::known_bool(d.enable_if.as_ref(), &symtab, &f.field)
+                    } else {
+                        Some(true)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// [`KnownEnableIfs`] for an Environment Template (RFC 0009, §1.2 item 6
+/// constraint 5): its own `environment`'s `enableIf`
+/// ([`known_environment_template_enable_if`]) in the place of the one Job
+/// Environment, which [`job_environment(0)`](KnownEnableIfs::job_environment)
+/// reads, and the `enableIf` of each `environment:` entry of its Services,
+/// as for a Job Template's Services. It has no Steps.
+pub(crate) fn known_environment_template_enable_ifs(
+    et: &crate::template::EnvironmentTemplate,
+    ctx: &ValidationContext,
+) -> KnownEnableIfs {
+    let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    KnownEnableIfs {
+        job_environments: vec![known_environment_template_enable_if(et, ctx)],
+        entries: Vec::new(),
+        step_environments: Vec::new(),
+        services: known_service_entries(&f, et.services()),
     }
 }
 
@@ -149,7 +241,10 @@ pub(crate) fn known_environment_template_enable_if(
     et: &crate::template::EnvironmentTemplate,
     ctx: &ValidationContext,
 ) -> Option<bool> {
-    let env = &et.environment;
+    // A services-only Environment Template (RFC 0009) has no Environment.
+    let Some(env) = &et.environment else {
+        return Some(true);
+    };
     let Some(field) = &env.enable_if else {
         return Some(true);
     };
@@ -196,8 +291,9 @@ fn validate_env_param_value_fs(
     }
 }
 
-/// Pass-8 checks of a Step's format-string `environment:` entry values
-/// (`ENV_PARAMS`, §3.2) against `symtab`, the Step's template scope. A
+/// Pass-8 checks of a Step's (or, with `SERVICE`, a Job Template
+/// Service's) format-string `environment:` entry values (`ENV_PARAMS`,
+/// §3.2) against `symtab`, the entity's template scope. A
 /// value for a Job Environment's parameter has that parameter's type as
 /// its target type; one for an external Environment, whose definitions are
 /// known only when the Job is created, has none. A value is checked in full
@@ -211,14 +307,13 @@ fn validate_env_param_value_fs(
 pub(super) fn validate_env_entry_values(
     f: &FsCtx<'_>,
     job_envs: &IndexedJobEnvironments<'_>,
-    step: &StepTemplate,
-    step_index: usize,
-    known: &KnownEnableIfs,
+    dependencies: Option<&[StepDependency]>,
+    known_entry: &dyn Fn(usize) -> Option<bool>,
     symtab: &SymbolTable,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let Some(deps) = &step.dependencies else {
+    let Some(deps) = dependencies else {
         return;
     };
     let deps_path = path_field(step_path, "dependencies");
@@ -227,7 +322,7 @@ pub(super) fn validate_env_entry_values(
             continue;
         };
         let job_env = job_envs.get(env_name);
-        let entry = KnownEntry::from_known_enable_if(known.entry(step_index, j));
+        let entry = KnownEntry::from_known_enable_if(known_entry(j));
         let resolved = job_env.map(|e| e.certainly_resolved(entry, Some(&params.0)));
         let params_path = path_field(&path_index(&deps_path, j), "parameters");
         for (key, value) in params.iter() {
@@ -261,13 +356,13 @@ pub(super) fn validate_env_entry_values(
 /// `environment:` entry is reported by pass 6 and not checked here.
 pub(super) fn validate_enable_if(
     f: &FsCtx<'_>,
-    step: &StepTemplate,
+    dependencies: Option<&[StepDependency]>,
     symtab: &SymbolTable,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
     let deps_path = path_field(step_path, "dependencies");
-    for (j, dep) in step.dependencies.iter().flatten().enumerate() {
+    for (j, dep) in dependencies.into_iter().flatten().enumerate() {
         let (Some(_), Some(enable_if)) = (dep.environment(), &dep.enable_if) else {
             continue;
         };

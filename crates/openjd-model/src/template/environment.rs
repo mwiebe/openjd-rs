@@ -9,6 +9,7 @@ use super::constrained_strings::Description;
 use super::env_parameters::EnvironmentParameterDefinition;
 use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
+use super::step::{listed_service_names, StepDependency};
 use crate::format_string::FormatString;
 use crate::types::{EndOfLine, FileType};
 use serde::Deserialize;
@@ -102,11 +103,43 @@ pub struct Environment {
     /// 1).
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
+    /// §4 item 8 (RFC 0009) — the Services this Environment depends on,
+    /// each a [`StepDependency`] with the `service` key. Requires the
+    /// `SERVICE` extension. Permitted only on a `jobEnvironments` entry and
+    /// on an Environment Template's `environment`; a `stepEnvironments`
+    /// entry follows its Step's `dependencies` and may not give a list of
+    /// its own. Listing a Service is what makes `Service.<name>.<port>.port`
+    /// / `.connectAddress` available to the Environment's format strings; a
+    /// Job Environment that lists an inline Service puts every Step in that
+    /// Service's scope (§9.1 rule 3). Held as written: validation reports a
+    /// `dependsOn` entry, an unknown Service, or a duplicate with a field
+    /// path. See [`listed_services`](Self::listed_services).
+    pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
 }
 
 impl Environment {
+    /// The Service names this Environment lists in `dependencies` with the
+    /// `service` key (§4 item 8), in list order. Empty when the list is
+    /// absent; a `dependsOn` entry (a validation error) yields nothing here.
+    pub fn listed_services(&self) -> impl Iterator<Item = &str> + '_ {
+        listed_service_names(self.dependencies.as_deref())
+    }
+
+    /// True when this Environment lists any Service in `dependencies` (§4
+    /// item 8).
+    pub fn depends_on_service(&self) -> bool {
+        self.listed_services().next().is_some()
+    }
+
+    /// True when any format string of this Environment (`variables`,
+    /// actions, embedded files, script `let`) references a `Service.*`
+    /// value.
+    pub fn references_service(&self) -> bool {
+        super::service_scope::environment_references_service(self)
+    }
+
     /// `activation` with its default applied (§4 item 4: absent means
     /// `BY_DEFAULT`), as it applies in a document that lists `ENV_PARAMS`.
     ///
@@ -128,7 +161,7 @@ impl Environment {
     }
 
     /// Whether a Step's Sessions are known before the Job is created to enter
-    /// the Environment (§4, after item 10), where `enabled` is what its own
+    /// the Environment (§4, after item 11), where `enabled` is what its own
     /// `enableIf` is known to be (§7.6 rule 5; `Some(true)` when absent) and
     /// `entry` what the Step's `environment:` entry for it is known to be:
     /// always for `ALWAYS`, which cannot be disabled or declined (§3.2.2
@@ -142,8 +175,47 @@ impl Environment {
     /// constraint 7 reads: whether an Environment applies to a Step does not
     /// depend on its `enableIf` or its group (§3.2 constraint 7).
     pub(crate) fn certainly_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
-        self.applies(true, entry) == KnownApplicability::Applies
-            && (!self.activation().can_be_disabled() || enabled == Some(true))
+        self.known_entrance(enabled, entry) == KnownEntrance::Entered
+    }
+
+    /// What is known before the Job is created about whether a Step's
+    /// Sessions enter the Environment, where `enabled` is what its own
+    /// `enableIf` is known to be and `entry` what the Step's `environment:`
+    /// entry for it is known to be (§4, after item 11, its first three
+    /// bullets), before the `exclusiveGroup` rule: entered as
+    /// [`certainly_entered`](Self::certainly_entered) describes; not
+    /// entered when it does not apply ([`applies`](Self::applies)) or its
+    /// own `enableIf` is known to be `false` (unless it is `ALWAYS`, which
+    /// cannot be disabled); and not known otherwise.
+    pub(crate) fn known_entrance(&self, enabled: Option<bool>, entry: KnownEntry) -> KnownEntrance {
+        self.known_entrance_in(true, enabled, entry)
+    }
+
+    /// [`known_entrance`](Self::known_entrance) for an Environment of a
+    /// document that lists `ENV_PARAMS` exactly when `lists_env_params`.
+    /// One from a document that does not list it behaves as `ALWAYS` with
+    /// no `enableIf` (§4 item 4), so it is known to be entered whatever
+    /// `entry` is.
+    pub(crate) fn known_entrance_in(
+        &self,
+        lists_env_params: bool,
+        enabled: Option<bool>,
+        entry: KnownEntry,
+    ) -> KnownEntrance {
+        let applies = self.applies(lists_env_params, entry);
+        let enabled = if self
+            .effective_activation(lists_env_params)
+            .can_be_disabled()
+        {
+            enabled
+        } else {
+            Some(true)
+        };
+        match (applies, enabled) {
+            (KnownApplicability::DoesNotApply, _) | (_, Some(false)) => KnownEntrance::NotEntered,
+            (KnownApplicability::Applies, Some(true)) => KnownEntrance::Entered,
+            _ => KnownEntrance::NotKnown,
+        }
     }
 
     /// The `activation` the Environment behaves with in a document that
@@ -199,9 +271,9 @@ impl Environment {
 }
 
 /// What is known before the Job is created about whether an Environment
-/// applies to a Step (§4, after item 10; §7.6 rule 5): decided from its
-/// `activation` and the Step's entry, before its own `enableIf` and its
-/// `exclusiveGroup`.
+/// applies to a Step or Service (§4, after item 11; §7.6 rule 5): decided
+/// from its `activation` and the entity's entry, before its own `enableIf`
+/// and its `exclusiveGroup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KnownApplicability {
     /// Known to apply.
@@ -210,6 +282,56 @@ pub(crate) enum KnownApplicability {
     DoesNotApply,
     /// Not known before the Job is created; decided then.
     NotKnown,
+}
+
+/// What is known before the Job is created about whether a Step's or
+/// Service's Sessions enter one Environment (§4, after item 11; §7.6 rule
+/// 5), from whether it applies ([`KnownApplicability`]) and what its own
+/// `enableIf` is known to be ([`Environment::known_entrance`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnownEntrance {
+    /// Known to be entered.
+    Entered,
+    /// Known not to be entered.
+    NotEntered,
+    /// Not known before the Job is created; decided then.
+    NotKnown,
+}
+
+/// Apply the `exclusiveGroup` bullet of §4 (after item 11) to one entity's
+/// Environments, given in the Job's Environment order (§1.1 item 7) as each
+/// one's [`Environment::effective_exclusive_group`] and its state before the
+/// rule ([`Environment::known_entrance`]): one with a group is known to be entered
+/// only when, in addition, every earlier one of its group is known not to
+/// be entered, and is known not to be entered when an earlier one of its
+/// group would, by its state before the rule, be known to be entered, since
+/// that one, or one before it, is then the group's first. Any other one
+/// keeps its state. Job creation's §7.4.1 step 6 applies the same bullet,
+/// with what is known of each Environment of the combined Job, before the
+/// Job is created (`check_environment_templates`).
+pub(crate) fn apply_exclusive_groups<'g>(
+    states: impl IntoIterator<Item = (Option<&'g str>, KnownEntrance)>,
+) -> Vec<KnownEntrance> {
+    // Per group: whether an earlier member is known to be entered, and
+    // whether one is not known.
+    let mut seen: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
+    states
+        .into_iter()
+        .map(|(group, state)| {
+            let Some(group) = group else {
+                return state;
+            };
+            let earlier = seen.entry(group).or_insert((false, false));
+            let result = match (*earlier, state) {
+                (_, KnownEntrance::NotEntered) | ((true, _), _) => KnownEntrance::NotEntered,
+                ((false, false), KnownEntrance::Entered) => KnownEntrance::Entered,
+                _ => KnownEntrance::NotKnown,
+            };
+            earlier.0 |= state == KnownEntrance::Entered;
+            earlier.1 |= state == KnownEntrance::NotKnown;
+            result
+        })
+        .collect()
 }
 
 /// What a Step's `environment:` entry for one Environment is known to be
@@ -414,6 +536,11 @@ pub struct EmbeddedFile {
 
 #[cfg(test)]
 mod tests {
+    //! The decode + validate surface is covered by
+    //! `tests/integration/test_service_environments.rs` and the
+    //! `test_env_params_*` suites; these pin the accessor semantics on bare
+    //! structs.
+
     use super::*;
     use EnvironmentActivation::{Always, ByDefault, OnRequest};
     use KnownEntry::{Absent, Disabled, Enabled, NotKnown};
@@ -422,6 +549,7 @@ mod tests {
         Environment {
             name: "E".into(),
             description: None,
+            dependencies: None,
             env_parameter_definitions: None,
             activation: Some(activation),
             host_requirements: None,
@@ -516,5 +644,38 @@ mod tests {
             EnvironmentActivation::default(),
             EnvironmentActivation::ByDefault
         );
+    }
+
+    #[test]
+    fn listed_services_follow_the_dependencies_list() {
+        let mut e = env(ByDefault);
+        assert!(!e.references_service());
+        assert!(!e.depends_on_service());
+        assert_eq!(e.listed_services().count(), 0);
+        e.dependencies = Some(vec![
+            StepDependency::on_service("Cache"),
+            // A `dependsOn` entry (rejected by validation) is not a Service.
+            StepDependency::on_step("Prepare"),
+        ]);
+        assert_eq!(e.listed_services().collect::<Vec<_>>(), vec!["Cache"]);
+        assert!(e.depends_on_service());
+        assert!(!e.references_service());
+    }
+
+    #[test]
+    fn a_reference_is_not_a_listing() {
+        // A Job Environment that references a Service without listing it is
+        // a validation error; the accessors report the two separately.
+        let mut e = env(ByDefault);
+        e.variables = Some(
+            [(
+                "ADDR".to_string(),
+                FormatString::new("{{ Service.Cache.main.connectAddress }}").unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert!(e.references_service());
+        assert!(!e.depends_on_service());
     }
 }

@@ -2121,7 +2121,7 @@ fn test_create_job_dependencies_preserved() {
     assert_eq!(job.steps.len(), 2);
     let deps = job.steps[1].dependencies.as_ref().unwrap();
     assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0].depends_on, "Build");
+    assert_eq!(deps[0].step(), Some("Build"));
 }
 
 #[test]
@@ -7742,8 +7742,13 @@ fn test_create_job_single_valued_attr_flatten_past_one_rejected() {
     // flattening expression makes the resolved count unrelated to the
     // decode-time count: allOf with one template element resolving to two
     // values must be rejected after resolution. The attribute name is
-    // compared ignoring case (§3.3.2.1).
-    for name in ["attr.worker.cpu.arch", "Attr.Worker.CPU.Arch"] {
+    // compared ignoring case (§3.3.2.1). RFC 0009's
+    // `attr.worker.preemptible` is single-valued too.
+    for name in [
+        "attr.worker.cpu.arch",
+        "Attr.Worker.CPU.Arch",
+        "attr.worker.preemptible",
+    ] {
         let err = parse_and_create_err(
             &r#"{
             "specificationVersion": "jobtemplate-2023-09",

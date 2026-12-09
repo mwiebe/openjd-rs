@@ -397,6 +397,8 @@ finished, which drops its template scope before the next Step's is built.
      result is unchanged.
    - Step-level let bindings (template scope; a failure is reported at
      `steps[i] -> let[j]` — see the carried-forward checks below)
+   - With SERVICE (RFC 0009): every Service's `<Service>.let`, numeric
+     `@fmtstring` fields, and `hostRequirements` (see "Services" below)
 3. With EXPR extension: inject `Job.Name` (before step instantiation) and `Step.Name` (per
    step) into the symbol table, and with ENV_PARAMS `Job.EnvNames`. `Job.EnvNames` (Template
    Schemas §7.3.1) is a `list[string]` of the names of the Environments of the Job, in the
@@ -433,6 +435,147 @@ finished, which drops its template scope before the next Step's is built.
 10. Once every Step is decided, check the single-layer rule of §7.4.1 step 7, take step 8, and
     build the combined Job (see [The
     result](#the-result)), with the attached Environment Templates (possibly none)
+11. With `SERVICE`, the Job Template's Services are instantiated before the Steps, in pass 8's
+    order, and take §7.4.1 steps 2–7 after every Step, as Steps do; the attached Services are
+    instantiated after the Steps' §7.4.1 steps (see [Services (SERVICE)](#services-service))
+
+`instantiate_step` and `instantiate_service` share the collected-errors contract (each files
+its checks with the template-validation-style errors and returns `Option<_>`; see
+"Aggregation" below) and pass 8's per-binding `let` evaluator
+`check_carried_forward_let_bindings`, which `<StepTemplate>.let`,
+`<Service>.let`, and every script-level `let` use. `resolve_host_requirements`
+takes the owner's path (`steps[i]`, `services[k]`) so the same code — and the
+same messages — serve a Step's and a Service's `hostRequirements`; every path
+it reports is built from that prefix.
+
+#### Services (RFC 0009, Template Schemas §9)
+
+`services` are instantiated in job scope before the Steps (`instantiate_job_services`; the
+Steps in a Service's scope may reference it), each seeing the Services it lists in its
+`dependencies`: `listed_services(svc.dependencies, services)`, the inline Services named by its
+`service` entries, in declaration order (list order carries no meaning). Each gets the scope
+`AllSteps` until job creation computes its final scope over the combined Job
+([Services (SERVICE)](#services-service)). Per Service (`instantiate_service(svc, base, icx,
+path, in_scope, scope, check_errors)`, path `services[k]`, its checks re-rooted under the Job
+Template's path), in pass 8's order:
+
+1. **`<Service>.let`** — evaluated with pass 8's
+   `check_carried_forward_let_bindings` into a clone of the scope's symbol
+   table (template library, no PATH `Param.*`, no host context). A binding
+   that fails is a check failure at `services[k] -> let[j]` with pass 8's
+   `Invalid expression in let binding '<name>': <error>` message and
+   caret, the name is bound `Unresolved`, and — as for a failed step-level
+   binding — steps 2–3 below are skipped (they need the concrete value)
+   while step 4 still runs; pass 8 already type-checked the binding with
+   everything unresolved, so a failure comes from the real parameter
+   values.
+2. **`hostRequirements`** — the Service's own: `resolve_host_requirements` against that table,
+   with every check decode and pass 8 could not finish on a non-literal
+   value (name pattern and uniqueness, bounds, attribute values) re-applied
+   on the resolved values, reported at the Service's path. §7.4.1 step 8 later combines them
+   with those of every Environment its Sessions enter
+   ([Step 8](#step-8-combined-host-requirements)).
+3. **Numeric `@fmtstring` fields** (§9.5.1) — `resolve_service_int`
+   resolves `port`, the four `healthCheck` numeric fields
+   (`readinessIntervalSeconds`, `readinessTimeoutSeconds`, `healthIntervalSeconds`,
+   `failureThreshold`), and `restartPolicy.maxRestarts` with target type
+   `int?`, the same target pass 8 validated them with: a whole-field `null`
+   is "not provided" (`port: None`, or the §9 default — readiness interval 1
+   s for `TCP_CONNECT` and 5 s for `COMMAND`, 300 s ready timeout, 30 s
+   health interval, threshold 3, 0 restarts; a `STDOUT` check's
+   `healthIntervalSeconds` has no default and resolves to `None`, meaning no
+   heartbeat is expected); a multi-segment string concatenates and parses with
+   surrounding whitespace tolerated (`must be an integer.` otherwise), with
+   the function pass 12 reads a literal with (`service::int_in_range`, so an
+   integer too large for `i64` is out of range, as there); the
+   result must lie in the field's range (`must be between 1 and 65535.`,
+   `must be > 0.`, `must be >= 0.`), recorded as a check failure at the
+   field path with pass 12's wording — every violating field is reported,
+   and the Service's remaining checks still run. A resolution failure (a
+   whole-field value the `int?` target rejects) is a `FormatStringError`
+   whose message carries the field path and aborts alone, like a Step's
+   host requirements. The §9 defaults also fill the
+   `healthCheck` / `restartPolicy` objects when the template omits
+   them, and a `TCP_CONNECT` check without `ports` is expanded to every
+   declared **TCP** port (`template::Service::tcp_port_names`; §9 item 7 —
+   validation has rejected a Service with none), so `job::Service` never
+   needs the template defaults. Each `job::ServicePort` carries its
+   `protocol` (§9.3 item 3) unchanged from the template. Once every
+   `port` is resolved, `check_duplicate_port_numbers` applies §9 item 6.4
+   / §9 item 6.4 to the resolved numbers: two ports with the same
+   `protocol` and the same number fail at `ports[i] -> port` of the later
+   one with pass 12's wording (`<TCP|UDP> port <n> is also used by port
+   '<earlier>'; two ports with the same protocol must not have the same
+   port number.`), which catches the format-string forms the template
+   validator could not compare. The same number on a TCP and a UDP port
+   is accepted. Once `maxRestarts` is resolved, §9.5 item 2
+   is applied to the resolved value: a `maxRestarts` greater than 0 without
+   `completedTasks` fails at `restartPolicy` with pass 12's wording
+   (`completedTasks must be provided when maxRestarts is greater than 0
+   (maxRestarts is 2): …`), which catches the format-string form the
+   template validator deferred; `job::ServiceRestartPolicy::completed_tasks`
+   is carried as given (`None` only with `maxRestarts` 0 — see
+   [job-types.md](job-types.md)).
+4. **Carried-forward re-checks** — `build_service_check_symtab` makes a
+   `<Service>.let` value holding a path unresolved (`unresolve_template_paths`,
+   as `build_task_check_symtab` does for a Step's bindings, since the Service
+   Session gives it the service host's path format; see
+   [validation.md § Path Format](validation.md#path-format)) and extends the
+   Service's table with the `Unresolved` placeholders the Service Session
+   binds (`Session.*`, PATH `Param.*`, `Service.File.*` for its embedded
+   files, its own `Service.<name>.<port>.*` including `bindAddress`, the
+   `port` / `connectAddress` of every Service in `in_scope` — the Services
+   of its document it lists with the `service` key — and of the declared ports
+   of the `externalServices` entries it lists,
+   `listed_requirements(svc.dependencies, requirements)`), evaluates the
+   `<ServiceScript>.let` bindings into it through
+   `check_carried_forward_let_bindings` (a failure is a check failure at
+   `services[k] -> script -> let[j]`, the name bound `Unresolved`), and
+   `check_carried_forward_service` re-runs the pass 8 constraints on
+   `variables` (§4.4.2 length), every action's `command` / `args`, every
+   action's `timeout` / `cancelation` (`validate_action_timing_fs` against
+   the Service's job-creation table — `<Service>.let` in scope, as at pass
+   8), and embedded-file `data` — the Service counterpart of
+   `check_carried_forward_environment`.
+5. **Conversion** — `variables` and `script` are carried as
+   `FormatString`s; `dependencies` is copied as written (`dependsOn` and
+   `service` entries; an `environment:` entry orders nothing and is left out,
+   as for a Step); `scope` is replaced by the one computed over the combined Job;
+   `environment_parameters` is set once its Environments are decided, and `environment_statuses` once every check has passed;
+   `resolved_symtab` is `filter_symtab_for_service` (the
+   symbols those fields and `<ServiceScript>.let` reference, with the
+   `RawParam.*` fallback). A Service that recorded any check failure in
+   steps 1, 3, or 4 is returned as `None` instead — its resolved values are
+   incomplete — and, as for a Step whose `let` binding failed, the attachments are not
+   applied and the errors so far are reported. Its template scope (the symbols an
+   `environment:` entry's format strings and `enableIf` read) is returned beside it.
+
+`externalServices` is converted field for field into `Job::external_services`.
+
+The check symbol tables of the entities *around* a Service follow the same
+dependencies. `build_task_check_symtab` seeds a Step's check table with the
+`port` / `connectAddress` of the inline and required Services the Step lists —
+`listed_services(step.dependencies, services)` and
+`listed_requirements(step.dependencies, requirements)`; its `stepEnvironments`
+are checked by `build_env_check_symtab` against the same
+Services and requirements, seeded unconditionally — a Step Environment is
+entered only by the Task Sessions of its Step. A
+`jobEnvironments` entry is checked against the inline
+Services and the requirements it lists in its *own* `dependencies` —
+`listed_services(env.dependencies, services)` and
+`listed_requirements(env.dependencies, requirements)` — the same rule as for
+a Step (listing an inline Service from a Job Environment is what puts every
+Step whose Sessions enter it in its scope, §9.1 rule 3), seeded
+unconditionally — the same visibility rules pass 8 applied, so a reference
+that validated resolves here and at run time. No Job that job creation returns has a Service
+whose Sessions enter an Environment that lists it: entering one, by its `activation` or
+through the Service's own `environment:` entry, is the dependency cycle `X -> X`, which
+template validation or job creation rejects.
+
+Environment conversion carries `dependencies` (as written) and the four
+`onWrapService*` hooks into `job::Environment`. Which Sessions enter it is
+recorded on the entities (`job::Step::environment_statuses`,
+`job::Service::environment_statuses`), not on the Environment.
 
 #### Resolved-value checks on carried-forward fields
 
@@ -450,6 +593,8 @@ re-run on the result:
 | Field | Constraint |
 |---|---|
 | environment `variables` values | resolved-length bound vs 2048 (§4.4.2, spec-mandated, always on) |
+| Service `variables` values (RFC 0009) | the same §4.4.2 bound |
+| Service action `command`/`args`, embedded-file `data` (RFC 0009) | the same opt-in caps as a Step's / Environment's |
 | action `command`, each `args[*]` entry | bound vs `CallerLimits::max_resolved_arg_len`, if set |
 | embedded file `data` | bound vs `CallerLimits::max_resolved_data_len`, if set |
 | action `timeout` (FB1) | coerced integer > 0; `null` = unset (spec-mandated) |
@@ -541,7 +686,8 @@ crate upgrade cannot make job creation accept what pass 8 refused, or
 vice versa) — then evaluated under `PathFormat::Posix` with the
 caller's budgets (in the host-scope blocks, whose library is
 `HostContext::Unresolved`, `path()` on a literal is `unresolved[path]`
-instead, and step-level bindings holding a path are bound unresolved; see
+instead, and step-level and `<Service>.let` bindings holding a path are
+bound unresolved; see
 [validation.md § Path Format](validation.md#path-format)). A failure is a check failure like any other: reported
 at the binding's path — `steps[i] -> let[j]`,
 `steps[i] -> script -> let[j]`,
@@ -587,26 +733,30 @@ diagnostic from this stage names a synthesized node.
 
 **Aggregation.** Like pass 8, job creation reports every check failure
 in the template at once: one `ValidationErrors` collection is threaded
-through the job environments, every step and the attached Environments and converted to a single
+through the job environments, every step and the attachments and converted to a single
 `ModelError::ModelValidation`
 once, together with the errors of the §7.4.1 steps and before them, as the
 Validation key of [Error order](#error-order) says; the caller-limit
 task-count and size checks come after them. The order is pass 8's order — deterministic
 except within one environment's `variables`, which is a `HashMap` and
-iterates in arbitrary order (shared with pass 8): `jobEnvironments` in template order, then each step in template
+iterates in arbitrary order (shared with pass 8): `jobEnvironments` in template order, then,
+with `SERVICE`, each Service in `services` order (see [Services (SERVICE)](#services-service)),
+then each step in template
 order — its step-level `let`, its script (`let`, `onRun`
 `command`/`args`, `timeout`/`cancelation`, embedded-file `data`), then
 its `stepEnvironments` in order (`let`, `variables`, every action's
 `command`/`args`, every action's `timeout`/`cancelation`, embedded-file
-`data`), then each attached Environment, in the scheduler's order, as a
-Job Environment. **Non-check failures are reported alone.** The job name and
+`data`), then, per attachment in the scheduler's order, its Services'
+checks and then its Environment's, as a Job Environment's.
+**Non-check failures are reported alone.** The job name and
 parameter constraints are checked before any check failure is
 collected, and the caller task-count / size caps are reported only when
 no error at all was found, after every §7.4.1 step, so a cap is never
 reported together with a check failure. Resolving a step's host
 requirements or parameter space for real (a value that cannot coerce,
 a duplicate resolved capability name, an association length mismatch,
-…) aborts immediately, discarding any check failures collected from
+…), or a Service's host requirements or a numeric Service field that does not resolve to
+`int?`, aborts immediately, discarding any check failures collected from
 earlier scopes. These leave the job unconstructible
 rather than describing a defect in a carried-forward field, and they
 are reported with their own (pre-existing) error kinds and formats.
@@ -711,10 +861,12 @@ lengths.
   decline it, whatever its own `enableIf` or `exclusiveGroup` (§3.2 constraint 7), and no entry
   can supply them, so each such attachment gets one error at `<attachment> -> environment ->
   envParameterDefinitions`, saying which of the two cases it is; the parameters are not
-  reported again per Step. The error is reported when the attachment applies to some Step that
-  is not stopped, and filed under step 5 after every Step's step 5 errors. One with
+  reported again per Step. The error is reported when the attachment applies to some Step or,
+  with `SERVICE`, Job Template Service that is not stopped, and filed under step 5 after every Step's step 5 errors. One with
   `activation: ON_REQUEST` never applies, so it is no error. Attachments that share a name with
-  each other and with a Job Environment are the first case.
+  each other and with a Job Environment are the first case. An Environment Template's Service
+  gets the same error, naming it, for the Environments it chooses among (see
+  [Services](#services-service)).
 
 #### Step 2: entry enableIf
 
@@ -1001,7 +1153,8 @@ steps 6 and 8), only so that an error is reported. Their scope is the one they h
 `Env.Param.<name>` and `Env.RawParam.<name>` of the Environment bound as `unresolved[T]` of its
 parameter's type, the `default`s unused. The `enableIf` is evaluated as at step 6, and an error
 (an evaluation failure, a `null`, or a value or unresolved type that does not fit `bool`) is
-reported at `<environment path> -> enableIf`, filed after every Step's step 6 errors, with
+reported at `<environment path> -> enableIf`, filed after every Step's step 6 errors (and,
+with `SERVICE`, every Service's, once the Services' scopes are known), with
 "Evaluated once for the Job, since no Step evaluated it, with every Env.Param.* and
 Env.RawParam.* unresolved." appended. The `hostRequirements` are checked as template validation
 checks them (pass 8), with the amount bounds and attribute list counts checked as for a
@@ -1021,6 +1174,28 @@ Environments evaluated for the Job, by Step, then by `j`, with
 "Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
 unresolved." appended. `check_environment_templates` evaluates nothing for the Job.
 
+With `SERVICE`, a Service counts here as a Step does (Template Schemas §3.2, the paragraph
+before constraint 10). An `enableIf` that a Service evaluated, entered or superseded
+(`DeclaringEnvironment::evaluated`), and `hostRequirements` that step 8 resolved or checked for
+a Service, are not evaluated again for the Job. A Job Template's Service decides with the Job's
+`DeclaringEnvironment`s, as a Step does. An Environment Template's Service decides with its own
+(`AttachedServiceChoices`), so `decide_attached_service` returns which Environments' `enableIf`s
+it evaluated, and `created_job` passes those of the used ones to
+`env_params::evaluate_enable_ifs_for_job`, which evaluates the rest once the scopes are known. An
+attached Service whose scope is empty is never started and its step 5–7 errors are not reported,
+so its evaluations do not count, and step 8 resolves nothing for it. While a Step or Service is
+stopped, `created_job` computes no scopes and uses no attached Service, so no attached Service's
+evaluations count either: an `enableIf` that only an attached Service evaluated is evaluated once
+for the Job with the note below (`known_used` follows the same rule for
+`check_environment_templates`). A stopped Service evaluates
+nothing, as a stopped Step does; it has no Step Environments. In a Job with Services the notes
+read "since no Step or Service evaluated it" and "since no Step or Service resolved them"
+(`enable_if_for_the_job_note`, `requirements_for_the_job_note`), and a superseded Environment's
+error names the Services it was evaluated or resolved for as a Step's does ("Evaluated for Step
+'S' and Service 'X'." for its `enableIf`, "Resolved for Step 'S' and Service 'X'." for its
+`hostRequirements`). `check_environment_templates` evaluates nothing for the Job for Services
+either.
+
 #### The result
 
 Job creation returns the combined Job, and reports no warnings
@@ -1039,7 +1214,8 @@ Job creation returns the combined Job, and reports no warnings
   are step 8's. `Job::entered_job_environments(step)` lists the Environments of the Job it
   enters after step 6, from its statuses (see [job-types.md](job-types.md#step)). The Job's `extensions` are the Job Template's.
 - `Job::job_environment_documents` gives the document of each of `job_environments`, index
-  for index, or is `None` when nothing is attached (every one is the Job Template's).
+  for index, or is `None` when every one is the Job Template's: when nothing is attached, or,
+  with `SERVICE`, when every attachment defines only `services`.
 - `Step::environment_statuses`, when the Job Template or an attachment lists `ENV_PARAMS`
   (else `None`), gives every Environment it considered, in the Job's
   Environment order (attached, `jobEnvironments`, then its `stepEnvironments`), with its status,
@@ -1070,10 +1246,15 @@ Every error is filed under a key: the §7.4.1 step, then the Step's index, then 
 the Step. The errors are reported in key order, and in the order they were filed within a key,
 so the order across keys does not depend on the order the checks run in. Template Schemas
 §7.4.1 leaves the order of reported errors unspecified; this is openjd-rs's.
+With `SERVICE` each Service is filed as a Step is, under an index after every Step's: the Job
+Template's `services[k]` at `n + k` for a Job of `n` Steps, then the attached Services in
+attachment order, so in each §7.4.1 step a Service's errors follow every Step's. RFC 0009 does
+not specify this order.
+
 
 | Key | Errors | Position |
 |-----|--------|----------|
-| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s, then each Step's carried-forward checks and their `let` bindings, then the attachments' literal `default`s, then each attached Environment's carried-forward checks, in the scheduler's order | the order they are made |
+| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s, then each Step's carried-forward checks and their `let` bindings, then the attachments' literal `default`s, then each attachment's check failures (its Services' checks, then its Environment's carried-forward checks), in the scheduler's order | the order they are made |
 | Step 2 | an entry's `enableIf` that fails; a duplicate entry | the entry's index |
 | Step 3 | an entry that names no Environment while required, or names several | the entry's index |
 | Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |
@@ -1087,7 +1268,7 @@ by Steps with equal values; the single-layer rule for one list of layers) is fil
 of them. One about no single Step (an unreachable attachment) is filed after every Step's errors
 of its step.
 
-A stopped Step's errors under steps 5–8 are dropped, so its value and constraint 7 errors appear
+A stopped Step's (or Service's) errors under steps 5–8 are dropped, so its value and constraint 7 errors appear
 once its step 1–4 errors are fixed; the other Steps are checked in full. A Step-level `let`
 binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
 only the Validation errors and step 2's are reported for them, and the attachments are not
@@ -1225,14 +1406,204 @@ only what is certain, so job creation can count or name more (and group the Step
 single-layer error differently, at another Step's path), and a constraint 7 error leaves out the
 Environments the Step's values are not known for, so job creation's can list more. An
 Environment whose values fail is still combined at step 8, while job creation skips it, so
-`check` can report one more conflict; and a conflict among the Job Template's own literal
-requirements is reported here,
+`check` can report one more conflict (for a Step and a Service alike); a conflict among the
+Job Template's own literal requirements is reported here,
 though template validation leaves it to job creation. `known_environment_statuses` returns the
 same pass's statuses, per Step, and reports nothing; an `ON_REQUEST` Environment is listed for a
 Step that may request it. With no attachments it describes a Job with none. A submission that
 passes `check_environment_templates` can still be rejected at job creation, for a format-string
 value, a non-literal `default` or host requirement, or an `enableIf` that is not known before
-then.
+then, and with `SERVICE` for a Job Template Service left unused by an `exclusiveGroup` (see
+below).
+
+With `SERVICE` it first matches the `externalServices` (reported alone on failure, as at job
+creation). Each Job Template Service takes the same steps as a Step, after the Steps, with
+its known `enableIf`s (`KnownEnableIfs::service_entry`); each attached Service takes them too,
+as at job creation (`decide_attached_service`), with the `enableIf`s its document's validation
+knows (`KnownInputs::attached_services`): its steps 2–4 errors are reported, and those of steps
+5–7, constraint 7 among them, when it is known to be used. As at job creation, which computes no
+scopes when a Step or Service is stopped, no attached Service is known to be used then
+(`known_used`). A Job Template Service whose scope job creation finds empty is not reported here when
+the scope `compute_service_scopes` gives it, from the Job Template alone, is not empty: for one
+listed only by a grouped Job Environment `G` (`exclusiveGroup: g`), an attached Environment in
+group `g` that supersedes `G` for every Step leaves it with no Step, and job creation reports
+"Service 'X' is unused: …", while check passes (`openjd check` prints that the group supersedes
+`G` for each Step and Service, and no error). A Service is known to be used when its scope is known not
+to be empty: a Job Template Service by `compute_service_scopes`, an attached one when a used
+Step or Job Template Service certainly enters an Environment of the attached Service's own
+document that lists it, when the requirement bound to it has a scope known not to be empty, or
+when a used Service of its document lists it. A used attached Service that enters such an
+Environment is not counted, so check can know fewer Services to be used than job creation does
+and then reports fewer of their errors. For
+each attached Service known to be used, constraint 7 is checked over the Environments that
+apply to it. A cycle of the combined dependency graph made only of certain edges (`step:` and
+`service:` entries whose `enableIf` is literal-true and entrances that are certain) is reported
+under step 7, and then the checks that need the scopes are not made; otherwise the single-layer
+rule, over the Environments each entity certainly enters, and §4.3 WRAP_ACTIONS constraint 6 are
+checked for the Steps and the used Services (a Job Template Service as a Step, since template
+validation does not count a grouped Job Environment as certainly entered), and step 8 for each Step
+and used Service, in the Job's order. An attached Service's own requirements resolve there under its
+document's context (`attachment_context`, the one job creation instantiates it under), whether or
+not that document defines an Environment. `known_service_environment_statuses` returns the Services'
+statuses, in `job.services` order.
+
+### Services (SERVICE)
+
+With `SERVICE` (RFC 0009) a Service requests, declines and supplies values to Environments
+exactly as a Step does (Template Schemas §4 item 8 and §3.2, the paragraph before constraint 10),
+so job creation takes §7.4.1's steps for it with the same functions and messages, naming it
+`Service 'X'`. Each requesting entity is an `EntityState` (`job/create_job/env_params.rs`): what
+it is (`Requester::Step` or `Requester::Service`, with the attachment that defines it for an
+Environment Template's Service), its label (`Step 'X'`, `Service 'X'`, or `Service 'X'
+(<document>)`), its path, its template scope, and the index its errors are filed under. The
+Steps are `0..n`, the Job Template's `services[k]` are `n + k`, and the attached Services follow
+in attachment order, so in each §7.4.1 step a Service's errors come after every Step's ([Error
+order](#error-order)). RFC 0009 leaves this order to implementations.
+
+**A Job Template's Service.** Instantiated before the Steps
+([Services](#services-rfc-0009-template-schemas-9)), it takes `take_job_creation_steps` after the Steps over
+every Environment of the Job, attached ones included, as a Step does: its entries' `enableIf`s
+resolve in its template scope (the merged Job Parameters, `Job.Name`, `Job.EnvNames`, its
+`<Service>.let`; no `Step.Name`), constraint 7 cites `RequesterKind::Service`'s reasons, and it
+has no Step Environments. Before the Job is created its entries' known `enableIf`s are
+`KnownEnableIfs::service_entry`.
+
+**An Environment Template's Service** (`external::AttachedServices`). Each attachment's
+`services` are instantiated after every Step and Job Template Service has taken its steps,
+under the attachment's own profile, with the merged Job Parameters, `Job.Name`, and
+`Job.EnvNames` when the attachment lists `EXPR`, each seeing the Services of its document it
+lists; each is stamped with its attachment as `job::Service::document`, since Service names are
+per document (§1.2.2 item 3). Their check failures are filed with the template-validation-style
+errors, after the attachments' literal `default`s, at paths that start with the document's; a
+resolution failure aborts alone, with the document named in its message (`in_document`). Then
+`Submission::check_attached_environments_carried_forward` makes each attachment's Environment's
+carried-forward checks (see [Resolved-value checks on carried-forward
+fields](#resolved-value-checks-on-carried-forward-fields)), with the endpoints of the Services of
+its document that the Environment lists, filed after its document's Service failures.
+
+Its Environments are decided by `decide_attached_service`, which takes §7.4.1 steps 2–7 for it
+exactly as for a Step (`take_job_creation_steps_2_to_4`, `take_job_creation_steps_5_to_7`), among the attached
+Environments of its own document and of the earlier attachments (§1.2 item 6 constraint 5,
+§1.2.2): `AttachedServiceChoices` offers the steps those Environments (`EnvironmentChoices`,
+the view the steps read; `Environments` is the Job's, which a Step and a Job Template Service
+choose among). An entry's name resolves to its own document's Environment if it has that name,
+which stands in for a Job Environment, and otherwise among the earlier attachments', where a name
+two or more define refers to each; a later attachment's and the Job Template's are not among
+them. So the Service requests, declines and supplies values to them as a Step does: a request
+enters an `ON_REQUEST` one with the Service's effective values, a disabled entry declines a
+`BY_DEFAULT` one, is a step 4 error for an `ALWAYS` one ("is false, so Service 'X' would decline
+Environment …"), and has no effect on one from a document that does not list `ENV_PARAMS`; its
+values are checked (constraints 5–7) and decide each Environment's own `enableIf`, and
+`exclusiveGroup`s apply. Step 3 adds the rule constraint 5 adds: an enabled entry that does not
+name its own document's `environment` must give `required: false`
+(`service::other_document_request_message`, the message template validation reports, at the
+entry); one that does and names nothing has no effect, with the warning `names Environment
+'Tools', which is not this document's environment, and no Environment Template is attached
+before this one. The entry has 'required: false', so it has no effect.` (`none of the
+Environment Templates attached before this one (…) defines it` when some are). A required one
+that names nothing gets the `required: false` error alone, which gives the remedy item 2's error
+gives a Step's entry. The `required: false` rule is checked beside the rules a Step's entry
+follows, not in place of them, so an enabled entry naming an ambiguous name gets §3.2.1 item 3's
+error at its `environment`, as a Step's does, after the `required: false` error when it breaks
+that rule too. Its constraint 5 and 7 messages open with "Service 'X'" where a Step's open with
+"Step 'S'", and constraint 7's says "a Service must supply". Constraint 7 lists the parameters
+without a value with the reason "every Environment of its own document and of the
+Environment Templates attached before it with activation ALWAYS, each one with activation
+BY_DEFAULT that the Service does not decline, and each one with activation ON_REQUEST that the
+Service requests; Template Schemas §3.2 constraint 7, §1.2 item 6 constraint 5". An earlier
+attachment's Environment that no enabled entry of the Service can reach, because its own
+document's `environment` has its name (as a Job Environment hides an attachment, §3.2.1 item 4)
+or two or more earlier attachments define it (item 3), is not in that list: if it applies to the
+Service by its `activation` and has parameters without a `default`, the Service gets the error a
+Job's unreachable attachment gets ("Unreachable attachments" in [Environments and their values](#environments-and-their-values-env_params)),
+at `<attachment> -> environment -> envParameterDefinitions`, built by the same function
+(`unreachable_message`) with the Service and its document named:
+
+```
+Environment 'Own' has the same name as the environment of EnvironmentTemplate[1], so no 'environment:' dependency of Service 'S' (EnvironmentTemplate[1]) can reach it (Template Schemas §3.2.1 item 4, §1.2 item 6 constraint 5), and it has parameters without a default that the Service cannot supply: Pkg. Its activation is BY_DEFAULT, so the Service's Sessions enter it, and the submission is rejected (§3.2.1).
+Environment 'W' is defined by 2 attached Environment Templates (EnvironmentTemplate[0], EnvironmentTemplate[1]), so no enabled 'environment:' dependency of Service 'S' (EnvironmentTemplate[2]) can reach it (Template Schemas §3.2.1 item 3, §1.2 item 6 constraint 5), and it has parameters without a default that the Service cannot supply: R. Its activation is BY_DEFAULT and the Service does not decline it with a disabled entry, so the Service's Sessions enter it, and the submission is rejected (§3.2.1).
+```
+
+An earlier attachment's Environment that the document's own `environment` hides from the
+entries of every Service of the document (§3.2.1 item 4) gets item 4's warning from
+`Attachments::new`, as an attachment named like a Job Environment does, once per document that
+has `services`, whatever their scopes, at `<attachment> -> environment -> name`, from the function that builds the Job
+Template's (`hidden_warning`):
+
+```
+Environment 'Own' has the same name as the environment of EnvironmentTemplate[1], so no 'environment:' dependency of a Service of EnvironmentTemplate[1] can reach it (Template Schemas §3.2.1 item 4, §1.2 item 6 constraint 5).
+```
+
+The unreachable error, like the Service's other step 5 errors, is reported only once the
+Service's scope is known not to be empty. The Job's own error for the same attachment, where it applies to a Step or a Job
+Template Service, is reported too, after the Service's. Each attached
+Service decides with its own `DeclaringEnvironment`s, so an `enableIf` or `default` failure is
+reported only with it. Its errors from steps 2–4 are reported whatever its scope, and those of
+steps 5–7 only once its scope is known not to be empty. Its entries resolve under its document's
+context, and before the Job is created each `enableIf` is what that document's validation knows
+(`KnownInputs::attached_services`).
+
+**Requirement matching** (`external::check_services`, §1.2.2 item 2). After every Step and Job
+Template Service is instantiated, each `externalServices` entry must match exactly one attached
+Service of its name that declares every listed port with the same `protocol`; a failure is
+reported alone, at `JobTemplate -> externalServices[i]`:
+
+```
+required Service 'Cache' is not provided: no Environment Template is attached (Template Schemas §1.2.2 item 2).
+required Service 'Cache' is not provided: none of the attached Environment Templates (queue.yaml) defines a Service named 'Cache' (Template Schemas §1.2.2 item 2).
+required Service 'Cache' is ambiguous: 2 attached Environment Templates define a Service with that name (EnvironmentTemplate[0], EnvironmentTemplate[1]); a requirement must match exactly one (Template Schemas §1.2.2 item 2).
+required Service 'Cache' is provided by queue.yaml, which is missing port 'admin'; its ports: main (Template Schemas §1.2.2 item 2).
+required Service 'Cache' is provided by queue.yaml, whose port 'main' has protocol UDP but the requirement declares TCP (Template Schemas §1.2.2 item 2).
+```
+
+The matches are kept on the Job as `Job::requirement_bindings` (JSON `requirementBindings`,
+omitted when empty). `create_job` does not match, so a Job Template that requires an external
+Service creates a Job without one, and its `requirement_bindings` are empty.
+
+**Scopes and cycles** (`composition::analyze`). Once every entity's Environments are decided,
+and only when none is stopped, the combined dependency graph is built: the `dependsOn`/`step`
+and `service` edges, and an edge from each Step and each Service whose Sessions enter an
+Environment of the Job, attached ones included (§1.2.2 item 1), to each Service it lists. A
+`service: <name>` in the Job Template names its own Service or the attached Service its
+requirement is bound to. There is no exception for an Environment that lists the Service: a
+Service whose Sessions enter one is the edge `X -> X`. A cycle is filed under step 7, at an
+attachment's `services` when every node is one of that attachment's Services and at the Job
+Template's root otherwise, and the checks that need the scopes are then not made. Otherwise
+each Service gets its §9.1 scope: the Steps that list it (rule 1), the Steps whose Sessions enter
+an Environment of the Job that lists it (rule 3), and the scope of every Service with an edge to
+it (rule 2). A Job Template Service whose scope is empty is an error at `services[k]` ("Service
+'X' is unused: no Step is in its scope once every enableIf and exclusiveGroup is decided
+(Template Schemas §9.1 rule 4)."); an attached one whose scope is empty is never started and is
+not *used*.
+
+**Wrap rules.** The single-layer rule is checked for each used Service over the wrapping
+Environments its Sessions enter (`report_service_wrap_layers`, at the Service's path: "its
+Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapEnvExit,
+onWrapService*): …"), and §4.3 WRAP_ACTIONS constraint 6 for each wrapping Environment of the Job
+(§1.2.2 item 4): one that a Task Session enters, from a document that declares `SERVICE`, must
+define the three Task-Session hooks, and one that the Sessions of a used Service enter must
+define the six Service-Session hooks, at its `script -> actions`, naming the first Step and the
+first such Service in the Job's order and its document; a document that does not declare
+`SERVICE` gets the remedies of §1.2.2 item 4. A wrapping Step Environment whose `enableIf`
+template validation did not know is checked for its Step's Task Sessions too.
+
+**Host requirements.** Step 8 combines each used Service's own requirements with those of every
+Environment it enters, with its values, as for a Step, and a conflict names it ("Service 'X': no
+host can satisfy the combined host requirements …"). An Environment's requirements resolved for
+Steps and Services with the same values are resolved once, naming them all ("Resolved for Step
+'A' and Service 'X'.").
+
+**The result.** `job.services` is the attached Services, in attachment order and then each
+template's `services` order, followed by the Job Template's own; each carries its scope,
+`environment_parameters`, and combined `host_requirements`, and,
+as a Step does, its `environment_statuses` (`Some` exactly when an ENV_PARAMS document is
+involved, which is always with `SERVICE`; `Job::service_entered_job_environments` reads the Job
+Environments it enters from them) and `discarded_host_requirements`. A services-only attachment contributes no Environment to the Job or to `Job.EnvNames`.
+The `ENV_PARAMS` messages that name the requesting entities say "Step or Service" when the Job
+Template lists `SERVICE`.
+
+`check_environment_templates` takes the same steps before any Job Parameter value is known (see
+[check_environment_templates](#check_environment_templates)).
 
 ### convert_environment
 
@@ -1240,8 +1611,11 @@ then.
 pub fn convert_environment(env: &template::Environment) -> job::Environment
 ```
 
-Converts a template environment to a resolved job environment. Takes 1 argument and is
+Converts a template environment — a Job Environment, a Step Environment, or an Environment
+Template's `environment` — to a resolved job environment. Takes 1 argument and is
 infallible. Environment variables and script fields remain as FormatString (session-scope).
+Which Sessions enter the Environment is not part of it; it is recorded on the entities
+(`job::Step::environment_statuses`, `job::Service::environment_statuses`).
 
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
 to filter the symbol table to only symbols referenced by the environment's format strings.

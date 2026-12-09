@@ -769,13 +769,17 @@ impl JobView {
 /// the Job (attached and Job Template ones), in order, are what
 /// `Job::entered_job_environments` lists (every Job Environment without
 /// statuses) and what `Step::enters_job_environment` answers; and
-/// `job_environment_documents` is `Some` exactly when an Environment
-/// Template is attached.
+/// `job_environment_documents` is `Some` exactly when an attached
+/// Environment Template defines an `environment` (with `SERVICE`, one may
+/// define only `services`).
 pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
     let env_params = openjd_model::ModelExtension::EnvParams;
     let any_lists_env_params = jt.profile().has_extension(env_params)
         || envs.iter().any(|e| e.profile().has_extension(env_params));
-    assert_eq!(job.job_environment_documents.is_some(), !envs.is_empty());
+    assert_eq!(
+        job.job_environment_documents.is_some(),
+        envs.iter().any(|e| e.environment().is_some())
+    );
     let documents = JobView::of(job.clone()).environment_documents;
     let every: Vec<EnvironmentRef> = job
         .job_environments
@@ -816,6 +820,39 @@ pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job
             step.name
         );
         assert_enters(step, &every, &by_status);
+    }
+    // A Service's statuses are read as a Step's (RFC 0009). `SERVICE`
+    // requires `ENV_PARAMS`, so a created Service always has them.
+    for svc in job.services.iter().flatten() {
+        let statuses = svc
+            .environment_statuses
+            .as_ref()
+            .unwrap_or_else(|| panic!("Service {} has no statuses", svc.name));
+        let by_status: Vec<EnvironmentRef> = statuses
+            .environments
+            .iter()
+            .filter(|s| s.scope != EnvironmentScope::Step && s.status == EnvironmentStatus::Entered)
+            .map(|s| EnvironmentRef {
+                document: s.document.clone(),
+                environment: s.environment.clone(),
+            })
+            .collect();
+        assert_eq!(
+            job.service_entered_job_environments(svc),
+            by_status,
+            "Service {}",
+            svc.name
+        );
+        for r in &every {
+            assert_eq!(
+                svc.enters_job_environment(&r.document, &r.environment),
+                by_status.contains(r),
+                "Service {}, {}/{}",
+                svc.name,
+                r.document,
+                r.environment
+            );
+        }
     }
 }
 

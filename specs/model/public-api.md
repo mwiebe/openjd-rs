@@ -23,6 +23,13 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
    [`ValidationContext`], or, with `ENV_PARAMS` and Environment Templates
    attached to the submission, [`create_job_with_environment_templates`].
    The result is an owned [`job::Job`] ready for the session runtime.
+   With `SERVICE` (Template Schemas §1.2.2),
+   `create_job_with_environment_templates` also runs the submission-time
+   checks (requirement matching and the wrapping-Environment rule),
+   instantiates the attached templates' Services as external Services ahead
+   of the Job Template's own, and keeps the requirement bindings on the Job
+   ([`job::Job::requirement_bindings`]); `create_job` makes none of those
+   checks.
 
 Beyond that core flow, the crate exposes low-level building blocks —
 symbol-table construction, step dependency graphs, lazy parameter-space
@@ -43,6 +50,7 @@ openjd_model              — crate root re-exports, the main public surface
 │   ├── create_job        — pipeline functions + MergedParameterDefinition,
 │   │                       create_job_with_environment_templates + its types,
 │   │                       check_environment_templates, known_environment_statuses
+│   ├── service_symbols   — Service.* / WrappedService.* symbol-table builders (RFC 0009)
 │   ├── step_param_space  — StepParameterSpaceIterator
 │   └── step_dependency_graph — StepDependencyGraph + friends
 ├── symbol_table          — re-exported from openjd_expr
@@ -59,9 +67,14 @@ the flat re-exports of `error::*` and `types::*`.
 
 The structural template types — `template::JobTemplate`,
 `template::EnvironmentTemplate`, `template::StepTemplate`,
-`template::Environment`, `template::EnvironmentScript`,
-`template::EnvironmentActions`, `template::Action`,
+`template::Environment`, `template::EnvironmentActivation`, `template::EnvironmentScript`,
+`template::EnvironmentActions`, `template::WrapHookScope`, `template::Action`,
 `template::EmbeddedFile`, `template::StepScript`,
+`template::Service`, `template::ServicePort`, `template::ServicePortProtocol`,
+`template::ServiceHealthCheck`, `template::SERVICE_HEALTH_CHECK_NUMERIC_FIELDS`,
+`template::ServiceRestartPolicy`,
+`template::CompletedTasksPolicy`, `template::ServiceScript`,
+`template::ServiceActions`,
 `template::StepActions`, `template::CancelationMode`,
 `template::HostRequirements`, `template::AmountRequirement`,
 `template::AttributeRequirement`, `template::AttributeValues` (an
@@ -233,7 +246,8 @@ pub fn convert_environment_with_symtab(
 ) -> job::Environment;
 
 // Job creation with the Environment Templates attached to the submission
-// (Template Schemas §3.2.1, §7.4.1).
+// (Template Schemas §3.2.1, §7.4.1; SERVICE §1.2.2). `create_job` is this
+// with no attachments, matching no `externalServices`.
 pub fn create_job_with_environment_templates(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
@@ -242,7 +256,8 @@ pub fn create_job_with_environment_templates(
 ) -> Result<job::Job, ModelError>;
 
 // The checks of create_job_with_environment_templates that need no Job
-// Parameter values, and what they know of each Step's Environments.
+// Parameter values, and what they know of each Step's and each Service's
+// Environments.
 pub fn check_environment_templates(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
@@ -254,17 +269,26 @@ pub fn known_environment_statuses(
     attached: &[AttachedEnvironmentTemplate<'_>],
     ctx: &ValidationContext,
 ) -> Vec<StepEnvironmentStatuses>;
+
+pub fn known_service_environment_statuses(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Vec<StepEnvironmentStatuses>;
 ```
 
 [`create_job`] is the high-level entry point: it resolves the job name
-(template scope), instantiates every step, runs the resolved-value
+(template scope), instantiates every Service (RFC 0009: `<Service>.let`,
+the numeric `@fmtstring` fields, `hostRequirements` — see "Services" in
+[job-creation.md](job-creation.md)) and every step, runs the resolved-value
 checks on the carried-forward session/task-scope fields
-(action `command`/`args`/`timeout`/`cancelation`, environment
-`variables`, embedded-file `data`, and the `let` bindings feeding them
-— see the Resolved-Value Checks on Carried-Forward Fields section of
+(action `command`/`args`/`timeout`/`cancelation`, environment and
+Service `variables`, embedded-file `data`, and the `let` bindings feeding
+them — see the Resolved-Value Checks on Carried-Forward Fields section of
 [job-creation.md](job-creation.md); every such failure across the
-template is reported together in one `ModelError::ModelValidation`),
-runs the final task-count
+template's job environments, Services — including their numeric
+`@fmtstring` fields — and steps is reported together in one
+`ModelError::ModelValidation`), runs the final task-count
 limit from [`CallerLimits`], and returns the complete [`job::Job`]. The
 `ctx` it takes is a full [`ValidationContext`] — i.e. revision +
 extensions + caller limits — and callers commonly get one from
@@ -308,6 +332,28 @@ has `required: false`, when it has no effect and the Step's statuses record
 it. The steps, their checks and the error order are in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
 
+With `SERVICE` (RFC 0009) every Service of the combined Job selects
+Environments exactly as a Step does (Template Schemas §4 item 8, with no
+exception for an Environment that lists it): the Job Environments its
+Sessions enter (`job::Job::service_entered_job_environments`), its effective values
+(`job::Service::environment_parameters`), its Environment statuses
+(`job::Service::environment_statuses`), and its combined host
+requirements (`job::Service::host_requirements`, its discards in
+`job::Service::discarded_host_requirements`). A Job Template's Service
+chooses among every Environment of the combined Job; an Environment
+Template's, by the same rules, among its own document's and the earlier
+attachments' only, and an enabled entry of it for an earlier attachment's
+Environment must give `required: false` (§1.2 item 6 constraint 5). The attached Services come first
+in `job.services`, each stamped with its attachment as
+[`job::Service::document`] (§1.2.2 item 3), and each Service gets its scope
+over the combined Job. Before that, the Job Template's `externalServices` are
+matched to the attached Services (§1.2.2 item 2), and a failure is reported
+alone; the matches are kept on the Job as [`job::Job::requirement_bindings`].
+In each §7.4.1 step a Service's errors come after every Step's: the Job
+Template's Services, then the attached ones. [`create_job`] does no
+requirement matching. See
+[job-creation.md](job-creation.md#services-service).
+
 [`check_environment_templates`] runs the checks of
 `create_job_with_environment_templates` that need no Job Parameter values,
 on a decoded Job Template and the Environment Templates it will be
@@ -316,12 +362,18 @@ submitted with (Template Schemas §3.2, last paragraph). It reads each
 Template's own profile with `ctx`'s caller limits, and reports the
 violations that are then certain, with job creation's messages, paths
 and error shape. As at job creation, a Step with an error from §7.4.1
-steps 2–4 is stopped, so its later errors are not reported. It returns
-the warnings. A submission it accepts can still be rejected at job
-creation. [`known_environment_statuses`] returns the same pass's
-[`StepEnvironmentStatuses`] and reports nothing.
-`openjd check` prints its `Disabled` and `Superseded` items. See
-[job-creation.md](job-creation.md#check_environment_templates).
+steps 2–4 is stopped, so its later errors are not reported. With
+`SERVICE` it also matches the `externalServices` first (reported alone on
+failure), checks each Job Template Service as a Step and each attached
+Service's entries, reports a cycle of the combined dependency graph made of
+edges that are certain, and checks the Services known to be used (§4.3
+WRAP_ACTIONS constraint 6, the single-layer rule, constraint 7, literal host
+requirements). It returns the warnings. A submission it accepts can still be
+rejected at job creation. [`known_environment_statuses`] returns the same
+pass's [`StepEnvironmentStatuses`] and reports nothing, and
+[`known_service_environment_statuses`] the same per Service, in the order of
+`job.services`. `openjd check` prints its `Disabled` and `Superseded` items.
+See [job-creation.md](job-creation.md#check_environment_templates).
 
 [`preprocess_job_parameters`] implements the parameter coercion and
 default-value pipeline from spec §2: type coercion, constraint checks,
@@ -380,6 +432,19 @@ impl std::fmt::Display for SubmissionWarning; // "path: message"
 //   job::Job::job_environment_documents: Option<Vec<job::Document>>
 //   job::Step::environment_statuses: Option<job::StepEnvironmentStatuses>
 //   job::Step::discarded_host_requirements: Vec<job::DiscardedHostRequirement>
+// and with SERVICE (RFC 0009):
+//   job::Service::environment_statuses: Option<job::StepEnvironmentStatuses>
+//   job::Service::discarded_host_requirements: Vec<job::DiscardedHostRequirement>
+//   job::Job::requirement_bindings: Vec<job::RequirementBinding> // skipped when empty
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct job::RequirementBinding {
+    /// The requirement's `name` (also the bound Service's).
+    pub requirement: String,
+    /// The attached Environment Template declaring the bound Service.
+    pub document: Document,
+    pub service: String,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct job::StepEnvironmentStatuses {
@@ -447,7 +512,7 @@ then `Step`, each with one status:
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). |
 | `Superseded` | An earlier member of its `exclusiveGroup` remains in the Step's set (§4 item 7). `superseded_by` names that member. Its own `enableIf` is still evaluated for the Step unless it reads a missing value, and its `hostRequirements` resolved unless that is `false` or a value is missing, only to report their errors. |
-| `NotKnown` | Only from `known_environment_statuses`: decided when the Job is created, or the Step has an error from §7.4.1 steps 2–4. |
+| `NotKnown` | Only from `known_environment_statuses` and `known_service_environment_statuses`: decided when the Job is created, or the Step or Service has an error from §7.4.1 steps 2–4. |
 | `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
 
 `Entered` is the only status whose Job Environment is entered. The `Entered`
@@ -460,7 +525,14 @@ Template does not list `ENV_PARAMS` behaves as `ALWAYS` (§4 item 4) and is
 always `Entered`, as is every Environment of a Job Template that does not
 list `ENV_PARAMS`. From `known_environment_statuses`, `superseded_by` is
 `None` when the winner is not known. A Step's `environment_statuses` is
-`Some` exactly when the Job Template or an attachment lists `ENV_PARAMS`. See
+`Some` exactly when the Job Template or an attachment lists `ENV_PARAMS`.
+`job::Service::environment_statuses` and
+`job::Service::discarded_host_requirements` give the same record for each
+Service (RFC 0009), under the same `Some` rule; an attached Service
+considers only its own document's `environment` and the earlier
+attachments' Environments, and its enabled `required: false` entries that
+name no Environment it can see are listed in
+`optional_entries_not_found`. See
 [job-creation.md](job-creation.md#the-result) and
 [job-types.md](job-types.md#environment-statuses-and-discarded-host-requirements-env_params).
 
@@ -479,6 +551,10 @@ pub struct JobTemplate {
     pub description: Option<Description>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub job_environments: Option<Vec<template::Environment>>,
+    /// Template Schemas §1.1 item 8 — requires the `SERVICE` extension.
+    pub services: Option<Vec<template::Service>>,
+    /// Template Schemas §1.1 item 9 — requires the `SERVICE` extension.
+    pub external_services: Option<Vec<template::ServiceRequirement>>,
     pub steps: Vec<template::StepTemplate>,
 }
 ```
@@ -490,6 +566,10 @@ impl JobTemplate {
     pub fn name(&self) -> &FormatString;
     pub fn description(&self) -> Option<&str>;
     pub fn parameter_definitions_list(&self) -> &[JobParameterDefinition];
+    /// Empty when `services` is absent.
+    pub fn services(&self) -> &[template::Service];
+    /// Empty when `externalServices` is absent.
+    pub fn external_services(&self) -> &[template::ServiceRequirement];
 
     /// Build a ModelProfile from the template's declared
     /// specificationVersion + extensions. Entries in `extensions` that
@@ -509,18 +589,118 @@ pub struct EnvironmentTemplate {
     pub schema: Option<String>,                 // "$schema", accepted and ignored
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
-    pub environment: template::Environment,
+    /// Required unless the document lists `SERVICE` (RFC 0009): without
+    /// it, a missing or `null` `environment` is a decode error (unless
+    /// `services` is given, which validation rejects); with it,
+    /// at least one of `environment` or `services` must be present
+    /// (enforced by validation).
+    pub environment: Option<template::Environment>,
+    /// RFC 0009 — requires the `SERVICE` extension; same list
+    /// constraints as a Job Template's `services`. Their `dependencies`
+    /// name only Services of this document and, with `environment:`,
+    /// this document's `environment` or one of an Environment Template
+    /// attached before it (§1.2 item 6 constraints 4–5).
+    pub services: Option<Vec<template::Service>>,
 }
 
 impl EnvironmentTemplate {
-    pub fn environment(&self) -> &template::Environment;
-    /// The template's revision and declared extensions, as
-    /// `JobTemplate::profile` gives a Job Template's.
+    pub fn environment(&self) -> Option<&template::Environment>;
+    /// Empty when `services` is absent.
+    pub fn services(&self) -> &[template::Service];
+    /// This document's revision + `extensions` — the profile its own
+    /// Environment and Services are evaluated under at submission
+    /// (§1.2 item 3: an extension applies to the document that lists
+    /// it). Counterpart of `JobTemplate::profile`.
     pub fn profile(&self) -> ModelProfile;
     /// `ValidationContext::from_profile(self.profile())`.
     pub fn default_validation_context(&self) -> ValidationContext;
 }
 ```
+
+### Environments
+
+```rust
+pub struct template::Environment {
+    pub name: String,
+    pub description: Option<Description>,
+    /// RFC 0009 `dependencies` (§4 item 8) — requires the `SERVICE`
+    /// extension. The Services this Environment lists with the `service`
+    /// key, as written; permitted on a `jobEnvironments` entry and an
+    /// Environment Template's `environment`, never on a `stepEnvironments`
+    /// entry.
+    pub dependencies: Option<Vec<StepDependency>>,
+    pub script: Option<template::EnvironmentScript>,
+    pub variables: Option<HashMap<String, FormatString>>,
+}
+
+impl template::Environment {
+    /// The Service names `dependencies` lists with the `service` key, list order.
+    pub fn listed_services(&self) -> impl Iterator<Item = &str> + '_;
+    /// `dependencies` lists at least one Service.
+    pub fn depends_on_service(&self) -> bool;
+    /// Any format string references a `Service.*` value.
+    pub fn references_service(&self) -> bool;
+}
+
+pub struct template::EnvironmentScript {
+    pub let_bindings: Option<Vec<String>>,
+    pub actions: template::EnvironmentActions,
+    pub embedded_files: Option<Vec<template::EmbeddedFile>>,
+}
+
+pub struct template::EnvironmentActions {
+    pub on_enter: Option<template::Action>,
+    /// RFC 0008 — require `WRAP_ACTIONS`.
+    pub on_wrap_env_enter: Option<template::Action>,
+    pub on_wrap_task_run: Option<template::Action>,
+    pub on_wrap_env_exit: Option<template::Action>,
+    /// RFC 0009 — require both `WRAP_ACTIONS` and `SERVICE`.
+    pub on_wrap_service_enter: Option<template::Action>,
+    pub on_wrap_service_run: Option<template::Action>,
+    pub on_wrap_service_health_check: Option<template::Action>,
+    pub on_wrap_service_exit: Option<template::Action>,
+    pub on_exit: Option<template::Action>,
+}
+
+impl template::EnvironmentActions {
+    pub const ON_EXIT_DEFAULT_TIMEOUT_SECONDS: u64 = 300;
+    pub const ON_WRAP_SERVICE_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+    /// onExit/onWrapEnvExit/onWrapServiceExit → Some(300);
+    /// onWrapServiceHealthCheck → Some(30); anything else → None.
+    pub fn default_timeout_seconds(action_name: &str) -> Option<u64>;
+    /// The four RFC 0009 hooks, in lifecycle order.
+    pub fn service_wrap_hooks(&self) -> [(&'static str, &Option<template::Action>); 4];
+    pub fn has_any_service_wrap_hook(&self) -> bool;
+    // Shared helpers (also on job::EnvironmentActions, with 5 slots / 3 hooks there):
+    pub fn named_slots(&self) -> [(&'static str, &Option<template::Action>); 9];
+    pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &template::Action)>;
+    pub fn iter_actions(&self) -> impl Iterator<Item = &template::Action>;
+    pub fn wrap_hooks(&self) -> [(&'static str, &Option<template::Action>, WrapHookScope); 7];
+    pub fn has_any_action(&self) -> bool;
+    pub fn has_any_wrap_hook(&self) -> bool;
+}
+
+/// The companion template variables a wrap hook exposes beside `WrappedAction.*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum template::WrapHookScope {
+    EnvName,   // `WrappedEnv.Name`  — onWrapEnvEnter, onWrapEnvExit
+    StepName,  // `WrappedStep.Name` — onWrapTaskRun
+    Service,   // `WrappedService.*` — the onWrapService* hooks (RFC 0009)
+}
+```
+
+`template::Environment` has an `env_parameter_definitions:
+Option<Vec<EnvironmentParameterDefinition>>` field (ENV_PARAMS, §4 item 3,
+`envParameterDefinitions`), an `activation: Option<EnvironmentActivation>` field
+(ENV_PARAMS, §4 item 4), a
+`host_requirements: Option<template::HostRequirements>` field (ENV_PARAMS,
+§4 item 5, the Step's type), an `enable_if: Option<ExprField>` field
+(ENV_PARAMS, §4 item 6; an expression field of type `bool`,
+permitted on every position), and an `exclusive_group: Option<String>` field
+(ENV_PARAMS, §4 item 7; an `<Identifier>`, not on a `stepEnvironments` entry or an
+`ALWAYS` Environment) between `description` and `script`. Adding
+`exclusive_group` is a breaking change for code that builds a
+`template::Environment` with a struct literal. Its methods:
 
 `template::Environment` has five ENV_PARAMS fields between `description`
 and `script`: `env_parameter_definitions:
@@ -559,6 +739,7 @@ impl EnvironmentActivation {
 pub struct StepDependency {
     pub depends_on: Option<String>,
     pub step: Option<String>,           // §3.2 item 2, synonym of dependsOn
+    pub service: Option<String>,        // SERVICE (RFC 0009)
     pub environment: Option<String>,    // §3.2 item 3
     pub required: Option<bool>,
     pub enable_if: Option<ExprField>,   // §3.2 item 3.2; a present null is Some(Null)
@@ -568,12 +749,32 @@ pub struct StepDependency {
 impl StepDependency {
     /// A `dependsOn: name` entry.
     pub fn on_step(name: impl Into<String>) -> Self;
-    /// The Step or the Environment an entry with exactly one of
-    /// `dependsOn`, `step` and `environment` names; `None` for any other
-    /// entry. `step()` reads either Step key.
+    /// A `service: name` entry (SERVICE).
+    pub fn on_service(name: impl Into<String>) -> Self;
+    /// An `environment: name` entry with no `required`, `enableIf`, or
+    /// `parameters`.
+    pub fn on_environment(name: impl Into<String>) -> Self;
+    /// The form of the entry; `None` when it has more than one of
+    /// `dependsOn`, `step`, `service`, and `environment`, or none
+    /// (rejected by template validation).
+    pub fn target(&self) -> Option<DependencyTarget<'_>>;
+    /// The Step (of a `dependsOn` or `step` entry) / Service /
+    /// Environment of a well-formed entry of that form. Unlike the `step`
+    /// and `environment` fields, which hold one key as written, `step()`
+    /// reads either Step key.
     pub fn step(&self) -> Option<&str>;
+    pub fn service(&self) -> Option<&str>;
     pub fn environment(&self) -> Option<&str>;
-    /// `required`, or `true` when absent.
+    /// `target().is_some()`.
+    pub fn is_well_formed(&self) -> bool;
+    /// The entry as written, for messages: "dependsOn: X" | "step: X" |
+    /// "service: X" | "environment: X", or every naming key of a
+    /// malformed entry ("dependsOn: X, service: Y"), or "{}".
+    pub fn describe(&self) -> String;
+    /// The `enableIf` as written when it is a literal: `Some(true)` when
+    /// absent or `true`, `Some(false)` for `false`, `None` for an expression.
+    pub fn literal_enabled(&self) -> Option<bool>;
+    /// `required` with its default (`true`) applied.
     pub fn is_required(&self) -> bool;
 }
 
@@ -587,6 +788,39 @@ pub enum ExprField { Bool(bool), Int(i64), Float(f64), Expression(String), Null 
 impl ExprField {
     /// The boolean scalar, or `None` for any other value.
     pub fn as_bool(&self) -> Option<bool>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DependencyTarget<'a> {
+    /// A Step, and the key the entry wrote it under; satisfied when the
+    /// Step has completed.
+    Step(&'a str, StepKey),
+    /// A Service (SERVICE); satisfied when the Service is READY.
+    Service(&'a str),
+    Environment(&'a str),
+}
+
+impl<'a> DependencyTarget<'a> {
+    /// The Step name, whichever key named it.
+    pub fn step(self) -> Option<&'a str>;
+    pub fn service(self) -> Option<&'a str>;
+    pub fn environment(self) -> Option<&'a str>;
+}
+
+/// `dependsOn: X` / `step: X` / `service: X` / `environment: X`, as a
+/// template writes it.
+impl std::fmt::Display for DependencyTarget<'_>;
+
+/// The key of a Step entry (§3.2 item 2). No rule reads it: it exists so
+/// messages can name what was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepKey {
+    DependsOn,  // `dependsOn`
+    Step,       // `step` (ENV_PARAMS)
+}
+impl StepKey {
+    /// `dependsOn` or `step`.
+    #[must_use] pub fn as_str(self) -> &'static str;
 }
 
 /// §4.5 `<EnvironmentParameterDefinition>`: the definition of a Job
@@ -623,9 +857,10 @@ pub struct EnvironmentParameterValueMap(pub BTreeMap<String, EnvironmentParamete
 See [template-types.md](template-types.md#stepdependency-32),
 [Expression fields](template-types.md#expression-fields-76) and
 [Environment parameters](template-types.md#environment-parameters-45-env_params).
-Job creation keeps only the Step entries in `job::Step::dependencies`, each
-as `dependsOn` (a `step: X` entry becomes `dependsOn: X`), so
-`job::StepDependency` has no ENV_PARAMS fields; the `environment:` entries
+Job creation keeps the Step entries and the `service` entries in
+`job::Step::dependencies` (a `step: X` entry becomes `dependsOn: X`), so
+`job::StepDependency` has the keys `dependsOn` and `service` and no ENV_PARAMS
+fields; the `environment:` entries
 become `job::Step::environment_statuses` and `environment_parameters`.
 
 `ExtensionName` and `Description` are constrained string newtypes
@@ -646,6 +881,336 @@ checked.
 of Template Schemas §7.1, `[A-Za-z_][A-Za-z0-9_]*` (ASCII only), with no
 length limit. openjd-sessions uses it to check the Environment parameter
 names given to `Session::enter_environment_with_parameters`.
+
+### Services (`SERVICE` extension, RFC 0009)
+
+A Job Template declares its Services in one `services` list. A Step or a Service depends on a
+Service by listing `service: <name>` in its `dependencies` (Template Schemas §3.2); each
+Service's scope is computed from those lists (`template::service_scope`, below). A
+`<StepTemplate>` has no separate Service list.
+
+`template::StepDependency` and `template::DependencyTarget` are above (the
+`service` key and `DependencyTarget::Service`); without `SERVICE` the
+`service` key is gated, and validation reports an entry with more than one
+key or none at the entry.
+
+```rust
+/// Helpers over a `dependencies` list (a malformed entry yields nothing).
+pub fn template::lists_service(dependencies: Option<&[StepDependency]>, name: &str) -> bool;
+pub fn template::listed_service_names(dependencies: Option<&[StepDependency]>) -> impl Iterator<Item = &str>;   // list order
+pub fn template::listed_step_names(dependencies: Option<&[StepDependency]>) -> impl Iterator<Item = &str>;      // list order; dependsOn and step
+```
+
+The `<Service>` types (Template Schemas §9) are:
+
+```rust
+pub struct template::Service {
+    pub name: String,
+    pub description: Option<Description>,
+    pub let_bindings: Option<Vec<String>>,
+    /// §9 item 4: the Steps (`dependsOn`) that complete before the Service
+    /// starts and the Services (`service`; of the same document, or required)
+    /// that are READY before it starts and are stopped after it; and, in a
+    /// Job Template's `services` only (ENV_PARAMS), `environment:` entries
+    /// requesting Job Environments and supplying their parameters (§3.2,
+    /// Template Schemas §9 item 4; `Step.Name` is not in their scope).
+    pub dependencies: Option<Vec<template::StepDependency>>,
+    pub host_requirements: Option<template::HostRequirements>,
+    pub ports: Vec<template::ServicePort>,
+    pub health_check: Option<template::ServiceHealthCheck>,
+    pub restart_policy: Option<template::ServiceRestartPolicy>,
+    pub variables: Option<HashMap<String, FormatString>>,
+    pub script: template::ServiceScript,
+}
+
+impl template::Service {
+    /// Declared, or the §9 default `{ type: TCP_CONNECT }` on every TCP port.
+    pub fn health_check(&self) -> ServiceHealthCheck;
+    /// Declared, or the §9 default `{ maxRestarts: 0 }` (no `completedTasks`).
+    pub fn restart_policy(&self) -> ServiceRestartPolicy;
+    pub fn port_names(&self) -> impl Iterator<Item = &str>;
+    /// The ports whose `protocol` is TCP — a defaulted TCP_CONNECT's probe set.
+    pub fn tcp_port_names(&self) -> impl Iterator<Item = &str>;
+}
+
+pub struct template::ServicePort {
+    pub name: String,
+    /// `<posinteger> | <posintstring>`, modeled like `<Action>.timeout`.
+    pub port: Option<FormatString>,
+    /// §9.3 item 3; default `TCP`. A literal, not a format string.
+    #[serde(default)]
+    pub protocol: template::ServicePortProtocol,
+}
+
+/// §9.8 — one `externalServices` entry.
+pub struct template::ServiceRequirement {
+    pub name: String,
+    pub ports: Vec<template::ServiceRequirementPort>,
+}
+impl template::ServiceRequirement {
+    pub fn port_names(&self) -> impl Iterator<Item = &str>;
+}
+
+/// §9.8.1
+pub struct template::ServiceRequirementPort {
+    pub name: String,
+    #[serde(default)]
+    pub protocol: template::ServicePortProtocol,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum template::ServicePortProtocol {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+impl template::ServicePortProtocol {
+    pub fn as_str(&self) -> &'static str;   // "TCP" | "UDP"
+    pub fn is_default(&self) -> bool;       // `== Tcp`, for skip_serializing_if
+}
+impl Display for template::ServicePortProtocol;  // as_str()
+
+/// Discriminated on `type`; the numeric fields are `@fmtstring`. STDOUT has
+/// no `readiness_interval_seconds` (rejected as an unknown field).
+pub enum template::ServiceHealthCheck {
+    TcpConnect {
+        ports: Option<Vec<String>>,
+        readiness_interval_seconds: Option<FormatString>,
+        readiness_timeout_seconds: Option<FormatString>,
+        health_interval_seconds: Option<FormatString>,
+        failure_threshold: Option<FormatString>,
+    },
+    Command {
+        readiness_interval_seconds: Option<FormatString>,
+        readiness_timeout_seconds: Option<FormatString>,
+        health_interval_seconds: Option<FormatString>,
+        failure_threshold: Option<FormatString>,
+    },
+    Stdout {
+        readiness_timeout_seconds: Option<FormatString>,
+        health_interval_seconds: Option<FormatString>,
+        failure_threshold: Option<FormatString>,
+    },
+}
+
+/// `["readinessIntervalSeconds", "readinessTimeoutSeconds", "healthIntervalSeconds", "failureThreshold"]`
+pub const template::SERVICE_HEALTH_CHECK_NUMERIC_FIELDS: [&str; 4];
+
+impl template::ServiceHealthCheck {
+    pub const DEFAULT_TCP_CONNECT_READINESS_INTERVAL_SECONDS: u64 = 1;
+    pub const DEFAULT_COMMAND_READINESS_INTERVAL_SECONDS: u64 = 5;
+    pub const DEFAULT_READY_TIMEOUT_SECONDS: u64 = 300;
+    pub const DEFAULT_HEALTH_INTERVAL_SECONDS: u64 = 30;
+    pub const DEFAULT_FAILURE_THRESHOLD: u64 = 3;
+    pub fn type_name(&self) -> &'static str;
+    pub fn readiness_interval_seconds(&self) -> Option<&FormatString>;  // None for STDOUT
+    pub fn readiness_timeout_seconds(&self) -> Option<&FormatString>;
+    pub fn health_interval_seconds(&self) -> Option<&FormatString>;
+    pub fn failure_threshold(&self) -> Option<&FormatString>;
+    /// The four fields, named, in SERVICE_HEALTH_CHECK_NUMERIC_FIELDS order.
+    pub fn numeric_fields(&self) -> [(&'static str, Option<&FormatString>); 4];
+}
+impl Default for template::ServiceHealthCheck;  // TcpConnect with every field None
+/// Hand-written, with serde's messages. An unknown `type` is raised at
+/// `type`; a field's value error at the health check as `<field>: <message>`
+/// (`ports[i]: <message>` for an entry), which the template decoders place
+/// at the field (`healthCheck -> readinessTimeoutSeconds`).
+impl<'de> Deserialize<'de> for template::ServiceHealthCheck;
+
+#[derive(Default)]
+pub struct template::ServiceRestartPolicy {
+    pub max_restarts: Option<FormatString>,
+    pub completed_tasks: Option<CompletedTasksPolicy>,
+}
+
+impl template::ServiceRestartPolicy {
+    pub const DEFAULT_MAX_RESTARTS: i64 = 0;
+    // `completed_tasks` has no default: required when `maxRestarts` > 0 (§9.5 item 2).
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum template::CompletedTasksPolicy {
+    Keep,
+    Rerun,
+}
+
+impl template::CompletedTasksPolicy {
+    pub fn as_str(&self) -> &'static str;
+}
+
+pub struct template::ServiceScript {
+    pub let_bindings: Option<Vec<String>>,
+    pub actions: template::ServiceActions,
+    pub embedded_files: Option<Vec<template::EmbeddedFile>>,
+}
+
+pub struct template::ServiceActions {
+    pub on_enter: Option<template::Action>,
+    pub on_run: template::Action,
+    pub on_health_check: Option<template::Action>,
+    pub on_exit: Option<template::Action>,
+}
+
+impl template::ServiceActions {
+    pub const ON_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+    pub const ON_EXIT_DEFAULT_TIMEOUT_SECONDS: u64 = 300;
+    /// onEnter/onRun → None; onHealthCheck → Some(30); onExit → Some(300).
+    pub fn default_timeout_seconds(action_name: &str) -> Option<u64>;
+    pub fn named_slots(&self) -> [(&'static str, Option<&template::Action>); 4];
+    pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &template::Action)>;
+    pub fn iter_actions(&self) -> impl Iterator<Item = &template::Action>;
+}
+```
+
+All derive `Debug, Clone, Deserialize` with `#[serde(rename_all = "camelCase",
+deny_unknown_fields)]`. The `job::*` counterparts are described under "Job Types".
+
+#### Service scope (`template::service_scope`, Template Schemas §9.1)
+
+```rust
+pub mod template::service_scope;   // every item below except the reference-extraction functions is also re-exported from `template`
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ServiceScope {
+    AllSteps,                              // {"kind":"allSteps"}
+    Steps { steps: BTreeSet<String> },     // {"kind":"steps","steps":["A","B"]}
+}
+impl ServiceScope {
+    pub fn steps<I, S>(names: I) -> Self where I: IntoIterator<Item = S>, S: Into<String>;
+    pub fn all_steps_default() -> Self;    // the serde default
+    pub fn is_all_steps(&self) -> bool;
+    pub fn contains(&self, step: &str) -> bool;
+    pub fn step_names(&self) -> Option<&BTreeSet<String>>;
+}
+impl Display for ServiceScope;             // "every Step" | "Step A" | "Steps A, B" | "no Step" (empty)
+
+/// Whether an entity's Sessions enter a Job Environment, as known at template
+/// validation (Template Schemas §4 item 8, §7.6 rule 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Entrance {
+    Enters,         // every enableIf it depends on is known to be `true` (§7.6 rule 5), and the
+                    // Environment has no exclusiveGroup
+    DoesNotEnter,
+    NotKnown,       // an enableIf it depends on is not known, or the Environment has an
+                    // exclusiveGroup (an attached member may supersede it): decided at job creation
+}
+impl Entrance {
+    pub fn may_enter(self) -> bool;            // != DoesNotEnter
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entrances {
+    pub steps: Vec<Vec<Entrance>>,     // steps[i][e]: Step i, jobEnvironments entry e
+    pub services: Vec<Vec<Entrance>>,  // services[k][e]: Service k of jt.services, entry e
+}
+/// Every entrance of a Job Template, as template validation knows it in the
+/// document's own context: from each Environment's `activation`, what its own
+/// `enableIf` is known to be, and what the entity's `environment:` entry for
+/// it is known to be (§7.6 rule 5), then the `exclusiveGroup` rule. Steps and
+/// Services get the same rule. A grouped Environment is never `Enters`, since
+/// an attached Environment of its group may come first and supersede it.
+impl Entrances {
+    pub fn of(jt: &JobTemplate) -> Self;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputedServiceScope {
+    pub name: String,
+    pub scope: ServiceScope,                   // Steps known at template validation; job creation computes the final scope where an enableIf not known (§7.6 rule 5) decides more
+    pub possibly_used: bool,                   // false when no Step can be in the scope, whatever every enableIf resolves to (rule 4)
+    pub depends_on_services: BTreeSet<String>, // inline Services it lists with `service`; sorted; excludes itself, required and undeclared names
+    pub depends_on_steps: Vec<String>,         // Steps it lists, list order; undeclared names kept
+    pub dependent_steps: Vec<String>,          // Steps listing it (rule 1), template order
+    pub dependent_services: Vec<String>,       // Services listing it (rule 2), template order
+    pub listing_environments: Vec<String>,     // jobEnvironments entries listing it (rule 3), template order
+    pub listed_by_job_environment: bool,       // a jobEnvironments entry every Step is known to enter lists it (rule 3)
+}
+impl ComputedServiceScope {
+    pub fn is_unused(&self) -> bool;           // !possibly_used (rule 4)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServiceScopes { /* by name, plus each externalServices entry's scope */ }
+impl ServiceScopes {
+    pub fn get(&self, name: &str) -> Option<&ComputedServiceScope>;
+    pub fn iter(&self) -> impl Iterator<Item = &ComputedServiceScope>;
+    pub fn scope_of(&self, name: &str) -> ServiceScope;   // empty `Steps {}` for an undeclared name
+    /// The scope each `externalServices` entry confers on the attached
+    /// Service it is matched to, by the §9.1 rules applied to the required
+    /// name (rules 1–3, rule 3 over the Steps whose Sessions enter a listing
+    /// Job Environment), as known at template validation; an entry nothing
+    /// lists has an empty scope, which validation rejects (rule 4).
+    pub fn required_service_scopes(&self) -> BTreeMap<String, ServiceScope>;
+    /// Some Step can be in the scope of the `externalServices` entry `name`.
+    pub fn requirement_possibly_used(&self, name: &str) -> bool;
+}
+
+/// How entering an Environment closed a cycle: the Sessions of `from`
+/// (`Step X` / `Service X`) enter `environment`, which lists `service`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleViaEnvironment {
+    pub from: String,
+    pub environment: String,   // `Job Environment 'E'`, or `Environment 'E'` in an Environment Template
+    pub service: String,
+}
+
+/// A cycle in the Step/Service dependency graph (§3.2 constraint 12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceDependencyCycle {
+    pub path: Vec<String>,                          // ["Step Use", "Service Indexer", "Step Use"]
+    pub via_environment: Option<CycleViaEnvironment>, // the first edge that entering an Environment added
+}
+impl Display for ServiceDependencyCycle;   // "dependencies contain a cycle: Step Use -> Service Indexer -> Step Use." (+ the Environment clause; for `X -> X`, that the Service would wait for itself, with the remedies)
+
+/// Scopes of every inline Service (rules 1–3), or the first known cycle among
+/// the `dependsOn`/`step`/`service` edges plus an edge from each Step and each
+/// Service whose Sessions enter a Job Environment to each Service it lists (a
+/// Service whose Sessions enter an Environment that lists it, by its
+/// `activation` or through its own `environment:` entry, is the edge `X -> X`).
+/// An edge that depends on an `enableIf` not known (§7.6 rule 5) or an `exclusiveGroup` is
+/// left to job creation. `service` entries naming an `externalServices` entry
+/// are not edges.
+pub fn compute_service_scopes(jt: &JobTemplate) -> Result<ServiceScopes, ServiceDependencyCycle>;
+/// A cycle among an Environment Template's Services: their `service` entries
+/// plus an edge from each Service known to enter the document's `environment`
+/// (by its `activation` and the Service's entry for it, as a Step's) to each
+/// Service it lists.
+pub fn environment_template_service_cycle(et: &EnvironmentTemplate) -> Option<ServiceDependencyCycle>;
+/// The Services of `services` that `dependencies` lists with the `service` key,
+/// in declaration order — those whose `Service.<name>.<port>.port` /
+/// `.connectAddress` the listing Step, Service, or Environment may reference.
+pub fn listed_services<'a>(
+    dependencies: Option<&'a [StepDependency]>,
+    services: &'a [template::Service],
+) -> impl Iterator<Item = &'a template::Service> + Clone + 'a;
+/// The `externalServices` entries that `dependencies` lists with the `service` key,
+/// in declaration order — the required Services whose `port` / `connectAddress`
+/// the listing Step, Service, or Job Environment may reference (§9.8 item 2).
+/// Listing one makes its values visible and puts the lister in the matched
+/// Service's scope, as for an inline Service (`ServiceScopes::required_service_scopes`).
+pub fn listed_requirements<'a>(
+    dependencies: Option<&'a [StepDependency]>,
+    requirements: &'a [template::ServiceRequirement],
+) -> impl Iterator<Item = &'a template::ServiceRequirement> + Clone + 'a;
+/// Reference extraction: not dependency edges. Used for the diagnostic naming
+/// the missing `service: <name>` entry. Reachable only through
+/// `template::service_scope::*`.
+pub fn step_references(step: &template::StepTemplate) -> BTreeSet<String>;
+pub fn environment_references(env: &template::Environment) -> BTreeSet<String>;
+pub fn environment_references_service(env: &template::Environment) -> bool;
+pub fn service_references(svc: &template::Service) -> BTreeSet<String>;
+```
+
+`template::Environment` gains `listed_services()`, `depends_on_service()` and
+`references_service()`. It has no `runScope`: that property is unknown (a decode error
+whose hint points at `activation`, `enableIf` and `environment:` entries), and which
+Sessions enter a Job Environment is known at template validation from `Entrances::of`
+(one rule for Task and Service Sessions, Template Schemas §4 item 8). A Step
+Environment is entered only by its Step's Task Sessions.
 
 ### Job Parameter Definitions
 
@@ -919,11 +1484,16 @@ format preserves original float literals, jobs created from `1.0` vs
 `HashMap`) compare order-insensitively and hash as key-sorted entries.
 `f64` fields hash via `to_bits()` after normalizing `-0.0` to `0.0`,
 consistent with `-0.0 == 0.0`. Types whose (transitive) fields include
-`f64` — `Job`, `Step`, `StepParameterSpace`, `TaskParameter`,
+`f64` — `Job`, `Step`, `Service`, `StepParameterSpace`, `TaskParameter`,
 `HostRequirements`, `AmountRequirement` — implement `PartialEq` but
-not `Eq`; the rest also implement `Eq`.
+not `Eq`; the rest also implement `Eq`. `Job` implements `Serialize`;
+every other type here implements `Serialize` and `Deserialize`.
 
 ```rust
+pub use template::{
+    CompletedTasksPolicy, DependencyTarget, ServicePortProtocol, ServiceScope, StepKey,
+};   // re-exported as job::*
+
 pub struct job::Job {
     pub name: String,
     pub description: Option<String>,
@@ -931,6 +1501,19 @@ pub struct job::Job {
     pub parameters: IndexMap<String, JobParameter>,
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
+    /// RFC 0009 `services`, each with its computed scope; external Services
+    /// first in the combined Job. Omitted from JSON when `None`.
+    pub services: Option<Vec<Service>>,
+    /// RFC 0009 `externalServices`. Omitted from JSON when `None`.
+    pub external_services: Option<Vec<ServiceRequirement>>,
+}
+
+impl job::Job {
+    /// True when `extensions` contains `extension`.
+    pub fn has_extension(&self, extension: ModelExtension) -> bool;
+    /// `has_extension(ModelExtension::Service)`: only such a Job has
+    /// `service` dependency entries, `services` or `external_services`.
+    pub fn service_active(&self) -> bool;
 }
 
 // `parameters` order: the entries `create_job` was given for the job
@@ -944,6 +1527,10 @@ impl job::Job {
     /// a scope other than `Step`, in the statuses' order (which is
     /// `job_environments` order for a created Job), read as written.
     #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
+    /// The Job Environments `service` (one of `services`) enters, read from
+    /// its `environment_statuses` as `entered_job_environments` reads a
+    /// Step's (RFC 0009). A created Service always has statuses.
+    #[must_use] pub fn service_entered_job_environments(&self, service: &job::Service) -> Vec<EnvironmentRef>;
 }
 
 pub struct job::JobParameter {
@@ -1068,12 +1655,27 @@ pub struct job::Action {
 pub struct job::Environment {
     pub name: String,
     pub description: Option<String>,
+    /// RFC 0009 `dependencies`: the Services this Environment lists with the
+    /// `service` key, as written (a Job Environment's or an attached
+    /// Environment Template's `environment`'s; never a Step Environment's).
+    /// Omitted from JSON when `None`.
+    pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references.
     /// `None` for a step environment, whose symbols are carried in the
     /// step's `Step::resolved_symtab`.
     pub resolved_symtab: Option<SerializedSymbolTable>,
+}
+
+/// Which Sessions enter a Job Environment is recorded on the entities, not
+/// here: `job::Step::environment_statuses` and `job::Service::environment_statuses`, read through
+/// `Job::entered_job_environments` and `Job::service_entered_job_environments`.
+impl job::Environment {
+    /// The Services listed in `dependencies` with the `service` key.
+    pub fn depends_on_services(&self) -> impl Iterator<Item = &str>;
+    /// `dependencies` lists `service: <name>`.
+    pub fn depends_on_service(&self, name: &str) -> bool;
 }
 
 pub struct job::EnvironmentScript {
@@ -1093,7 +1695,26 @@ pub struct job::EnvironmentActions {
     /// RFC 0008 — wraps inner environments' `onExit` actions. Requires
     /// the `WRAP_ACTIONS` extension at template-validation time.
     pub on_wrap_env_exit: Option<Action>,
+    /// RFC 0009 — in a Service Session, wrap the Service's `onEnter`,
+    /// `onRun`, `onHealthCheck`, and `onExit`. Require `WRAP_ACTIONS` and
+    /// `SERVICE` at template-validation time. Omitted from JSON when `None`.
+    pub on_wrap_service_enter: Option<Action>,
+    pub on_wrap_service_run: Option<Action>,
+    pub on_wrap_service_health_check: Option<Action>,
+    pub on_wrap_service_exit: Option<Action>,
     pub on_exit: Option<Action>,
+}
+
+impl job::EnvironmentActions {
+    // Same shape as template::EnvironmentActions (9 slots, 7 wrap hooks):
+    pub fn named_slots(&self) -> [(&'static str, &Option<Action>); 9];
+    pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &Action)>;
+    pub fn iter_actions(&self) -> impl Iterator<Item = &Action>;
+    pub fn wrap_hooks(&self) -> [(&'static str, &Option<Action>, template::WrapHookScope); 7];
+    pub fn has_any_action(&self) -> bool;
+    pub fn has_any_wrap_hook(&self) -> bool;
+    pub fn service_wrap_hooks(&self) -> [(&'static str, &Option<Action>); 4];
+    pub fn has_any_service_wrap_hook(&self) -> bool;
 }
 
 pub struct job::EmbeddedFile {
@@ -1172,8 +1793,203 @@ pub struct job::AttributeRequirement {
     pub all_of: Option<Vec<String>>,
 }
 
+/// One entry of a Step's, a Service's, or a Job Environment's `dependencies`,
+/// as written: `dependsOn: <StepName>` or `service: <ServiceName>`. Exactly
+/// one key is `Some` (validation rejected both or neither).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct job::StepDependency {
-    pub depends_on: String,
+    pub depends_on: Option<String>,   // omitted from JSON when None
+    pub service: Option<String>,      // omitted from JSON when None
+}
+impl job::StepDependency {
+    pub fn on_step(name: impl Into<String>) -> Self;
+    pub fn on_service(name: impl Into<String>) -> Self;
+    pub fn target(&self) -> Option<DependencyTarget<'_>>;
+    pub fn step(&self) -> Option<&str>;
+    pub fn service(&self) -> Option<&str>;
+}
+impl From<&template::StepDependency> for job::StepDependency;
+```
+
+### Services (Resolved; `SERVICE` extension, RFC 0009)
+
+The instantiated form of a `services` entry (see `specs/model/job-types.md` for the
+resolution rules):
+
+```rust
+pub struct job::Service {
+    pub name: String,
+    pub description: Option<String>,
+    /// The document that declares this Service (Template Schemas §1.2.2 item
+    /// 3): `JobTemplate` (the default; omitted from JSON) or the attached
+    /// Environment Template, set by job creation. Two
+    /// Services are the same Service iff `(document, name)` agree.
+    pub document: Document,
+    /// §9.1: the Steps whose Tasks depend on the Service, computed from the
+    /// template's `dependencies` lists and Job Environments; for an external
+    /// Service, computed over the combined Job at submission (empty when
+    /// nothing lists it). Defaults to `AllSteps` when absent from JSON.
+    pub scope: ServiceScope,
+    /// §9 item 4, as written: `dependsOn` Steps and `service` entries naming a
+    /// Service of the same document or a required one. Omitted from JSON when `None`.
+    pub dependencies: Option<Vec<StepDependency>>,
+    /// Its own resolved `hostRequirements`; when an Environment its Sessions
+    /// enter has `hostRequirements`, its combined host requirements (Template
+    /// Schemas §9 item 5, §3.3.3): its own and every entered Environment's,
+    /// each resolved with this Service's effective values, normalized per
+    /// capability as for a Step. A conflict rejects the submission, naming the
+    /// Service.
+    pub host_requirements: Option<HostRequirements>,
+    /// ENV_PARAMS effective values of this Service (§3.2.2 applied to the
+    /// Service, Template Schemas §9 item 4): one entry per entered
+    /// Environment that declares parameters, in entry order. A Service Session
+    /// enters each Environment with these values (the CLI passes them as
+    /// `ServiceSessionConfig::environment_parameters`). Serde: default,
+    /// skipped when `None`.
+    pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
+    pub ports: Vec<ServicePort>,
+    pub health_check: ServiceHealthCheck,
+    pub restart_policy: ServiceRestartPolicy,
+    pub variables: Option<HashMap<String, FormatString>>,
+    pub script: ServiceScript,
+    /// Filtered symbol table with only the symbols this Service's
+    /// host-resolved format strings reference (incl. `<Service>.let` values).
+    pub resolved_symtab: Option<SerializedSymbolTable>,
+}
+
+impl job::Service {
+    /// Whether this Service's Sessions enter the Job Environment `name` of
+    /// `document`, read from `environment_statuses` as for a Step: they are
+    /// `None`, or have an `Entered` row of a scope other than `Step` for it.
+    #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
+    pub fn port_names(&self) -> impl Iterator<Item = &str>;
+    /// The Steps it lists, in list order: it starts after each has completed.
+    pub fn depends_on_steps(&self) -> impl Iterator<Item = &str>;
+    /// The Services it lists with the `service` key, in list order: it
+    /// starts after each is READY and is stopped before any of them.
+    pub fn depends_on_services(&self) -> impl Iterator<Item = &str>;
+    /// `depends_on_services()` contains `name`.
+    pub fn depends_on_service(&self, name: &str) -> bool;
+    pub fn port(&self, name: &str) -> Option<&ServicePort>;
+}
+
+/// §9.8 — an instantiated `externalServices` entry.
+pub struct job::ServiceRequirement {
+    pub name: String,
+    pub ports: Vec<ServiceRequirementPort>,
+}
+impl job::ServiceRequirement {
+    pub fn port_names(&self) -> impl Iterator<Item = &str>;
+}
+
+/// §9.8.1
+pub struct job::ServiceRequirementPort {
+    pub name: String,
+    /// `TCP` (default, omitted from JSON) or `UDP`.
+    #[serde(default, skip_serializing_if = "ServicePortProtocol::is_default")]
+    pub protocol: ServicePortProtocol,
+}
+
+/// The document of a submission that declares an entity. `Ord`, so it can
+/// key a `BTreeMap`; `Default` is `JobTemplate`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all_fields = "camelCase")]
+pub enum job::Document {
+    #[default]
+    JobTemplate,
+    EnvironmentTemplate {
+        /// 0-based attachment index, as in error paths.
+        index: usize,
+        /// The caller's label (omitted from JSON when `None`).
+        label: Option<String>,
+    },
+}
+
+impl job::Document {
+    pub fn environment_template(index: usize, label: Option<&str>) -> Self;
+    pub fn is_job_template(&self) -> bool;
+}
+/// `JobTemplate`, the label, or `EnvironmentTemplate[i]`.
+impl Display for job::Document;
+
+pub struct job::ServicePort {
+    pub name: String,
+    /// `None` when the runtime allocates the port (in `protocol`'s space).
+    pub port: Option<u16>,
+    /// `TCP` (default, omitted from JSON) or `UDP`.
+    #[serde(default, skip_serializing_if = "ServicePortProtocol::is_default")]
+    pub protocol: ServicePortProtocol,
+}
+
+#[serde(tag = "type")]
+pub enum job::ServiceHealthCheck {
+    #[serde(rename = "TCP_CONNECT")]
+    TcpConnect {
+        ports: Vec<String>,
+        readiness_interval_seconds: u64,
+        readiness_timeout_seconds: u64,
+        health_interval_seconds: u64,
+        failure_threshold: u64,
+    },
+    #[serde(rename = "COMMAND")]
+    Command {
+        readiness_interval_seconds: u64,
+        readiness_timeout_seconds: u64,
+        health_interval_seconds: u64,
+        failure_threshold: u64,
+    },
+    #[serde(rename = "STDOUT")]
+    Stdout {
+        readiness_timeout_seconds: u64,
+        /// `None` = no heartbeat expected (omitted from JSON).
+        health_interval_seconds: Option<u64>,
+        failure_threshold: u64,
+    },
+}
+
+impl job::ServiceHealthCheck {
+    pub fn type_name(&self) -> &'static str;
+    pub fn readiness_interval_seconds(&self) -> Option<u64>;  // None for STDOUT
+    pub fn readiness_timeout_seconds(&self) -> u64;
+    pub fn health_interval_seconds(&self) -> Option<u64>;
+    pub fn failure_threshold(&self) -> u64;
+    /// `health_interval_seconds().is_some()`
+    pub fn monitors_health(&self) -> bool;
+}
+
+pub struct job::ServiceRestartPolicy {
+    pub max_restarts: u64,
+    /// `Some` whenever `max_restarts > 0` (§9.5 item 2); `None` only with 0.
+    /// Omitted from JSON when `None`.
+    pub completed_tasks: Option<CompletedTasksPolicy>,
+}
+impl job::ServiceRestartPolicy {
+    /// The policy for a relaunch after a failure; `None` only with `max_restarts` 0.
+    pub fn completed_tasks_on_relaunch(&self) -> Option<CompletedTasksPolicy>;
+    /// The policy when stopped and started again because a listed Service began
+    /// a new Service Session: the value, or `Rerun` when none was given.
+    pub fn completed_tasks_on_dependent_restart(&self) -> CompletedTasksPolicy;
+    /// `completed_tasks == Some(Keep)` (constraint 9).
+    pub fn may_be_suspended(&self) -> bool;
+}
+
+pub struct job::ServiceScript {
+    pub let_bindings: Option<Vec<String>>,   // "let" wire key, alias "letBindings"
+    pub actions: ServiceActions,
+    pub embedded_files: Option<Vec<EmbeddedFile>>,
+}
+
+pub struct job::ServiceActions {
+    pub on_enter: Option<Action>,
+    pub on_run: Action,
+    pub on_health_check: Option<Action>,
+    pub on_exit: Option<Action>,
+}
+
+impl job::ServiceActions {
+    pub fn named_slots(&self) -> [(&'static str, Option<&Action>); 4];
+    pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &Action)>;
+    pub fn iter_actions(&self) -> impl Iterator<Item = &Action>;
 }
 ```
 
@@ -1199,6 +2015,7 @@ pub enum ModelExtension {
     Expr,              // RFC 0005 — "EXPR"
     WrapActions,       // RFC 0008 — "WRAP_ACTIONS"
     EnvParams,         // RFC 0010 — "ENV_PARAMS"
+    Service,           // RFC 0009 — "SERVICE" (requires EXPR and ENV_PARAMS)
 }
 
 impl ModelExtension {
@@ -1638,6 +2455,81 @@ impl MergedParameterDefinition {
 }
 ```
 
+### `job::service_symbols` (RFC 0009)
+
+The runtime-facing side of the `Service.*` scope: how a Session runtime
+(`openjd-sessions`, a scheduler) seeds the concrete endpoint values a
+Service Session or Task Session needs, with the same key spellings and
+types pass 8 and job creation type-checked against. The counterpart of
+[`build_symbol_table`] for `Env.File.*`/`Param.*`.
+
+```rust
+pub const SERVICE_SCOPE: &str = "Service";
+pub const SERVICE_FILE_PREFIX: &str = "Service.File";
+pub const WRAPPED_SERVICE_SCOPE: &str = "WrappedService";
+
+pub fn service_port_key(service: &str, port: &str) -> String;            // Service.<s>.<p>.port
+pub fn service_bind_address_key(service: &str, port: &str) -> String;    // Service.<s>.<p>.bindAddress
+pub fn service_connect_address_key(service: &str, port: &str) -> String; // Service.<s>.<p>.connectAddress
+pub fn service_file_key(file_name: &str) -> String;                      // Service.File.<name>
+
+/// The allocated endpoint of one port (Template Schemas §7.3.1; §9.3:
+/// addresses are bare hostnames / IPv4 / unbracketed IPv6).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ServiceEndpoint {
+    pub port: u16,
+    /// The protocol the number was allocated in; `TCP` (default, omitted from JSON) or `UDP`.
+    #[serde(default, skip_serializing_if = "ServicePortProtocol::is_default")]
+    pub protocol: ServicePortProtocol,
+    pub bind_address: String,
+    pub connect_address: String,
+}
+
+/// One Service's endpoints, in port declaration order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ServiceEndpoints {
+    pub name: String,
+    pub ports: Vec<(String, ServiceEndpoint)>,
+}
+
+impl ServiceEndpoints {
+    pub fn new(name: impl Into<String>, ports: Vec<(String, ServiceEndpoint)>) -> Self;
+}
+
+/// Seed `.port` (int) and `.connectAddress` (string), plus `.bindAddress`
+/// when `include_bind_address` (the declaring Service's own Session only).
+pub fn add_service_symbols(
+    symtab: &mut SymbolTable,
+    endpoints: &ServiceEndpoints,
+    include_bind_address: bool,
+) -> Result<(), ModelError>;
+
+/// The `Service.*` table for one Session: every `in_scope` Service without
+/// `bindAddress`, and `declaring` (a Service Session's own Service) with it.
+pub fn build_service_symbol_table(
+    in_scope: &[ServiceEndpoints],
+    declaring: Option<&ServiceEndpoints>,
+) -> Result<SymbolTable, ModelError>;
+
+/// `WrappedService.Name` / `.PortNames` / `.Ports` / `.BindAddresses` /
+/// `.Protocols` (Template Schemas §4.3.1) for the four `onWrapService*` hooks.
+pub fn add_wrapped_service_symbols(
+    symtab: &mut SymbolTable,
+    endpoints: &ServiceEndpoints,
+) -> Result<(), ModelError>;
+```
+
+Scope — which Services a Session may see — is the caller's decision
+(Template Schemas §9 scope list): a Task Session sees the inline Services
+whose `scope` includes its Step and the attached Services bound to the Job
+Template's `externalServices`; a Service Session sees the Services of
+`job::Service::depends_on_services()` (resolved within its `document`, a
+required name to the bound attached Service) plus its own. A scheduler
+starts a Service once every Service of `depends_on_services()` is READY and
+every Step of `depends_on_steps()` has completed; pass 12 guarantees the
+graph is acyclic. `Service.File.*` is seeded by the runtime's embedded-file
+materialization using `service_file_key`.
+
 ### `convert_environment_with_symtab`
 
 Re-exported at the crate root (see
@@ -1656,6 +2548,25 @@ pub fn convert_environment_with_symtab(
     symtab: Option<&SymbolTable>,
 ) -> job::Environment;
 ```
+
+### Submission-time Service checks (RFC 0009)
+
+Part of [`create_job_with_environment_templates`] (signatures under [Job
+Instantiation](#job-instantiation)). Error contract: a `ModelValidation`
+error for `Submission` collecting every requirement-matching failure of
+§1.2.2 item 2 (at `JobTemplate -> externalServices[i]`: no attached Service of
+that name, two or more, a missing port, or a protocol mismatch) and every
+item-4 wrapper violation (at `<doc> -> environment` or `JobTemplate ->
+jobEnvironments[i]`), reported alone, before anything else of the submission
+stage (item 3 — Service names are per document — rejects nothing); thereafter
+`instantiate_service` and the attached Environments' carried-forward checks
+report into the submission stage's collection. A resolution failure from
+`instantiate_service` aborts with the document prefixed to its paths
+(validation errors, also reported for `Submission`) or to its message
+(format-string and expression errors); one from an attached Environment's
+checks aborts as one from a Job Environment's does.
+`create_job` skips these checks. Full messages and the
+walk are in [job-creation.md](job-creation.md).
 
 ## Parameter Space Iteration
 
@@ -1789,7 +2700,8 @@ pub struct StepDependencyNode {
 }
 
 /// Directed acyclic graph over an instantiated job's steps. Built from
-/// `job::Job.steps[].dependencies`.
+/// the `dependsOn` entries of `job::Job.steps[].dependencies`; `service`
+/// entries (RFC 0009) are skipped.
 #[derive(Debug)]
 pub struct StepDependencyGraph { /* private fields */ }
 
@@ -1838,8 +2750,9 @@ pub mod capabilities {
     ) -> Result<Vec<&'static str>, ModelError>;
 
     /// Attribute capability names paired with their allowed value sets.
-    /// Today: `("attr.worker.os.family", ["linux", "windows", "macos"])`
-    /// and `("attr.worker.cpu.arch", ["x86_64", "arm64"])`.
+    /// Today: `("attr.worker.os.family", ["linux", "windows", "macos"])`,
+    /// `("attr.worker.cpu.arch", ["x86_64", "arm64"])`, and (RFC 0009, not
+    /// gated by SERVICE) `("attr.worker.preemptible", ["true", "false"])`.
     pub fn standard_attribute_capabilities(
         revision: SpecificationRevision,
         extensions: &Extensions,

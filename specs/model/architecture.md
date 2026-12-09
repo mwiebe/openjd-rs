@@ -36,7 +36,7 @@ src/
 │   ├── expr_field.rs         # ExprField and the expression-field checker (§7.6)
 │   ├── actions.rs            # Action, CancelationMode (§5)
 │   ├── host_requirements.rs  # HostRequirements (§3.3)
-│   ├── numeric_format_string.rs # Number-or-format-string fields (timeout, notifyPeriodInSeconds, amount min/max)
+│   ├── numeric_format_string.rs # Number-or-format-string fields (timeout, notifyPeriodInSeconds, amount min/max, Service numeric fields)
 │   ├── constrained_strings.rs # Identifier, Description, ExtensionName (§7)
 │   └── validate_v2023_09/    # Validation pipeline for 2023-09 revision
 │       ├── mod.rs            # Orchestrator
@@ -44,12 +44,12 @@ src/
 │       ├── structure.rs      # Pass 6: Structural validation via EffectiveRules
 │       ├── feature_bundle_1.rs # Pass 7: FEATURE_BUNDLE_1 gating
 │       ├── format_strings/   # Pass 8: Format string reference validation
-│       │   ├── mod.rs        # Entry points: Job Template, Environments, Steps, parameter space, Environment Template
-│       │   ├── scope.rs      # Symbol tables and scopes (FsCtx), Step `let` scopes
+│       │   ├── mod.rs        # Entry points: Job Template, Environments, Steps, parameter space, Services, Environment Template
+│       │   ├── scope.rs      # Symbol tables and scopes (FsCtx), Step and Service `let` scopes, wrap-hook scopes
 │       │   ├── lets.rs       # `let` binding validation and evaluation
 │       │   ├── eval.rs       # FsEval, format string checks, error reporting
 │       │   ├── constraints.rs # Resolved-value constraints (ResolvedConstraint)
-│       │   ├── actions.rs    # Step scripts, Environment bodies, actions and their timing
+│       │   ├── actions.rs    # Step scripts, Environment and Service bodies, actions and their timing
 │       │   ├── host_requirements.rs # hostRequirements format strings and expressions
 │       │   ├── env_params.rs # ENV_PARAMS: known enableIf values, defaults, entry values, enableIf
 │       │   └── carried_forward.rs # Job creation's re-checks of resolved values

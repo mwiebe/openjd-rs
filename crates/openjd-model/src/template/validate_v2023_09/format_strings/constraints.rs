@@ -64,6 +64,7 @@ pub(super) const TIMEOUT_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConst
     max: None,
     parse_msg: "timeout must be a positive integer.",
     nullable: true,
+    beyond_i64_out_of_range: false,
 };
 
 /// §5.3.2 `notifyPeriodInSeconds`: positive integer with a spec-mandated
@@ -74,7 +75,48 @@ pub(super) const NOTIFY_PERIOD_CONSTRAINT: ResolvedConstraint<'static> = Resolve
     max: Some((600, "notifyPeriodInSeconds must not exceed 600.")),
     parse_msg: "notifyPeriodInSeconds must be a positive integer.",
     nullable: true,
+    beyond_i64_out_of_range: false,
 };
+
+/// §9.3 `<ServicePort>.port` (`<posintstring>`, RFC 0009): the resolved
+/// value must be a TCP port number; whole-field `null` means "runtime
+/// allocates".
+pub(super) const SERVICE_PORT_CONSTRAINT: ResolvedConstraint<'static> = ResolvedConstraint::Int {
+    min: 1,
+    min_msg: "must be between 1 and 65535.",
+    max: Some((65535, "must be between 1 and 65535.")),
+    parse_msg: "must be an integer.",
+    nullable: true,
+    beyond_i64_out_of_range: true,
+};
+
+/// §9.4 `readinessIntervalSeconds` / `readinessTimeoutSeconds` /
+/// `healthIntervalSeconds` / `failureThreshold` (`<posintstring>`):
+/// positive; whole-field `null` means the §9.4 default applies (for a
+/// `STDOUT` check's `healthIntervalSeconds`, no heartbeat). Its maximum is
+/// `i64::MAX`, so a larger integer gets the message the literal form does.
+pub(super) const SERVICE_SECONDS_CONSTRAINT: ResolvedConstraint<'static> =
+    ResolvedConstraint::Int {
+        min: 1,
+        min_msg: "must be > 0.",
+        max: Some((i64::MAX, super::service::ABOVE_I64_MAX_MESSAGE)),
+        parse_msg: "must be an integer.",
+        nullable: true,
+        beyond_i64_out_of_range: true,
+    };
+
+/// §9.5 `maxRestarts` (`<intstring>`): non-negative; whole-field `null`
+/// means the default of 0. Its maximum is `i64::MAX`, as for
+/// [`SERVICE_SECONDS_CONSTRAINT`].
+pub(super) const SERVICE_MAX_RESTARTS_CONSTRAINT: ResolvedConstraint<'static> =
+    ResolvedConstraint::Int {
+        min: 0,
+        min_msg: "must be >= 0.",
+        max: Some((i64::MAX, super::service::ABOVE_I64_MAX_MESSAGE)),
+        parse_msg: "must be an integer.",
+        nullable: true,
+        beyond_i64_out_of_range: true,
+    };
 
 /// A spec-mandated constraint on the value a format string resolves to
 /// — a constraint the spec applies to the value the format string
@@ -181,13 +223,18 @@ pub(super) enum ResolvedConstraint<'a> {
     /// whole-field `null` resolution means the field is unset (schema
     /// defaults apply) — so a static `{{ 120.0 }}` coerces to the int it
     /// denotes. The messages match the raw-text checks for the literal
-    /// forms of the same fields.
+    /// forms of the same fields: `parse_msg` for text that is not an
+    /// integer, `min_msg` below `min`, and the `max` message above it. An
+    /// integer too large or too small for `i64` gets `parse_msg`, unless
+    /// `beyond_i64_out_of_range` is set, as for the `SERVICE` fields: then
+    /// the `max` message (or `parse_msg` without a `max`) or `min_msg`.
     Int {
         min: i64,
         min_msg: &'static str,
         max: Option<(i64, &'static str)>,
         parse_msg: &'static str,
         nullable: bool,
+        beyond_i64_out_of_range: bool,
     },
     /// An amount capability bound (`min`/`max`): non-negative or
     /// strictly-positive finite float.
@@ -329,8 +376,20 @@ impl ResolvedConstraint<'_> {
                 max,
                 parse_msg,
                 nullable,
+                beyond_i64_out_of_range,
             } => check_int(
-                sr, fs, *min, min_msg, *max, parse_msg, *nullable, path, errors,
+                sr,
+                fs,
+                IntRule {
+                    min: *min,
+                    min_msg,
+                    max: *max,
+                    parse_msg,
+                    nullable: *nullable,
+                    beyond_i64_out_of_range: *beyond_i64_out_of_range,
+                },
+                path,
+                errors,
             ),
             Self::Float { positive, msg } => check_float(sr, fs, *positive, msg, path, errors),
             Self::CancelationMode => check_cancelation_mode(sr, path, errors),
@@ -577,19 +636,32 @@ fn check_capability_name(
     check_min_len(sr, 100, path, errors);
 }
 
+/// The fields of [`ResolvedConstraint::Int`], as [`check_int`] takes them.
+struct IntRule<'m> {
+    min: i64,
+    min_msg: &'m str,
+    max: Option<(i64, &'m str)>,
+    parse_msg: &'m str,
+    nullable: bool,
+    beyond_i64_out_of_range: bool,
+}
+
 /// [`ResolvedConstraint::Int`].
-#[allow(clippy::too_many_arguments)]
 fn check_int(
     sr: &openjd_expr::StaticResolution,
     fs: &FormatString,
-    min: i64,
-    min_msg: &str,
-    max: Option<(i64, &str)>,
-    parse_msg: &str,
-    nullable: bool,
+    rule: IntRule<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
+    let IntRule {
+        min,
+        min_msg,
+        max,
+        parse_msg,
+        nullable,
+        beyond_i64_out_of_range,
+    } = rule;
     // Stage 1: soft character bound, not counting white space (§7.5). No
     // exact maximum exists (leading zeros), but a resolution this long
     // cannot be a reasonable integer.
@@ -619,8 +691,16 @@ fn check_int(
         Some(ExprValue::Int(v)) => *v,
         Some(other) => match other.to_display_string().trim().parse::<i64>() {
             Ok(v) => v,
-            Err(_) => {
-                errors.add(path, parse_msg);
+            Err(e) => {
+                // An integer too large or too small for `i64` reads as its
+                // literal form does: out of range for the `SERVICE` fields
+                // (`service::int_in_range`), not an integer for the rest.
+                let message = match (beyond_i64_out_of_range, e.kind(), max) {
+                    (true, std::num::IntErrorKind::PosOverflow, Some((_, max_msg))) => max_msg,
+                    (true, std::num::IntErrorKind::NegOverflow, _) => min_msg,
+                    _ => parse_msg,
+                };
+                errors.add(path, message);
                 return;
             }
         },

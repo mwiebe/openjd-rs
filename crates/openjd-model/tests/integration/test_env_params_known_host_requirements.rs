@@ -387,3 +387,157 @@ fn an_environment_parameter_leaves_the_count_to_job_creation() {
         )],
     );
 }
+
+// ── A Service's requirements (RFC 0009) ─────────────────────────────
+
+/// The extensions a Service's templates are decoded with: [`ALLOW`] and
+/// `SERVICE`.
+fn service_allow() -> Vec<&'static str> {
+    ALLOW.iter().copied().chain(["SERVICE"]).collect()
+}
+
+/// The extensions of the templates with a Service.
+const SERVICE_EXTENSIONS: &str = "SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1";
+
+/// A Service `X` with `hostRequirements: {hr}` (YAML flow style), as a
+/// `services` list.
+fn service_x(hr: &str) -> String {
+    format!(
+        "services:\n- name: X\n  hostRequirements: {hr}\n  ports: [{{name: main}}]\n  \
+         script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    )
+}
+
+/// A Job Template with [`SERVICE_EXTENSIONS`] whose Service `X` has
+/// `hostRequirements: {hr}`, and one Step `S` that lists `X`.
+fn service_hr(hr: &str) -> String {
+    jt_with(
+        SERVICE_EXTENSIONS,
+        &format!(
+            "parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\n{}\
+             steps:\n- name: S\n  dependencies: [{{service: X}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n",
+            service_x(hr)
+        ),
+    )
+}
+
+/// An Environment Template with [`SERVICE_EXTENSIONS`] and a BOOL Job
+/// Parameter `Run` (default `true`), whose Service `X` has
+/// `hostRequirements: {hr}`.
+fn env_template_service_hr(hr: &str) -> String {
+    format!(
+        "specificationVersion: environment-2023-09\nextensions: [{SERVICE_EXTENSIONS}]\n\
+         parameterDefinitions:\n- {{name: Run, type: BOOL, default: true}}\n{}",
+        service_x(hr)
+    )
+}
+
+/// Decode `s`, a Job Template decoded with `allow`, which must be valid.
+fn job_ok_with(s: &str, allow: &[&str]) {
+    openjd_model::decode_job_template(
+        crate::env_params_common::yaml(s),
+        Some(allow),
+        &openjd_model::CallerLimits::default(),
+    )
+    .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}\n\n{s}"));
+}
+
+/// Decode `s`, an Environment Template with a Service, which must fail
+/// with exactly `expected`, or be valid when `expected` is empty.
+fn env_service_expect(s: &str, expected: &[&str]) {
+    let allow = service_allow();
+    let result = openjd_model::decode_environment_template(
+        crate::env_params_common::yaml(s),
+        Some(&allow),
+        &openjd_model::CallerLimits::default(),
+    );
+    match (result, expected.is_empty()) {
+        (Ok(_), true) => {}
+        (Err(e), false) => {
+            crate::env_params_common::assert_errors(&e.to_string(), "EnvironmentTemplate", expected)
+        }
+        (Ok(_), false) => panic!("expected a validation error:\n{s}"),
+        (Err(e), true) => panic!("expected a valid Environment Template, got:\n{e}\n\n{s}"),
+    }
+}
+
+/// Template Schemas §9 item 5 and §7.6 rule 6: a Service's own
+/// `hostRequirements` follow RFC 0010 as a Step's do, so the checks whose
+/// inputs are all known before job creation are made at template
+/// validation for a Job Template's Service and an Environment Template's.
+#[test]
+fn a_services_host_requirement_values_known_at_validation_are_checked() {
+    let allow = service_allow();
+    for (hr, field, message) in known_cases() {
+        let expected = format!("services[0] -> hostRequirements -> {field}:\n\t{message}");
+        job_err_with(&service_hr(&hr), &allow, &[&expected]);
+        env_service_expect(&env_template_service_hr(&hr), &[&expected]);
+    }
+    for hr in VALID_KNOWN {
+        job_ok_with(&service_hr(hr), &allow);
+        env_service_expect(&env_template_service_hr(hr), &[]);
+    }
+}
+
+/// A value of a Service's requirement that may resolve otherwise leaves the
+/// check to job creation, as for a Step: one that reads a Job Parameter, or
+/// a Service `let` binding whose value is not known before job creation.
+#[test]
+fn a_services_value_not_known_at_validation_leaves_the_check_to_job_creation() {
+    let allow = service_allow();
+    for hr in [
+        "{amounts: [{name: amount.worker.vcpu, min: '{{5 if Param.Run else 1}}', max: '{{2}}'}]}",
+        "{attributes: [{name: attr.worker.os.family, allOf: [linux, \"{{'windows' if Param.Run \
+         else null}}\"]}]}",
+    ] {
+        job_ok_with(&service_hr(hr), &allow);
+        env_service_expect(&env_template_service_hr(hr), &[]);
+    }
+    // `Job.EnvNames` is known only when the Job is created.
+    let with_let = |src: String| {
+        src.replacen(
+            "- name: X\n",
+            "- name: X\n  let: ['n = len(Job.EnvNames)']\n",
+            1,
+        )
+    };
+    let hr = "{amounts: [{name: amount.worker.vcpu, min: '{{3 - n}}', max: '{{2}}'}]}";
+    job_ok_with(&with_let(service_hr(hr)), &allow);
+    env_service_expect(&with_let(env_template_service_hr(hr)), &[]);
+}
+
+/// `attr.worker.preemptible` is single-valued (Template Schemas §3.3.2.1
+/// with RFC 0009's change): an `allOf` of it known at
+/// template validation to give more than one value is reported as for
+/// `attr.worker.os.family`, for a Step, a Job Environment and a Service.
+#[test]
+fn a_known_preemptible_all_of_of_two_values_is_checked_at_validation() {
+    let allow = service_allow();
+    let hr = "{attributes: [{name: attr.worker.preemptible, allOf: [\"{{'true'}}\", \
+              \"{{'false'}}\"]}]}";
+    let with_service = |body: String| body.replacen(EXTENSIONS, SERVICE_EXTENSIONS, 1);
+    for (src, path) in [
+        (with_service(step_hr(hr)), "steps[0]"),
+        (with_service(job_env_hr(hr)), "jobEnvironments[0]"),
+        (service_hr(hr), "services[0]"),
+    ] {
+        job_err_with(
+            &src,
+            &allow,
+            &[&format!(
+                "{path} -> hostRequirements -> attributes[0] -> allOf:\n\t{SINGLE_VALUED}"
+            )],
+        );
+    }
+    env_service_expect(
+        &env_template_service_hr(hr),
+        &[&format!(
+            "services[0] -> hostRequirements -> attributes[0] -> allOf:\n\t{SINGLE_VALUED}"
+        )],
+    );
+    job_ok_with(
+        &service_hr("{attributes: [{name: attr.worker.preemptible, allOf: [\"{{'true'}}\"]}]}"),
+        &allow,
+    );
+}

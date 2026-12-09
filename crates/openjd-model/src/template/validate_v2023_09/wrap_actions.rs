@@ -2,81 +2,239 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! Validate or reject `WRAP_ACTIONS` features (RFC 0008).
+//! Validate or reject `WRAP_ACTIONS` features (RFC 0008), including the
+//! RFC 0009 Service hooks.
 //!
-//! Three fields are gated by the `WRAP_ACTIONS` extension:
-//! - `onWrapEnvEnter` on `<EnvironmentActions>`
-//! - `onWrapTaskRun` on `<EnvironmentActions>`
-//! - `onWrapEnvExit` on `<EnvironmentActions>`
+//! Seven fields on `<EnvironmentActions>` are gated by the `WRAP_ACTIONS`
+//! extension:
+//! - `onWrapEnvEnter`, `onWrapTaskRun`, `onWrapEnvExit` (RFC 0008)
+//! - `onWrapServiceEnter`, `onWrapServiceRun`, `onWrapServiceHealthCheck`,
+//!   `onWrapServiceExit` (RFC 0009) — these additionally require `SERVICE`.
 //!
 //! When the extension is not enabled, using any of these fields is a
 //! validation error. When it is enabled, we additionally enforce the
-//! constraints from RFC 0008:
+//! constraints from RFC 0008 and RFC 0009 (Template Schemas §4.3,
+//! "WRAP_ACTIONS extension constraints"):
 //!
-//! - **All-or-nothing.** An environment that defines any of the three
-//!   wrap hooks must define all three.
-//! - **Single-layer.** At most one environment in the session stack
-//!   (the job environments and each step's step environments; with
-//!   `ENV_PARAMS`, each step's Environment set: the job environments its
-//!   sessions enter, by `activation` and its `environment:` entries, plus
-//!   its step environments, less any whose `enableIf` is `false`) may
-//!   define any wrap hook. With `ENV_PARAMS`, template validation counts
-//!   only the Environments certainly entered, and job creation checks the
-//!   final set. All three stages report it with [`report_wrap_layers`],
-//!   once for Steps with the same layers.
-//! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
-//!   `extensions:` must also list `EXPR`.
+//! - **All-or-nothing** (constraint 1; without `SERVICE`). An environment
+//!   that defines any of the three RFC 0008 wrap hooks must define all
+//!   three.
+//! - **Every action inside a wrapper is wrapped** (Template Schemas §4.3
+//!   WRAP_ACTIONS constraint 6; with `SERVICE`, replacing the all-or-nothing
+//!   rule). A wrapping environment — one that defines any wrap hook — must
+//!   define the hook for every kind of action a kind of Session entering it
+//!   may run inside it: `onWrapEnvEnter`, `onWrapTaskRun`, and `onWrapEnvExit`
+//!   if any Task Session enters it, and `onWrapEnvEnter`, `onWrapEnvExit`, and
+//!   the four `onWrapService*` hooks if any Service Session enters it. A hook
+//!   for a kind of action that never runs inside it is permitted. The check is
+//!   made here for a kind of Session known to enter the wrapper ([`Entrances`]
+//!   for a Job Environment; its Step, for a Step Environment whose `enableIf`
+//!   is known to be `true`), and otherwise when the Job is created; an
+//!   Environment Template's wrapper is checked when the Job is created,
+//!   against the Sessions that enter it in the combined Job.
+//! - **Single-layer** (constraint 2). At most one environment in the
+//!   session stack (the job environments and each step's step
+//!   environments; with `ENV_PARAMS`, each step's Environment set: the job
+//!   environments its sessions enter, by `activation` and its
+//!   `environment:` entries, plus its step environments, less any whose
+//!   `enableIf` is `false`; each Service's: the job environments its
+//!   Sessions enter) may define any wrap hook. With `ENV_PARAMS`, template
+//!   validation counts only the Environments certainly entered, and job
+//!   creation checks the final set. All three stages report it with
+//!   [`report_wrap_layers`] (for Services, [`report_service_wrap_layers`]),
+//!   once for Steps or Services with the same layers.
+//! - **EXPR prerequisite** (constraint 3). A template that lists
+//!   `WRAP_ACTIONS` in `extensions:` must also list `EXPR`.
 
+use super::env_params::RequesterKind;
 use super::format_strings::KnownEnableIfs;
-use super::helpers::{steps_phrase, ByValues};
+use super::helpers::{name_list, steps_phrase, ByValues};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::actions::EnvironmentActions;
-use crate::template::{Environment, EnvironmentTemplate, JobTemplate};
+use crate::template::{
+    Entrance, Entrances, Environment, EnvironmentTemplate, JobTemplate, WrapHookScope,
+};
 use crate::types::{ModelExtension, ValidationContext};
+
+/// Which extensions govern the wrap hooks, computed once per template.
+#[derive(Debug, Clone, Copy)]
+struct WrapGating {
+    /// `WRAP_ACTIONS` is declared.
+    wrap_active: bool,
+    /// `SERVICE` is declared.
+    service_active: bool,
+}
+
+/// The entities known at template validation to enter a wrapping
+/// environment, one of each kind of Session, as messages name them
+/// (`Step 'S'`, `Service 'C'`): §4.3 WRAP_ACTIONS constraint 6 is checked
+/// here for each kind that has one.
+#[derive(Default)]
+struct KnownEntrants {
+    task: Option<String>,
+    service: Option<String>,
+}
 
 /// Check one environment's `<EnvironmentActions>` for wrap hook usage.
 ///
 /// Reports every offending field individually so users see a complete list
 /// rather than having to fix them one at a time. Also enforces the
-/// all-or-nothing rule when the extension is enabled.
+/// all-or-nothing rule (RFC 0008) or, when `SERVICE` is declared, §4.3
+/// WRAP_ACTIONS constraint 6 (RFC 0009) that replaces it, for the kinds of
+/// Session `entrants` knows to enter the environment.
 fn check_environment_actions(
     actions: &EnvironmentActions,
     actions_path: &[PathElement],
-    active: bool,
+    entrants: &KnownEntrants,
+    gating: WrapGating,
     errors: &mut ValidationErrors,
 ) {
     let wrap_hooks = actions.wrap_hooks();
-    for (name, slot, _) in wrap_hooks {
-        if slot.is_some() && !active {
-            errors.add(
-                &path_field(actions_path, name),
-                format!("{name} requires the WRAP_ACTIONS extension."),
-            );
+    for (name, slot, scope) in wrap_hooks {
+        if slot.is_none() {
+            continue;
         }
+        let needs_service = scope == WrapHookScope::Service;
+        let missing: &str = match (gating.wrap_active, needs_service && !gating.service_active) {
+            (true, false) => continue,
+            (false, false) => "the WRAP_ACTIONS extension",
+            (true, true) => "the SERVICE extension",
+            (false, true) => "the WRAP_ACTIONS and SERVICE extensions",
+        };
+        errors.add(
+            &path_field(actions_path, name),
+            format!("{name} requires {missing}."),
+        );
     }
 
-    // All-or-nothing rule (RFC 0008): an env that defines any wrap hook
-    // must define all three. Only enforced when the extension is active —
+    // The completeness rules are only enforced when WRAP_ACTIONS is active —
     // otherwise the per-hook errors above already cover it.
-    if active {
-        let defined = wrap_hooks
-            .iter()
-            .filter(|(_, slot, _)| slot.is_some())
-            .count();
-        if defined > 0 && defined < wrap_hooks.len() {
-            errors.add(
-                actions_path,
-                "an environment that defines any of onWrapEnvEnter, onWrapTaskRun, or onWrapEnvExit must define all three (RFC 0008).",
-            );
+    if !gating.wrap_active {
+        return;
+    }
+
+    if gating.service_active {
+        let defined = defined_wrap_hooks(&wrap_hooks);
+        if let Some(message) = wrap_hook_rule_1(&defined, entrants.task.as_deref(), true) {
+            errors.add(actions_path, message);
         }
+        if let Some(message) = wrap_hook_rule_1(&defined, entrants.service.as_deref(), false) {
+            errors.add(actions_path, message);
+        }
+        return;
+    }
+
+    // All-or-nothing rule (RFC 0008, without SERVICE): an env that defines
+    // any of the three RFC 0008 wrap hooks must define all three. The RFC
+    // 0009 Service hooks are not part of this count; each of them has
+    // already been rejected above for lacking SERVICE.
+    let rfc0008_hooks: Vec<_> = wrap_hooks
+        .iter()
+        .filter(|(_, _, scope)| *scope != WrapHookScope::Service)
+        .collect();
+    let defined = rfc0008_hooks
+        .iter()
+        .filter(|(_, slot, _)| slot.is_some())
+        .count();
+    if defined > 0 && defined < rfc0008_hooks.len() {
+        errors.add(
+            actions_path,
+            "an environment that defines any of onWrapEnvEnter, onWrapTaskRun, or onWrapEnvExit must define all three (RFC 0008).",
+        );
     }
 }
 
-/// Walk one environment for WRAP_ACTIONS gating.
-fn check_env(env: &Environment, path: &[PathElement], active: bool, errors: &mut ValidationErrors) {
+/// Template Schemas §4.3 WRAP_ACTIONS constraint 6 for one kind of Session:
+/// the hooks a wrapping environment with the hooks `defined` (each name and
+/// whether it is defined) must define for the actions that kind of Session
+/// runs inside it — `onWrapEnvEnter`, `onWrapTaskRun`, and `onWrapEnvExit`
+/// for a Task Session (`task`), and `onWrapEnvEnter`, `onWrapEnvExit`, and
+/// the four `onWrapService*` hooks for a Service Session — and those of
+/// them it lacks. `None` when nothing is missing or the environment defines
+/// no wrap hook.
+pub(crate) fn missing_wrap_hooks(
+    defined: &[(&'static str, bool)],
+    task: bool,
+) -> Option<(Vec<&'static str>, Vec<&'static str>)> {
+    if !defined.iter().any(|(_, d)| *d) {
+        return None;
+    }
+    let is_defined = |name: &str| defined.iter().any(|(n, d)| *n == name && *d);
+    let mut required: Vec<&'static str> = vec!["onWrapEnvEnter"];
+    if task {
+        required.push("onWrapTaskRun");
+    }
+    required.push("onWrapEnvExit");
+    if !task {
+        required.extend([
+            "onWrapServiceEnter",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+            "onWrapServiceExit",
+        ]);
+    }
+    let missing: Vec<&'static str> = required
+        .iter()
+        .copied()
+        .filter(|n| !is_defined(n))
+        .collect();
+    (!missing.is_empty()).then_some((required, missing))
+}
+
+/// `a`, `a and b`, or `a, b, and c`, for hook names in messages.
+pub(crate) fn join_hook_names(names: &[&str]) -> String {
+    join_names(names)
+}
+
+/// Template Schemas §4.3 WRAP_ACTIONS constraint 6 at template validation:
+/// the message for a wrapping environment that the Sessions of `entrant`
+/// (`Step 'S'`, `Service 'C'`) are known to enter, when it lacks hooks for
+/// them; see [`missing_wrap_hooks`].
+fn wrap_hook_rule_1(
+    defined: &[(&'static str, bool)],
+    entrant: Option<&str>,
+    task: bool,
+) -> Option<String> {
+    let entrant = entrant?;
+    let (required, missing) = missing_wrap_hooks(defined, task)?;
+    Some(format!(
+        "the Sessions of {entrant} enter this wrapping environment, which therefore must define \
+         {}; missing: {} (Template Schemas §4.3 WRAP_ACTIONS constraint 6).",
+        join_names(&required),
+        missing.join(", ")
+    ))
+}
+
+/// Each wrap hook's name and whether it is defined, from an
+/// `<EnvironmentActions>`' `wrap_hooks()`, template or job side.
+pub(crate) fn defined_wrap_hooks<A>(
+    hooks: &[(&'static str, &Option<A>, WrapHookScope)],
+) -> Vec<(&'static str, bool)> {
+    hooks.iter().map(|(n, s, _)| (*n, s.is_some())).collect()
+}
+
+/// `a`, `a and b`, or `a, b, and c`.
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [a, b] => format!("{a} and {b}"),
+        [init @ .., last] => format!("{}, and {last}", init.join(", ")),
+    }
+}
+
+/// Walk one environment for WRAP_ACTIONS gating. `entrants` are the
+/// entities known to enter it, for §4.3 WRAP_ACTIONS constraint 6.
+fn check_env(
+    env: &Environment,
+    path: &[PathElement],
+    entrants: KnownEntrants,
+    gating: WrapGating,
+    errors: &mut ValidationErrors,
+) {
     if let Some(script) = &env.script {
         let actions_path = path_field(&path_field(path, "script"), "actions");
-        check_environment_actions(&script.actions, &actions_path, active, errors);
+        check_environment_actions(&script.actions, &actions_path, &entrants, gating, errors);
     }
 }
 
@@ -93,41 +251,73 @@ pub(super) fn check_expr_prerequisite(ctx: &ValidationContext, errors: &mut Vali
     }
 }
 
-/// Validate RFC 0008 constraints for a job template.
+fn gating_for(ctx: &ValidationContext) -> WrapGating {
+    WrapGating {
+        wrap_active: ctx.profile.has_extension(ModelExtension::WrapActions),
+        service_active: ctx.profile.has_extension(ModelExtension::Service),
+    }
+}
+
+/// Validate RFC 0008 (and RFC 0009 Service hook) constraints for a job
+/// template.
 ///
 /// This runs regardless of whether `WRAP_ACTIONS` is enabled:
 /// - When disabled, it rejects templates that attempt to use any of the
 ///   new fields.
 /// - When enabled, it additionally enforces the EXPR prerequisite, the
-///   all-or-nothing rule, and the single-wrap-layer rule per session.
+///   all-or-nothing rule (or, with `SERVICE`, §4.3 WRAP_ACTIONS constraint
+///   6 for the kinds of Session known to enter each wrapper), and the
+///   single-wrap-layer rule per session.
 pub(crate) fn validate_wrap_actions_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
-    let active = ctx.profile.has_extension(ModelExtension::WrapActions);
+    let gating = gating_for(ctx);
+    let active = gating.wrap_active;
     check_expr_prerequisite(ctx, errors);
+    // Which entities are known to enter each Job Environment (Template
+    // Schemas §4 item 8), for §4.3 WRAP_ACTIONS constraint 6 and the
+    // Service Sessions' single-layer rule. Both apply only with
+    // `WRAP_ACTIONS` and `SERVICE`: without `SERVICE` the all-or-nothing
+    // rule replaces constraint 6, and `services` is itself the error, so its
+    // consequences go unreported. The table has an entry for every entity
+    // and Job Environment, so it is not built otherwise.
+    let entrances = (gating.wrap_active && gating.service_active)
+        .then(|| Entrances::from_known_enable_ifs(jt, known));
+    let first_known = |of: fn(&Entrances) -> &[Vec<Entrance>], e: usize| {
+        entrances
+            .as_ref()
+            .and_then(|t| of(t).iter().position(|row| row[e] == Entrance::Enters))
+    };
 
-    // Single-wrap-layer enforcement (RFC 0008). A Session enters the Job
-    // Environments and one Step's Step Environments, so each Step's layers
-    // are the Job Environments and its own Step Environments that define a
-    // wrap hook.
+    // Gate the hooks of every Environment, whatever is known about it.
     let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
     for (k, env) in job_envs.iter().enumerate() {
         let path = path_index(&path_field(&[], "jobEnvironments"), k);
-        check_env(env, &path, active, errors);
+        let entrants = KnownEntrants {
+            task: first_known(|t| &t.steps, k).map(|s| format!("Step '{}'", jt.steps[s].name)),
+            service: first_known(|t| &t.services, k)
+                .map(|s| format!("Service '{}'", jt.services()[s].name)),
+        };
+        check_env(env, &path, entrants, gating, errors);
     }
-    // Without ENV_PARAMS every Step's Sessions enter the Job Environments,
-    // so their layers are named once, and each Step adds only its own Step
-    // Environments'. With ENV_PARAMS which Job Environments a Step's
-    // Sessions certainly enter depends on the Step (§4, after item 10): its
-    // Job Environments by `activation`, own `enableIf` and the Step's entry
-    // for each, as far as each is known (§7.6 rule 5), and its
+    // Single-wrap-layer enforcement (RFC 0008). A Session enters the Job
+    // Environments and one Step's Step Environments, so each Step's layers
+    // are the Job Environments and its own Step Environments that define a
+    // wrap hook. Without ENV_PARAMS every Step's Sessions enter the Job
+    // Environments, so their layers are named once, and each Step adds only
+    // its own Step Environments'. With ENV_PARAMS which Job Environments a
+    // Step's Sessions certainly enter depends on the Step (§4, after item
+    // 11): its Job Environments by `activation`, own `enableIf` and the
+    // Step's entry for each, as far as each is known (§7.6 rule 5), and its
     // `stepEnvironments` whose `enableIf` is known to be `true`. Anything
     // not known is decided at job creation, which checks the Step's final
     // set, so only a violation that holds whatever the expressions resolve
-    // to is reported here.
+    // to is reported here. A Service's Sessions are held to the same rule
+    // over the Job Environments they certainly enter (Template Schemas §4
+    // item 8).
     let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
     let job_layers: Vec<String> = if env_params {
         Vec::new()
@@ -143,7 +333,15 @@ pub(crate) fn validate_wrap_actions_job_template(
         let base = path_index(&path_field(&[], "steps"), i);
         let envs_path = path_field(&base, "stepEnvironments");
         for (j, env) in step.step_environments.iter().flatten().enumerate() {
-            check_env(env, &path_index(&envs_path, j), active, errors);
+            // A Step Environment is entered only by its Step's Task
+            // Sessions; they are known to enter it when its `enableIf` is
+            // known to be `true` (§7.6 rule 5).
+            let entrants = KnownEntrants {
+                task: (known.step_environment(i, j) == Some(true))
+                    .then(|| format!("Step '{}'", step.name)),
+                service: None,
+            };
+            check_env(env, &path_index(&envs_path, j), entrants, gating, errors);
         }
         if !active {
             continue;
@@ -153,7 +351,7 @@ pub(crate) fn validate_wrap_actions_job_template(
             // A grouped Job Environment is never certainly entered before
             // the Environment Templates are known: one of its group may come
             // first and supersede it (§4 item 7, and the paragraph after
-            // item 10).
+            // item 11).
             own.extend(
                 job_envs
                     .iter()
@@ -185,6 +383,30 @@ pub(crate) fn validate_wrap_actions_job_template(
     report_wrap_layers(&job_layers, steps, |i, message| {
         errors.add(&path_index(&path_field(&[], "steps"), i), message);
     });
+    let Some(entrances) = &entrances else {
+        return;
+    };
+    // The Service Sessions' stacks: the Job Environments `entrances` knows
+    // each Service's Sessions to enter.
+    let services = jt
+        .services()
+        .iter()
+        .zip(&entrances.services)
+        .enumerate()
+        .map(|(k, (svc, row))| {
+            let layers = job_envs
+                .iter()
+                .zip(row)
+                .filter(|(env, entrance)| {
+                    **entrance == Entrance::Enters && env.defines_wrap_hooks()
+                })
+                .map(|(env, _)| format!("'{}'", env.name))
+                .collect();
+            (k, svc.name.as_str(), layers)
+        });
+    report_service_wrap_layers(services, |k, message| {
+        errors.add(&path_index(&path_field(&[], "services"), k), message);
+    });
 }
 
 /// The `WRAP_ACTIONS` single-layer rule (RFC 0008) over `steps`. Each Step
@@ -203,55 +425,102 @@ pub(crate) fn validate_wrap_actions_job_template(
 pub(crate) fn report_wrap_layers<'s>(
     shared: &[String],
     steps: impl IntoIterator<Item = (usize, &'s str, Vec<String>)>,
+    report: impl FnMut(usize, String),
+) {
+    report_layers(RequesterKind::Step, shared, steps, report);
+}
+
+/// [`report_wrap_layers`] for Services (RFC 0009): each Service's index,
+/// name and all the wrapping Environments its Service Sessions enter (no
+/// layer is shared: which Job Environments a Service's Sessions enter
+/// depends on the Service). The message names the hooks a Service Session
+/// runs inside a wrapper.
+pub(crate) fn report_service_wrap_layers<'s>(
+    services: impl IntoIterator<Item = (usize, &'s str, Vec<String>)>,
+    report: impl FnMut(usize, String),
+) {
+    report_layers(RequesterKind::Service, &[], services, report);
+}
+
+/// The single-layer rule over the Steps or Services `entities`, as
+/// [`report_wrap_layers`] describes.
+fn report_layers<'s>(
+    kind: RequesterKind,
+    shared: &[String],
+    entities: impl IntoIterator<Item = (usize, &'s str, Vec<String>)>,
     mut report: impl FnMut(usize, String),
 ) {
     let mut groups: ByValues<(usize, Vec<String>), &str> = ByValues::default();
-    for (index, name, own) in steps {
+    for (index, name, own) in entities {
         if shared.len() + own.len() > 1 {
             groups.add(format!("{own:?}"), name, || (index, own));
         }
     }
+    let hooks = match kind {
+        RequesterKind::Step => "onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit",
+        RequesterKind::Service => "onWrapEnvEnter, onWrapEnvExit, onWrapService*",
+    };
     for ((first, own), names) in groups.groups() {
-        let whose = match names.as_slice() {
-            [_] => "its Sessions".to_string(),
-            _ => format!("the Sessions of {}", steps_phrase(names)),
+        let whose = match (names.as_slice(), kind) {
+            ([_], _) => "its Sessions".to_string(),
+            (_, RequesterKind::Step) => format!("the Sessions of {}", steps_phrase(names)),
+            (_, RequesterKind::Service) => {
+                let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+                format!(
+                    "the Sessions of Services {}",
+                    name_list(&quoted.iter().map(String::as_str).collect::<Vec<_>>())
+                )
+            }
         };
         let total = shared.len() + own.len();
         let layers = shared.iter().chain(own).map(String::as_str);
         report(
             *first,
             format!(
-                "{whose} would enter {total} Environments that define wrap hooks (onWrapEnvEnter, \
-                 onWrapTaskRun, onWrapEnvExit): {}. A Session may have at most one Environment \
-                 defining wrap hooks (RFC 0008).",
+                "{whose} would enter {total} Environments that define wrap hooks ({hooks}): {}. A \
+                 Session may have at most one Environment defining wrap hooks (RFC 0008).",
                 super::helpers::capped_name_list(layers, total)
             ),
         );
     }
 }
 
-/// Validate RFC 0008 constraints for an environment template.
+/// Validate RFC 0008 (and RFC 0009 Service hook) constraints for an
+/// environment template.
 ///
-/// An environment template defines one environment, so the single-layer
-/// rule is trivially satisfied. We gate the new fields on the extension
-/// being enabled, enforce the EXPR prerequisite, and enforce the
-/// all-or-nothing rule via `check_env`.
+/// An environment template defines at most one environment, so the
+/// single-layer rule is trivially satisfied. We gate the new fields on the
+/// extensions being enabled, enforce the EXPR prerequisite, and, without
+/// `SERVICE`, the all-or-nothing rule via `check_env`. With `SERVICE`, no
+/// kind of Session is known to enter the environment before the Job is
+/// created, so §4.3 WRAP_ACTIONS constraint 6 is checked then.
 pub fn validate_wrap_actions_environment_template(
     et: &EnvironmentTemplate,
     ctx: &ValidationContext,
     errors: &mut ValidationErrors,
 ) {
-    let active = ctx.profile.has_extension(ModelExtension::WrapActions);
+    let gating = gating_for(ctx);
     check_expr_prerequisite(ctx, errors);
-    let env_path = path_field(&[], "environment");
-    check_env(&et.environment, &env_path, active, errors);
+    if let Some(env) = &et.environment {
+        let env_path = path_field(&[], "environment");
+        check_env(env, &env_path, KnownEntrants::default(), gating, errors);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Integration tests in `tests/integration/test_wrap_actions.rs`
-    //! exercise the full decode + validate pipeline against real templates.
-    use super::report_wrap_layers;
+    //! Integration tests in `tests/integration/test_wrap_actions.rs` and
+    //! `tests/integration/test_service.rs` exercise the full decode +
+    //! validate pipeline against real templates.
+    use super::{join_names, report_service_wrap_layers, report_wrap_layers};
+
+    #[test]
+    fn join_names_english_list() {
+        assert_eq!(join_names(&[]), "");
+        assert_eq!(join_names(&["a"]), "a");
+        assert_eq!(join_names(&["a", "b"]), "a and b");
+        assert_eq!(join_names(&["a", "b", "c"]), "a, b, and c");
+    }
 
     /// The errors `report_wrap_layers` gives for `steps`, each with the
     /// index of the Step it is reported at.
@@ -379,5 +648,36 @@ mod tests {
         let mut out = Vec::new();
         report_wrap_layers(&layers(1), vec![(0, "A", vec![])], |i, m| out.push((i, m)));
         assert_eq!(out, []);
+    }
+
+    /// Services get the Service Sessions' hooks in the message, and Services
+    /// with the same layers are named as Services.
+    #[test]
+    fn services_with_the_same_layers_get_one_error_naming_them() {
+        let mut out = Vec::new();
+        report_service_wrap_layers(
+            vec![
+                (0, "A", layers(2)),
+                (1, "B", layers(2)),
+                (2, "C", layers(1)),
+            ],
+            |i, m| out.push((i, m)),
+        );
+        assert_eq!(
+            out,
+            [(
+                0,
+                "the Sessions of Services 'A' and 'B' would enter 2 Environments that define \
+                 wrap hooks (onWrapEnvEnter, onWrapEnvExit, onWrapService*): 'E0', 'E1'. A \
+                 Session may have at most one Environment defining wrap hooks (RFC 0008)."
+                    .to_string()
+            )]
+        );
+        let mut one = Vec::new();
+        report_service_wrap_layers(vec![(3, "A", layers(2))], |i, m| one.push((i, m)));
+        assert!(
+            one[0].1.starts_with("its Sessions would enter 2"),
+            "{one:?}"
+        );
     }
 }

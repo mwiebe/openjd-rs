@@ -50,6 +50,15 @@ interior mutability. Instead, the subprocess sends `ActionMessage` values throug
 channel, and the `Session::drive_action()` method receives them with `&mut self`. This
 avoids shared mutable state entirely.
 
+### The future is `Send`
+
+`run_subprocess`'s future holds nothing non-`Send` across an await on any
+platform, so it can be `tokio::spawn`ed. The RFC 0009 Service Session relies
+on this to run a Service's `onRun` on a background task while the caller keeps
+using the `ServiceSession` ([service-session.md](service-session.md)). The `Session` methods still box their
+runner futures without a `+ Send` bound for the stack-size reason noted in
+`session.rs`; that is independent of spawnability.
+
 ### Windows executable resolution
 
 On Windows, `run_subprocess` resolves `args[0]` to an absolute path before
@@ -155,6 +164,25 @@ randomly. This ensures:
 
 Without `biased`, a flood of stdout could starve cancel/timeout handling due to tokio's
 random branch selection.
+
+Each line the loop reads also charges the task's cooperative budget
+(`tokio::task::consume_budget`). A line taken from the reader's buffer does not touch the
+pipe, so without the charge an action that floods its output with short lines would poll
+for up to 1 MB of output (128 buffer refills) without yielding, holding up the runtime's
+timers, process reaping and the Session's other work, such as a Service's readiness timeout
+and health checks ([service-session.md](service-session.md)), on a current-thread runtime
+(`a_flooding_action_does_not_starve_the_runtime`). The loop yields only when the budget (128
+units) is spent, so an action that writes little output never yields because of it.
+
+When `SubprocessConfig::pid_slot` is set, the process's id is recorded in it (`PidSlot`,
+`PidState::Running`) from the spawn until the process has been waited for, or the future is
+dropped. `recorded_process_exited` then tells whether that process has exited without
+waiting for it: on POSIX a `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`, which leaves the
+exit for this loop's own wait to collect; on Windows its exit code is not `STILL_ACTIVE` (a
+process that cannot be opened or queried reads as exited, which at worst holds a verdict for
+nothing, up to the hold's cap). A Service's `onRun` driver uses it to tell an
+`onRun` that is draining the output of an exit from one that floods
+([service-session.md](service-session.md); `a_recorded_exit_is_seen_without_reaping_it`).
 
 ### 64KB Line Length Limit
 

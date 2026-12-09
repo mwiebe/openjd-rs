@@ -318,10 +318,11 @@ fn add_coercion_error(
 /// creation, as the only error for it. A list of lists, or a choice of
 /// lists of lists and the empty list ([`always_list_of_lists`]), is
 /// rejected with job creation's coercion message, for a Step's
-/// `hostRequirements` and an Environment's alike. Job creation resolves
-/// each for every Job: a Step's for the Step, and an Environment's for
-/// the Steps whose Sessions enter it and the Steps for which it is
-/// superseded, or, when that is no Step, once for the Job (§4
+/// `hostRequirements`, an Environment's and, with `SERVICE`, a Service's
+/// alike. Job creation resolves each for every Job: a Step's for the
+/// Step, a Service's for the Service, and an Environment's for the Steps
+/// and Services whose Sessions enter it and those for which it is
+/// superseded, or, when that is none, once for the Job (§4
 /// `<Environment>` items 5 and 7, §7.4.1 step 8, from
 /// openjd-specifications#243). It fails for every value of the parameters
 /// the expression reads, so §7.6 rule 6 lets template validation report
@@ -439,7 +440,8 @@ pub(super) struct HostRequirementsRules {
 /// Pass-8 checks of one `hostRequirements` object (§3.3) at `hr_path`,
 /// against `hr_symtab`, the scope its format strings resolve in: a Step's
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
-/// `let`), or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
+/// `let`), a Service's (RFC 0009: its job-creation scope and its `let`),
+/// or an Environment's (`ENV_PARAMS` §7.3.2), under `rules`.
 pub(super) fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,

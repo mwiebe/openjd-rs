@@ -65,6 +65,7 @@ fn make_session(user: Arc<PosixSessionUser>) -> Session {
         cancel_token: None,
         debug_collect_stdout: true,
         echo_openjd_directives: true,
+        log_tag: None,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
     };
     Session::with_config(config).unwrap()
@@ -95,6 +96,7 @@ fn make_session_with_token(
         cancel_token: Some(token.clone()),
         debug_collect_stdout: true,
         echo_openjd_directives: true,
+        log_tag: None,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
     };
     (Session::with_config(config).unwrap(), token)
@@ -706,6 +708,7 @@ async fn test_cross_user_external_token_cancels_on_enter() {
     let env = Environment {
         name: "Env".into(),
         description: None,
+        dependencies: None,
         variables: None,
         resolved_symtab: None,
         script: Some(EnvironmentScript {
@@ -721,6 +724,10 @@ async fn test_cross_user_external_token_cancels_on_enter() {
                 on_wrap_env_enter: None,
                 on_wrap_task_run: None,
                 on_wrap_env_exit: None,
+                on_wrap_service_enter: None,
+                on_wrap_service_run: None,
+                on_wrap_service_health_check: None,
+                on_wrap_service_exit: None,
                 on_exit: None,
             },
         }),
@@ -1131,6 +1138,7 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     let env = |on_enter: bool| Environment {
         name: "Env".into(),
         description: None,
+        dependencies: None,
         variables: None,
         resolved_symtab: None,
         script: Some(EnvironmentScript {
@@ -1141,6 +1149,10 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
                 on_wrap_env_enter: None,
                 on_wrap_task_run: None,
                 on_wrap_env_exit: None,
+                on_wrap_service_enter: None,
+                on_wrap_service_run: None,
+                on_wrap_service_health_check: None,
+                on_wrap_service_exit: None,
                 on_exit: (!on_enter).then(sleep_action),
             },
         }),
@@ -1264,6 +1276,7 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
         Environment {
             name: "Env".into(),
             description: None,
+            dependencies: None,
             variables: None,
             resolved_symtab: None,
             script: Some(EnvironmentScript {
@@ -1274,6 +1287,10 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
                     on_wrap_env_enter: None,
                     on_wrap_task_run: None,
                     on_wrap_env_exit: None,
+                    on_wrap_service_enter: None,
+                    on_wrap_service_run: None,
+                    on_wrap_service_health_check: None,
+                    on_wrap_service_exit: None,
                     on_exit: (!on_enter).then(action),
                 },
             }),
@@ -1451,6 +1468,7 @@ async fn test_cross_user_failed_helper_subprocess_makes_session_ending_only() {
     let env = Environment {
         name: "Env".into(),
         description: None,
+        dependencies: None,
         script: None,
         variables: None,
         resolved_symtab: None,
@@ -1842,4 +1860,285 @@ async fn test_cross_user_eof_partial_line_preserved() {
         r.stdout
     );
     session.cleanup();
+}
+
+// === Cross-user Service Sessions (RFC 0009) ===
+//
+// A Service Session runs its actions as the Session's user, through the
+// Session's cross-user helper for `onRun` and through a detached helper of
+// its own for a `COMMAND` health check (see `specs/sessions/service-session.md`).
+
+mod service {
+    use super::*;
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::service_symbols::{ServiceEndpoint, ServiceEndpoints};
+    use openjd_model::job::{
+        Action, CancelationMode, CompletedTasksPolicy, Service, ServiceActions, ServiceHealthCheck,
+        ServicePort, ServicePortProtocol, ServiceRestartPolicy, ServiceScope, ServiceScript,
+    };
+    use openjd_sessions::{
+        ServiceHealth, ServiceSession, ServiceSessionConfig, ServiceSessionState,
+    };
+
+    fn fs(s: &str) -> FormatString {
+        FormatString::new(s).unwrap()
+    }
+
+    /// `sh -c script` with NOTIFY_THEN_TERMINATE cancelation (SIGTERM, then
+    /// SIGKILL after `notify_secs`).
+    fn sh_ntt(script: &str, notify_secs: u64) -> Action {
+        Action {
+            command: fs("sh"),
+            args: Some(vec![fs("-c"), fs(script)]),
+            timeout: None,
+            cancelation: Some(CancelationMode::NotifyThenTerminate {
+                notify_period_in_seconds: Some(fs(&notify_secs.to_string())),
+            }),
+        }
+    }
+
+    /// `sh -c script` with TERMINATE cancelation (SIGKILL, no SIGTERM).
+    fn sh_terminate(script: &str) -> Action {
+        Action {
+            command: fs("sh"),
+            args: Some(vec![fs("-c"), fs(script)]),
+            timeout: None,
+            cancelation: Some(CancelationMode::Terminate),
+        }
+    }
+
+    /// A Service `svc` with one TCP port `main`, `on_run`, and `check`.
+    fn service(
+        on_run: Action,
+        check: ServiceHealthCheck,
+        on_health_check: Option<Action>,
+    ) -> Service {
+        Service {
+            name: "svc".into(),
+            description: None,
+            document: Default::default(),
+            scope: ServiceScope::AllSteps,
+            dependencies: None,
+            host_requirements: None,
+            environment_parameters: None,
+            environment_statuses: None,
+            discarded_host_requirements: Vec::new(),
+            ports: vec![ServicePort {
+                name: "main".into(),
+                port: None,
+                protocol: ServicePortProtocol::Tcp,
+            }],
+            health_check: check,
+            restart_policy: ServiceRestartPolicy {
+                max_restarts: 0,
+                completed_tasks: Some(CompletedTasksPolicy::Rerun),
+            },
+            variables: None,
+            script: ServiceScript {
+                let_bindings: None,
+                actions: ServiceActions {
+                    on_enter: None,
+                    on_run,
+                    on_health_check,
+                    on_exit: None,
+                },
+                embedded_files: None,
+            },
+            resolved_symtab: None,
+        }
+    }
+
+    /// A Service Session for `service` whose actions run as `user`.
+    fn service_session(user: Arc<PosixSessionUser>, service: Service) -> ServiceSession {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().to_path_buf();
+        // Leak so the dir outlives the session constructor
+        std::mem::forget(tmp);
+        let session = SessionConfig {
+            limits: Default::default(),
+            session_id: "cross-user-service-test".into(),
+            job_parameter_values: HashMap::new(),
+            path_mapping_rules: None,
+            retain_working_dir: false,
+            callback: None,
+            os_env_vars: None,
+            session_root_directory: Some(root),
+            user: Some(user),
+            profile: None,
+            cancel_token: None,
+            debug_collect_stdout: true,
+            echo_openjd_directives: true,
+            log_tag: None,
+            sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+        };
+        let endpoints = ServiceEndpoints::new(
+            "svc",
+            [(
+                "main".to_string(),
+                ServiceEndpoint {
+                    port: 5,
+                    protocol: ServicePortProtocol::Tcp,
+                    bind_address: "127.0.0.1".into(),
+                    connect_address: "127.0.0.1".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        ServiceSession::with_config(ServiceSessionConfig {
+            session,
+            service,
+            environments: vec![],
+            environment_profiles: vec![],
+            environment_parameters: vec![],
+            endpoints,
+            in_scope_endpoints: vec![],
+        })
+        .unwrap()
+    }
+
+    /// `onRun` runs as the target user through the Session's helper,
+    /// becomes READY on its `STDOUT` line, and `end` cancels it with its
+    /// declared TERMINATE method: it is killed without a SIGTERM, so its
+    /// `TERM` trap never prints `run-got-term`, and its exit is Canceled.
+    /// (A cancel with no recorded method falls back to NOTIFY_THEN_TERMINATE,
+    /// which would run the trap.)
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn test_cross_user_service_on_run_is_ready_and_canceled_with_terminate() {
+        let user = require_target_user();
+        let on_run = sh_terminate(
+            "trap 'echo run-got-term; exit 0' TERM; echo \"user=$(id -un)\"; \
+             echo openjd_service_ready: ok; while true; do sleep 0.1; done",
+        );
+        let check = ServiceHealthCheck::Stdout {
+            readiness_timeout_seconds: 60,
+            health_interval_seconds: None,
+            failure_threshold: 3,
+        };
+        let mut ss = service_session(user.clone(), service(on_run, check, None));
+        let health = ss.start().await.unwrap();
+        assert!(health.is_ready(), "{health:?}: {:?}", ss.run_exit());
+        assert_eq!(ss.state(), ServiceSessionState::Running);
+        ss.end().await.unwrap();
+        assert_eq!(ss.state(), ServiceSessionState::Ended);
+        let exit = ss.run_exit().unwrap();
+        assert_eq!(exit.state, ActionState::Canceled, "stdout: {}", exit.stdout);
+        assert!(exit.canceled);
+        assert!(
+            exit.stdout.contains("openjd_service_ready: ok"),
+            "stdout: {}",
+            exit.stdout
+        );
+        let lines: Vec<&str> = exit
+            .stdout
+            .lines()
+            .filter(|l| !l.starts_with("openjd_"))
+            .collect();
+        assert_eq!(
+            lines,
+            [format!("user={}", user.user).as_str()],
+            "stdout: {}",
+            exit.stdout
+        );
+    }
+
+    /// `end` cancels a NOTIFY_THEN_TERMINATE `onRun` with its declared
+    /// `notifyPeriodInSeconds` of 1: its `TERM` trap prints `run-got-term`
+    /// and keeps running, so it is killed when that period ends, well before
+    /// the 5 s grace a cancel with no recorded method gets
+    /// (`DEFAULT_CANCEL_NOTIFY_PERIOD_SECS`). Its exit is Canceled.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn test_cross_user_service_on_run_is_canceled_after_its_notify_period() {
+        let user = require_target_user();
+        let on_run = sh_ntt(
+            "trap 'echo run-got-term' TERM; echo \"user=$(id -un)\"; \
+             echo openjd_service_ready: ok; while true; do sleep 0.1; done",
+            1,
+        );
+        let check = ServiceHealthCheck::Stdout {
+            readiness_timeout_seconds: 60,
+            health_interval_seconds: None,
+            failure_threshold: 3,
+        };
+        let mut ss = service_session(user.clone(), service(on_run, check, None));
+        let health = ss.start().await.unwrap();
+        assert!(health.is_ready(), "{health:?}: {:?}", ss.run_exit());
+        let started = std::time::Instant::now();
+        ss.end().await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(4),
+            "not killed at the end of its 1 s notify period: {elapsed:?}"
+        );
+        assert_eq!(ss.state(), ServiceSessionState::Ended);
+        let exit = ss.run_exit().unwrap();
+        assert_eq!(exit.state, ActionState::Canceled, "stdout: {}", exit.stdout);
+        assert!(exit.canceled);
+        // `sh` reports its `sleep` child killed by the same SIGTERM as
+        // `Terminated` when the signal lands while one runs.
+        let lines: Vec<&str> = exit
+            .stdout
+            .lines()
+            .filter(|l| !l.starts_with("openjd_") && *l != "Terminated")
+            .collect();
+        assert_eq!(
+            lines,
+            [format!("user={}", user.user).as_str(), "run-got-term"],
+            "stdout: {}",
+            exit.stdout
+        );
+    }
+
+    /// A `COMMAND` health check runs as the target user through the Service
+    /// Session's own detached helper, and an invocation in flight when
+    /// `onRun` exits is canceled with the check's declared TERMINATE method
+    /// rather than left to its 30 s default timeout: it is killed without a
+    /// SIGTERM, so its `TERM` trap never records `check-term` (a cancel with
+    /// no recorded method would send SIGTERM first). Both actions record to a
+    /// trace file in the Session's working directory, which the target user
+    /// can write.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn test_cross_user_service_command_check_is_canceled_when_on_run_exits() {
+        let user = require_target_user();
+        let on_run = sh_ntt(
+            "sleep 3; echo run-exit >> '{{Session.WorkingDirectory}}/trace.txt'; exit 0",
+            5,
+        );
+        let on_check = sh_terminate(
+            "t='{{Session.WorkingDirectory}}/trace.txt'; \
+             trap 'echo check-term >> \"$t\"; exit 143' TERM; \
+             echo \"check-start user=$(id -un)\" >> \"$t\"; while true; do sleep 0.1; done",
+        );
+        let check = ServiceHealthCheck::Command {
+            readiness_interval_seconds: 1,
+            readiness_timeout_seconds: 300,
+            health_interval_seconds: 30,
+            failure_threshold: 3,
+        };
+        let mut ss = service_session(user.clone(), service(on_run, check, Some(on_check)));
+        let started = std::time::Instant::now();
+        assert_eq!(ss.start().await.unwrap(), ServiceHealth::ExitedBeforeReady);
+        let exit = ss.wait_exit().await.unwrap();
+        assert_eq!(exit.state, ActionState::Success, "stdout: {}", exit.stdout);
+        assert!(!exit.canceled);
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "the in-flight check was not canceled: {:?}",
+            started.elapsed()
+        );
+        let trace = ss.session().working_directory().join("trace.txt");
+        let trace = std::fs::read_to_string(&trace).unwrap();
+        assert_eq!(
+            trace.lines().collect::<Vec<_>>(),
+            [
+                format!("check-start user={}", user.user).as_str(),
+                "run-exit"
+            ]
+        );
+        ss.end().await.unwrap();
+        assert_eq!(ss.state(), ServiceSessionState::Ended);
+    }
 }

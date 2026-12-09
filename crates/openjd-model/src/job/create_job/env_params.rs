@@ -6,8 +6,8 @@
 //! (`ENV_PARAMS`, Template Schemas §3.2.2), decided by job creation in the
 //! steps of §7.4.1.
 //!
-//! Job creation keeps one [`StepState`] per Step and takes the steps in
-//! order, each a function named after it: [`step2_entry_enable_ifs`],
+//! Job creation keeps one [`EntityState`] per requesting entity and takes
+//! the steps in order, each a function named after it: [`step2_entry_enable_ifs`],
 //! [`step3_resolve_entries`], [`step4_environment_set`], then, for a Step
 //! with no error from those, [`step5_effective_values`],
 //! [`step6_enable_ifs_and_groups`] and [`step7_value_checks`]; then
@@ -18,6 +18,16 @@
 //! Job Parameter value is known ([`KnownInputs`]). See
 //! `specs/model/job-creation.md`, "Environments and their values
 //! (ENV_PARAMS)".
+//!
+//! With `SERVICE` (Template Schemas §3.2, the paragraph before constraint 10) a Job Template's
+//! Service requests, declines and supplies values to Environments exactly
+//! as a Step does, so it takes the same steps over the same Environments:
+//! a requesting entity is a Step or a Service ([`Requester`]), named
+//! `Step 'X'` or `Service 'X'` in messages ([`Who`]), and its errors are
+//! filed after every Step's. An Environment Template's Service takes the
+//! same steps among fewer Environments, its own document's and the earlier
+//! attachments' ([`EnvironmentChoices`]), with Environments set up for it
+//! alone (`external`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,7 +40,7 @@ use crate::format_string::FormatString;
 use crate::job;
 use crate::template::expr_field::{self, ExprField, ExprFieldEval};
 use crate::template::validate_v2023_09::env_params::{
-    self as tv, always_entry_disabled_message, EntryTarget, EVERY_JOB_ENVIRONMENT,
+    self as tv, always_entry_disabled_message, EntryTarget, RequesterKind,
 };
 use crate::template::validate_v2023_09::format_strings as tvfs;
 use crate::template::{
@@ -39,16 +49,16 @@ use crate::template::{
 };
 use crate::types::{JobParameterType, ValidationContext};
 
-use super::external::{Attachments, SubmissionWarning, EVERY_ATTACHED_ENVIRONMENT};
+use super::external::{every_attached_environment, Attachments, SubmissionWarning};
 use super::host_requirements::{
-    evaluated_for_steps_note, with_note, ENABLE_IF_FOR_THE_JOB_NOTE,
+    enable_if_for_the_job_note, entity_list, evaluated_for_entities_note, with_note,
     STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
 };
 use super::parameters::coerce_from_str;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 use super::{EvalBudgets, Submission};
 use crate::job::{DiscardedHostRequirement, EnvironmentStatus, OptionalEntryNotFound};
-use crate::template::validate_v2023_09::helpers::{steps_phrase, ByValues};
+use crate::template::validate_v2023_09::helpers::ByValues;
 
 /// The context and evaluation budgets every value conversion reads.
 #[derive(Clone, Copy)]
@@ -68,15 +78,38 @@ impl<'a> ResolvePolicy<'a> {
 
 /// The values one `environment:` entry supplies to one Environment.
 pub(crate) struct Supplied<'s> {
-    /// The name of the Step whose entry it is, which the constraint 5
-    /// messages name first.
-    pub(crate) step: &'s str,
+    /// `Step` or, with `SERVICE`, `Service`: the kind of entity whose
+    /// entry it is.
+    pub(crate) noun: &'s str,
+    /// The name of the Step (or Service) whose entry it is, which the
+    /// constraint 5 messages name first.
+    pub(crate) entity: &'s str,
     /// The entry's `parameters`, by name; empty for an entry without them.
     pub(crate) params: &'s BTreeMap<String, EnvironmentParameterValue>,
     /// The scope its format strings resolve in (§3.2 bullet 2).
     pub(crate) symtab: &'s SymbolTable,
     /// The entry's full path, `... -> steps[i] -> dependencies[j]`.
     pub(crate) entry_path: Vec<PathElement>,
+}
+
+/// A requesting entity as job creation names and files it: a Step or, with
+/// `SERVICE`, a Service (Template Schemas §3.2, the paragraph before constraint 10).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Who<'s> {
+    /// How messages name it: `Step 'X'`, `Service 'X'`, or for an
+    /// Environment Template's Service `Service 'X' (<document>)`.
+    pub(crate) label: &'s str,
+    /// The index its errors are filed under ([`StagedErrors`]): a Step's
+    /// own index, then the Job Template's Services, then the attached
+    /// Services, so that in each §7.4.1 step a Service's errors come after
+    /// every Step's.
+    pub(crate) index: usize,
+}
+
+impl Who<'_> {
+    fn owned(self) -> (String, usize) {
+        (self.label.to_string(), self.index)
+    }
 }
 
 /// How [`DeclaringEnvironment::values_for_step`] takes a Step's values.
@@ -132,17 +165,18 @@ pub(crate) struct DeclaringEnvironment<'a> {
     /// first use.
     declared_list: OnceCell<String>,
     /// The `enableIf` results so far, one per distinct set of the values
-    /// it reads (§3.2.2), with the Steps they were evaluated for, in Step
-    /// order.
+    /// it reads (§3.2.2), with the entities they were evaluated for
+    /// ([`Who`]), in the order they were decided.
     decisions: RefCell<EnableIfDecisions>,
     /// The names of the parameters the `enableIf` reads, found on first
     /// use ([`enable_if_reads`](Self::enable_if_reads)).
     reads: OnceCell<Option<HashSet<String>>>,
-    /// For an Environment with `activation: ALWAYS`, the Steps its
-    /// `enableIf` is `false` for, in the order they were decided: each is an
-    /// error (§4 item 4, §3.2.2 item 6), reported once for all of them by
+    /// For an Environment with `activation: ALWAYS`, the entities its
+    /// `enableIf` is `false` for, by label and index, in the order they were
+    /// decided: each is an error (§4 item 4, §3.2.2 item 6), reported once
+    /// for all of them by
     /// [`report_enable_if_errors`](Self::report_enable_if_errors).
-    always_disabled: RefCell<Vec<String>>,
+    always_disabled: RefCell<Vec<(String, usize)>>,
 }
 
 /// A resolved `default` (§4.5 item 1): the value converted to the
@@ -157,11 +191,11 @@ struct DefaultOutcome {
 }
 
 /// An Environment's `enableIf` results, keyed by the values it reads that
-/// they were evaluated with, with the names of the Steps each was resolved
-/// for: `true` or `false`, `None` for an unresolved result (only a
-/// superseded Environment's, which may read a value as `unresolved[T]`),
-/// or the error.
-type EnableIfDecisions = ByValues<Result<Option<bool>, String>, String>;
+/// they were evaluated with, with the entities each was resolved for, by
+/// label and index ([`Who`]): `true` or `false`, `None` for an unresolved
+/// result (only a superseded Environment's, which may read a value as
+/// `unresolved[T]`), or the error.
+type EnableIfDecisions = ByValues<Result<Option<bool>, String>, (String, usize)>;
 
 /// What an Environment's own `enableIf` (§4 item 6) decides for one Step
 /// (§3.2.2).
@@ -420,16 +454,16 @@ impl<'a> DeclaringEnvironment<'a> {
         pending
     }
 
-    /// Report the value checks of `pending`, for a Step named `step_name`
-    /// for which the Environment is not disabled, and return its values
-    /// (`None` when a parameter has no value or a check failed). A failed
-    /// resolved `default` is reported once, naming the first Step that
-    /// reports it. The parameters it lacks (constraint 7) are the caller's
+    /// Report the value checks of `pending`, for the requesting entity
+    /// `who` for which the Environment is not disabled, and return its
+    /// values (`None` when a parameter has no value or a check failed). A
+    /// failed resolved `default` is reported once, naming the first entity
+    /// that reports it. The parameters it lacks (constraint 7) are the caller's
     /// to report, from [`PendingValues::missing`], before this is called.
     pub(crate) fn commit_values(
         &self,
         pending: PendingValues<'a>,
-        step_name: &str,
+        who: Who<'_>,
         errors: &mut ValidationErrors,
     ) -> Option<job::EnvironmentParameterValues> {
         for d in pending.deferred {
@@ -445,8 +479,8 @@ impl<'a> DeclaringEnvironment<'a> {
                     for e in &outcome.errors {
                         let mut e = e.clone();
                         e.message = format!(
-                            "for Step '{step_name}', which does not supply this parameter: {}",
-                            e.message
+                            "for {}, which does not supply this parameter: {}",
+                            who.label, e.message
                         );
                         errors.errors.push(e);
                     }
@@ -456,8 +490,8 @@ impl<'a> DeclaringEnvironment<'a> {
         pending.values
     }
 
-    /// Decide this Environment's own `enableIf` (§4 item 6) for the Step
-    /// named `step_name`, whose effective values for it are `pending`
+    /// Decide this Environment's own `enableIf` (§4 item 6) for the
+    /// requesting entity `who`, whose effective values for it are `pending`
     /// (§3.2.2): absent is [`EnableIf::Enabled`], a boolean scalar is used
     /// as written, and an expression is evaluated in its scope (§7.3.2):
     /// `base`, which holds the document's Job Parameters, `Job.Name`, and
@@ -475,12 +509,12 @@ impl<'a> DeclaringEnvironment<'a> {
     /// reads is used whether or not it meets the parameter's other
     /// constraints.
     ///
-    /// Steps with the same values share one evaluation, whose error, if
+    /// Entities with the same values share one evaluation, whose error, if
     /// any, [`report_enable_if_errors`](Self::report_enable_if_errors)
     /// reports once, naming them all.
     ///
     /// An Environment with `activation: ALWAYS` cannot be disabled (§4 item
-    /// 4, §3.2.2 item 6): a `false` result records the Step for that error,
+    /// 4, §3.2.2 item 6): a `false` result records the entity for that error,
     /// which `report_enable_if_errors` reports, and returns
     /// [`EnableIf::Enabled`], so the Step is checked as entering it and its
     /// other mistakes for it are reported in the same run. An `enableIf`
@@ -488,19 +522,17 @@ impl<'a> DeclaringEnvironment<'a> {
     pub(crate) fn decide_enable_if(
         &self,
         pending: &PendingValues<'_>,
-        step_name: &str,
+        who: Who<'_>,
         base: &SymbolTable,
         policy: ResolvePolicy<'_>,
     ) -> EnableIf {
-        let decision = self.own_enable_if_before_activation(pending, step_name, base, policy);
+        let decision = self.own_enable_if_before_activation(pending, who, base, policy);
         if self.activation.can_be_disabled() {
             return decision;
         }
         match decision {
             EnableIf::Disabled => {
-                self.always_disabled
-                    .borrow_mut()
-                    .push(step_name.to_string());
+                self.always_disabled.borrow_mut().push(who.owned());
                 EnableIf::Enabled
             }
             EnableIf::NotEvaluated => EnableIf::Enabled,
@@ -537,7 +569,7 @@ impl<'a> DeclaringEnvironment<'a> {
     fn own_enable_if_before_activation(
         &self,
         pending: &PendingValues<'_>,
-        step_name: &str,
+        who: Who<'_>,
         base: &SymbolTable,
         policy: ResolvePolicy<'_>,
     ) -> EnableIf {
@@ -551,7 +583,7 @@ impl<'a> DeclaringEnvironment<'a> {
                 EnableIf::Disabled
             };
         }
-        match self.evaluate_enable_if(field, pending, step_name, base, policy, false) {
+        match self.evaluate_enable_if(field, pending, who, base, policy, false) {
             None => EnableIf::NotEvaluated,
             Some(Err(())) => EnableIf::Failed,
             Some(Ok(Some(false))) => EnableIf::Disabled,
@@ -561,24 +593,24 @@ impl<'a> DeclaringEnvironment<'a> {
     }
 
     /// §4 item 7, §7.4.1 step 6: evaluate the own `enableIf` of this
-    /// Environment, which is superseded for the Step named `step_name`, so
-    /// that its error is reported (once, with the Steps that share its
+    /// Environment, which is superseded for the requesting entity `who`, so
+    /// that its error is reported (once, with the entities that share its
     /// values, by [`report_enable_if_errors`](Self::report_enable_if_errors)).
-    /// The Step's values `pending` are not checked: one that fails to
+    /// The entity's values `pending` are not checked: one that fails to
     /// resolve or does not convert is read as `unresolved[T]` of its
     /// parameter's type, and one that is missing (constraint 7) stops the
     /// evaluation, as for any Environment (§3.2.2 item 2). The result does
-    /// not change the Step's set.
+    /// not change the entity's set.
     ///
     /// Returns whether the Environment's `hostRequirements` are resolved for
-    /// the Step (§4 item 7): unless the `enableIf` is `false`, which an
+    /// the entity (§4 item 7): unless the `enableIf` is `false`, which an
     /// unresolved or failed result is not, and unless a value is missing,
     /// which is already an error (as for an entered Environment whose
     /// values were rejected, step 8).
     pub(crate) fn superseded_requirements_resolved(
         &self,
         pending: &PendingValues<'_>,
-        step_name: &str,
+        who: Who<'_>,
         base: &SymbolTable,
         policy: ResolvePolicy<'_>,
     ) -> bool {
@@ -587,7 +619,7 @@ impl<'a> DeclaringEnvironment<'a> {
             Some(field) => match field.as_bool() {
                 Some(b) => b,
                 None => !matches!(
-                    self.evaluate_enable_if(field, pending, step_name, base, policy, true),
+                    self.evaluate_enable_if(field, pending, who, base, policy, true),
                     Some(Ok(Some(false)))
                 ),
             },
@@ -596,7 +628,7 @@ impl<'a> DeclaringEnvironment<'a> {
     }
 
     /// Evaluate the expression `field`, this Environment's `enableIf`, for
-    /// the Step named `step_name`, with its values `pending`, in `base`
+    /// the requesting entity `who`, with its values `pending`, in `base`
     /// plus this Environment's `Env.RawParam.*` of any type (a path as its
     /// unmapped string) and `Env.Param.*` of types other than PATH and
     /// LIST[PATH] (§7.3.2). Only the values it reads (references, whether
@@ -606,14 +638,14 @@ impl<'a> DeclaringEnvironment<'a> {
     /// (§3.2.2 item 2). For a `superseded` Environment such a value is
     /// `unresolved[T]` of its parameter's type (§4 item 7).
     ///
-    /// Steps with the same values share one evaluation. The result is
+    /// Entities with the same values share one evaluation. The result is
     /// `Ok` with the value (`None` when it is unresolved), or `Err` when it
     /// failed, which `report_enable_if_errors` reports.
     fn evaluate_enable_if(
         &self,
         field: &ExprField,
         pending: &PendingValues<'_>,
-        step_name: &str,
+        who: Who<'_>,
         base: &SymbolTable,
         policy: ResolvePolicy<'_>,
         superseded: bool,
@@ -632,8 +664,8 @@ impl<'a> DeclaringEnvironment<'a> {
         }) {
             return None;
         }
-        // The key holds only the values it reads, so Steps that differ in
-        // the others share one evaluation (§3.2.2 equality). The read
+        // The key holds only the values it reads, so entities that differ
+        // in the others share one evaluation (§3.2.2 equality). The read
         // parameters it lacks are the unresolved ones, so it says which
         // those are too.
         let mut read_values = SymbolTable::new();
@@ -670,27 +702,37 @@ impl<'a> DeclaringEnvironment<'a> {
             })
         };
         let mut decisions = self.decisions.borrow_mut();
-        let result = decisions.add(key, step_name.to_string(), evaluate);
+        let result = decisions.add(key, who.owned(), evaluate);
         Some(result.as_ref().copied().map_err(|_| ()))
     }
 
-    /// §4 item 6, §7.4.1 step 6: when no Step evaluated this Environment's
-    /// own `enableIf` (an expression), whatever the reason, evaluate it
-    /// once for the Job, in `base` with every `Env.Param.*` and
-    /// `Env.RawParam.*` as `unresolved[T]` of its parameter's type, its
-    /// `default` unused. An error is reported, at `<environment> ->
-    /// enableIf`, only where it holds whatever those values are; the
-    /// result is discarded.
+    /// Whether this Environment's own `enableIf` was evaluated for some
+    /// requesting entity, entered or superseded
+    /// ([`decide_enable_if`](Self::decide_enable_if),
+    /// [`superseded_requirements_resolved`](Self::superseded_requirements_resolved)).
+    pub(crate) fn evaluated(&self) -> bool {
+        !self.decisions.borrow().groups().is_empty()
+    }
+
+    /// §4 item 6, §7.4.1 step 6: when no Step or Service
+    /// [evaluated](Self::evaluated) this Environment's own `enableIf` (an
+    /// expression), whatever the reason, evaluate it once for the Job, in
+    /// `base` with every `Env.Param.*` and `Env.RawParam.*` as
+    /// `unresolved[T]` of its parameter's type, its `default` unused. An
+    /// error is reported, at `<environment> -> enableIf`, only where it
+    /// holds whatever those values are, with `note` added; the result is
+    /// discarded.
     pub(crate) fn evaluate_enable_if_for_job(
         &self,
         base: &SymbolTable,
         policy: ResolvePolicy<'_>,
+        note: &str,
         errors: &mut ValidationErrors,
     ) {
         let Some(field @ ExprField::Expression(_)) = self.env.enable_if.as_ref() else {
             return;
         };
-        if !self.decisions.borrow().groups().is_empty() {
+        if self.evaluated() {
             return;
         }
         let mut symtab = base.clone();
@@ -704,22 +746,26 @@ impl<'a> DeclaringEnvironment<'a> {
         if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev) {
             errors.add(
                 &path_field(&self.env_path, "enableIf"),
-                with_note(&msg, ENABLE_IF_FOR_THE_JOB_NOTE),
+                with_note(&msg, note),
             );
         }
     }
 
     /// Report each failed `enableIf` evaluation of [`decide_enable_if`](Self::decide_enable_if)
     /// at `<environment> -> enableIf`, once per set of known values, naming
-    /// the Steps it was evaluated for; then, for an Environment with
-    /// `activation: ALWAYS`, one error naming every Step its `enableIf` is
-    /// `false` for (§4 item 4, §3.2.2 item 6). Each goes to `add` with the
-    /// name of the first Step it names, its path and its message.
+    /// the entities it was evaluated for; then, for an Environment with
+    /// `activation: ALWAYS`, one error naming every entity its `enableIf`
+    /// is `false` for (§4 item 4, §3.2.2 item 6). Each goes to `add` with
+    /// the [`Who::index`] of the first entity it names, its path and its
+    /// message.
     pub(crate) fn report_enable_if_errors(
         &self,
-        mut add: impl FnMut(&str, Vec<PathElement>, String),
+        mut add: impl FnMut(usize, Vec<PathElement>, String),
     ) {
-        for (result, steps) in self.decisions.borrow().groups() {
+        let labels = |entities: &[(String, usize)]| -> Vec<String> {
+            entities.iter().map(|(label, _)| label.clone()).collect()
+        };
+        for (result, entities) in self.decisions.borrow().groups() {
             let Err(msg) = result else {
                 continue;
             };
@@ -727,21 +773,21 @@ impl<'a> DeclaringEnvironment<'a> {
             // requirements, so an expression error's source and caret
             // lines stay last.
             add(
-                &steps[0],
+                entities[0].1,
                 path_field(&self.env_path, "enableIf"),
-                with_note(msg, &evaluated_for_steps_note(steps)),
+                with_note(msg, &evaluated_for_entities_note(&labels(entities))),
             );
         }
         let disabled = self.always_disabled.borrow();
-        if !disabled.is_empty() {
+        if let Some((_, first)) = disabled.first() {
             add(
-                &disabled[0],
+                *first,
                 path_field(&self.env_path, "enableIf"),
                 format!(
                     "Environment '{}' has activation ALWAYS, so it cannot be disabled, but its \
                      enableIf is false for {} (Template Schemas §4 item 4).",
                     self.name,
-                    steps_phrase(&disabled)
+                    entity_list(&labels(&disabled))
                 ),
             );
         }
@@ -756,7 +802,8 @@ impl<'a> DeclaringEnvironment<'a> {
     /// [`capped_name_list`]: crate::template::validate_v2023_09::helpers::capped_name_list
     fn check_supplied_keys(&self, s: &Supplied<'_>, errors: &mut ValidationErrors) {
         let mut keys = tv::SuppliedKeys::new(
-            s.step,
+            s.noun,
+            s.entity,
             &self.label,
             &self.names,
             &self.declared_list,
@@ -773,19 +820,19 @@ impl<'a> DeclaringEnvironment<'a> {
     }
 }
 
-/// Report, at `step_path`, the parameters without a `default` that the Step
-/// named `step` does not supply (constraint 7): one error for the Environments `why`
-/// names, with the list
-/// capped as template validation caps it
-/// ([`tv::missing_parameters_message`]). `missing` holds each
-/// Environment's label with its missing names; `why` says which
-/// Environments apply to the Step, and cites the rule. No group gets the
-/// disabled-entry note: a disabled entry for an Environment with
-/// parameters that applies to the Step is one for an `ALWAYS` one, which
-/// stops the Step at step 4.
+/// Report, at `entity_path`, the parameters without a `default` that the
+/// Step (or the Service, `noun`) named `entity` does not supply (constraint
+/// 7): one error for the Environments `why` names, with the list capped as
+/// template validation caps it ([`tv::missing_parameters_message`]).
+/// `missing` holds each Environment's label with its missing names; `why`
+/// says which Environments apply to the entity, and cites the rule. No
+/// group gets the disabled-entry note: a disabled entry for an Environment
+/// with parameters that applies to the entity is one for an `ALWAYS` one,
+/// which stops the entity at step 4.
 pub(crate) fn report_missing_parameters(
-    step_path: &[PathElement],
-    step: &str,
+    entity_path: &[PathElement],
+    noun: &str,
+    entity: &str,
     missing: &[(String, Vec<&str>)],
     why: &str,
     errors: &mut ValidationErrors,
@@ -794,8 +841,8 @@ pub(crate) fn report_missing_parameters(
         return;
     }
     errors.add(
-        step_path,
-        tv::missing_parameters_message(step, missing, why, &HashSet::new()),
+        entity_path,
+        tv::missing_parameters_message(noun, entity, missing, why, &HashSet::new()),
     );
 }
 
@@ -1032,6 +1079,149 @@ impl<'a> Environments<'a> {
     }
 }
 
+/// The Environments of the Job one requesting entity chooses among, as
+/// §7.4.1's steps 3–7 read them: every index is into
+/// [`Submission::candidates`], the Job's Environment order. A Step and a Job
+/// Template Service choose among them all, with an entry's name resolved
+/// against the Job Environments first ([`Environments`]); an Environment
+/// Template's Service (RFC 0009) among those of its own document and of the
+/// Environment Templates attached before it, with its own document's
+/// `environment` in the place of the Job Environments (§1.2 item 6
+/// constraint 5; `external::AttachedServiceChoices`). One implementation of
+/// the steps serves both.
+pub(crate) trait EnvironmentChoices<'a> {
+    /// How many Environments the Job has.
+    fn len(&self) -> usize;
+
+    /// How many of them are attached Environments, which come first.
+    fn attached(&self) -> usize;
+
+    /// Whether the entity chooses among Environment `c`. The steps consider
+    /// no other: its Sessions never enter it.
+    fn offers(&self, c: usize) -> bool;
+
+    /// Environment `c`, which the entity [chooses among](Self::offers).
+    fn get(&self, c: usize) -> &DeclaringEnvironment<'a>;
+
+    /// The Environment an entry naming Environment `c` reaches
+    /// ([`Environments::reached_environment`]).
+    fn reached_environment(&self, c: usize) -> usize;
+
+    /// What an entry naming `name` refers to (§3.2.1).
+    fn resolve(&self, name: &str) -> EntryTarget;
+
+    /// Report what the enabled entry `dep`, at `entry_path`, naming `name`,
+    /// resolved to (`target`): an error into `errors` or a warning into
+    /// `warnings` (§3.2.1 items 1–3). `kind` is the kind of entity the entry
+    /// belongs to.
+    #[allow(clippy::too_many_arguments)]
+    fn report_entry(
+        &self,
+        kind: RequesterKind,
+        name: &str,
+        dep: &template::StepDependency,
+        entry_path: &[PathElement],
+        target: &EntryTarget,
+        errors: &mut ValidationErrors,
+        warnings: &mut Vec<SubmissionWarning>,
+    );
+
+    /// Sort the parameters without a `default` of attached Environment `c`
+    /// that the entity does not supply (`names`) into `missing` for its
+    /// constraint 7 error, or report them into `errors` where no entry of
+    /// the entity can reach `c`: at `step_path` for a Step's Step
+    /// Environment of the same name ([`Attachments::report_or_collect_missing_parameters`]), and at
+    /// the attachment for an Environment Template's Service
+    /// (`external::AttachedServiceChoices`).
+    #[allow(clippy::too_many_arguments)]
+    fn report_or_collect_missing_parameters<'n>(
+        &self,
+        c: usize,
+        names: Vec<&'n str>,
+        step_env_names: &HashSet<&str>,
+        step_path: &[PathElement],
+        missing: &mut Vec<(String, Vec<&'n str>)>,
+        errors: &mut ValidationErrors,
+    );
+
+    /// The constraint 7 reasons for an entity of `kind`: for its attached
+    /// Environments, then for the Job Environments.
+    fn missing_reasons(&self, kind: RequesterKind) -> [&'static str; 2];
+}
+
+impl<'a> EnvironmentChoices<'a> for Environments<'a> {
+    fn len(&self) -> usize {
+        Environments::len(self)
+    }
+
+    fn attached(&self) -> usize {
+        self.attached.declaring.len()
+    }
+
+    fn offers(&self, _c: usize) -> bool {
+        true
+    }
+
+    fn get(&self, c: usize) -> &DeclaringEnvironment<'a> {
+        Environments::get(self, c)
+    }
+
+    fn reached_environment(&self, c: usize) -> usize {
+        Environments::reached_environment(self, c)
+    }
+
+    fn resolve(&self, name: &str) -> EntryTarget {
+        self.attached.resolve(name)
+    }
+
+    fn report_entry(
+        &self,
+        kind: RequesterKind,
+        name: &str,
+        dep: &template::StepDependency,
+        entry_path: &[PathElement],
+        target: &EntryTarget,
+        errors: &mut ValidationErrors,
+        warnings: &mut Vec<SubmissionWarning>,
+    ) {
+        self.attached.report_entry(
+            kind,
+            target,
+            name,
+            dep.is_required(),
+            path_field(entry_path, "environment"),
+            errors,
+            warnings,
+        );
+    }
+
+    fn report_or_collect_missing_parameters<'n>(
+        &self,
+        c: usize,
+        names: Vec<&'n str>,
+        step_env_names: &HashSet<&str>,
+        step_path: &[PathElement],
+        missing: &mut Vec<(String, Vec<&'n str>)>,
+        errors: &mut ValidationErrors,
+    ) {
+        self.attached.report_or_collect_missing_parameters(
+            c,
+            names,
+            step_env_names,
+            step_path,
+            missing,
+            errors,
+        );
+    }
+
+    fn missing_reasons(&self, kind: RequesterKind) -> [&'static str; 2] {
+        [
+            every_attached_environment(kind),
+            kind.every_job_environment(),
+        ]
+    }
+}
+
 impl Submission<'_> {
     /// The context Environment `c`'s values convert with, and the table
     /// its own `enableIf` resolves in before its `Env.*` symbols (§7.3.2):
@@ -1040,7 +1230,7 @@ impl Submission<'_> {
     /// Template's context and TEMPLATE scope for a Job Environment.
     fn scope(&self, c: usize) -> (ResolvePolicy<'_>, &SymbolTable) {
         let policy = ResolvePolicy::new(&self.candidates[c].ctx);
-        if c < self.attached.len() {
+        if c < self.attached_envs {
             (policy, self.env_names_scope(c))
         } else {
             (policy, &self.symtab)
@@ -1054,7 +1244,7 @@ pub(crate) fn job_environments<'a>(
     sub: &Submission<'a>,
     errors: &mut ValidationErrors,
 ) -> Vec<DeclaringEnvironment<'a>> {
-    let job: Vec<_> = sub.candidates[sub.attached.len()..]
+    let job: Vec<_> = sub.candidates[sub.attached_envs..]
         .iter()
         .map(|c| {
             DeclaringEnvironment::new(job::Document::JobTemplate, c.environment, &c.path, false)
@@ -1068,22 +1258,100 @@ pub(crate) fn job_environments<'a>(
     job
 }
 
-/// What job creation has decided about one Step's Environments so far.
-pub(crate) struct StepState<'a> {
-    /// The Step's index.
+/// An entity that requests Environments with `environment:` entries of its
+/// `dependencies`: a Step (RFC 0010) or, with `SERVICE`, a Service (Template
+/// Schemas §3.2, the paragraph before constraint 10, which reads RFC 0010's "Step" as
+/// "Service" for the entity that requests an Environment, supplies its
+/// values, and is held to its rules).
+#[derive(Clone, Copy)]
+pub(crate) enum Requester<'a> {
+    /// A Step of the Job Template.
+    Step(&'a template::StepTemplate),
+    /// `services[k]` of the Job Template (`attachment` is `None`) or of the
+    /// attached Environment Template `attachment`.
+    Service {
+        template: &'a template::Service,
+        k: usize,
+        attachment: Option<usize>,
+    },
+}
+
+impl<'a> Requester<'a> {
+    /// Step or Service.
+    pub(crate) fn kind(self) -> RequesterKind {
+        match self {
+            Self::Step(_) => RequesterKind::Step,
+            Self::Service { .. } => RequesterKind::Service,
+        }
+    }
+
+    /// Its `name`.
+    pub(crate) fn name(self) -> &'a str {
+        match self {
+            Self::Step(st) => &st.name,
+            Self::Service { template, .. } => &template.name,
+        }
+    }
+
+    /// Its `dependencies`, as written.
+    pub(crate) fn dependencies(self) -> &'a [template::StepDependency] {
+        match self {
+            Self::Step(st) => st.dependencies.as_deref(),
+            Self::Service { template, .. } => template.dependencies.as_deref(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Its `stepEnvironments`: none for a Service.
+    pub(crate) fn step_environments(self) -> &'a [template::Environment] {
+        match self {
+            Self::Step(st) => st.step_environments.as_deref().unwrap_or_default(),
+            Self::Service { .. } => &[],
+        }
+    }
+
+    /// Its own `hostRequirements`.
+    pub(crate) fn host_requirements(self) -> Option<&'a template::HostRequirements> {
+        match self {
+            Self::Step(st) => st.host_requirements.as_ref(),
+            Self::Service { template, .. } => template.host_requirements.as_ref(),
+        }
+    }
+
+    /// The attached Environment Template that defines it, for an
+    /// Environment Template's Service.
+    pub(crate) fn attachment(self) -> Option<usize> {
+        match self {
+            Self::Step(_) => None,
+            Self::Service { attachment, .. } => attachment,
+        }
+    }
+}
+
+/// What job creation has decided about one requesting entity's
+/// Environments so far: a Step's, or with `SERVICE` a Service's.
+pub(crate) struct EntityState<'a> {
+    /// The index its errors are filed under ([`Who::index`]): `i` for
+    /// `steps[i]`, `n + k` for the Job Template's `services[k]` in a Job of
+    /// `n` Steps, and for an Environment Template's Service its position
+    /// among the attached Services after those.
     pub(crate) index: usize,
-    pub(crate) template: &'a template::StepTemplate,
-    /// `steps[i]`, with its document.
+    /// What the entity is.
+    pub(crate) requester: Requester<'a>,
+    /// `Step 'X'` or `Service 'X'`, with the document for an Environment
+    /// Template's Service: how messages name it.
+    pub(crate) label: String,
+    /// `steps[i]` or `services[k]`, with its document.
     pub(crate) path: Vec<PathElement>,
-    /// The Step's full template scope (`Param.*` other than PATH,
-    /// `RawParam.*`, `Job.Name`, `Job.EnvNames`, `Step.Name`, and the
-    /// Step's `let` bindings), the scope of an entry's format strings and
+    /// The entity's full template scope (`Param.*` other than PATH,
+    /// `RawParam.*`, `Job.Name`, `Job.EnvNames`, its `let` bindings, and for
+    /// a Step `Step.Name`), the scope of an entry's format strings and
     /// `enableIf` and of a Step Environment's `enableIf` (§7.3.2). They
     /// resolve in it with POSIX paths: they are TEMPLATE-scope fields, not
     /// host context (Expression Language §1.2.1, §7.6).
     pub(crate) symtab: SymbolTable,
-    /// The Step's `environment:` entries, in `dependencies` order, without
-    /// a duplicate (step 2).
+    /// The entity's `environment:` entries, in `dependencies` order,
+    /// without a duplicate (step 2).
     entries: Vec<Entry<'a>>,
     /// Per Environment of the Job ([`Environments`]).
     pub(crate) envs: Vec<EnvState<'a>>,
@@ -1106,7 +1374,7 @@ pub(crate) struct StepState<'a> {
 
 /// A Step's values for an Environment superseded for it, with which its
 /// `hostRequirements` are resolved for the Step
-/// ([`StepState::superseded_values`]).
+/// ([`EntityState::superseded_values`]).
 pub(crate) struct SupersededValues<'d> {
     /// The values that convert; `None` for an Environment that declares
     /// no parameters.
@@ -1152,7 +1420,7 @@ pub(crate) struct EnvState<'a> {
     pub(crate) status: Option<EnvironmentStatus>,
     /// Whether it certainly applies to the Step (step 4, §3.2 constraint 7),
     /// whatever its own `enableIf` or group.
-    applies: bool,
+    pub(crate) applies: bool,
     /// Before the Job is created: whether its own `enableIf` is not
     /// evaluated for the Step, since it reads a value that is missing or
     /// does not convert (step 6, §3.2.2 item 2).
@@ -1170,32 +1438,89 @@ pub(crate) struct EnvState<'a> {
     pub(crate) values: Option<job::EnvironmentParameterValues>,
 }
 
-impl<'a> StepState<'a> {
-    /// Step `index` of `sub`, whose template scope is `symtab`, before any
+impl<'a> EntityState<'a> {
+    /// `steps[i]` of `sub`, whose template scope is `symtab`, before any
     /// §7.4.1 step.
-    pub(crate) fn new(
+    pub(crate) fn step(
         sub: &Submission<'_>,
-        index: usize,
+        i: usize,
         template: &'a template::StepTemplate,
         symtab: SymbolTable,
         discarded_host_requirements: Vec<DiscardedHostRequirement>,
     ) -> Self {
+        Self::new(
+            sub,
+            i,
+            Requester::Step(template),
+            path_index(&path_field(&sub.job_path, "steps"), i),
+            symtab,
+            discarded_host_requirements,
+        )
+    }
+
+    /// The entity `requester` of `sub`, at `path`, filed under `index`,
+    /// whose template scope is `symtab`, before any §7.4.1 step.
+    pub(crate) fn new(
+        sub: &Submission<'_>,
+        index: usize,
+        requester: Requester<'a>,
+        path: Vec<PathElement>,
+        symtab: SymbolTable,
+        discarded_host_requirements: Vec<DiscardedHostRequirement>,
+    ) -> Self {
+        let label = match requester.attachment() {
+            None => format!("{} '{}'", requester.kind().noun(), requester.name()),
+            Some(doc) => format!(
+                "Service '{}' ({})",
+                requester.name(),
+                sub.attachment_document(doc)
+            ),
+        };
         Self {
             index,
-            template,
-            path: path_index(&path_field(&sub.job_path, "steps"), index),
+            requester,
+            label,
+            path,
             symtab,
             entries: Vec::new(),
             envs: (0..sub.candidates.len())
                 .map(|_| EnvState::default())
                 .collect(),
-            step_environments_enabled: vec![
-                Some(true);
-                template.step_environments.iter().flatten().count()
-            ],
+            step_environments_enabled: vec![Some(true); requester.step_environments().len()],
             not_found: Vec::new(),
             discarded_host_requirements,
             stopped: false,
+        }
+    }
+
+    /// How job creation names and files the entity.
+    pub(crate) fn who(&self) -> Who<'_> {
+        Who {
+            label: &self.label,
+            index: self.index,
+        }
+    }
+
+    /// What the `enableIf` of `dependencies[j]` is known to be before the
+    /// Job is created (§7.6 rule 5): as its document's template validation
+    /// knows it, for a Job Template's Step or Service and for an
+    /// Environment Template's Service alike.
+    fn known_entry(&self, known: &KnownInputs, j: usize) -> Option<bool> {
+        match self.requester {
+            Requester::Step(_) => known.enable_ifs.entry(self.index, j),
+            Requester::Service {
+                k,
+                attachment: None,
+                ..
+            } => known.enable_ifs.service_entry(k, j),
+            Requester::Service {
+                k,
+                attachment: Some(doc),
+                ..
+            } => known
+                .attached_services
+                .get(doc)
+                .map_or(Some(true), |known| known.service_entry(k, j)),
         }
     }
 
@@ -1289,7 +1614,8 @@ impl<'a> StepState<'a> {
             None => none,
         };
         Some(Supplied {
-            step: &self.template.name,
+            noun: self.requester.kind().noun(),
+            entity: self.requester.name(),
             params,
             symtab: &self.symtab,
             entry_path: entry.path.clone(),
@@ -1306,14 +1632,19 @@ impl<'a> StepState<'a> {
 /// ignored.
 pub(crate) fn step2_entry_enable_ifs(
     sub: &Submission<'_>,
-    state: &mut StepState<'_>,
+    state: &mut EntityState<'_>,
     staged: &mut StagedErrors,
 ) {
-    let policy = ResolvePolicy::new(sub.ctx);
+    // An Environment Template's Service resolves under its own document's
+    // context, as its other fields do.
+    let att_ctx = state
+        .requester
+        .attachment()
+        .map(|doc| super::attachment_context(&sub.attached[doc], sub.ctx));
+    let policy = ResolvePolicy::new(att_ctx.as_ref().unwrap_or(sub.ctx));
     let deps_path = path_field(&state.path, "dependencies");
     let mut seen = HashSet::new();
-    let st = state.template;
-    for (j, dep) in st.dependencies.iter().flatten().enumerate() {
+    for (j, dep) in state.requester.dependencies().iter().enumerate() {
         let Some(name) = dep.environment() else {
             continue;
         };
@@ -1327,7 +1658,7 @@ pub(crate) fn step2_entry_enable_ifs(
             continue;
         }
         let enabled = match &sub.known {
-            Some(known) => known.enable_ifs.entry(state.index, j),
+            Some(known) => state.known_entry(known, j),
             None => resolve_enable_if(dep.enable_if.as_ref(), &state.symtab, policy, &path, errors),
         };
         state.entries.push(Entry {
@@ -1354,23 +1685,22 @@ pub(crate) fn step2_entry_enable_ifs(
 /// resolves to nothing has no effect, whatever `required` says, and a name
 /// two or more attachments define refers to each of them (item 3).
 pub(crate) fn step3_resolve_entries(
-    envs: &Environments<'_>,
-    state: &mut StepState<'_>,
+    envs: &dyn EnvironmentChoices<'_>,
+    state: &mut EntityState<'_>,
     staged: &mut StagedErrors,
     warnings: &mut Vec<SubmissionWarning>,
 ) {
-    let set = &envs.attached;
     for e in &mut state.entries {
-        e.target = set.resolve(e.name);
+        e.target = envs.resolve(e.name);
         if e.enabled != Some(true) {
             continue;
         }
-        let required = e.dep.is_required();
-        set.report_entry(
-            &e.target,
+        envs.report_entry(
+            state.requester.kind(),
             e.name,
-            required,
-            path_field(&e.path, "environment"),
+            e.dep,
+            &e.path,
+            &e.target,
             staged.at(Stage::Step3, state.index, e.index),
             warnings,
         );
@@ -1395,8 +1725,8 @@ pub(crate) fn step3_resolve_entries(
 /// `ALWAYS`. A disabled entry for an `ALWAYS` one is an error naming the
 /// Step and the Environment, at the entry's `enableIf`.
 pub(crate) fn step4_environment_set(
-    envs: &Environments<'_>,
-    state: &mut StepState<'_>,
+    envs: &dyn EnvironmentChoices<'_>,
+    state: &mut EntityState<'_>,
     staged: &mut StagedErrors,
 ) {
     let mut entry = vec![(false, false, false); envs.len()];
@@ -1415,7 +1745,11 @@ pub(crate) fn step4_environment_set(
                     if de.disabled_entry_effect() == DisabledEntryEffect::Error {
                         staged.at(Stage::Step4, state.index, e.index).add(
                             &path_field(&e.path, "enableIf"),
-                            always_entry_disabled_message(&state.template.name, &de.label),
+                            always_entry_disabled_message(
+                                state.requester.kind(),
+                                state.requester.name(),
+                                &de.label,
+                            ),
                         );
                     }
                 }
@@ -1423,6 +1757,9 @@ pub(crate) fn step4_environment_set(
         }
     }
     for (c, env) in state.envs.iter_mut().enumerate() {
+        if !envs.offers(c) {
+            continue;
+        }
         let de = envs.get(c);
         let (disabled, requested, not_known) = entry[envs.reached_environment(c)];
         let applies = de.applies(KnownEntry::from_entry_flags(disabled, requested, not_known));
@@ -1452,19 +1789,18 @@ pub(crate) fn step4_environment_set(
 /// Step can reach).
 pub(crate) fn step5_effective_values<'a>(
     sub: &Submission<'_>,
-    envs: &Environments<'a>,
-    state: &mut StepState<'a>,
+    envs: &dyn EnvironmentChoices<'a>,
+    state: &mut EntityState<'a>,
     staged: &mut StagedErrors,
 ) {
     let none = BTreeMap::new();
-    let st = state.template;
-    let step_env_names: HashSet<&str> = st
-        .step_environments
+    let step_env_names: HashSet<&str> = state
+        .requester
+        .step_environments()
         .iter()
-        .flatten()
         .map(|e| e.name.as_str())
         .collect();
-    let attached = envs.attached.declaring.len();
+    let attached = envs.attached();
     let mode = match sub.known {
         Some(_) => Mode::Static,
         None => Mode::Concrete {
@@ -1495,7 +1831,7 @@ pub(crate) fn step5_effective_values<'a>(
         let (list, first) = &mut missing[usize::from(c >= attached)];
         let before = list.len();
         if c < attached {
-            envs.attached.report_or_collect_missing_parameters(
+            envs.report_or_collect_missing_parameters(
                 c,
                 names,
                 &step_env_names,
@@ -1511,13 +1847,12 @@ pub(crate) fn step5_effective_values<'a>(
         }
         state.envs[c].pending = Some(pending);
     }
-    for ((list, first), why) in missing
-        .into_iter()
-        .zip([EVERY_ATTACHED_ENVIRONMENT, EVERY_JOB_ENVIRONMENT])
-    {
+    let kind = state.requester.kind();
+    for ((list, first), why) in missing.into_iter().zip(envs.missing_reasons(kind)) {
         report_missing_parameters(
             &state.path,
-            &state.template.name,
+            kind.noun(),
+            state.requester.name(),
             &list,
             why,
             staged.at(Stage::Step5, state.index, first.unwrap_or(NO_SINGLE_INDEX)),
@@ -1540,16 +1875,15 @@ pub(crate) fn step5_effective_values<'a>(
 /// its group. Before the Job is created, an
 /// `enableIf` is what is known of it ([`KnownInputs::enabled`]), and an
 /// Environment is entered, disabled or superseded only when that is
-/// certain (§4, after item 10); otherwise it is `NotKnown`.
+/// certain (§4, after item 11); otherwise it is `NotKnown`.
 pub(crate) fn step6_enable_ifs_and_groups<'a>(
     sub: &Submission<'_>,
-    envs: &Environments<'a>,
-    state: &mut StepState<'a>,
+    envs: &dyn EnvironmentChoices<'a>,
+    state: &mut EntityState<'a>,
     staged: &mut StagedErrors,
 ) {
-    let st = state.template;
     let policy = ResolvePolicy::new(sub.ctx);
-    for (j, env) in st.step_environments.iter().flatten().enumerate() {
+    for (j, env) in state.requester.step_environments().iter().enumerate() {
         state.step_environments_enabled[j] = match &sub.known {
             Some(known) => known.enable_ifs.step_environment(state.index, j),
             None => {
@@ -1572,24 +1906,28 @@ pub(crate) fn step6_enable_ifs_and_groups<'a>(
         if envs.reached_environment(c) != c {
             continue;
         }
-        let de = envs.get(c);
         let certain = match state.envs[c].status {
             Some(EnvironmentStatus::Entered) => true,
             Some(EnvironmentStatus::NotKnown) => false,
             _ => continue,
         };
+        let de = envs.get(c);
         let group = de.env.effective_exclusive_group();
         if let Some(&(first, first_certain, true)) = group.and_then(|g| groups.get(g)) {
+            let who = Who {
+                label: &state.label,
+                index: state.index,
+            };
             let env = &mut state.envs[c];
             if certain {
                 env.status = Some(EnvironmentStatus::Superseded);
                 env.superseded_by = first_certain.then_some(first);
                 // §4 item 7: its own `enableIf` is still evaluated for the
-                // Step, so that an error in it is reported.
+                // entity, so that an error in it is reported.
                 if let (None, Some(pending)) = (&sub.known, &env.pending) {
                     let (policy, base) = sub.scope(c);
                     env.resolves_superseded_requirements =
-                        de.superseded_requirements_resolved(pending, &st.name, base, policy);
+                        de.superseded_requirements_resolved(pending, who, base, policy);
                 }
             }
             continue;
@@ -1605,7 +1943,7 @@ pub(crate) fn step6_enable_ifs_and_groups<'a>(
                     unreachable!("step 5 gives every entered Environment values")
                 };
                 let (policy, base) = sub.scope(c);
-                Some(de.decide_enable_if(pending, &st.name, base, policy) != EnableIf::Disabled)
+                Some(de.decide_enable_if(pending, state.who(), base, policy) != EnableIf::Disabled)
             }
         };
         // An earlier one of its group that may take the group leaves it
@@ -1642,6 +1980,9 @@ pub(crate) struct KnownInputs {
     /// Each attached Environment's own `enableIf`, as its Environment
     /// Template's validation knows it.
     pub(crate) attached: Vec<Option<bool>>,
+    /// Per attached Environment Template, the `enableIf`s of its Services'
+    /// entries (RFC 0009), as its validation knows them.
+    pub(crate) attached_services: Vec<tvfs::KnownEnableIfs>,
 }
 
 impl KnownInputs {
@@ -1655,8 +1996,8 @@ impl KnownInputs {
     fn enabled(
         &self,
         sub: &Submission<'_>,
-        envs: &Environments<'_>,
-        state: &StepState<'_>,
+        envs: &dyn EnvironmentChoices<'_>,
+        state: &EntityState<'_>,
         c: usize,
     ) -> (Option<bool>, bool) {
         let de = envs.get(c);
@@ -1693,11 +2034,14 @@ impl KnownInputs {
 /// They are made for each Environment with values from step 5 that remains
 /// in the Step's set, whose values the Step keeps.
 pub(crate) fn step7_value_checks<'a>(
-    envs: &Environments<'a>,
-    state: &mut StepState<'a>,
+    envs: &dyn EnvironmentChoices<'a>,
+    state: &mut EntityState<'a>,
     staged: &mut StagedErrors,
 ) {
-    let name = &state.template.name;
+    let who = Who {
+        label: &state.label,
+        index: state.index,
+    };
     for (c, env) in state.envs.iter_mut().enumerate() {
         if env.status != Some(EnvironmentStatus::Entered) {
             continue;
@@ -1705,51 +2049,27 @@ pub(crate) fn step7_value_checks<'a>(
         if let Some(pending) = env.pending.take() {
             env.values =
                 envs.get(c)
-                    .commit_values(pending, name, staged.at(Stage::Step7, state.index, c));
+                    .commit_values(pending, who, staged.at(Stage::Step7, who.index, c));
         }
     }
 }
 
-/// The errors about no single Step: each failed `enableIf` of an
-/// Environment, reported once for all the Steps it was resolved for and
-/// filed under the first (§7.4.1 step 6); at job creation, the errors of
-/// each Environment `enableIf` that no Step evaluated, evaluated once for
-/// the Job ([`DeclaringEnvironment::evaluate_enable_if_for_job`]); and each
-/// unreachable attachment
-/// with parameters no Step can supply, where it applies to some Step that
-/// is not stopped (§3.2 constraint 7), filed after the Steps' errors of
-/// step 5.
+/// The errors about no single entity: each failed `enableIf` of an
+/// Environment, reported once for all the Steps and Services it was
+/// resolved for and filed under the first (§7.4.1 step 6), and each
+/// unreachable attachment with parameters no entity can supply, where it
+/// applies to some entity of `states` that is not stopped (§3.2 constraint
+/// 7), filed after the entities' errors of step 5. An Environment
+/// Template's Service never applies here: it decides its Environments with
+/// Environments of its own (`external`).
 pub(crate) fn report_shared_errors(
-    sub: &Submission<'_>,
     envs: &Environments<'_>,
-    states: &[StepState<'_>],
+    states: &[EntityState<'_>],
     staged: &mut StagedErrors,
 ) {
-    let step_index: HashMap<&str, usize> = sub
-        .job_template
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, st)| (st.name.as_str(), i))
-        .collect();
-    let first_step = |name: &str| step_index.get(name).copied().unwrap_or(NO_SINGLE_INDEX);
     for c in 0..envs.len() {
-        // §4 item 6: at job creation, an `enableIf` that no Step evaluated
-        // is evaluated once for the Job, after every Step's; so is a
-        // duplicate-named Job Environment's (a template-validation error),
-        // which no Step reaches, as its `hostRequirements` are (step 8).
-        if sub.known.is_none() {
-            let (policy, base) = sub.scope(c);
-            envs.get(c).evaluate_enable_if_for_job(
-                base,
-                policy,
-                staged.at(Stage::Step6, NO_SINGLE_INDEX, c),
-            );
-        }
         envs.get(c).report_enable_if_errors(|first, path, message| {
-            staged
-                .at(Stage::Step6, first_step(first), c)
-                .add(&path, message);
+            staged.at(Stage::Step6, first, c).add(&path, message);
         });
     }
     let applies: Vec<bool> = (0..envs.attached.declaring.len())
@@ -1765,40 +2085,74 @@ pub(crate) fn report_shared_errors(
     );
 }
 
+/// §4 item 6, §7.4.1 step 6, at job creation: the own `enableIf` of each
+/// Environment of `envs` that no Step or Service evaluated, evaluated once
+/// for the Job ([`DeclaringEnvironment::evaluate_enable_if_for_job`]) and filed after
+/// every entity's errors of step 6; so is a duplicate-named Job
+/// Environment's (a template-validation error), which no entity reaches, as
+/// its `hostRequirements` are (step 8). An evaluation for a Service counts
+/// as one for a Step (Template Schemas §3.2, the paragraph before
+/// constraint 10). The Steps and the Job Template's Services decide with
+/// `envs`; an Environment Template's Service decides with Environments of
+/// its own (`external`), so `by_attached_service(c)` says whether one that
+/// is used evaluated Environment `c`'s. `services` is whether the Job has a
+/// Service, which the note then names.
+pub(crate) fn evaluate_enable_ifs_for_job(
+    sub: &Submission<'_>,
+    envs: &Environments<'_>,
+    by_attached_service: impl Fn(usize) -> bool,
+    services: bool,
+    staged: &mut StagedErrors,
+) {
+    if sub.known.is_some() {
+        return;
+    }
+    let note = enable_if_for_the_job_note(services);
+    for c in 0..envs.len() {
+        if by_attached_service(c) {
+            continue;
+        }
+        let (policy, base) = sub.scope(c);
+        envs.get(c).evaluate_enable_if_for_job(
+            base,
+            policy,
+            &note,
+            staged.at(Stage::Step6, NO_SINGLE_INDEX, c),
+        );
+    }
+}
+
 /// §4 item 6: at job creation, the Step Environments' `enableIf`s of
-/// `state`, a Step that is [`stopped`](StepState::stopped), so that step 6
+/// `state`, a Step that is [`stopped`](EntityState::stopped), so that step 6
 /// evaluates none of them, evaluated once for the Job: in the Step's
 /// template scope with `Step.Name` concrete and every `let` binding as
 /// `unresolved[T]` of the type of its value. An error is reported only
 /// where it holds whatever those values are, filed after every Step's
 /// errors of step 6 and the Environments evaluated for the Job, by Step and
-/// then entry, and the result is discarded.
+/// then entry, and the result is discarded. A Service has no Step
+/// Environments, so there is nothing to evaluate for one.
 pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
     sub: &Submission<'_>,
-    envs: &Environments<'_>,
-    state: &StepState<'_>,
+    envs: &dyn EnvironmentChoices<'_>,
+    state: &EntityState<'_>,
     staged: &mut StagedErrors,
 ) {
+    let Requester::Step(st) = state.requester else {
+        return;
+    };
     if sub.known.is_some() {
         return;
     }
     let mut symtab: Option<SymbolTable> = None;
     let policy = ResolvePolicy::new(sub.ctx);
     let ev = ExprFieldEval::for_template_scope(policy.ctx);
-    for (j, env) in state
-        .template
-        .step_environments
-        .iter()
-        .flatten()
-        .enumerate()
-    {
+    for (j, env) in st.step_environments.iter().flatten().enumerate() {
         let Some(field @ ExprField::Expression(_)) = env.enable_if.as_ref() else {
             continue;
         };
         let symtab = symtab.get_or_insert_with(|| {
             let mut symtab = state.symtab.clone();
-            for name in state
-                .template
+            for name in st
                 .let_bindings
                 .iter()
                 .flatten()

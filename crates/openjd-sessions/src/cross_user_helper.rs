@@ -21,7 +21,6 @@ use crate::logging::LogContent;
 /// Maximum bytes for a single JSON response line from the helper's stdout.
 /// Matches the helper binary's own `MAX_LINE_LENGTH` (128 KB).
 pub(crate) const MAX_RESPONSE_LINE_LENGTH: usize = 128 * 1024;
-use crate::session_log;
 use crate::session_user::SessionUser;
 
 /// Length of the shared auth token in characters.
@@ -552,6 +551,15 @@ pub(crate) async fn run_via_helper(
     // Resolution failures come back over the protocol as an error response
     // and are mapped to SessionError::SubprocessStart below.
     let args = &config.args;
+    // Attribute every record about this action to it when it runs
+    // concurrently with another action (Template Schemas §9.7.1 rule 3);
+    // `None` otherwise.
+    let action_tag: Option<String> = filter.action_tag().map(str::to_string);
+    let session_tag: Option<String> = filter.session_tag().map(str::to_string);
+    let tag = crate::logging::LogTag {
+        session: session_tag.as_deref(),
+        action: action_tag.as_deref(),
+    };
 
     // Build the env map (only set values; unsets are excluded).
     let env: serde_json::Map<String, serde_json::Value> = config
@@ -586,7 +594,7 @@ pub(crate) async fn run_via_helper(
                 // Run is already written, so a failure here doesn't fail the
                 // action: the run loop goes on reading the helper's
                 // responses, and a broken pipe surfaces there.
-                if send_cancel_command(helper, &config.cancel_method, time_limit, session_id) {
+                if send_cancel_command(helper, &config.cancel_method, time_limit, session_id, tag) {
                     pending_cancel_sent = true;
                 }
                 Ok(())
@@ -596,9 +604,10 @@ pub(crate) async fn run_via_helper(
     }
 
     // Log the actual command (not the helper protocol)
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::FILE_PATH | LogContent::PROCESS_CONTROL,
         "Running command {}",
         crate::subprocess::format_command_for_log(args)
@@ -666,9 +675,10 @@ pub(crate) async fn run_via_helper(
                                 "Helper process closed stdout unexpectedly".into(),
                             ));
                         };
-                        session_log!(
+                        crate::session_tagged_log!(
                             warn,
                             session_id,
+                            tag,
                             LogContent::PROCESS_CONTROL,
                             "Cross-user helper exited during the {} without reporting the command's exit code",
                             if state == ActionState::Timeout { "timeout" } else { "cancel" }
@@ -683,9 +693,7 @@ pub(crate) async fn run_via_helper(
                 };
 
                 if let Some(pid) = resp.get("pid").and_then(|v| v.as_i64()) {
-                    session_log!(
-                        info,
-                        session_id,
+                    crate::session_tagged_log!(info, session_id, tag,
                         LogContent::PROCESS_CONTROL,
                         "Command started as pid: {}",
                         pid
@@ -703,7 +711,7 @@ pub(crate) async fn run_via_helper(
                         &mut saw_fail,
                     );
                     if pass_through && filter.min_log_level() <= 20 {
-                        session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+                        crate::session_tagged_log!(info, session_id, tag, LogContent::COMMAND_OUTPUT, "{}", display);
                     }
                     if config.debug_collect_stdout {
                         stdout_collected.push_str(&display);
@@ -714,9 +722,7 @@ pub(crate) async fn run_via_helper(
 
                 if let Some(code) = resp.get("exited").and_then(|v| v.as_i64()) {
                     let exit_code = code as i32;
-                    session_log!(
-                        info,
-                        session_id,
+                    crate::session_tagged_log!(info, session_id, tag,
                         LogContent::PROCESS_CONTROL,
                         "Process exit code: {}",
                         exit_code
@@ -766,7 +772,7 @@ pub(crate) async fn run_via_helper(
                     .as_ref()
                     .is_some_and(|rx| rx.has_changed().unwrap_or(false));
                 if !cancel_delivered && !watch_fired {
-                    send_cancel_command(helper, &config.cancel_method, None, session_id);
+                    send_cancel_command(helper, &config.cancel_method, None, session_id, tag);
                 }
                 cancel_delivered = true;
             }
@@ -777,7 +783,7 @@ pub(crate) async fn run_via_helper(
             _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
                 timed_out = true;
                 cancel_delivered = true;
-                send_cancel_command(helper, &config.cancel_method, None, session_id);
+                send_cancel_command(helper, &config.cancel_method, None, session_id, tag);
             }
         }
     }
@@ -855,11 +861,15 @@ pub(crate) fn helper_cancel_line(
 /// loop reads `None` from the watch channel too), so they get the action's
 /// own method. The same-user loop kills at once on a timeout instead; that
 /// difference is known and not changed here.
+///
+/// The warning is a record about the action, so it carries the action's
+/// `tag`, as its other records do (specs/sessions/logging.md).
 fn send_cancel_command(
     helper: &mut dyn AsyncHelper,
     cancel_method: &crate::runner::CancelMethod,
     time_limit: Option<std::time::Duration>,
     session_id: &str,
+    tag: crate::logging::LogTag<'_>,
 ) -> bool {
     let line = helper_cancel_line(None, cancel_method, time_limit);
     let sent = serde_json::from_str::<serde_json::Value>(&line)
@@ -868,9 +878,10 @@ fn send_cancel_command(
     match sent {
         Ok(()) => true,
         Err(e) => {
-            session_log!(
+            crate::session_tagged_log!(
                 warn,
                 session_id,
+                tag,
                 LogContent::PROCESS_CONTROL,
                 "Failed to send a cancel command to the cross-user helper: {e}"
             );
@@ -1200,7 +1211,13 @@ mod send_command_concurrency_tests {
                 terminate_delay: Duration::from_secs(99),
             };
             for _ in 0..N {
-                assert!(send_cancel_command(&mut helper, &method, None, "s"));
+                assert!(send_cancel_command(
+                    &mut helper,
+                    &method,
+                    None,
+                    "s",
+                    Default::default()
+                ));
             }
             helper
         });
@@ -1305,6 +1322,7 @@ mod run_via_helper_gate_tests {
                 cancel_method: method,
                 cancel_request_rx: Some(cancel_rx),
                 debug_collect_stdout: false,
+                pid_slot: None,
             },
             path,
             _tmp: tmp,
@@ -1685,6 +1703,101 @@ mod run_via_helper_gate_tests {
         );
     }
 
+    /// The warning for a helper that exits during a cancel is a record
+    /// about the action, so it carries the action's tags as the action's
+    /// other records do (specs/sessions/logging.md): a Service's concurrent
+    /// `onHealthCheck` run through the helper reads
+    /// `[Service svc] [onHealthCheck] Cross-user helper exited …`.
+    #[tokio::test]
+    async fn helper_exit_warning_carries_the_actions_log_tags() {
+        let mut s = setup(ntt(8), None);
+        s.cancel_tx.send(Some(Duration::from_secs(2))).unwrap();
+        helper_exits_after(
+            &mut s,
+            &[serde_json::json!({"pid": 7})],
+            Duration::from_millis(50),
+        );
+        testing_logger::setup();
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        filter.set_session_tag(Some("Service svc".into()));
+        filter.set_action_tag(Some("onHealthCheck".into()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let gate = HelperRunGate::new();
+        let r = run_via_helper(
+            &mut s.helper,
+            &s.config,
+            &mut filter,
+            "s",
+            tx,
+            Some(&gate),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(
+            captured_warnings(),
+            [
+                "[Service svc] [onHealthCheck] Cross-user helper exited during the cancel without \
+              reporting the command's exit code"
+            ]
+        );
+    }
+
+    /// The warning for a cancel command the helper could not be sent is a
+    /// record about the action, so it carries the action's tags as the
+    /// action's other records do (specs/sessions/logging.md), for each of
+    /// the three cancels `run_via_helper` writes: the one held until Run,
+    /// the bare token's, and the timeout's.
+    #[tokio::test]
+    async fn failed_cancel_send_warning_carries_the_actions_log_tags() {
+        for source in ["held", "token", "timeout"] {
+            let mut s = setup(
+                CancelMethod::Terminate,
+                (source == "timeout").then_some(Duration::from_millis(10)),
+            );
+            s.helper.fail_after_run = true;
+            let gate = HelperRunGate::new();
+            if source == "held" {
+                gate.deliver_cancel(None, || panic!("before Run"));
+            }
+            let token = tokio_util::sync::CancellationToken::new();
+            if source == "token" {
+                token.cancel();
+            }
+            let responses = s.responses.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                responses.send(serde_json::json!({"exited": 0})).unwrap();
+            });
+            testing_logger::setup();
+            let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+            filter.set_session_tag(Some("Service svc".into()));
+            filter.set_action_tag(Some("onHealthCheck".into()));
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let r = run_via_helper(
+                &mut s.helper,
+                &s.config,
+                &mut filter,
+                "s",
+                tx,
+                Some(&gate),
+                &token,
+            )
+            .await
+            .unwrap();
+            assert_eq!(r.exit_code, Some(0), "{source}");
+            assert_eq!(
+                captured_warnings(),
+                [
+                    "[Service svc] [onHealthCheck] Failed to send a cancel command to the \
+                     cross-user helper: Cross-user helper error: broken pipe"
+                ],
+                "{source}"
+            );
+        }
+    }
+
     /// A helper that exits after both the timeout and a cancel ends the
     /// action Timeout: Timeout comes first, as for an `exited` response.
     #[tokio::test]
@@ -1886,6 +1999,7 @@ mod torn_line_after_cancel_tests {
             cancel_method: crate::runner::CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

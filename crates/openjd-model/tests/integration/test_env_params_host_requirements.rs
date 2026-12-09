@@ -215,7 +215,7 @@ fn min_from_n_max_2(n: i32) -> String {
     )
 }
 
-// ── §4, after item 10: where the field is permitted ──────────────────
+// ── §4, after item 11: where the field is permitted ──────────────────
 
 /// §4: an Environment's `hostRequirements` needs `ENV_PARAMS`, and is not
 /// permitted on a `stepEnvironments` entry.

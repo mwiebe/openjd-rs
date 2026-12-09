@@ -331,6 +331,7 @@ fn env(name: &str, actions: EnvironmentActions) -> Environment {
     Environment {
         name: name.to_string(),
         description: None,
+        dependencies: None,
         script: Some(EnvironmentScript {
             let_bindings: None,
             actions,
@@ -347,6 +348,10 @@ fn on_enter(action: Action) -> EnvironmentActions {
         on_wrap_env_enter: None,
         on_wrap_task_run: None,
         on_wrap_env_exit: None,
+        on_wrap_service_enter: None,
+        on_wrap_service_run: None,
+        on_wrap_service_health_check: None,
+        on_wrap_service_exit: None,
         on_exit: None,
     }
 }
@@ -506,6 +511,10 @@ fn actions(
         on_wrap_env_enter,
         on_wrap_task_run,
         on_wrap_env_exit,
+        on_wrap_service_enter: None,
+        on_wrap_service_run: None,
+        on_wrap_service_health_check: None,
+        on_wrap_service_exit: None,
         on_exit,
     }
 }

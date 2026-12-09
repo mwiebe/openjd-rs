@@ -72,8 +72,8 @@ pub enum EnvironmentStatus {
     Entered,
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4). Its own `enableIf`
-    /// is not evaluated for the Step (one that no Step evaluates is
-    /// evaluated once for the Job, §4 item 6). Never an attached Environment whose
+    /// is not evaluated for the Step (one that no Step or Service evaluates
+    /// is evaluated once for the Job, §4 item 6). Never an attached Environment whose
     /// Environment Template does not list `ENV_PARAMS`: it behaves as
     /// `ALWAYS`, and a disabled entry has no effect on it (§4 item 4).
     Declined,
@@ -89,7 +89,7 @@ pub enum EnvironmentStatus {
     /// Given only by [`known_environment_statuses`](crate::known_environment_statuses), before the Job is
     /// created, never by job creation: which of the others it is, or for an
     /// `ON_REQUEST` one whether the Step considers it at all, depends on an
-    /// `enableIf` that is not known before then (§4, after item 10; §7.6
+    /// `enableIf` that is not known before then (§4, after item 11; §7.6
     /// rule 5), or the Step has an error from §7.4.1 steps 2–4, so it has
     /// no fixed set.
     NotKnown,
@@ -183,6 +183,10 @@ pub struct OptionalEntryNotFound {
     /// (the Job Template path `steps[i] -> dependencies[j]`).
     /// [`Step::dependencies`](super::Step::dependencies) keeps only the
     /// Step's `step:` entries, so this is not an index into that list.
+    /// In a Service's statuses ([`Service::environment_statuses`](super::Service::environment_statuses),
+    /// `SERVICE`) it is the entry's index in that Service template's
+    /// `dependencies` (the path `services[k] -> dependencies[j]`), despite the
+    /// name.
     pub step_template_dependency_index: usize,
     /// The Environment name the entry gives.
     pub environment: String,
@@ -227,7 +231,9 @@ impl StepEnvironmentStatuses {
     /// order: the [`EnvironmentStatus::Entered`] rows whose scope is not
     /// [`EnvironmentScope::Step`]. The one home of that rule, which
     /// [`Job::entered_job_environments`](super::Job::entered_job_environments)
-    /// and the two `Step` methods that read the statuses share.
+    /// and the two `Step` methods that read the statuses share, and so do
+    /// their Service forms ([`Job::service_entered_job_environments`](super::Job::service_entered_job_environments),
+    /// [`Service::enters_job_environment`](super::Service::enters_job_environment)).
     pub(super) fn entered_job_environment_rows(
         &self,
     ) -> impl Iterator<Item = &StepEnvironmentStatus> {

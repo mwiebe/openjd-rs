@@ -147,11 +147,14 @@ The hint on `--help` tells users how to see the full option list:
 
 ```
 Standard Options:
-  -p, --parameter <KEY=VALUE> Job parameters (Key=Value, file://path, or inline JSON)
-  --environment <PATH>       Environment template files
+  -p, --job-param <KEY=VALUE>  Job parameters (Key=Value, file://path, or inline JSON)
+  --environment <PATH>       Environment template files (Environments and Services)
   --verbose                  Enable verbose logging
   -h, --help                 Print help (leave out template to list all options)
 ```
+
+The block is the same for every template: the `--environment` line names Environments and
+Services whether or not the template lists `SERVICE`.
 
 Running `openjd run --help` (without a template path) bypasses the context-aware
 interception and falls through to clap's standard help, which lists every option with

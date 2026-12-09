@@ -83,6 +83,18 @@ impl StagedErrors {
             })
     }
 
+    /// File every error of `other` under its own key, after those already
+    /// filed there.
+    pub(crate) fn absorb(&mut self, other: StagedErrors) {
+        for (key, errors) in other.buckets {
+            self.buckets
+                .entry(key)
+                .or_default()
+                .errors
+                .extend(errors.errors);
+        }
+    }
+
     /// Drop every error filed under a stage after `stage`.
     pub(crate) fn discard_after(&mut self, stage: Stage) {
         self.buckets.retain(|(s, _, _), _| *s <= stage);
