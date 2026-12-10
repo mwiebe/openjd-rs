@@ -183,7 +183,7 @@ pub struct OptionalEntryNotFound {
     /// (the Job Template path `steps[i] -> dependencies[j]`).
     /// [`Step::dependencies`](super::Step::dependencies) keeps only the
     /// Step's `step:` entries, so this is not an index into that list.
-    pub template_dependency_index: usize,
+    pub step_template_dependency_index: usize,
     /// The Environment name the entry gives.
     pub environment: String,
 }

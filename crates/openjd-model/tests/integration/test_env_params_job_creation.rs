@@ -515,7 +515,7 @@ steps:
     assert_eq!(
         not_found
             .iter()
-            .map(|n| (n.template_dependency_index, n.environment.as_str()))
+            .map(|n| (n.step_template_dependency_index, n.environment.as_str()))
             .collect::<Vec<_>>(),
         [(2, "Docker")]
     );
