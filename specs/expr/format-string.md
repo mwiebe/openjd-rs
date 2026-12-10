@@ -350,9 +350,10 @@ A value `dest` already holds at the path is kept rather than copied again
 (`copy_symbol_value`), so a step whose arguments all reference one long list copies the
 list once rather than once per argument. The kept value is the one a copy would give
 when `dest` is filled from `source` alone, as the model layer's filtered tables are (each
-starts empty and copies from one table). A referenced symbol that names a table, not a
-value, copies the whole table, replacing what `dest` holds under that name, kept values
-included.
+starts empty and copies from one table). A one-segment referenced symbol that names a
+table, not a value, copies the whole table, replacing what `dest` holds under that name,
+kept values included. A dotted one is inserted under its full text, as above, and replaces
+nothing.
 
 ### accessed_symbols — collect referenced symbol names
 

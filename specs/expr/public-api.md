@@ -1226,8 +1226,9 @@ impl<'de> serde::Deserialize<'de> for FormatString;  // accepts a string only
 `copy_used_symtab_values` copies each accessed symbol with the public
 `format_string::copy_symbol_value(symbol, source, dest)`, which walks `symbol` into
 `source` to the first value and copies it into `dest` at that path. Both keep a value
-`dest` already holds at the path rather than copying it again, while a `symbol` that
-names a table copies the whole table over what `dest` holds under that name (see
+`dest` already holds at the path rather than copying it again, while a one-segment
+`symbol` that names a table copies the whole table over what `dest` holds under that name,
+and a dotted one is inserted under its full text (see
 [format-string.md](format-string.md#copy_used_symtab_values--build-minimal-symbol-tables)).
 
 `FormatString` deserializes from a string and parses it with `FormatString::new`.

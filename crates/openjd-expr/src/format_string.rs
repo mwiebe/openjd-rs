@@ -619,9 +619,10 @@ impl FormatString {
 /// rather than once per argument. The kept value is the one a copy would
 /// give when `dest` is filled from `source` alone, as `openjd-model`'s
 /// `filter_symtab_for_step` and `filter_symtab_for_environment` fill it
-/// (each starts empty and copies from one table). A `symbol` that names a
-/// table, not a value, copies the whole table, replacing what `dest` holds
-/// under that name, kept values included.
+/// (each starts empty and copies from one table). A one-segment `symbol`
+/// that names a table, not a value, copies the whole table, replacing what
+/// `dest` holds under that name, kept values included. A dotted one is
+/// inserted under its full text as one key (below) and replaces nothing.
 ///
 /// E.g. for "Param.Name.upper", if source has Param.Name = "hello" (a Value),
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a
@@ -1566,13 +1567,34 @@ mod tests {
             Some(&ExprValue::ListInt(vec![9]))
         );
         assert_eq!(dest.get_value("Param.N"), Some(&ExprValue::Int(7)));
-        // A symbol naming a table copies the whole table over what dest
+        // A one-segment symbol naming a table copies the whole table over what dest
         // holds under that name, the kept value included.
         copy_symbol_value("Param", &src, &mut dest);
         assert_eq!(
             dest.get_value("Param.L"),
             Some(&ExprValue::ListInt(vec![1, 2, 3]))
         );
+    }
+
+    #[test]
+    fn copy_symbol_value_inserts_a_dotted_table_symbol_and_replaces_nothing() {
+        // A dotted symbol naming a table goes into `dest` as one top-level
+        // key whose name contains dots, so the value `dest` holds under
+        // the same path is kept.
+        let mut src = SymbolTable::new();
+        src.set("Task.Param.L", ExprValue::ListInt(vec![1, 2, 3]))
+            .unwrap();
+        let mut dest = SymbolTable::new();
+        dest.set("Task.Param.L", ExprValue::ListInt(vec![9]))
+            .unwrap();
+        copy_symbol_value("Task.Param", &src, &mut dest);
+        assert_eq!(
+            dest.get_value("Task.Param.L"),
+            Some(&ExprValue::ListInt(vec![9]))
+        );
+        let mut keys: Vec<&str> = dest.keys().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["Task", "Task.Param"]);
     }
 
     #[test]
