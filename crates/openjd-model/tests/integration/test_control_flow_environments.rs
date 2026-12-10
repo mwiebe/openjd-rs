@@ -2235,7 +2235,7 @@ steps:
         .unwrap()
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.template_dependency_index, n.environment.as_str()))
+        .map(|n| (n.step_template_dependency_index, n.environment.as_str()))
         .collect();
     assert_eq!(not_found, [(1, "Missing"), (2, "Gone")]);
     let jt = jt_ok(&src("\"true\""), HEADER);
@@ -2445,7 +2445,7 @@ steps:
         panic!("B should be pending");
     };
     let expected = [openjd_model::job::OptionalEntryNotFound {
-        template_dependency_index: 1,
+        step_template_dependency_index: 1,
         environment: "Missing".to_string(),
     }];
     let selection = p.environment_selection.as_ref().unwrap();
@@ -4482,7 +4482,7 @@ fn assert_b_bound(b: &Step) {
         .unwrap()
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.template_dependency_index, n.environment.as_str()))
+        .map(|n| (n.step_template_dependency_index, n.environment.as_str()))
         .collect();
     assert_eq!(not_found, [(2, "Missing")]);
     assert_eq!(
