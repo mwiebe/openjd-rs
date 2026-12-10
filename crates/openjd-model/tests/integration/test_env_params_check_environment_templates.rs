@@ -44,7 +44,7 @@ fn apply(
                 s.optional_entries_not_found.iter().map(move |n| {
                     format!(
                         "{prefix}steps[{i}] -> dependencies[{}] -> environment",
-                        n.dependency_index
+                        n.template_dependency_index
                     )
                 })
             })

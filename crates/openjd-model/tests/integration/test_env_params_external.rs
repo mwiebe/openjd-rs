@@ -13,10 +13,11 @@ use openjd_model::{AttachedEnvironmentTemplate, ModelError};
 
 use crate::env_params_common::{
     ambiguous, assert_errors, at, attached_env, below_minimum, check_err_and_create_err,
-    check_err_same_as_create, check_ok, create_err, create_ok, env, env_ok, ext_attachment,
-    ext_missing, job_env_ref, jt, left_out_refs, missing_attached_parameters_message,
-    missing_entry, none_declared, rendered_values, requests_ext, submission, table, template_ctx,
-    undeclared, Submission, CONDA, ENV_HEAD, HEAD, PLAIN_HEAD, STEP,
+    check_err_same_as_create, check_ok, create_err, create_ok, entered_unless_every, env, env_ok,
+    ext_attachment, ext_missing, job_env_ref, jt, left_out_refs,
+    missing_attached_parameters_message, missing_entry, none_declared, rendered_values,
+    requests_ext, submission, table, template_ctx, undeclared, Submission, CONDA, ENV_HEAD, HEAD,
+    PLAIN_HEAD, STEP,
 };
 
 /// The created Job, and the text of the warnings `check_environment_templates`
@@ -219,7 +220,7 @@ fn an_attached_on_request_environment_is_entered_by_requesting_steps() {
             Document::JobTemplate
         ]
     );
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(job, &job.steps[0]), None);
     assert_eq!(
         rendered_values(&job.steps[0]),
         ["EnvironmentTemplate[0]/Ext: Product=string:maya"]
@@ -227,7 +228,7 @@ fn an_attached_on_request_environment_is_entered_by_requesting_steps() {
     // The non-requesting Step neither enters it nor has to supply its
     // parameter without a default (§3.2.1, last paragraph).
     assert_eq!(
-        job.steps[1].entered_job_environments,
+        entered_unless_every(job, &job.steps[1]),
         Some(vec![job_env_ref("Own")])
     );
     assert_eq!(job.steps[1].environment_parameters, None);
@@ -568,7 +569,7 @@ fn an_unreachable_on_request_attachment_is_not_an_error() {
         ["EnvironmentTemplate[0] -> environment -> name: Environment 'Own' has the same name as a jobEnvironments entry of the Job Template, so no 'environment:' dependency of the Job Template can reach it (Template Schemas §3.2.1 item 4)."]
     );
     assert_eq!(
-        created.job.steps[0].entered_job_environments,
+        entered_unless_every(&created.job, &created.job.steps[0]),
         Some(vec![job_env_ref("Own")])
     );
 }
@@ -1153,7 +1154,7 @@ fn with_nothing_to_combine_the_job_is_unchanged() {
     let job = applied.job;
     assert_eq!(job.job_environments, None);
     assert_eq!(job.steps[0].environment_parameters, None);
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), None);
     assert_eq!(
         job,
         openjd_model::create_job(&s.jt, &s.params, &template_ctx(&s.jt)).unwrap()

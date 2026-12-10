@@ -635,7 +635,7 @@ impl<'a> Submission<'a> {
     }
 
     /// The Job from the Job Template alone: without the attached
-    /// Environments, and with no Step's `entered_job_environments` set.
+    /// Environments, and with no Step's `environment_statuses` set.
     fn job(&self, steps: Vec<job::Step>) -> job::Job {
         let jt = self.job_template;
         job::Job {

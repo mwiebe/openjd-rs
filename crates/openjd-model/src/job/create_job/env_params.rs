@@ -1383,7 +1383,7 @@ pub(crate) fn step3_resolve_entries(
         // Step, so only an optional one's `not_found` is ever returned.
         if matches!(e.target, EntryTarget::Absent) {
             state.not_found.push(OptionalEntryNotFound {
-                dependency_index: e.index,
+                template_dependency_index: e.index,
                 environment: e.name.to_string(),
             });
         }

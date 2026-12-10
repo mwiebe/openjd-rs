@@ -766,8 +766,9 @@ impl JobView {
 /// That each Step of `job`, created from `jt` with `envs` attached,
 /// records its Environments consistently: `environment_statuses` is `Some`
 /// exactly when a document lists `ENV_PARAMS`; its `Entered` entries of
-/// the Job (attached and Job Template ones), in order, are
-/// `entered_job_environments` (`None` standing for every one); and
+/// the Job (attached and Job Template ones), in order, are what
+/// `Job::entered_job_environments` lists (every Job Environment without
+/// statuses) and what `Step::enters_job_environment` answers; and
 /// `job_environment_documents` is `Some` exactly when an Environment
 /// Template is attached.
 pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
@@ -789,7 +790,13 @@ pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job
     for step in &job.steps {
         let Some(statuses) = &step.environment_statuses else {
             assert!(!any_lists_env_params, "Step {} has no statuses", step.name);
-            assert_eq!(step.entered_job_environments, None, "Step {}", step.name);
+            assert_eq!(
+                job.entered_job_environments(step),
+                every,
+                "Step {}",
+                step.name
+            );
+            assert_enters(step, &every, &every);
             continue;
         };
         assert!(any_lists_env_params, "Step {} has statuses", step.name);
@@ -802,18 +809,65 @@ pub fn assert_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job
                 environment: s.environment.clone(),
             })
             .collect();
-        let entered = step.entered_job_environments.as_ref().unwrap_or(&every);
-        assert_eq!(*entered, by_status, "Step {}", step.name);
+        assert_eq!(
+            job.entered_job_environments(step),
+            by_status,
+            "Step {}",
+            step.name
+        );
+        assert_enters(step, &every, &by_status);
     }
+}
+
+/// That `step.enters_job_environment` is true for each of `every` in
+/// `entered` and false for each other one.
+fn assert_enters(
+    step: &openjd_model::job::Step,
+    every: &[EnvironmentRef],
+    entered: &[EnvironmentRef],
+) {
+    for r in every {
+        assert_eq!(
+            step.enters_job_environment(&r.document, &r.environment),
+            entered.contains(r),
+            "Step {}, {}/{}",
+            step.name,
+            r.document,
+            r.environment
+        );
+    }
+}
+
+/// The Job Environments `step` of `job` enters, as
+/// `Job::entered_job_environments` lists them, or `None` when that is every
+/// Job Environment of the Job, in its order.
+pub fn entered_unless_every(
+    job: &Job,
+    step: &openjd_model::job::Step,
+) -> Option<Vec<EnvironmentRef>> {
+    let documents = JobView::of(job.clone()).environment_documents;
+    let every: Vec<EnvironmentRef> = job
+        .job_environments
+        .iter()
+        .flatten()
+        .zip(&documents)
+        .map(|(e, d)| EnvironmentRef {
+            document: d.clone(),
+            environment: e.name.clone(),
+        })
+        .collect();
+    let entered = job.entered_job_environments(step);
+    (entered != every).then_some(entered)
 }
 
 /// What one job creation of a [`ValidationThenCreation`] gives.
 pub enum Created<'a> {
     /// It succeeds.
     Ok,
-    /// It succeeds, and Step 0's `entered_job_environments` is `None`.
+    /// It succeeds, and Step 0 enters every Job Environment.
     Entered,
-    /// It succeeds, and Step 0's `entered_job_environments` is empty.
+    /// It succeeds, the Job has Job Environments, and Step 0 enters none of
+    /// them.
     Disabled,
     /// It fails with exactly these errors, for the [`model`] of its attachments.
     Err(&'a [&'a str]),
@@ -884,9 +938,22 @@ impl<'a> ValidationThenCreation<'a> {
             }
             let created = create_ok(&self.jt, self.envs, params);
             match outcome {
-                Created::Entered => assert_eq!(created.job.steps[0].entered_job_environments, None),
+                Created::Entered => assert_eq!(
+                    entered_unless_every(&created.job, &created.job.steps[0]),
+                    None
+                ),
                 Created::Disabled => {
-                    assert_eq!(created.job.steps[0].entered_job_environments, Some(vec![]))
+                    assert!(created
+                        .job
+                        .job_environments
+                        .iter()
+                        .flatten()
+                        .next()
+                        .is_some());
+                    assert_eq!(
+                        created.job.entered_job_environments(&created.job.steps[0]),
+                        vec![]
+                    )
                 }
                 _ => {}
             }
@@ -1140,7 +1207,8 @@ pub enum Expect {
     Enters(usize, Document, &'static str, bool),
     /// [`entered_own`] of the Step is exactly these names.
     EnteredOwn(usize, &'static [&'static str]),
-    /// The Step's `entered_job_environments` is exactly this.
+    /// What `Job::entered_job_environments` gives for the Step, with `None`
+    /// for every Job Environment ([`entered_unless_every`]).
     Environments(usize, Option<Vec<EnvironmentRef>>),
     /// [`left_out_refs`] of the Step is exactly this.
     LeftOut(usize, Vec<EnvironmentRef>),
@@ -1187,7 +1255,9 @@ impl Expect {
                 assert!(!steps[*s].enters_job_environment(document, name))
             }
             Expect::EnteredOwn(s, names) => assert_eq!(entered_own(&created.job, *s), *names),
-            Expect::Environments(s, refs) => assert_eq!(steps[*s].entered_job_environments, *refs),
+            Expect::Environments(s, refs) => {
+                assert_eq!(entered_unless_every(&created.job, &steps[*s]), *refs)
+            }
             Expect::LeftOut(s, refs) => assert_eq!(left_out_refs(created, *s), *refs),
             Expect::NothingLeftOut(s) => {
                 assert!(left_out_refs(created, *s).is_empty());

@@ -258,6 +258,9 @@ Returned by `createJob`. All format strings are resolved.
 | `jobEnvironments` | `Environment[]` |
 | `parameters` | `Map<string, ExprValue>` |
 
+`Job.enteredJobEnvironments(stepIndex)` returns the Job Environments the Step at that 0-based index
+enters, as `{document, environment}[]` (see below).
+
 #### `Job.toJSON()` with `ENV_PARAMS`
 
 `Job.toJSON()` serializes the Rust `job::Job` with serde, so a Step carries the ENV_PARAMS fields
@@ -268,16 +271,18 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   `values` is the transport symbol table, one entry per parameter. As for `resolvedSymTab`, each
   `values` entry reaches JS as a `Map` with keys `name`, `type` and `value`, since
   serde-wasm-bindgen delivers a JSON object held as `serde_json::Value` as a `Map`.
-- `enteredJobEnvironments`, present only for a Step whose Sessions do not enter every Job Environment: a list
-  of `{document, environment}`, the Job Environments it enters.
 - `environmentStatuses`, present exactly when the Job Template lists `ENV_PARAMS`, even for a Step
   that considered no Environment: `{environments, optionalEntriesNotFound}`, where `environments`
   lists every Environment the Step considered, in the Job's Environment order, as
   `{document, environment, scope, status, exclusiveGroup, supersededBy}` (`scope` is `JOB` or
   `STEP`, `status` is `ENTERED`, `DECLINED`, `DISABLED` or `SUPERSEDED`; `exclusiveGroup` and
   `supersededBy` only when set), and `optionalEntriesNotFound` lists the `required: false`
-  `environment:` entries that named no Environment as `{dependencyIndex, environment}`, left out
-  when there are none (see [job-types.md](../model/job-types.md#environment-statuses-and-discarded-host-requirements-env_params)).
+  `environment:` entries that named no Environment as `{templateDependencyIndex, environment}`,
+  where `templateDependencyIndex` indexes the Step template's `dependencies`, left out when there
+  are none. The statuses are the only record of the Job Environments a Step enters:
+  `Job.enteredJobEnvironments(stepIndex)` lists them as `{document, environment}` objects, in the
+  Job's Environment order, every Job Environment for a Step without `environmentStatuses`, and
+  throws for an index that names no Step (see [job-types.md](../model/job-types.md#environment-statuses-and-discarded-host-requirements-env_params)).
 - `discardedHostRequirements`, present only for a Step with host requirements that resolved to
   nothing and were discarded (Template Schemas §3.3): a list of `{environment, kind, name}`, the
   Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or
@@ -299,8 +304,9 @@ decode error that names `enableIf` and its path (`steps[0] -> dependencies[0] ->
 must be ...`).
 
 `createJob` takes no Environment Templates and returns only the Job (see Job Creation), so the
-Environments an `enableIf` disables or a group supersedes are left out of a Step's
-`enteredJobEnvironments` and `stepEnvironments`, and its `environmentStatuses` says why.
+Environments an `enableIf` disables or a group supersedes are left out of
+`Job.enteredJobEnvironments(stepIndex)` and the Step's `stepEnvironments`, and its
+`environmentStatuses` says why.
 
 #### `Step`
 
@@ -311,7 +317,6 @@ Environments an `enableIf` disables or a group supersedes are left out of a Step
 | `taskCount` | `number` |
 | `dependencies` | `string[]` |
 | `stepEnvironments` | `Environment[]` |
-| `enteredJobEnvironments` | `{document, environment}[] \| undefined` (see above) |
 | `hostRequirements` | `{amounts, attributes} \| undefined` (see above) |
 
 #### `Environment`

@@ -384,8 +384,10 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
 
 The Session enters exactly the Environments its caller passes, in the order passed; no API
 of this crate takes "the Job's Environments". With `ENV_PARAMS` the caller passes a Step's
-Environment set: the combined `job::Job::job_environments` entries the Step enters
-(`job::Step::enters_job_environment`), in Job order, then the Step's `step_environments`. Job
+Environment set: the combined Job Environments the Step enters
+(`job::Job::entered_job_environments`, in that order; for a Job from `create_job`, the
+`job::Job::job_environments` entries for which `job::Step::enters_job_environment` holds, in Job
+order), then the Step's `step_environments`. Job
 creation decides that set (see
 [job-creation.md](../model/job-creation.md#environments-and-their-values-env_params)); the
 Session never sees an Environment that is left out of it. A Session may run a Step's Tasks

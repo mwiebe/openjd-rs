@@ -22,7 +22,7 @@ use openjd_model::CallerLimits;
 
 use crate::env_params_common::{
     amount_conflict, assert_errors, at, check_err, check_ok, create, create_err, create_ok,
-    doc_expect, entered_own, gate, job_env_ref, job_err, jt, left_out_refs,
+    doc_expect, entered_own, entered_unless_every, gate, job_env_ref, job_err, jt, left_out_refs,
     left_out_step_environments, missing_attached_parameters_message, missing_parameters_message,
     rendered_values, submission, table, template_ctx, two_wrap_layers, Expect, Stages, ENV_HEAD,
     HEAD, RUN, STEP, WRAP, WRAP_ENV_HEAD, WRAP_HEAD,
@@ -815,7 +815,7 @@ steps:
     // A supplies Packages and enters Conda, with its values and its host
     // requirements.
     assert_eq!(entered_own(job, 0), ["First", "Conda"]);
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(job, &job.steps[0]), None);
     assert_eq!(
         rendered_values(&job.steps[0]),
         ["JobTemplate/Conda: Packages=string:colmap"]
@@ -827,7 +827,7 @@ steps:
     for s in [1, 2] {
         assert_eq!(entered_own(job, s), ["First"]);
         assert_eq!(
-            job.steps[s].entered_job_environments,
+            entered_unless_every(job, &job.steps[s]),
             Some(vec![job_env_ref("First")])
         );
         assert_eq!(job.steps[s].environment_parameters, None);
@@ -1002,7 +1002,10 @@ fn a_job_environments_enable_if_runs_under_the_caller_limits() {
                 &[&at("jobEnvironments[0] -> enableIf", message)],
             );
             let created = s.create().unwrap();
-            assert_eq!(created.job.steps[0].entered_job_environments, None);
+            assert_eq!(
+                entered_unless_every(&created.job, &created.job.steps[0]),
+                None
+            );
         },
     );
 }
@@ -1302,7 +1305,10 @@ fn check_environment_templates_counts_only_certainly_entered_environments() {
     });
     // Job creation applies the expression: false for this Job's name.
     let created = create_ok(&gpu_step, &[&gpu_att("\"Job.Name == 'K'\"")], &[]);
-    assert_eq!(created.job.steps[0].entered_job_environments, Some(vec![]));
+    assert_eq!(
+        entered_unless_every(&created.job, &created.job.steps[0]),
+        Some(vec![])
+    );
 }
 
 /// Steps whose effective values for the parameters an `enableIf` reads are
