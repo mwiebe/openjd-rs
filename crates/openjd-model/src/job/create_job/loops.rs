@@ -783,7 +783,7 @@ fn job_loop_and_template<'a>(
 
 /// A [`BindContext`] over the job symbol table `symtab`, for `job`.
 macro_rules! bind_context {
-    ($jt:expr, $ctx:expr, $symtab:expr, $has_expr:expr, $limits:expr, $job:expr) => {
+    ($jt:expr, $ctx:expr, $symtab:expr, $has_expr:expr, $limits:expr) => {
         BindContext {
             jt: $jt,
             ctx: $ctx,
@@ -791,7 +791,6 @@ macro_rules! bind_context {
             has_expr: $has_expr,
             limits: $limits,
             budgets: EvalBudgets::from_ctx($ctx),
-            job_environment_count: $job.job_environments.as_ref().map_or(0, Vec::len),
         }
     };
 }
@@ -865,7 +864,7 @@ pub fn advance_loop_binding(
     let (symtab, has_expr) =
         job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(misuse)?;
     let limits = EffectiveLimits::from_context(ctx);
-    let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits, job);
+    let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits);
     bind_loop(&cx, job_loop.entry_index, l, Some(job_loop), inputs).map_err(|f| {
         f.into_binding_error(
             &name,
@@ -1099,7 +1098,7 @@ pub fn start_iteration(
     let (symtab, has_expr) =
         job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(misuse)?;
     let limits = EffectiveLimits::from_context(ctx);
-    let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits, job);
+    let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits);
     let entry = job_loop.entry_index;
     let n = progress.iteration;
     let mut built: Vec<Option<job::Step>> = vec![None; l.body().len()];
@@ -1288,7 +1287,7 @@ pub fn advance_body_step_binding(
     let (symtab, has_expr) =
         job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(instance_err)?;
     let limits = EffectiveLimits::from_context(ctx);
-    let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits, job);
+    let cx = bind_context!(job_template, ctx, &symtab, has_expr, &limits);
     // A pending instance keeps its selection in its binding.
     let site = body_site(
         l,

@@ -763,7 +763,6 @@ fn reduce_to_name(step: &mut Step) {
     step.dependencies = None;
     step.resolved_symtab = None;
     step.environment_parameters = None;
-    step.entered_job_environments = None;
     step.environment_statuses = None;
     step.discarded_host_requirements = Vec::new();
     step.output_variables = declares_outputs.then(Vec::new);
@@ -4463,7 +4462,6 @@ steps:
         b.dependencies = Some(vec![openjd_model::job::StepDependency {
             depends_on: "X".into(),
         }]);
-        b.entered_job_environments = Some(Vec::new());
         b.path_inputs = vec![openjd_model::job::PathInput {
             symbol: "Steps.A.RawOutput.P".into(),
             ty: openjd_expr::ExprType::PATH,
@@ -4474,7 +4472,7 @@ steps:
         assert!(b.script.actions.on_run.cancelation.is_some());
         assert!(b.step_environments.is_some() && b.host_requirements.is_some());
         assert!(b.dependencies.is_some() && b.environment_parameters.is_some());
-        assert!(b.entered_job_environments.is_some() && !b.path_inputs.is_empty());
+        assert!(!b.path_inputs.is_empty());
         assert!(b.environment_statuses.is_some() && !b.discarded_host_requirements.is_empty());
         reduce_to_name(&mut b);
         assert_eq!(b.name, "B");
@@ -4487,7 +4485,7 @@ steps:
         assert_eq!(b.script.actions.on_run.command.raw(), "");
         assert!(b.step_environments.is_none() && b.host_requirements.is_none());
         assert!(b.dependencies.is_none() && b.environment_parameters.is_none());
-        assert!(b.entered_job_environments.is_none() && b.path_inputs.is_empty());
+        assert!(b.path_inputs.is_empty());
         assert!(b.parameter_space.is_none() && b.resolved_symtab.is_none());
         assert!(b.environment_statuses.is_none() && b.discarded_host_requirements.is_empty());
         // A skipped instance stays skipped.
