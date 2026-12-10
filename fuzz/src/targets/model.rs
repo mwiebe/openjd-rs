@@ -278,15 +278,18 @@ pub fn pipeline(
     // document, and records statuses exactly for a Job Template that lists
     // ENV_PARAMS. Without ENV_PARAMS the Job has no `environment:` entries
     // and no Environment parameters, every Step enters every Environment
-    // of the Job, and job creation discards no host requirements.
+    // of the Job, and job creation discards no host requirements. With
+    // CONTROL_FLOW, a Step whose Environment selection is not applied yet
+    // (pending its enableIf, or skipped) has no statuses yet.
     oracle!(
         job.job_environment_documents.is_none(),
         "a Job with nothing attached names its Environments' documents"
     );
     let lists_env_params = template.profile().has_extension(ModelExtension::EnvParams);
     for step in &job.steps {
+        let selection_pending = !step.binding.is_bound() && step.environment_statuses.is_none();
         oracle!(
-            step.environment_statuses.is_some() == lists_env_params,
+            step.environment_statuses.is_some() == lists_env_params || selection_pending,
             "step {:?}: environment statuses present is not the template listing ENV_PARAMS",
             step.name
         );
