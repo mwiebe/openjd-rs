@@ -703,6 +703,9 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   statuses, which those accessors read as every Job Environment, as for a Job without `ENV_PARAMS`; the CLI enters a
   Step's Job Environments only once the Step is bound, and `openjd summary` lists a Step's Environments only once
   they are decided.
+* Restacked onto `env-params-full` at `4f8fb882`, which renames `OptionalEntryNotFound::template_dependency_index`
+  to `step_template_dependency_index` (JSON `stepTemplateDependencyIndex`, and the `openjd summary --output json`
+  key `step_template_dependency_index`). The prototype's tests read the field under its new name.
 
 ### Model specs to update
 
