@@ -87,7 +87,6 @@ pub struct Step {
     pub dependencies: Option<Vec<StepDependency>>,
     pub resolved_symtab: Option<SerializedSymbolTable>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>, // ENV_PARAMS
-    pub entered_job_environments: Option<Vec<EnvironmentRef>>,            // ENV_PARAMS
 }
 ```
 
@@ -146,21 +145,30 @@ resolved (§4.5 item 3); a RANGE_EXPR value is its canonical form; a FLOAT keeps
 written with. A Session binds each value as `Env.Param.<name>` (path-mapped) and
 `Env.RawParam.<name>` (unmapped), with `bind_environment_parameter`.
 
-`Step::entered_job_environments` lists the Job Environments the Step's Sessions enter, in
-`Job::job_environments` order: those that apply to the Step by their `activation` and the Step's
-entries (§4 item 4, §3.2 item 3.2), less any whose own `enableIf` is `false` for the Step and any
-that an earlier member of its `exclusiveGroup` supersedes (§4 items 6 and 7). `None` means every
-Job Environment; a Job from `create_job` never holds `Some` of the full list, so the field can be
-compared directly (`Step::enters_same_job_environments`). `Step::enters_job_environment(document, name)` answers
-for one Environment, and `Step::environment_parameters_for(document, name)` gives its values. The
-Step's own `step_environments` are entered after these and are not listed; one whose `enableIf` is
-`false` for the Step is left out of `step_environments` (`None` when none remain). Neither
-`activation` nor `enableIf` is copied to `job::Environment`. `openjd summary` shows each Step's
-set from this field.
+The Job Environments a Step's Sessions enter are those that apply to the Step by their
+`activation` and the Step's entries (§4 item 4, §3.2 item 3.2), less any whose own `enableIf` is
+`false` for the Step and any that an earlier member of its `exclusiveGroup` supersedes (§4 items 6
+and 7); job creation lists them in `Job::job_environments` order. The Step's
+[`environment_statuses`](#environment-statuses-and-discarded-host-requirements-env_params) are the
+only record of them, and three methods read them. `Job::entered_job_environments(&self, step)`
+lists them as `EnvironmentRef`s: every Job Environment, in order and named by
+`Job::job_environment_documents`, when the statuses are `None`, else the statuses' `Entered` rows
+whose scope is not `Step`, in the statuses' order (the Job's order for a Job from `create_job`),
+read as written: a decoded Step's rows are not checked against `job_environments`. It is on `Job`
+because only the Job knows its Job Environments. `Step::enters_job_environment(document, name)`
+answers whether the Step enters one Environment: when the statuses have an `Entered` row for it
+whose scope is not `Step`, or, when they are `None`, for any name, since a Step alone does not know
+the Job's Environments. `Step::environment_parameters_for(document, name)` gives the Step's values
+for one. `Step::enters_same_job_environments` compares two Steps' entered rows, in order; a Step
+with statuses and one without compare unequal, since a Step alone cannot tell whether its rows are
+every Job Environment. The Step's own `step_environments` are entered after the Job Environments
+and are not listed; one whose `enableIf` is `false` for the Step is left out of
+`step_environments` (`None` when none remain). Neither `activation` nor `enableIf` is copied to
+`job::Environment`. `openjd summary` shows each Step's set from its statuses.
 
-Both fields are `#[serde(default, skip_serializing_if = "Option::is_none")]`, so a Job whose Steps
-have no Environment parameter values and enter every Job Environment serializes with neither key.
-They take part in the derived `PartialEq` and `Hash` of `Step`.
+`environment_parameters` is `#[serde(default, skip_serializing_if = "Option::is_none")]`, so a Job
+whose Steps have no Environment parameter values serializes without the key. It takes part in the
+derived `PartialEq` and `Hash` of `Step`.
 
 ### Environment statuses and discarded host requirements (ENV_PARAMS)
 
@@ -179,12 +187,14 @@ pub struct StepEnvironmentStatus {        // {"document": {...}, "environment": 
     pub document: Document,               //  "scope": "ATTACHED", "status": "SUPERSEDED",
     pub environment: String,              //  "exclusiveGroup": "G", "supersededBy": {...}}
     pub scope: EnvironmentScope,          // ATTACHED | JOB | STEP, #[non_exhaustive]
-    pub status: EnvironmentStatus,        // ENTERED | DECLINED | DISABLED | SUPERSEDED | NOT_KNOWN
+    pub status: EnvironmentStatus,        // ENTERED | DECLINED | DISABLED | SUPERSEDED | NOT_KNOWN,
+                                          //   #[non_exhaustive]; any other variant name decodes as
+                                          //   Unrecognized, which is not written
     pub exclusive_group: Option<String>,  // skipped when None
     pub superseded_by: Option<SupersedingEnvironment>, // skipped when None
 }
 pub struct SupersedingEnvironment { pub document: Document, pub environment: String, pub scope: EnvironmentScope }
-pub struct OptionalEntryNotFound { pub dependency_index: usize, pub environment: String }
+pub struct OptionalEntryNotFound { pub template_dependency_index: usize, pub environment: String }
 pub struct DiscardedHostRequirement {     // {"environment": {...}, "kind": "AMOUNT", "name": ...}
     pub environment: Option<EnvironmentRef>, pub kind: HostRequirementKind, pub name: String,
 }
@@ -197,12 +207,26 @@ exactly when the Job Template or an attached Environment Template lists `ENV_PAR
 Step that considered nothing; `None` means every Environment behaves as `ALWAYS` and is entered.
 `Step::discarded_host_requirements` lists the requirements resolved to nothing (§3.3). Each is
 left out of the JSON when `None` or empty, so a Job without ENV_PARAMS and with nothing attached
-serializes as before. The serialized names are a stored contract; both enums are
-`#[non_exhaustive]`, and a reader built before a variant was added rejects JSON that holds it.
-`NOT_KNOWN` is given only by `known_environment_statuses`, never by job creation.
-`entered_job_environments` is built from the same statuses: their `Entered` Environments of the
-Job, in order, or `None` when that is every one. Job creation reports no warnings;
-`check_environment_templates` returns them.
+serializes as before. The serialized names are a stored contract: a scheduler may persist them.
+Both enums are `#[non_exhaustive]`. `Entered` is the only status whose Job Environment a Session
+enters: for a row of a scope other than `Step`, every other status, including one a later version
+adds, means it is not entered. So a reader decodes a status it does not know as
+`EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader built before a status
+was added still enters the right Job Environments. The Step Environments a Session enters are the
+Step's `step_environments`; its `Step`-scope rows only record them (a disabled one is left out of
+`step_environments` and has a `Disabled` row), and for a Job from `create_job` each row of a Step
+Environment in `step_environments` is `Entered`. Job creation
+never writes `Unrecognized`, and serializing it is an error, so a reader cannot write back a
+status it lost. An unknown `scope` or `document` kind names an Environment the reader cannot
+identify, so it rejects the whole Step. `NOT_KNOWN` is given only by `known_environment_statuses`,
+never by job creation. `template_dependency_index` is an entry's 0-based index in the Step
+template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::dependencies`
+keeps only the `step:` entries, so it is not an index into that list. Job creation reports no
+warnings; `check_environment_templates` returns them.
+
+The Session runtime reads none of this: a caller that runs a Step enters the Job Environments
+`Job::entered_job_environments` lists for it, in that order, then the Step's own Step
+Environments.
 
 **Equality.** A Session may run Tasks of two Steps without exiting and entering Job Environments
 between them only when they enter the same Job Environments (`Step::enters_same_job_environments`) and their
@@ -467,7 +491,7 @@ pub struct StepDependency {
 | Template Type | Job Type | Key Differences |
 |--------------|----------|----------------|
 | `template::JobTemplate` | `job::Job` | `name` is `String` not `FormatString`; parameters carry resolved values; `parameters` is `IndexMap` |
-| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved and combined with the entered Environments' (§3.3.3); carries `resolved_symtab: Option<SerializedSymbolTable>`; `environment:` dependency entries become `environment_parameters` / `entered_job_environments`; a Step Environment whose `enableIf` is `false` is dropped |
+| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved and combined with the entered Environments' (§3.3.3); carries `resolved_symtab: Option<SerializedSymbolTable>`; `environment:` dependency entries become `environment_parameters` / `environment_statuses`; a Step Environment whose `enableIf` is `false` is dropped |
 | `template::StepScript` | `job::StepScript` | Structurally identical; action fields remain `FormatString` |
 | `template::Environment` | `job::Environment` | `variables` values remain `FormatString` (session-scope); adds `resolved_symtab` |
 | `template::HostRequirements` | `job::HostRequirements` | `min`/`max` are `f64`; `any_of`/`all_of` are `Vec<String>`, from either `template::AttributeValues` form; with ENV_PARAMS a requirement that resolves to nothing is discarded (see above) |

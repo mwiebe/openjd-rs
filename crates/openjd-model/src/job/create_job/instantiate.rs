@@ -234,7 +234,6 @@ pub(super) fn instantiate_step<'a>(
         resolved_symtab: None,
         // Set once the Environments are decided.
         environment_parameters: None,
-        entered_job_environments: None,
         environment_statuses: None,
         discarded_host_requirements: Vec::new(),
     };

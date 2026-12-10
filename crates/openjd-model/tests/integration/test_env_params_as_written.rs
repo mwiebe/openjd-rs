@@ -15,7 +15,7 @@
 //! `test_env_params_check_environment_templates::path_values_of_any_form_are_used_as_given`.
 
 use crate::env_params_common::{
-    at, check, check_err, check_ok, create_ok, entered_own, env_ok,
+    at, check, check_err, check_ok, create_ok, entered_own, entered_unless_every, env_ok,
     missing_attached_parameters_message, rendered_values, ENV_HEAD, HEAD, RUN,
 };
 
@@ -183,7 +183,7 @@ fn an_attachments_enable_if_reads_a_backslash_literal_as_written() {
         );
         check_ok(&jt, &[&env]);
         let job = create_ok(&jt, &[&env], &[]).job;
-        assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
+        assert_eq!(entered_unless_every(&job, &job.steps[0]), Some(vec![]));
         // With a second backslash, P differs, the enableIf is true, and E
         // is entered (`None`: every Environment of the Job).
         let jt = format!(
@@ -192,7 +192,7 @@ fn an_attachments_enable_if_reads_a_backslash_literal_as_written() {
             supplied_q.replace(r"C:\x", r"C:\\x")
         );
         let job = create_ok(&jt, &[&env], &[]).job;
-        assert_eq!(job.steps[0].entered_job_environments, None);
+        assert_eq!(entered_unless_every(&job, &job.steps[0]), None);
     }
 }
 

@@ -875,7 +875,7 @@ Template validation rejects an `ALWAYS` Environment with a group (§4 item 7). W
 is disabled or superseded for a Step, that Step's Sessions do not enter it: it is not entered or
 exited, sets no `variables`, gets no values, and adds no host requirements; its values for the
 Step are not checked (§3.2.2 item 3), the single-layer rule does not count it, and
-`job::Step::entered_job_environments` and `environment_parameters` leave it out. It still applies to the Step,
+`Job::entered_job_environments` and `environment_parameters` leave it out. It still applies to the Step,
 so constraint 7 holds for it (step 5), and so does constraint 5 for the Step's entry for it.
 `Job.EnvNames` lists every Environment of the Job whatever its `enableIf` (§7.3.1).
 
@@ -1035,10 +1035,9 @@ Job creation returns the combined Job, and reports no warnings
   references. Job creation runs the carried-forward resolved-value checks on each
   attachment's Environment as on a Job Environment (see [Resolved-value checks on
   carried-forward fields](#resolved-value-checks-on-carried-forward-fields)). Each
-  Step's `environment_parameters` are its values in that order, its
-  `entered_job_environments` lists the Environments of the Job it enters after step 6, or is
-  `None` when it enters every one (see [job-types.md](job-types.md#step)), and its
-  `host_requirements` are step 8's. The Job's `extensions` are the Job Template's.
+  Step's `environment_parameters` are its values in that order, and its `host_requirements`
+  are step 8's. `Job::entered_job_environments(step)` lists the Environments of the Job it
+  enters after step 6, from its statuses (see [job-types.md](job-types.md#step)). The Job's `extensions` are the Job Template's.
 - `Job::job_environment_documents` gives the document of each of `job_environments`, index
   for index, or is `None` when nothing is attached (every one is the Job Template's).
 - `Step::environment_statuses`, when the Job Template or an attachment lists `ENV_PARAMS`
@@ -1057,9 +1056,10 @@ Job creation returns the combined Job, and reports no warnings
   | its own `enableIf` is `false` (step 6) | `Disabled` |
 
   It also lists in `optional_entries_not_found` each enabled `required: false` entry that named
-  no Environment (step 3), which has no effect. The entered list on `job::Step::entered_job_environments` and
-  the entered Environments step 7 and step 8 read come from the same statuses, so the three
-  cannot disagree. A Step that is stopped fails job creation, so no status of it is returned.
+  no Environment (step 3), which has no effect; its `template_dependency_index` indexes the
+  Step template's `dependencies`. The statuses are built from the same decisions steps 7 and 8
+  read, so the Environments they mark `Entered` are the ones those steps count. A Step that is
+  stopped fails job creation, so no status of it is returned.
 - `Step::discarded_host_requirements` gives the requirements that resolved to nothing and
   were discarded (`DiscardedHostRequirement`, §3.3): the Step's own first, then each entered
   Environment's in Job order.

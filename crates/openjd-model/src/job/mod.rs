@@ -183,30 +183,6 @@ pub struct Step {
     /// [`Step::environment_parameters_equal`], not with `==`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
-    /// The Job Environments this Step's Sessions enter (`ENV_PARAMS`,
-    /// Template Schemas §4 item 4, §3.2.2), in the order of
-    /// [`Job::job_environments`]: every one with `activation: ALWAYS` or from
-    /// an Environment Template that does not list `ENV_PARAMS`, which behaves
-    /// as `ALWAYS` and on which a disabled entry has no effect (§4 item 4),
-    /// every one with `activation: BY_DEFAULT` that the Step does not decline
-    /// with a disabled `environment:` entry (§3.2 item 3.2), and every one with
-    /// `activation: ON_REQUEST` that an enabled entry of the Step requests,
-    /// less any whose own
-    /// `enableIf` (§4 item 6) is `false` for the Step (for an `ALWAYS` one,
-    /// that is a job-creation error, §3.2.2 item 6) and any that an earlier
-    /// one of its `exclusiveGroup` supersedes (§4 item 7). Each names an
-    /// entry of `Job::job_environments` by `(document, environment)`.
-    ///
-    /// `None` means every Job Environment, which is every Step of a Job
-    /// whose documents use no `activation: ON_REQUEST`, no Environment
-    /// `enableIf` or `exclusiveGroup`, and no disabled `environment:` entry,
-    /// so such a Job serializes exactly as before. A Job from
-    /// [`create_job`](crate::create_job()) never holds `Some` of the full
-    /// list, so [`Step::enters_same_job_environments`] can compare the field directly.
-    /// The Step's own `step_environments` are also in its Environment set,
-    /// entered after these, and are not listed here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entered_job_environments: Option<Vec<EnvironmentRef>>,
     /// What job creation decided about this Step's Environments
     /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3 to 6): every
     /// Environment it considered, in the Job's Environment order, with
@@ -221,10 +197,10 @@ pub struct Step {
     /// and every Step Environment, and no entry can name a missing one.
     /// `None` is not serialized, so such a Job serializes without the key.
     ///
-    /// Job creation builds [`entered_job_environments`](Self::entered_job_environments)
-    /// from the same decisions: with `Some`, it lists the `Entered`
-    /// Environments of scope `Attached` and `Job`, in order, or is `None`
-    /// when that is every Job Environment.
+    /// These statuses are the only record of which Job Environments the
+    /// Step's Sessions enter: [`Step::enters_job_environment`],
+    /// [`Step::enters_same_job_environments`] and
+    /// [`Job::entered_job_environments`] read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     /// The host requirements that resolved to nothing for this Step and
@@ -236,16 +212,78 @@ pub struct Step {
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
 }
 
+impl Job {
+    /// The Job Environments that `step`, one of this Job's
+    /// [`steps`](Self::steps), enters (`ENV_PARAMS`, Template Schemas §4
+    /// item 4, §3.2.2). For a Job from [`create_job`](crate::create_job())
+    /// they are, in the order of
+    /// [`job_environments`](Self::job_environments): every one with
+    /// `activation: ALWAYS` or from an Environment Template that does not
+    /// list `ENV_PARAMS`, which behaves as `ALWAYS` and on which a disabled
+    /// entry has no effect (§4 item 4), every one with `activation:
+    /// BY_DEFAULT` that the Step does not decline with a disabled
+    /// `environment:` entry (§3.2 item 3.2), and every one with `activation:
+    /// ON_REQUEST` that an enabled entry of the Step requests, less any whose
+    /// own `enableIf` (§4 item 6) is `false` for the Step and any that an
+    /// earlier one of its `exclusiveGroup` supersedes (§4 item 7).
+    ///
+    /// With [`Step::environment_statuses`] `None` (no document of the Job
+    /// lists `ENV_PARAMS`), that is every entry of `job_environments`, each
+    /// named by its entry of
+    /// [`job_environment_documents`](Self::job_environment_documents), or
+    /// by [`Document::JobTemplate`] when that is `None`. Otherwise it is the
+    /// statuses' [`EnvironmentStatus::Entered`] rows whose scope is not
+    /// [`EnvironmentScope::Step`], in the statuses' order, so a Job
+    /// Environment with no row, or with any other status, is not entered.
+    /// The rows are read as written: a decoded Step's rows are not checked
+    /// against `job_environments`, for order, repeats or names. The Step's
+    /// own `step_environments` are entered after these and are not
+    /// listed.
+    #[must_use]
+    pub fn entered_job_environments(&self, step: &Step) -> Vec<EnvironmentRef> {
+        match &step.environment_statuses {
+            None => self
+                .job_environments
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, env)| EnvironmentRef {
+                    document: self
+                        .job_environment_documents
+                        .as_ref()
+                        .and_then(|documents| documents.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                    environment: env.name.clone(),
+                })
+                .collect(),
+            Some(statuses) => statuses
+                .entered_job_environment_rows()
+                .map(|s| EnvironmentRef {
+                    document: s.document.clone(),
+                    environment: s.environment.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 impl Step {
     /// Whether this Step's Sessions enter the Job Environment `name`
-    /// declared by `document` (Template Schemas §4 item 4): true for every
-    /// Job Environment when [`entered_job_environments`](Self::entered_job_environments) is `None`,
-    /// else when it lists `(document, name)`.
+    /// declared by `document` (Template Schemas §4 item 4): true when
+    /// [`environment_statuses`](Self::environment_statuses) is `None` (no
+    /// document of the Job lists `ENV_PARAMS`, so its Steps enter every Job
+    /// Environment), whatever `document` and `name` are, since a Step does
+    /// not know the Job's Environments; else when the statuses have an
+    /// [`EnvironmentStatus::Entered`] row for `(document, name)` whose scope
+    /// is not [`EnvironmentScope::Step`]. A Job Environment with no row, or
+    /// with any other status, is not entered.
     #[must_use]
     pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
-        self.entered_job_environments.as_ref().is_none_or(|refs| {
-            refs.iter()
-                .any(|r| &r.document == document && r.environment == name)
+        self.environment_statuses.as_ref().is_none_or(|statuses| {
+            statuses
+                .entered_job_environment_rows()
+                .any(|s| &s.document == document && s.environment == name)
         })
     }
 
@@ -272,11 +310,30 @@ impl Step {
     /// Environments between them only when this holds and
     /// [`environment_parameters_equal`](Self::environment_parameters_equal) does.
     /// (Each Step's own `step_environments` are entered and exited around
-    /// its Tasks.) Compares
-    /// [`entered_job_environments`](Self::entered_job_environments), whose `None` is the full list.
+    /// its Tasks.)
+    ///
+    /// Compares the two Steps' [`environment_statuses`](Self::environment_statuses):
+    /// true when both are `None`, or when both are `Some` and their
+    /// [`EnvironmentStatus::Entered`] rows of a scope other than
+    /// [`EnvironmentScope::Step`] are equal, in order. The Steps of one Job
+    /// from [`create_job`](crate::create_job()) are either all `None` or
+    /// all `Some`. A Step with `None` and one with `Some` compare unequal
+    /// even when the `Some` Step enters every Job Environment, since a Step
+    /// does not know the Job's Environments ([`Job::entered_job_environments`]
+    /// does); that can cost an exit and enter that was not needed, but never
+    /// shares a Job Environment between Steps that enter different ones.
     #[must_use]
     pub fn enters_same_job_environments(&self, other: &Step) -> bool {
-        self.entered_job_environments == other.entered_job_environments
+        match (&self.environment_statuses, &other.environment_statuses) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a
+                .entered_job_environment_rows()
+                .map(|s| (&s.document, s.environment.as_str()))
+                .eq(b
+                    .entered_job_environment_rows()
+                    .map(|s| (&s.document, s.environment.as_str()))),
+            _ => false,
+        }
     }
 
     /// Whether this Step's effective Environment parameter values equal
@@ -543,8 +600,11 @@ fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
 }
 
 /// One Job Environment of a Job, named by the document that declares it
-/// and its `name` (`ENV_PARAMS`): the key of [`Step::entered_job_environments`], as of
-/// [`EnvironmentParameterValues`]. Names are unique within one document
+/// and its `name` (`ENV_PARAMS`): an element of
+/// [`Job::entered_job_environments`], and the key of
+/// [`EnvironmentParameterValues`]. Built from a decoded Step's statuses, it
+/// names what the row names, which need not be a Job Environment of the
+/// Job. Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

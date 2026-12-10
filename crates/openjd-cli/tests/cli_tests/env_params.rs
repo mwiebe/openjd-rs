@@ -2092,7 +2092,7 @@ fn summary_says_why_each_environment_is_not_entered() {
     );
     assert_eq!(
         json["optional_entries_not_found"],
-        serde_json::json!([{"dependency_index": 1, "environment": "Gpu"}])
+        serde_json::json!([{"template_dependency_index": 1, "environment": "Gpu"}])
     );
     // A Step with none of them has none of the keys.
     let json = run_json(&["summary", &plain_job(&dir), "--output", "json"]);

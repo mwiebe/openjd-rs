@@ -284,6 +284,22 @@ pub fn pipeline(
             "step {:?} without ENV_PARAMS discards host requirements",
             step.name
         );
+        // The statuses are the one record of what a Step enters, and the
+        // list and the per-Environment answer read them alike.
+        let entered = job.entered_job_environments(step);
+        oracle!(
+            lists_env_params || entered.len() == job.job_environments.as_ref().map_or(0, Vec::len),
+            "step {:?} without ENV_PARAMS leaves out a Job Environment",
+            step.name
+        );
+        for r in &entered {
+            oracle!(
+                step.enters_job_environment(&r.document, &r.environment),
+                "step {:?} lists {:?} but does not enter it",
+                step.name,
+                r.environment
+            );
+        }
     }
     surface(template, &job, &ctx);
     check_dependencies(&job);
