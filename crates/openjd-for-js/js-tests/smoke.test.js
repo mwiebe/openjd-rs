@@ -850,7 +850,7 @@ describe("createJob", () => {
     // Environment.
     expect(step.entered).toEqual(["E"]);
     expect(step.environmentStatuses.optionalEntriesNotFound).toEqual([
-      { templateDependencyIndex: 1, environment: "Absent" },
+      { stepTemplateDependencyIndex: 1, environment: "Absent" },
     ]);
   });
 

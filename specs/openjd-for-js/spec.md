@@ -277,9 +277,10 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   `{document, environment, scope, status, exclusiveGroup, supersededBy}` (`scope` is `JOB` or
   `STEP`, `status` is `ENTERED`, `DECLINED`, `DISABLED` or `SUPERSEDED`; `exclusiveGroup` and
   `supersededBy` only when set), and `optionalEntriesNotFound` lists the `required: false`
-  `environment:` entries that named no Environment as `{templateDependencyIndex, environment}`,
-  where `templateDependencyIndex` indexes the Step template's `dependencies`, left out when there
-  are none. The statuses are the only record of the Job Environments a Step enters:
+  `environment:` entries that named no Environment as
+  `{stepTemplateDependencyIndex, environment}`, where `stepTemplateDependencyIndex` indexes the
+  Step template's `dependencies`, left out when there are none. The statuses are the only record
+  of the Job Environments a Step enters:
   `Job.enteredJobEnvironments(stepIndex)` lists them as `{document, environment}` objects, in the
   Job's Environment order, every Job Environment for a Step without `environmentStatuses`, and
   throws for an index that names no Step (see [job-types.md](../model/job-types.md#environment-statuses-and-discarded-host-requirements-env_params)).

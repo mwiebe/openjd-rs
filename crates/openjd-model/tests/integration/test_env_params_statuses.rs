@@ -163,7 +163,7 @@ fn not_found(created: &JobView, step: usize) -> Vec<(usize, &str)> {
     created.environment_statuses[step]
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.template_dependency_index, n.environment.as_str()))
+        .map(|n| (n.step_template_dependency_index, n.environment.as_str()))
         .collect()
 }
 
@@ -865,7 +865,7 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
     assert_eq!(
         created.environment_statuses[0].optional_entries_not_found,
         [OptionalEntryNotFound {
-            template_dependency_index: 3,
+            step_template_dependency_index: 3,
             environment: "Cache".into(),
         }]
     );

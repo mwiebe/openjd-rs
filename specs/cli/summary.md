@@ -223,8 +223,8 @@ The `ENV_PARAMS` fields carry the same strings as the human-readable form:
 - `disabled_environments`: `{"name", "source", "status"}` objects, with `status`
   `disabled` or `superseded`, `"exclusive_group"` when the Environment has one, and
   `"superseded_by": {"name", "source"}` on a superseded one.
-- `optional_entries_not_found`: `{"template_dependency_index", "environment"}` objects, where
-  `template_dependency_index` indexes the Step template's `dependencies`.
+- `optional_entries_not_found`: `{"step_template_dependency_index", "environment"}` objects, where
+  `step_template_dependency_index` indexes the Step template's `dependencies`.
 - `host_requirements`: `{"amounts": [{"name", "min"?, "max"?}], "attributes": [{"name",
   "anyOf"?, "allOf"?}]}`, each list present when non-empty, with amounts as numbers.
 - `discarded_host_requirements`: `{"kind", "name", "environment"?}` objects, where `kind`

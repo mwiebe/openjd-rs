@@ -781,8 +781,9 @@ impl EnvParamsDetails<'_> {
             .filter(|s| s.status == S::Declined)
             .map(|s| named(&s.environment, status_source(s)));
         let not_found = self.statuses.optional_entries_not_found.iter().map(|n| {
-            let (i, name) = (n.template_dependency_index, &n.environment);
-            let json = serde_json::json!({"template_dependency_index": i, "environment": name});
+            let (i, name) = (n.step_template_dependency_index, &n.environment);
+            let json =
+                serde_json::json!({"step_template_dependency_index": i, "environment": name});
             (json, format!("dependencies[{i}]: {name}"))
         });
         let discarded = self.discarded.iter().map(|d| {

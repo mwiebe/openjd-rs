@@ -194,7 +194,7 @@ pub struct StepEnvironmentStatus {        // {"document": {...}, "environment": 
     pub superseded_by: Option<SupersedingEnvironment>, // skipped when None
 }
 pub struct SupersedingEnvironment { pub document: Document, pub environment: String, pub scope: EnvironmentScope }
-pub struct OptionalEntryNotFound { pub template_dependency_index: usize, pub environment: String }
+pub struct OptionalEntryNotFound { pub step_template_dependency_index: usize, pub environment: String }
 pub struct DiscardedHostRequirement {     // {"environment": {...}, "kind": "AMOUNT", "name": ...}
     pub environment: Option<EnvironmentRef>, pub kind: HostRequirementKind, pub name: String,
 }
@@ -219,7 +219,7 @@ Environment in `step_environments` is `Entered`. Job creation
 never writes `Unrecognized`, and serializing it is an error, so a reader cannot write back a
 status it lost. An unknown `scope` or `document` kind names an Environment the reader cannot
 identify, so it rejects the whole Step. `NOT_KNOWN` is given only by `known_environment_statuses`,
-never by job creation. `template_dependency_index` is an entry's 0-based index in the Step
+never by job creation. `step_template_dependency_index` is an entry's 0-based index in the Step
 template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::dependencies`
 keeps only the `step:` entries, so it is not an index into that list. Job creation reports no
 warnings; `check_environment_templates` returns them.
