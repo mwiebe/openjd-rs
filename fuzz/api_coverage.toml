@@ -56,7 +56,6 @@
 "openjd_sessions::TempDir::cleanup" = "creates and deletes real directories"
 "openjd_sessions::TempDir::new" = "creates and deletes real directories"
 "openjd_sessions::TempDir::path" = "creates and deletes real directories"
-"openjd_sessions::logging::log_section_banner" = "log emission only; no input parsing"
 "openjd_sessions::logging::log_subsection_banner" = "log emission only; no input parsing"
 "openjd_sessions::logging::timestamp_usec" = "log emission only; no input parsing"
 "openjd_sessions::LogContent::all" = "bitflags constants and helpers; no input"
