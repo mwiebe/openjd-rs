@@ -1419,8 +1419,9 @@ impl job::Step {
     /// Whether the Step's Sessions enter the Job Environment `name` of
     /// `document`: always when `environment_statuses` is `None`, else when
     /// it has an `Entered` row for it of a scope other than `Step`.
-    /// Meaningful for a bound Step: a pending one's `environment_statuses`
-    /// are `None` until its Environment selection is applied (CONTROL_FLOW).
+    /// Meaningful for a bound Step: with CONTROL_FLOW, a Step pending its
+    /// `enableIf`, or skipped, has `None` statuses, since its Environment
+    /// selection is not applied.
     #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
     /// The Step's `environment_parameters` entry for that Environment, if any.
     #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
