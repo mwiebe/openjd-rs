@@ -249,8 +249,9 @@ pub struct Step {
     /// the Step's Environment selection, kept on the Step when it is
     /// applied, once the Step's `enableIf` is `true` (RFC 0011
     /// `<Environment>` item 3), at job creation or at a later binding call,
-    /// and for a loop body Step instance when the instance is bound. `None`
-    /// until then, and for good for a skipped Step. The Step Environments
+    /// and for a loop body Step instance likewise once its `enableIf` is
+    /// `true` for the instance's iteration. `None` until then, and for good
+    /// for a skipped Step. The Step Environments
     /// are listed once the Step's remaining group decides their `enableIf`
     /// (`<Environment>` item 4), each `Entered` or `Disabled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,8 +359,9 @@ impl Step {
     /// is not [`EnvironmentScope::Step`]. A Job Environment with no row, or
     /// with any other status, is not entered. With `CONTROL_FLOW`, it is
     /// true for every Job Environment of a Step whose Environment selection
-    /// is not applied yet, as for [`Job::entered_job_environments`], so read
-    /// it for a [`StepBinding::Bound`] Step.
+    /// is not applied (pending its `enableIf`, or skipped), as for
+    /// [`Job::entered_job_environments`], so read it for a
+    /// [`StepBinding::Bound`] Step.
     #[must_use]
     pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
         self.environment_statuses.as_ref().is_none_or(|statuses| {
@@ -400,8 +402,8 @@ impl Step {
     /// [`EnvironmentScope::Step`] are equal, in order. The Steps of one Job
     /// from [`create_job`](crate::create_job()) are either all `None` or
     /// all `Some`, except that with `CONTROL_FLOW` a Step whose Environment
-    /// selection is not applied yet has `None` among bound Steps with
-    /// `Some`. A Step with `None` and one with `Some` compare unequal
+    /// selection is not applied (pending its `enableIf`, or skipped) has
+    /// `None` among bound Steps with `Some`. A Step with `None` and one with `Some` compare unequal
     /// even when the `Some` Step enters every Job Environment, since a Step
     /// does not know the Job's Environments ([`Job::entered_job_environments`]
     /// does); that can cost an exit and enter that was not needed, but never

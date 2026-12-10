@@ -388,7 +388,10 @@ impl JsJob {
     /// `{document, environment}` objects: every Job Environment for a Step
     /// without `environmentStatuses`, else its `ENTERED` rows of a scope
     /// other than `STEP` (`job::Job::entered_job_environments`). Throws for
-    /// an index that names no Step.
+    /// an index that names no Step. With `CONTROL_FLOW`, a Step pending its
+    /// `enableIf`, or skipped, has no `environmentStatuses`, so this lists
+    /// every Job Environment for it, which is not a decision about what it
+    /// enters.
     #[wasm_bindgen(js_name = "enteredJobEnvironments")]
     pub fn entered_job_environments(&self, step_index: usize) -> Result<JsValue, JsError> {
         let step = self.inner.steps.get(step_index).ok_or_else(|| {

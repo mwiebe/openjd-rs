@@ -283,7 +283,8 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   `values` is the transport symbol table, one entry per parameter. As for `resolvedSymTab`, each
   `values` entry reaches JS as a `Map` with keys `name`, `type` and `value`, since
   serde-wasm-bindgen delivers a JSON object held as `serde_json::Value` as a `Map`.
-- `environmentStatuses`, present exactly when the Job Template lists `ENV_PARAMS`, even for a Step
+- `environmentStatuses`, present exactly when the Job Template lists `ENV_PARAMS` (with
+  `CONTROL_FLOW`, once the Step's Environment selection is applied; see below), even for a Step
   that considered no Environment: `{environments, optionalEntriesNotFound}`, where `environments`
   lists every Environment the Step considered, in the Job's Environment order, as
   `{document, environment, scope, status, exclusiveGroup, supersededBy}` (`scope` is `JOB` or
@@ -302,10 +303,10 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   `ATTRIBUTE`.
 - `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
 - With `CONTROL_FLOW`, a Step pending its `enableIf` has neither `environmentStatuses` nor
-  `environmentParameters` yet, so `Job.enteredJobEnvironments(stepIndex)` lists every Job
-  Environment for it, which is not a decision about what it enters: its Environment selection,
-  made at Job creation, is in
-  `binding.environmentSelection` (with `environmentParameters`, and `environmentStatuses`, whose
+  `environmentParameters` yet, and a skipped Step has neither for good, so
+  `Job.enteredJobEnvironments(stepIndex)` lists every Job Environment for such a Step, which is not
+  a decision about what it enters. A pending Step's Environment selection, made at Job creation, is
+  in `binding.environmentSelection` (with `environmentParameters`, and `environmentStatuses`, whose
   `ENTERED` items are the Job Environments it enters) and is applied once the `enableIf` is
   `true`, which the bindings do not expose.
 - `hostRequirements` is the Step's combined host requirements (Template Schemas §3.3.3), in the

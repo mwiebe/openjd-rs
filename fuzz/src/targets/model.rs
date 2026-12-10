@@ -283,7 +283,9 @@ pub fn pipeline(
 
     // Nothing is attached here, so job creation names no Environment's
     // document, and records statuses exactly for a Job Template that lists
-    // ENV_PARAMS, and discards host requirements only then.
+    // ENV_PARAMS, and discards host requirements only then. With
+    // CONTROL_FLOW, a Step whose Environment selection is not applied yet
+    // (pending its enableIf, or skipped) has no statuses yet.
     oracle!(
         job.job_environment_documents.is_none(),
         "a Job with nothing attached names its Environments' documents"
@@ -292,8 +294,9 @@ pub fn pipeline(
         .profile()
         .has_extension(openjd_model::ModelExtension::EnvParams);
     for step in &job.steps {
+        let selection_pending = !step.binding.is_bound() && step.environment_statuses.is_none();
         oracle!(
-            step.environment_statuses.is_some() == lists_env_params,
+            step.environment_statuses.is_some() == lists_env_params || selection_pending,
             "step {:?}: environment statuses present is not the template listing ENV_PARAMS",
             step.name
         );

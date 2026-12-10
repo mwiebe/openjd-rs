@@ -744,7 +744,9 @@ fn step_json(
 /// values, a parameter space, a resolved symbol table), the template's
 /// script and embedded files, or its Environment statuses and discarded
 /// host requirements, is dropped. What is left, the `Step` and its
-/// record, counts toward the history budget ([`instance_bytes`]).
+/// record, counts toward the history budget ([`instance_bytes`]). With its
+/// statuses gone, the model's accessors would say the reduced Step enters
+/// every Job Environment; nothing asks that of an ended instance.
 fn reduce_to_name(step: &mut Step) {
     let declares_outputs = step.output_variables.is_some();
     let skipped = matches!(step.binding, StepBinding::Skipped);
