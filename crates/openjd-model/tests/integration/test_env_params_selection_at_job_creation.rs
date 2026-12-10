@@ -13,9 +13,9 @@ use openjd_model::{create_job, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
     always_disabled, assert_errors, attached_env, check_ok, create_err, create_ok, entered_own,
-    ext_attachment, job_env_ref, job_ok, job_params, missing_entry, missing_parameters_message,
-    rendered_values, table, template_ctx, two_wrap_layers, yaml, Created, ValidationThenCreation,
-    ALLOW, HEAD, PLAIN_HEAD, RUN, STEP, WRAP,
+    entered_unless_every, ext_attachment, job_env_ref, job_ok, job_params, missing_entry,
+    missing_parameters_message, rendered_values, table, template_ctx, two_wrap_layers, yaml,
+    Created, ValidationThenCreation, ALLOW, HEAD, PLAIN_HEAD, RUN, STEP, WRAP,
 };
 
 const VARS: &str = "  variables: {V: v}\n";
@@ -135,11 +135,11 @@ fn wrap(name: &str) -> String {
 fn a_step_enters_its_always_and_by_default_environments_and_the_on_request_ones_it_requests() {
     let job = create_ok(&scopes(), &[], &[]).job;
     // `None`: every Job Environment.
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), None);
     assert_eq!(entered_own(&job, 0), ["All", "Only", "Last"]);
     // The others keep their Job order.
     assert_eq!(
-        job.steps[1].entered_job_environments,
+        entered_unless_every(&job, &job.steps[1]),
         Some(vec![job_env_ref("All"), job_env_ref("Last")])
     );
     assert!(job.steps[1].enters_job_environment(&Document::JobTemplate, "All"));
@@ -154,17 +154,32 @@ fn a_step_enters_its_always_and_by_default_environments_and_the_on_request_ones_
     assert!(!job.steps[0].enters_same_job_environments(&job.steps[1]));
 }
 
+/// The statuses are the only record of a Step's Job Environments: no
+/// Step serializes an entered list, and a Step read back from its JSON
+/// enters the same Job Environments.
 #[test]
-fn the_steps_environments_serialize_only_when_they_are_not_every_one() {
+fn the_steps_environments_serialize_only_as_their_statuses() {
     let job = create_ok(&scopes(), &[], &[]).job;
     let json = serde_json::to_value(&job).unwrap();
-    assert!(json["steps"][0].get("enteredJobEnvironments").is_none());
+    for (i, step) in job.steps.iter().enumerate() {
+        let step_json = json["steps"][i].as_object().unwrap();
+        assert!(
+            !step_json.contains_key("enteredJobEnvironments"),
+            "Step {i}"
+        );
+        assert!(step_json.contains_key("environmentStatuses"), "Step {i}");
+        let back: openjd_model::job::Step =
+            serde_json::from_value(json["steps"][i].clone()).unwrap();
+        assert_eq!(back, *step, "Step {i}");
+        assert_eq!(
+            job.entered_job_environments(&back),
+            job.entered_job_environments(step),
+            "Step {i}"
+        );
+    }
     assert_eq!(
-        json["steps"][1]["enteredJobEnvironments"],
-        serde_json::json!([
-            {"document": {"kind": "JobTemplate"}, "environment": "All"},
-            {"document": {"kind": "JobTemplate"}, "environment": "Last"}
-        ])
+        entered_unless_every(&job, &job.steps[1]),
+        Some(vec![job_env_ref("All"), job_env_ref("Last")])
     );
     let back: openjd_model::job::Step = serde_json::from_value(json["steps"][1].clone()).unwrap();
     assert_eq!(back, job.steps[1]);
@@ -194,7 +209,7 @@ steps:
         ["JobTemplate/Lic: Product=string:maya"]
     );
     assert_eq!(job.steps[1].environment_parameters, None);
-    assert_eq!(job.steps[1].entered_job_environments, Some(vec![]));
+    assert_eq!(entered_unless_every(&job, &job.steps[1]), Some(vec![]));
 }
 
 // ── §3.2.1: attached Environments ────────────────────────────────────
@@ -209,7 +224,7 @@ fn a_job_template_without_env_params_never_enters_an_on_request_attachment() {
         &[],
     )
     .job;
-    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), Some(vec![]));
     assert_eq!(job.steps[0].environment_parameters, None);
 }
 
@@ -223,7 +238,7 @@ fn ambiguous_on_request_attachments_no_entry_names_are_not_an_error() {
         "  envParameterDefinitions: [{name: P, type: STRING}]\n  variables: {V: v}\n",
     );
     let job = create_ok(&jt_src, &[&dup, &dup], &[]).job;
-    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), Some(vec![]));
     assert_eq!(check_ok(&jt_src, &[&dup, &dup]), Vec::<String>::new());
 }
 
@@ -296,7 +311,7 @@ fn what_a_step_enters_and_gets_from_its_entry() {
         |case| {
             let job = create_ok(&case.src, &[], case.params).job;
             assert_eq!(
-                job.steps[0].entered_job_environments,
+                entered_unless_every(&job, &job.steps[0]),
                 case.entered_job_environments
             );
             if case.not_entered {
@@ -481,12 +496,12 @@ fn enable_if_is_evaluated_with_posix_paths() {
     // §1.2.1).
     let jt = job_ok(&enable_if_context().replace("ENABLE", r#""path(Param.P).name == 'b.txt'""#));
     let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
-    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), Some(vec![]));
     let jt = job_ok(&enable_if_context().replace("ENABLE", r#""path(Param.P).name == Param.P""#));
     let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
     // Enabled, the entry requests E, so the Step enters every Job
     // Environment.
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), None);
 }
 
 /// CallerLimits bound an enableIf's evaluation at template validation and
@@ -592,11 +607,11 @@ fn job_env_names_is_concrete_before_step_let_and_enable_if() {
         rendered_values(&job.steps[0]),
         ["EnvironmentTemplate[0]/Conda: Note=string:Conda"]
     );
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), None);
     let job = create_ok(&src, &[&conda, &docker], &[]).job;
     assert_eq!(job.steps[0].environment_parameters, None);
     assert_eq!(
-        job.steps[0].entered_job_environments,
+        entered_unless_every(&job, &job.steps[0]),
         Some(vec![EnvironmentRef {
             document: Document::environment_template(1, None),
             environment: "Docker".to_string(),

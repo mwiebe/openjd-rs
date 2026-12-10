@@ -7,7 +7,9 @@
 //! form, is the canonical form wherever it is read, and two values are equal
 //! when they denote the same integers (§3.2.2).
 
-use crate::env_params_common::{create_err, create_ok, job_err, job_ok, jt, rendered_values, HEAD};
+use crate::env_params_common::{
+    create_err, create_ok, entered_unless_every, job_err, job_ok, jt, rendered_values, HEAD,
+};
 
 /// The text after [`HEAD`] of a Job Template whose Job Environment `Cache`
 /// has the RANGE_EXPR parameter `Frames`, supplied by Steps A, B and C.
@@ -213,7 +215,7 @@ fn a_range_expr_value_is_its_canonical_form_and_compared_by_value() {
     let created = create_ok(&src, &[], &[]);
     let job = &created.job;
     // A's three frames: the enableIf reads the range_expr and is false.
-    assert_eq!(job.steps[0].entered_job_environments, Some(vec![]));
+    assert_eq!(entered_unless_every(job, &job.steps[0]), Some(vec![]));
     let [b, c, e, f, g, h, i, k, l, d] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|n| &job.steps[n]);
     // B, C, E, F, G, and H all denote 1, 3, 5, 7, 9.
     for step in [b, c, e, f, g, h] {
@@ -303,7 +305,12 @@ fn an_expression_valued_range_expr_is_its_canonical_form() {
     assert_eq!(rendered_values(x), ["JobTemplate/E: R=range_expr:13-19"]);
     assert!(x.environment_parameters_equal(l));
     for step in [x, l] {
-        assert_eq!(step.entered_job_environments, None, "{}", step.name);
+        assert_eq!(
+            entered_unless_every(&created.job, step),
+            None,
+            "{}",
+            step.name
+        );
         let attrs = step
             .host_requirements
             .as_ref()
@@ -372,10 +379,8 @@ fn an_enable_if_reads_a_range_expr_literal_in_canonical_form() {
               steps:\n- name: X\n  dependencies: [{environment: E, parameters: \
               {R: '19-18:-5,13-18', U: 1, N: 'x'}}]\n  script: {actions: {onRun: {command: x}}}\n");
     job_ok(&src);
-    assert_eq!(
-        create_ok(&src, &[], &[]).job.steps[0].entered_job_environments,
-        Some(vec![])
-    );
+    let job = create_ok(&src, &[], &[]).job;
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), Some(vec![]));
 }
 
 #[test]

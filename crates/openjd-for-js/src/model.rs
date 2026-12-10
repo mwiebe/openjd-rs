@@ -366,6 +366,24 @@ impl JsJob {
     pub fn step_names(&self) -> Vec<String> {
         self.inner.steps.iter().map(|s| s.name.clone()).collect()
     }
+
+    /// The Job Environments the Step at 0-based `step_index` enters
+    /// (`ENV_PARAMS`), in the Job's Environment order, as
+    /// `{document, environment}` objects: every Job Environment for a Step
+    /// without `environmentStatuses`, else its `ENTERED` rows of a scope
+    /// other than `STEP` (`job::Job::entered_job_environments`). Throws for
+    /// an index that names no Step.
+    #[wasm_bindgen(js_name = "enteredJobEnvironments")]
+    pub fn entered_job_environments(&self, step_index: usize) -> Result<JsValue, JsError> {
+        let step = self.inner.steps.get(step_index).ok_or_else(|| {
+            JsError::new(&format!(
+                "step index {step_index} is out of range for a Job with {} Steps",
+                self.inner.steps.len()
+            ))
+        })?;
+        serde_wasm_bindgen::to_value(&self.inner.entered_job_environments(step))
+            .map_err(serde_wasm_to_js_error)
+    }
 }
 
 // ── StepDependencyGraph ────────────────────────────────────────────

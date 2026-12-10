@@ -33,8 +33,8 @@ use openjd_model::{check_environment_templates, create_job, known_environment_st
 use crate::env_params_common::JobView;
 
 use crate::env_params_common::{
-    assert_errors, check_ok, env, job_ok, job_params_with, jt, submission, table, template_ctx,
-    two_wrap_layers, HEAD, PLAIN_HEAD, RUN, STEP, WRAP, WRAP_HEAD,
+    assert_errors, check_ok, entered_unless_every, env, job_ok, job_params_with, jt, submission,
+    table, template_ctx, two_wrap_layers, HEAD, PLAIN_HEAD, RUN, STEP, WRAP, WRAP_HEAD,
 };
 
 /// The `envParameterDefinitions` and `enableIf` of an Environment that is
@@ -163,7 +163,7 @@ fn not_found(created: &JobView, step: usize) -> Vec<(usize, &str)> {
     created.environment_statuses[step]
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.dependency_index, n.environment.as_str()))
+        .map(|n| (n.template_dependency_index, n.environment.as_str()))
         .collect()
 }
 
@@ -304,7 +304,12 @@ fn without_env_params_no_step_has_statuses() {
     let created = create(&plain(), &[]);
     for step in &created.job.steps {
         assert_eq!(step.environment_statuses, None, "{}", step.name);
-        assert_eq!(step.entered_job_environments, None, "{}", step.name);
+        assert_eq!(
+            entered_unless_every(&created.job, step),
+            None,
+            "{}",
+            step.name
+        );
         assert!(step.discarded_host_requirements.is_empty(), "{}", step.name);
     }
     assert_eq!(created.job.job_environment_documents, None);
@@ -860,7 +865,7 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
     assert_eq!(
         created.environment_statuses[0].optional_entries_not_found,
         [OptionalEntryNotFound {
-            dependency_index: 3,
+            template_dependency_index: 3,
             environment: "Cache".into(),
         }]
     );
@@ -1208,7 +1213,10 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
             "job A@JobTemplate [G]: entered"
         ]
     );
-    assert_eq!(created.job.steps[0].entered_job_environments, None);
+    assert_eq!(
+        entered_unless_every(&created.job, &created.job.steps[0]),
+        None
+    );
     let wrapping = format!(
         "{WRAP_HEAD}parameterDefinitions: [{{name: N, type: INT, default: 1}}]\n\
          jobEnvironments:\n- {{name: JG, enableIf: \"Param.N > 1\", {WRAP}}}\n{STEP}"
@@ -1271,5 +1279,261 @@ fn statuses_and_documents_survive_a_json_round_trip() {
     {
         let back: openjd_model::job::Step = serde_json::from_value(step_json.clone()).unwrap();
         assert_eq!(&back, step);
+    }
+}
+
+// ── What a stored Step enters: the statuses alone ────────────────────
+
+/// One row of a hand-built or decoded Step's statuses.
+fn status_row(name: &str, scope: &str, status: &str) -> serde_json::Value {
+    let document = if scope == "ATTACHED" {
+        serde_json::json!({"kind": "EnvironmentTemplate", "index": 0})
+    } else {
+        serde_json::json!({"kind": "JobTemplate"})
+    };
+    serde_json::json!({
+        "document": document,
+        "environment": name,
+        "scope": scope,
+        "status": status,
+    })
+}
+
+/// A Job with one Job Environment `A` and one Step.
+fn one_environment_job() -> openjd_model::job::Job {
+    create_labelled(
+        &format!("{HEAD}jobEnvironments:\n- {{name: A, variables: {{V: a}}}}\n{STEP}"),
+        &[],
+        &[],
+    )
+    .job
+}
+
+/// A Step decoded from JSON with these statuses rows (`None`: no
+/// `environmentStatuses` key), as a scheduler that stored it reads it.
+fn decoded_step(rows: Option<Vec<serde_json::Value>>) -> openjd_model::job::Step {
+    let mut job = one_environment_job();
+    let mut json = serde_json::to_value(job.steps.remove(0)).unwrap();
+    let obj = json.as_object_mut().unwrap();
+    match rows {
+        None => {
+            obj.remove("environmentStatuses");
+        }
+        Some(rows) => {
+            obj.insert(
+                "environmentStatuses".to_string(),
+                serde_json::json!({ "environments": rows }),
+            );
+        }
+    }
+    serde_json::from_value(json).unwrap()
+}
+
+/// A Job with Job Environments `names` (the Job Template's) and no Steps.
+fn job_with_environments(names: &[&str]) -> openjd_model::job::Job {
+    let mut job = one_environment_job();
+    let template = job.job_environments.take().unwrap().remove(0);
+    job.steps.clear();
+    job.job_environments = (!names.is_empty()).then(|| {
+        names
+            .iter()
+            .map(|n| openjd_model::job::Environment {
+                name: (*n).to_string(),
+                ..template.clone()
+            })
+            .collect()
+    });
+    job
+}
+
+/// Every source of a Step's statuses (a decoded Step, a hand-built one) ×
+/// every kind of row a reader can meet: the statuses alone decide what the
+/// Step enters. `None` statuses enter every Job Environment, even with
+/// none; a `DECLINED`, `DISABLED`, `SUPERSEDED`, unknown or Step-scope row,
+/// or no row at all, is not entered; an `ATTACHED` row is a Job
+/// Environment; and a Step whose `ON_REQUEST` Environments are all
+/// requested lists every one.
+#[test]
+fn what_a_step_enters_comes_from_its_statuses_alone() {
+    struct Case {
+        job_environments: &'static [&'static str],
+        rows: Option<Vec<serde_json::Value>>,
+        entered: &'static [&'static str],
+    }
+    let two: &[&str] = &["A", "B"];
+    let row = status_row;
+    table(
+        &[
+            (
+                "no statuses, no Job Environments",
+                Case {
+                    job_environments: &[],
+                    rows: None,
+                    entered: &[],
+                },
+            ),
+            (
+                "no statuses: every Job Environment",
+                Case {
+                    job_environments: two,
+                    rows: None,
+                    entered: &["A", "B"],
+                },
+            ),
+            (
+                "empty statuses: none",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![]),
+                    entered: &[],
+                },
+            ),
+            (
+                "declined, disabled, superseded and missing rows are not entered",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![
+                        row("A", "JOB", "DECLINED"),
+                        row("A", "JOB", "DISABLED"),
+                        row("B", "JOB", "SUPERSEDED"),
+                    ]),
+                    entered: &[],
+                },
+            ),
+            (
+                "an unknown status is not entered",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![row("A", "JOB", "LATER"), row("B", "JOB", "ENTERED")]),
+                    entered: &["B"],
+                },
+            ),
+            (
+                "a Step-scope row of the same name is not a Job Environment",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![row("A", "STEP", "ENTERED")]),
+                    entered: &[],
+                },
+            ),
+            (
+                "every ON_REQUEST Environment requested: each is listed",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![row("A", "JOB", "ENTERED"), row("B", "JOB", "ENTERED")]),
+                    entered: &["A", "B"],
+                },
+            ),
+        ],
+        |case| {
+            let job = job_with_environments(case.job_environments);
+            let step = decoded_step(case.rows.clone());
+            let entered: Vec<String> = job
+                .entered_job_environments(&step)
+                .into_iter()
+                .map(|r| r.environment)
+                .collect();
+            assert_eq!(entered, case.entered);
+            for name in case.job_environments {
+                assert_eq!(
+                    step.enters_job_environment(&Document::JobTemplate, name),
+                    case.entered.contains(name),
+                    "{name}"
+                );
+            }
+            // Without statuses a Step cannot tell a Job Environment from any
+            // other name, so it answers true for every name.
+            if case.rows.is_none() {
+                assert!(step.enters_job_environment(&Document::JobTemplate, "NotInTheJob"));
+            }
+            // A hand-built Step with the same statuses agrees.
+            let mut built = decoded_step(None);
+            built.environment_statuses = step.environment_statuses.clone();
+            assert_eq!(
+                job.entered_job_environments(&built),
+                job.entered_job_environments(&step)
+            );
+            assert!(built.enters_same_job_environments(&step));
+        },
+    );
+    // An attached Environment's row is a Job Environment of the Job.
+    let step = decoded_step(Some(vec![status_row("A", "ATTACHED", "ENTERED")]));
+    let attached = Document::EnvironmentTemplate {
+        index: 0,
+        label: None,
+    };
+    assert!(step.enters_job_environment(&attached, "A"));
+    assert!(!step.enters_job_environment(&Document::JobTemplate, "A"));
+}
+
+/// `enters_same_job_environments` compares the entered rows only, in
+/// order; a Step without statuses equals only another without them.
+#[test]
+fn steps_enter_the_same_job_environments_by_their_entered_rows() {
+    let row = status_row;
+    let a = decoded_step(Some(vec![
+        row("A", "JOB", "ENTERED"),
+        row("B", "JOB", "DECLINED"),
+    ]));
+    let b = decoded_step(Some(vec![
+        row("A", "JOB", "ENTERED"),
+        row("B", "JOB", "LATER"),
+    ]));
+    let c = decoded_step(Some(vec![row("A", "JOB", "ENTERED")]));
+    let d = decoded_step(Some(vec![
+        row("A", "JOB", "ENTERED"),
+        row("A", "STEP", "ENTERED"),
+    ]));
+    let ab = decoded_step(Some(vec![
+        row("A", "JOB", "ENTERED"),
+        row("B", "JOB", "ENTERED"),
+    ]));
+    let ba = decoded_step(Some(vec![
+        row("B", "JOB", "ENTERED"),
+        row("A", "JOB", "ENTERED"),
+    ]));
+    let none = decoded_step(None);
+    for other in [&b, &c, &d] {
+        assert!(a.enters_same_job_environments(other));
+        assert!(other.enters_same_job_environments(&a));
+    }
+    assert!(!a.enters_same_job_environments(&ab));
+    assert!(!ab.enters_same_job_environments(&ba));
+    assert!(none.enters_same_job_environments(&decoded_step(None)));
+    // Without the Job, a Step with statuses that enters every Job
+    // Environment is not known to equal one without statuses.
+    assert!(!none.enters_same_job_environments(&ab));
+    assert!(!ab.enters_same_job_environments(&none));
+}
+
+/// A stored Step whose statuses hold a status a later version wrote, for an
+/// Environment otherwise entered: it decodes, the Environment is not
+/// entered, and writing the Step back fails rather than drop the status.
+/// An unknown scope or document kind still rejects the whole Step.
+#[test]
+fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
+    let job = job_with_environments(&["A"]);
+    let step = decoded_step(Some(vec![status_row("A", "JOB", "LATER")]));
+    assert_eq!(
+        step.environment_statuses.as_ref().unwrap().environments[0].status,
+        EnvironmentStatus::Unrecognized
+    );
+    assert!(!step.enters_job_environment(&Document::JobTemplate, "A"));
+    assert_eq!(job.entered_job_environments(&step), []);
+    let err = serde_json::to_value(&step).unwrap_err();
+    assert!(err.to_string().contains("Unrecognized"), "{err}");
+    let mut base = serde_json::to_value(decoded_step(Some(vec![]))).unwrap();
+    for bad in [
+        status_row("A", "LATER_SCOPE", "ENTERED"),
+        serde_json::json!({
+            "document": {"kind": "ServiceTemplate"},
+            "environment": "A",
+            "scope": "JOB",
+            "status": "ENTERED",
+        }),
+    ] {
+        base["environmentStatuses"] = serde_json::json!({ "environments": [bad] });
+        let err = serde_json::from_value::<openjd_model::job::Step>(base.clone()).unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
     }
 }

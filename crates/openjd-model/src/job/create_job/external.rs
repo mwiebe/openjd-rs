@@ -544,31 +544,10 @@ pub(crate) fn created_job(
         });
     for (step, state) in job.steps.iter_mut().zip(states) {
         let (statuses, discarded) = step_statuses(sub, state);
-        step.entered_job_environments = entered_job_environments(&statuses, sub.candidates.len());
         step.environment_statuses = any_lists_env_params.then_some(statuses);
         step.discarded_host_requirements = discarded;
     }
     Ok(job)
-}
-
-/// One Step's [`job::Step::entered_job_environments`], from its `statuses`:
-/// the `Entered` Environments of the Job (attached and Job Template ones),
-/// in order, or `None` when that is all `job_environment_count` of them.
-fn entered_job_environments(
-    statuses: &job::StepEnvironmentStatuses,
-    job_environment_count: usize,
-) -> Option<Vec<job::EnvironmentRef>> {
-    let entered: Vec<job::EnvironmentRef> = statuses
-        .environments
-        .iter()
-        .filter(|s| s.scope != EnvironmentScope::Step)
-        .filter(|s| s.status == EnvironmentStatus::Entered)
-        .map(|s| job::EnvironmentRef {
-            document: s.document.clone(),
-            environment: s.environment.clone(),
-        })
-        .collect();
-    (entered.len() < job_environment_count).then_some(entered)
 }
 
 /// The scope an Environment of the Job has, from its document.
@@ -668,7 +647,7 @@ fn check_wrap_layers(
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        // By `(document, name)`, as a Step's `entered_job_environments` names them.
+        // By `(document, name)`, as the Step's `Entered` statuses name them.
         let entered: HashSet<(&job::Document, &str)> = sub
             .candidates
             .iter()

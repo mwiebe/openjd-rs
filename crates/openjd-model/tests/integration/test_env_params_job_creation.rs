@@ -13,8 +13,9 @@ use openjd_model::template::JobTemplate;
 use openjd_model::{create_job, JobParameterValues};
 
 use crate::env_params_common::{
-    assert_errors, create_err, create_ok, env, job_ok, job_params, jt, missing_parameters_message,
-    not_allowed, rendered_values, table, template_ctx, undeclared, STEP,
+    assert_errors, create_err, create_ok, entered_unless_every, env, job_ok, job_params, jt,
+    missing_parameters_message, not_allowed, rendered_values, table, template_ctx, undeclared,
+    STEP,
 };
 
 /// A Job created from `src` with Job Parameter values `params`, and the
@@ -431,7 +432,7 @@ steps:
     )
     .job;
     assert_eq!(job.steps[0].environment_parameters, None);
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(entered_unless_every(&job, &job.steps[0]), None);
     let json = serde_json::to_value(&job).unwrap();
     let step = json["steps"][0].as_object().unwrap();
     assert!(!step.contains_key("environmentParameters"));
@@ -514,7 +515,7 @@ steps:
     assert_eq!(
         not_found
             .iter()
-            .map(|n| (n.dependency_index, n.environment.as_str()))
+            .map(|n| (n.template_dependency_index, n.environment.as_str()))
             .collect::<Vec<_>>(),
         [(2, "Docker")]
     );
