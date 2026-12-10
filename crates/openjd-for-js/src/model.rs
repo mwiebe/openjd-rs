@@ -391,7 +391,10 @@ impl JsJob {
     /// `step index <n> is out of range for a Job with <m> Steps` for a
     /// number that is not a whole number naming a Step (a negative,
     /// fractional, `NaN` or too-large one), and `step index must be a
-    /// number` for any other value.
+    /// number` for any other value. With `CONTROL_FLOW`, a Step pending its
+    /// `enableIf`, or skipped, has no `environmentStatuses`, so this lists
+    /// every Job Environment for it, which is not a decision about what it
+    /// enters.
     #[wasm_bindgen(js_name = "enteredJobEnvironments")]
     pub fn entered_job_environments(
         &self,
