@@ -71,7 +71,7 @@ Windows-specific steps; call `cargo fuzz` directly only with the same flag and
 | `expr_function_call` | `FunctionLibrary::call` / `call_method` for every function with signature-shaped arguments | A successful call has a derivable return type its value satisfies; result within the memory budget; peak heap bounded |
 | `expr_path` | `PathMappingRule::apply*`, `apply_rules_with_format`, `uri_path::*`, PATH properties | First-match-wins agrees with per-rule `apply`; `is_uri` ⇔ `parse`; `name == stem + suffix` (URI and Posix/Windows) |
 | `expr_symbol_table` | `SymbolTable` ops, `SerializedSymbolTable`, serde of `SymbolTable`/`RangeExpr`/`FormatString` | Dotted-key ops against a map model; transport round trip; canonical encoding; `merge_from` |
-| `model_decode_text` | `document_string_to_object` (YAML, JSON) → `decode_template` → full pipeline | `pipeline` (below); `decode_template` agrees with `decode_job_template`/`decode_environment_template` |
+| `model_decode_text` | `document_string_to_object` (YAML, JSON) → `decode_template` → full pipeline; a submission written as the conformance tests write one (`template`, `environments`, `parameters`) → full pipeline with those Environment Templates attached | `pipeline` (below); `decode_template` agrees with `decode_job_template`/`decode_environment_template` |
 | `model_job_gen` | Generated job templates (+ env templates) → full pipeline | `pipeline`; the YAML rendering decodes like the JSON |
 | `model_env_gen` | Generated environment templates, `merge_job_parameter_definitions`, `convert_environment_with_symtab` | `resolved_symtab` decodes; `pipeline` with the env template |
 | `model_misc` | capability validators, `JobParameterType`/`TaskParameterType`/`TemplateSpecificationVersion` parsing, `evaluate_let_bindings` | Spec-string round trips |
@@ -133,7 +133,7 @@ formats, and requires:
 space iteration → dependency graph → run-time resolution, and requires:
 preprocessing is idempotent; `create_job` is deterministic and
 Eq/Hash agree; `len()` matches iteration, `get(i)` equals the i-th iterated
-set, and every iterated set passes `contains`/`validate_containment`; topological order respects every dependency; every job task parameter and cancelation mode survives a serde round trip unchanged; and **a template that
+set, and every iterated set passes `contains`/`validate_containment`; topological order respects every dependency; every job task parameter and cancelation mode survives a serde round trip unchanged; two Steps' `enters_same_job_environments` and `environment_parameters_equal` are symmetric and agree with the Environments and values each Step has; entering a Step's Job Environments in a Session (`enter_environment_with_parameters`, with `onEnter` dropped so nothing is spawned) refuses values for another Environment and reads back the values it was given; with Environment Templates attached, labels rename only the documents in `check_environment_templates`' warnings and errors, a status `known_environment_statuses` knows is job creation's, and a Job that `create_job_with_environment_templates` creates is one the check reports no error for; and **a template that
 validates and instantiates never fails at run time with an error no value can
 cause** (an undefined symbol, an unknown function, a method or property no type
 has, or unsupported syntax), or with a refusal to order operands the library
