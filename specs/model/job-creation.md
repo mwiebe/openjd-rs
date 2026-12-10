@@ -1056,7 +1056,7 @@ Job creation returns the combined Job, and reports no warnings
   | its own `enableIf` is `false` (step 6) | `Disabled` |
 
   It also lists in `optional_entries_not_found` each enabled `required: false` entry that named
-  no Environment (step 3), which has no effect; its `template_dependency_index` indexes the
+  no Environment (step 3), which has no effect; its `step_template_dependency_index` indexes the
   Step template's `dependencies`. The statuses are built from the same decisions steps 7 and 8
   read, so the Environments they mark `Entered` are the ones those steps count. A Step that is
   stopped fails job creation, so no status of it is returned.
