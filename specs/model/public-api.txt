@@ -1219,8 +1219,8 @@ impl core::marker::StructuralPartialEq for openjd_model::job::LoopStart
 impl serde_core::ser::Serialize for openjd_model::job::LoopStart
 pub fn openjd_model::job::LoopStart::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 pub struct openjd_model::job::OptionalEntryNotFound
-pub openjd_model::job::OptionalEntryNotFound::dependency_index: usize
 pub openjd_model::job::OptionalEntryNotFound::environment: alloc::string::String
+pub openjd_model::job::OptionalEntryNotFound::template_dependency_index: usize
 impl core::clone::Clone for openjd_model::job::OptionalEntryNotFound
 pub fn openjd_model::job::OptionalEntryNotFound::clone(&self) -> openjd_model::job::OptionalEntryNotFound
 impl core::cmp::Eq for openjd_model::job::OptionalEntryNotFound

@@ -694,6 +694,15 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   The prototype uses #637's helpers, so a Step Environment `let` that reads `Steps.*`, `Loop.*` or `RawLoop.*`
   reaches `resolved_symtab` and `path_inputs` through them (`resolved_step_symtab`, `host_scope_symbols` and
   `LoopLayer::store_path_values` all call `collect_all_accessed_symbols`).
+* Restacked onto `env-params-full` at `68e83805`, which removes `job::Step::entered_job_environments` (the Job
+  Step key `enteredJobEnvironments`) and derives the Job Environments a Step enters from its `environment_statuses`
+  alone (`job::Job::entered_job_environments`, `job::Step::enters_job_environment`), and renames
+  `OptionalEntryNotFound::dependency_index` to `template_dependency_index`. Applying a Step's Environment selection
+  sets only its statuses, its values and its discarded requirements, so nothing CONTROL_FLOW adds keeps a second
+  record of what a Step enters. A Step whose selection is not applied (pending its `enableIf`, or skipped) has `None`
+  statuses, which those accessors read as every Job Environment, as for a Job without `ENV_PARAMS`; the CLI enters a
+  Step's Job Environments only once the Step is bound, and `openjd summary` lists a Step's Environments only once
+  they are decided.
 
 ### Model specs to update
 

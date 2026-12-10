@@ -999,12 +999,10 @@ steps:
     // A Job Environment's enableIf is decided for each Step that applies
     // it: neither Step enters JE1.
     for k in [0, 1] {
-        let entered: Vec<&str> = job.steps[k]
-            .entered_job_environments
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(|r| r.environment.as_str())
+        let entered: Vec<String> = job
+            .entered_job_environments(&job.steps[k])
+            .into_iter()
+            .map(|r| r.environment)
             .collect();
         assert_eq!(entered, ["JE0"]);
     }
@@ -1023,7 +1021,7 @@ steps:
     assert_eq!(job.steps[2].resolved_symtab, None);
     assert_eq!(job.steps[2].tasks_known(), Some(0));
     // A skipped Step has no Environment selection.
-    assert_eq!(job.steps[2].entered_job_environments, None);
+    assert_eq!(job.steps[2].environment_statuses, None);
 }
 
 fn z_zero() -> JobParameterValues {

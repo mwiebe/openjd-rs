@@ -659,9 +659,13 @@ steps:
     .unwrap();
     let b = serde_json::to_value(&bound).unwrap();
     assert_eq!(b["environmentStatuses"], statuses);
+    assert!(b.get("enteredJobEnvironments").is_none(), "{b}");
     assert_eq!(
-        b["enteredJobEnvironments"],
-        serde_json::json!([{"document": {"kind": "JobTemplate"}, "environment": "E"}])
+        job.entered_job_environments(&bound),
+        [openjd_model::job::EnvironmentRef {
+            document: openjd_model::job::Document::JobTemplate,
+            environment: "E".to_string(),
+        }]
     );
     assert!(b.get("binding").is_none(), "{b}");
 }
@@ -684,10 +688,16 @@ fn a_pending_step_gets_its_environments_and_values_when_its_selection_is_applied
     .unwrap();
     assert_eq!(c.binding, StepBinding::Bound);
     assert_eq!(rendered_values(&c), ["JobTemplate/E: V=int:2"]);
-    // It enters E, the only Job Environment, so `entered_job_environments` is `None`
-    // ("every one").
+    // It enters E, the only Job Environment, by its `Entered` status.
+    assert!(c.environment_statuses.is_some());
     assert!(c.enters_job_environment(&openjd_model::job::Document::JobTemplate, "E"));
-    assert!(c.entered_job_environments.is_none());
+    assert_eq!(
+        job.entered_job_environments(&c),
+        [openjd_model::job::EnvironmentRef {
+            document: openjd_model::job::Document::JobTemplate,
+            environment: "E".to_string(),
+        }]
+    );
     // The Step's own requirement and the Environment's are combined.
     let hr = serde_json::to_value(c.host_requirements.as_ref().unwrap()).unwrap();
     assert_eq!(
@@ -2225,7 +2235,7 @@ steps:
         .unwrap()
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.dependency_index, n.environment.as_str()))
+        .map(|n| (n.template_dependency_index, n.environment.as_str()))
         .collect();
     assert_eq!(not_found, [(1, "Missing"), (2, "Gone")]);
     let jt = jt_ok(&src("\"true\""), HEADER);
@@ -2435,7 +2445,7 @@ steps:
         panic!("B should be pending");
     };
     let expected = [openjd_model::job::OptionalEntryNotFound {
-        dependency_index: 1,
+        template_dependency_index: 1,
         environment: "Missing".to_string(),
     }];
     let selection = p.environment_selection.as_ref().unwrap();
@@ -4472,7 +4482,7 @@ fn assert_b_bound(b: &Step) {
         .unwrap()
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.dependency_index, n.environment.as_str()))
+        .map(|n| (n.template_dependency_index, n.environment.as_str()))
         .collect();
     assert_eq!(not_found, [(2, "Missing")]);
     assert_eq!(
@@ -4483,13 +4493,8 @@ fn assert_b_bound(b: &Step) {
         ]
     );
     // It enters E of the two Job Environments.
-    assert_eq!(
-        b.entered_job_environments,
-        Some(vec![openjd_model::job::EnvironmentRef {
-            document: openjd_model::job::Document::JobTemplate,
-            environment: "E".to_string(),
-        }])
-    );
+    assert!(b.enters_job_environment(&openjd_model::job::Document::JobTemplate, "E"));
+    assert!(!b.enters_job_environment(&openjd_model::job::Document::JobTemplate, "G"));
 }
 
 /// A top-level Step whose selection is applied at Job creation but whose
@@ -4730,10 +4735,10 @@ fn loops_take_part_in_job_equality_and_hash() {
     assert_eq!(hash(&job), hash(&job.clone()));
 }
 
-/// A body Step instance that enters every Job Environment has
-/// `entered_job_environments` `None`, and one that enters some lists them.
+/// A body Step instance enters the Job Environments its statuses list as
+/// `Entered`, both when that is every Job Environment and when it is some.
 #[test]
-fn a_body_step_instance_entering_every_job_environment_lists_none() {
+fn a_body_step_instance_enters_the_job_environments_its_statuses_enter() {
     let jt = jt_ok(
         r#"
 jobEnvironments:
@@ -4773,14 +4778,16 @@ steps:
         0,
     )
     .unwrap();
-    assert_eq!(it.steps[0].entered_job_environments, None);
+    let job_env = |name: &str| openjd_model::job::EnvironmentRef {
+        document: openjd_model::job::Document::JobTemplate,
+        environment: name.to_string(),
+    };
+    assert!(it.steps.iter().all(|s| s.environment_statuses.is_some()));
     assert_eq!(
-        it.steps[1].entered_job_environments,
-        Some(vec![openjd_model::job::EnvironmentRef {
-            document: openjd_model::job::Document::JobTemplate,
-            environment: "G".to_string(),
-        }])
+        job.entered_job_environments(&it.steps[0]),
+        [job_env("E"), job_env("G")]
     );
+    assert_eq!(job.entered_job_environments(&it.steps[1]), [job_env("G")]);
 }
 
 /// A loop body Step instance counts the attached Environments among the
@@ -4847,8 +4854,8 @@ fn a_body_step_instance_lists_the_attached_environments_it_enters() {
             environment: name.to_string(),
         };
         assert_eq!(
-            it.steps[0].entered_job_environments,
-            Some(vec![attached(0, "X"), attached(1, "Y")]),
+            job.entered_job_environments(&it.steps[0]),
+            [attached(0, "X"), attached(1, "Y")],
             "later: {later}"
         );
     }

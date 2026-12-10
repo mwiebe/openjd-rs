@@ -357,7 +357,6 @@ fn control_flow_job(
         sub.ctx,
         sub.budgets,
         &selections,
-        sub.candidates.len(),
         &mut check_errors,
         &mut remaining_failed,
     )?;
@@ -549,8 +548,7 @@ fn control_flow_job(
 /// with [`JobTemplate::step_templates`]; a top-level Step applies its own
 /// once its `enableIf` is `true` (RFC 0011 `<Environment>` item 3). Their
 /// errors are not reported here: job creation reports those of the Steps
-/// that apply them. The Job has `job_environment_count` Job Environments,
-/// attached ones included.
+/// that apply them.
 ///
 /// A Step group failure that is a step `let` error or a remaining-group check
 /// error is collected into `check_errors` with the other Steps' errors, in
@@ -568,7 +566,6 @@ fn instantiate_steps_with_binding(
     ctx: &ValidationContext,
     budgets: EvalBudgets,
     selections: &[job::EnvironmentSelection],
-    job_environment_count: usize,
     check_errors: &mut crate::error::ValidationErrors,
     remaining_failed: &mut [bool],
 ) -> Result<(Vec<Option<binding::Built>>, Option<Aborted>), ModelError> {
@@ -591,7 +588,6 @@ fn instantiate_steps_with_binding(
         has_expr,
         limits,
         budgets,
-        job_environment_count,
     };
     let mut built: Vec<Option<binding::Built>> = vec![None; n];
     let mut step_errors: Vec<crate::error::ValidationErrors> =

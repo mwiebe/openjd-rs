@@ -272,7 +272,7 @@ pub struct Step {
     /// The Step's binding state (`CONTROL_FLOW`): [`StepBinding::Bound`]
     /// unless the Step is pending inputs or skipped. A pending Step keeps
     /// `parameter_space`, `host_requirements`, and `resolved_symtab` as
-    /// `None`, and until its `enableIf` is `true` also `entered_job_environments`,
+    /// `None`, and until its `enableIf` is `true` also
     /// `environment_parameters` and `environment_statuses`; a skipped Step
     /// keeps them `None` for good.
     #[serde(default, skip_serializing_if = "StepBinding::is_bound")]
@@ -311,6 +311,13 @@ impl Job {
     /// against `job_environments`, for order, repeats or names. The Step's
     /// own `step_environments` are entered after these and are not
     /// listed.
+    ///
+    /// With `CONTROL_FLOW` (which requires `ENV_PARAMS`), a Step whose
+    /// Environment selection is not applied, because it is pending its
+    /// `enableIf` or skipped, also has `None` statuses
+    /// ([`Step::environment_statuses`]), so this lists every Job Environment
+    /// for it, which is not a decision about what it enters. Read it for a
+    /// [`StepBinding::Bound`] Step.
     #[must_use]
     pub fn entered_job_environments(&self, step: &Step) -> Vec<EnvironmentRef> {
         match &step.environment_statuses {
@@ -349,7 +356,10 @@ impl Step {
     /// not know the Job's Environments; else when the statuses have an
     /// [`EnvironmentStatus::Entered`] row for `(document, name)` whose scope
     /// is not [`EnvironmentScope::Step`]. A Job Environment with no row, or
-    /// with any other status, is not entered.
+    /// with any other status, is not entered. With `CONTROL_FLOW`, it is
+    /// true for every Job Environment of a Step whose Environment selection
+    /// is not applied yet, as for [`Job::entered_job_environments`], so read
+    /// it for a [`StepBinding::Bound`] Step.
     #[must_use]
     pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
         self.environment_statuses.as_ref().is_none_or(|statuses| {
@@ -389,7 +399,9 @@ impl Step {
     /// [`EnvironmentStatus::Entered`] rows of a scope other than
     /// [`EnvironmentScope::Step`] are equal, in order. The Steps of one Job
     /// from [`create_job`](crate::create_job()) are either all `None` or
-    /// all `Some`. A Step with `None` and one with `Some` compare unequal
+    /// all `Some`, except that with `CONTROL_FLOW` a Step whose Environment
+    /// selection is not applied yet has `None` among bound Steps with
+    /// `Some`. A Step with `None` and one with `Some` compare unequal
     /// even when the `Some` Step enters every Job Environment, since a Step
     /// does not know the Job's Environments ([`Job::entered_job_environments`]
     /// does); that can cost an exit and enter that was not needed, but never

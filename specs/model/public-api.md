@@ -1363,7 +1363,9 @@ impl job::Job {
     /// `job_environments` order and named by `job_environment_documents`,
     /// when its `environment_statuses` is `None`, else its `Entered` rows of
     /// a scope other than `Step`, in the statuses' order (which is
-    /// `job_environments` order for a created Job), read as written.
+    /// `job_environments` order for a created Job), read as written. With
+    /// CONTROL_FLOW, a pending or skipped Step whose Environment selection
+    /// is not applied also has `None` statuses, so read it for a bound Step.
     #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
 }
 
@@ -1404,8 +1406,8 @@ pub struct job::Step {
     pub output_variables: Option<Vec<OutputVariable>>,
     /// CONTROL_FLOW: the binding state. A pending or skipped Step keeps
     /// `parameter_space`, `host_requirements`, and `resolved_symtab` `None`,
-    /// and, until its `enableIf` is `true`, `entered_job_environments`,
-    /// `environment_parameters` and `environment_statuses` `None` too.
+    /// and, until its `enableIf` is `true`, `environment_parameters` and
+    /// `environment_statuses` `None` too.
     pub binding: StepBinding,
     /// CONTROL_FLOW: path-typed `Steps.*` values stored in
     /// `resolved_symtab` in submission form, recorded by
@@ -1417,6 +1419,8 @@ impl job::Step {
     /// Whether the Step's Sessions enter the Job Environment `name` of
     /// `document`: always when `environment_statuses` is `None`, else when
     /// it has an `Entered` row for it of a scope other than `Step`.
+    /// Meaningful for a bound Step: a pending one's `environment_statuses`
+    /// are `None` until its Environment selection is applied (CONTROL_FLOW).
     #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
     /// The Step's `environment_parameters` entry for that Environment, if any.
     #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
@@ -1675,8 +1679,7 @@ pub struct job::PendingBinding {
 pub struct job::EnvironmentSelection {
     /// The Job's Environments only (attached and `jobEnvironments`); applied,
     /// it becomes Step::environment_statuses, whose `Entered` ones
-    /// Step::entered_job_environments lists (None when that is every Job
-    /// Environment). None when empty or with errors.
+    /// Job::entered_job_environments lists. None when empty or with errors.
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     pub host_requirements: Vec<EnvironmentHostRequirements>,

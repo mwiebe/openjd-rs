@@ -301,8 +301,10 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or
   `ATTRIBUTE`.
 - `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
-- With `CONTROL_FLOW`, a Step pending its `enableIf` has neither `enteredJobEnvironments` nor
-  `environmentParameters` yet: its Environment selection, made at Job creation, is in
+- With `CONTROL_FLOW`, a Step pending its `enableIf` has neither `environmentStatuses` nor
+  `environmentParameters` yet, so `Job.enteredJobEnvironments(stepIndex)` lists every Job
+  Environment for it, which is not a decision about what it enters: its Environment selection,
+  made at Job creation, is in
   `binding.environmentSelection` (with `environmentParameters`, and `environmentStatuses`, whose
   `ENTERED` items are the Job Environments it enters) and is applied once the `enableIf` is
   `true`, which the bindings do not expose.

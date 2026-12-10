@@ -384,18 +384,19 @@ and their discarded ones, their wrap-hook layers, and the `SelectionError`s foun
 at job creation. A Step pending its `enableIf` keeps it in
 `PendingBinding::environment_selection`, and a loop keeps its body Steps' in
 `Loop::body_environment_selections`. When the `enableIf` is `true` the selection is applied:
-`environment_statuses`, `entered_job_environments` (its `Entered` Job Environments, or `None`
-when that is every one), `environment_parameters` and `discarded_host_requirements` are set on
+`environment_statuses`, `environment_parameters` and `discarded_host_requirements` are set on
 the Step, and the host requirements and wrap layers move into `environment_host_requirements`
 and `wrap_layers` until the host selection and remaining groups use them; host selection adds
 the Step's own discarded requirements first, and the remaining group its Step Environments'
 statuses (see
 [job-creation.md](job-creation.md#environment-selection-control_flow)). A bound Step's
-`entered_job_environments`, `environment_parameters`, and combined `host_requirements` are
-as without `CONTROL_FLOW`. Until its selection is applied, a pending Step's
-`entered_job_environments` is `None`, which `Step::enters_job_environment` reads as every Job
-Environment, and its `environment_parameters` and `environment_statuses` are `None`; a caller
-enters a Step's Environments only once it is bound.
+`environment_statuses`, `environment_parameters`, and combined `host_requirements` are as
+without `CONTROL_FLOW`, so `Job::entered_job_environments` and `Step::enters_job_environment`
+read its `Entered` Job Environments. Until its selection is applied, a pending Step's
+`environment_statuses` and `environment_parameters` are `None`, and so are a skipped Step's
+for good. `None` statuses are what a Job without `ENV_PARAMS` has, so those two read them as
+every Job Environment, which for such a Step is not a decision: a caller enters a Step's
+Environments only once it is bound.
 
 **`OutputConstraints`** holds the constraint properties the definition *declared*, and
 only those. A property that a job parameter of the same type implies when omitted (the
@@ -484,7 +485,7 @@ A Step Environment whose `enableIf` is `false` is left out of `job::Step::step_e
 as without `CONTROL_FLOW`; the remaining group of step input binding decides it, so a pending
 Step whose remaining group is not known yet still lists every Step Environment. A Job
 Environment's `enableIf` is decided per Step with the Step's Environment selection, into
-`job::Step::entered_job_environments`.
+`job::Step::environment_statuses`.
 
 ### StepScript, StepActions, Action
 

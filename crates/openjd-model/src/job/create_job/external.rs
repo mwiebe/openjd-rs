@@ -602,26 +602,6 @@ pub(super) fn job_environment_documents(sub: &super::Submission<'_>) -> Option<V
     (!sub.attached.is_empty()).then(|| sub.candidates.iter().map(|c| c.document.clone()).collect())
 }
 
-/// One Step's [`job::Step::entered_job_environments`], from its `statuses`:
-/// the `Entered` Environments of the Job (attached and Job Template ones),
-/// in order, or `None` when that is all `job_environment_count` of them.
-pub(super) fn entered_job_environments(
-    statuses: &job::StepEnvironmentStatuses,
-    job_environment_count: usize,
-) -> Option<Vec<job::EnvironmentRef>> {
-    let entered: Vec<job::EnvironmentRef> = statuses
-        .environments
-        .iter()
-        .filter(|s| s.scope != EnvironmentScope::Step)
-        .filter(|s| s.status == EnvironmentStatus::Entered)
-        .map(|s| job::EnvironmentRef {
-            document: s.document.clone(),
-            environment: s.environment.clone(),
-        })
-        .collect();
-    (entered.len() < job_environment_count).then_some(entered)
-}
-
 /// The Job's Environments: the attached ones, in the scheduler's order,
 /// before the Job Template's own (`own`), which is the Job's Environment
 /// order (§1.1 item 7).
@@ -795,7 +775,7 @@ fn check_wrap_layers(
 /// Environments (the attachments and the Job Template's own), labelled as
 /// the single-layer message names them.
 pub(super) fn job_wrap_layers(sub: &super::Submission<'_>, state: &StepState<'_>) -> Vec<String> {
-    // By `(document, name)`, as a Step's `entered_job_environments` names them.
+    // By `(document, name)`, as the Step's `Entered` statuses name them.
     let entered: HashSet<(&job::Document, &str)> = sub
         .candidates
         .iter()
