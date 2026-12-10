@@ -1146,7 +1146,7 @@ step 8's:
   discarded (`DiscardedHostRequirement`, §3.3): the Step's own first, then each entered
   Environment of the Job's in the Job's Environment order, each in written order with amounts first.
   Empty for a Step with none.
-- With `CONTROL_FLOW`, a Step's `environment_statuses`, `entered_job_environments` and
+- With `CONTROL_FLOW`, a Step's `environment_statuses` and
   `discarded_host_requirements` are set when its Environment selection is applied, at creation
   or later, and its Step Environments' statuses when its remaining group decides them (see
   [Environment selection](#environment-selection-control_flow)).
@@ -1673,7 +1673,7 @@ creation), and a `StepInputs`:
    Environment selection (see [Environment selection](#environment-selection-control_flow)):
    its errors fail the Step in this group, and otherwise its statuses become
    `job::Step::environment_statuses` (an empty list when it has none), whose `Entered` Job
-   Environments are `entered_job_environments` (the helper `create_job` uses), its values
+   Environments are the ones `Job::entered_job_environments` lists, its values
    `environment_parameters`, its Environments' discarded requirements
    `discarded_host_requirements`, and its host requirements and wrap layers go into the
    `PendingBinding` for the host selection and remaining groups. Host selection puts the
