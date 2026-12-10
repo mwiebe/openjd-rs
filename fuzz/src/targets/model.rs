@@ -405,6 +405,9 @@ fn display_is_serde<T: std::fmt::Display + serde::Serialize>(x: &T, what: &str) 
 /// definitions (any decodable template, not only those that instantiate).
 fn param_def_surface(template: &JobTemplate) {
     for d in template.parameter_definitions_list() {
+        if let openjd_model::template::JobParameterDefinition::RANGE_EXPR(p) = d {
+            range_expr_definition(p);
+        }
         let t = d.job_param_type();
         let ser = serde_json::to_value(t).ok();
         known_issue!(
@@ -468,6 +471,9 @@ fn environment_surface(env: &Environment) {
         a.as_str()
     );
     for d in env.env_parameter_definitions.iter().flatten() {
+        if let openjd_model::template::JobParameterDefinition::RANGE_EXPR(p) = &d.definition {
+            range_expr_definition(p);
+        }
         oracle!(
             d.type_name() == d.job_param_type().as_spec_str(),
             "Environment parameter {:?} has type name {:?} but type {}",
@@ -509,6 +515,28 @@ fn step_dependency_surface(dep: &StepDependency) {
     );
 }
 
+/// A decoded RANGE_EXPR definition passed template validation, whose rule
+/// is `validate_definition`'s with at most a length check added, so it
+/// passes `validate_definition`; given a `default` that is not a range
+/// expression, it fails, naming the parameter.
+fn range_expr_definition(p: &openjd_model::template::JobRangeExprParameterDefinition) {
+    let name = p.name.to_string();
+    let checked = p.validate_definition();
+    oracle!(
+        checked.is_ok(),
+        "RANGE_EXPR parameter {name:?} decoded but fails validate_definition: {checked:?}"
+    );
+    let mut bad = p.clone();
+    bad.default = Some("not a range".to_string());
+    let checked = bad.validate_definition();
+    oracle!(
+        checked
+            .as_ref()
+            .is_err_and(|msgs| msgs.iter().any(|m| m.contains(&format!("'{name}'")))),
+        "RANGE_EXPR parameter {name:?} with default 'not a range' gives {checked:?}"
+    );
+}
+
 /// An expression field deserializes from the YAML/JSON value it was decoded
 /// from, as the template decoder's `enableIf` decoding read it. (A float
 /// that is not finite has no JSON form, and a decoded one is always finite.)
@@ -528,6 +556,15 @@ fn expr_field_round_trip(f: &ExprField) {
         back.as_ref().ok() == Some(f),
         "ExprField {f:?} as {v} deserializes as {back:?}"
     );
+    // A field written differently is a different field.
+    let other = match f {
+        ExprField::Bool(b) => ExprField::Bool(!b),
+        ExprField::Int(i) => ExprField::Int(i.wrapping_add(1)),
+        ExprField::Float(x) => ExprField::Float(-x),
+        ExprField::Expression(e) => ExprField::Expression(format!("{e} ")),
+        ExprField::Null => ExprField::Bool(false),
+    };
+    oracle!(other != *f, "ExprField {other:?} equals {f:?}");
 }
 
 /// The document name every attachment gets when labeled, by its index. It
@@ -556,9 +593,6 @@ fn attached(
     ctx: &openjd_model::ValidationContext,
     source: &str,
 ) {
-    // At most 9, so no index's name `EnvironmentTemplate[i]` is a prefix
-    // of another's.
-    let env_templates = &env_templates[..env_templates.len().min(9)];
     let labels: Vec<String> = (0..env_templates.len()).map(attachment_label).collect();
     let plain: Vec<AttachedEnvironmentTemplate<'_>> = env_templates
         .iter()
@@ -802,6 +836,22 @@ fn step_comparisons(job: &Job) {
                 entered(b)
             );
             let (pa, pb) = (params(a), params(b));
+            // Job creation writes each value in one form (a RANGE_EXPR in
+            // its canonical form), so two Steps' values for one Environment
+            // are equal exactly when they are `==`.
+            for va in &pa {
+                if let Some(vb) = b.environment_parameters_for(&va.document, &va.environment) {
+                    oracle!(
+                        va.values_equal(vb) == (va.values == vb.values),
+                        "steps {:?} and {:?}: values for {:?} are values_equal {} but == {}",
+                        a.name,
+                        b.name,
+                        va.environment,
+                        va.values_equal(vb),
+                        va.values == vb.values
+                    );
+                }
+            }
             let expect = pa.len() == pb.len()
                 && pa.iter().all(|va| {
                     b.environment_parameters_for(&va.document, &va.environment)
@@ -1503,14 +1553,17 @@ pub fn job_gen(data: &[u8]) {
         }
     }
     let mut envs = Vec::new();
+    let mut source = g.doc.to_string();
     if one_in(&mut u, 3) {
         let e = environment_template(&mut u);
+        let text = e.doc.to_string();
         if let Ok(t) = decode_environment_template(e.doc, Some(&exts), &lim) {
             envs.push(t);
+            source.push_str(&text);
         }
     }
     let input = inputs(&mut u, &g.params);
-    pipeline(&template, &envs, &input, &mut u, &g.doc.to_string());
+    pipeline(&template, &envs, &input, &mut u, &source);
 }
 
 /// Generated environment templates: decode, merge with a job template's
