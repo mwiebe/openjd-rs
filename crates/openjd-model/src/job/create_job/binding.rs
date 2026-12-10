@@ -45,10 +45,6 @@ pub(super) struct BindContext<'a> {
     pub(super) has_expr: bool,
     pub(super) limits: &'a EffectiveLimits,
     pub(super) budgets: EvalBudgets,
-    /// How many Job Environments the Job has, attached ones included, for
-    /// a Step's [`entered_job_environments`](job::Step::entered_job_environments),
-    /// which is `None` when the Step enters every one.
-    pub(super) job_environment_count: usize,
 }
 
 /// The Step a binding is for: its template, where it is, and for a body Step
@@ -567,7 +563,6 @@ pub(super) fn bind_step(
     let mut wrap_layers = Vec::new();
     let mut environment_selection = site.selection.filter(|s| !s.is_empty()).cloned();
     if let (Some(prior), Some(p)) = (prior, prior_pending) {
-        step.entered_job_environments = prior.entered_job_environments.clone();
         step.environment_parameters = prior.environment_parameters.clone();
         step.environment_statuses = prior.environment_statuses.clone();
         step.discarded_host_requirements = prior.discarded_host_requirements.clone();
@@ -646,10 +641,7 @@ pub(super) fn bind_step(
                 evaluated: true,
             });
         }
-        let statuses = selection.environment_statuses.unwrap_or_default();
-        step.entered_job_environments =
-            super::external::entered_job_environments(&statuses, cx.job_environment_count);
-        step.environment_statuses = Some(statuses);
+        step.environment_statuses = Some(selection.environment_statuses.unwrap_or_default());
         step.environment_parameters = selection.environment_parameters;
         step.discarded_host_requirements = selection.discarded_host_requirements;
         environment_host_requirements = selection.host_requirements;
@@ -1592,7 +1584,6 @@ pub fn advance_step_binding(
         has_expr,
         limits: &limits,
         budgets: EvalBudgets::from_ctx(ctx),
-        job_environment_count: job.job_environments.as_ref().map_or(0, Vec::len),
     };
     bind_step(
         &cx,
