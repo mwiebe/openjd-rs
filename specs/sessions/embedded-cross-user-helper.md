@@ -316,6 +316,18 @@ before any later line) falls out of the stream.
   whatever processes of the job user write to it, so the parent never indexes the data
   with a number from a header without checking it. An error phrase from the helper is cut
   and escaped like quoted text before it goes into a message.
+- Between an `outLong` or `outputFile` header and its last `data` frame, only `data`
+  frames may arrive; anything else, including the command's `exited`, is a
+  `SessionError::HelperCommunication`. The frames received so far are held in
+  `HelperResponses` (`pending_frames`), which both the response branch of
+  `run_via_helper` and the drain before a timeout or token cancel
+  (`HelperResponses::handle_queued`, see [Timeout](#timeout)) handle responses through.
+  So a drain can complete a directive or stop part way through its frames, and the frames
+  that arrive after the cancel complete it as they would without one
+  (`at_frames_that_arrive_after_a_timeout_complete_the_directive`). A helper that exits
+  with frames pending ends the action as any helper exit does (see
+  [Helper exit during an action](#helper-exit-during-an-action)), and the incomplete
+  directive is neither reported nor logged.
 - A helper command to read a file on request, answered while a `Run` is in progress, was
   considered. Its reply would arrive on the stream the parent's `select!` loop reads,
   interleaved with later `out` lines, which the parent would have to hold back to keep
