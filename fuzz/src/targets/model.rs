@@ -673,13 +673,24 @@ fn attached(
             "labels change whether check_environment_templates accepts: {checked:?} vs {checked_labeled:?}"
         ),
     }
+    // One entry per Step, top-level or in a loop's body, in
+    // `step_templates` order.
     let known = known_environment_statuses(template, &labeled, ctx);
+    let step_count = template.step_templates().count();
     oracle!(
-        known.len() == template.steps.len(),
+        known.len() == step_count,
         "known_environment_statuses has {} entries for {} Steps",
         known.len(),
-        template.steps.len()
+        step_count
     );
+    // A Job's `steps` are its top-level Steps; a loop's body Steps are
+    // created per iteration, so they have no Step to compare with here.
+    let known_top_level: Vec<_> = template
+        .step_templates()
+        .zip(&known)
+        .filter(|(r, _)| r.step_loop.is_none())
+        .map(|(r, k)| (r.step.name.as_str(), k))
+        .collect();
 
     let Ok(job) = create_job_with_environment_templates(template, &labeled, values, ctx) else {
         return;
@@ -710,7 +721,16 @@ fn attached(
     for d in documents {
         document_surface(d, &labels);
     }
-    for (step, known) in job.steps.iter().zip(&known) {
+    oracle!(
+        job.steps.len() == known_top_level.len()
+            && job
+                .steps
+                .iter()
+                .zip(&known_top_level)
+                .all(|(step, (name, _))| step.name == *name),
+        "the Job's Steps are not the template's top-level Steps"
+    );
+    for (step, (_, known)) in job.steps.iter().zip(&known_top_level) {
         for k in &known.environments {
             document_surface(&k.document, &labels);
             if k.status == EnvironmentStatus::NotKnown {
@@ -816,8 +836,9 @@ fn document_surface(d: &Document, labels: &[String]) {
 /// are reflexive and symmetric; `enters_same_job_environments` is equality
 /// of `Job::entered_job_environments` when both Steps have statuses or
 /// neither does, and false when only one does (with `CONTROL_FLOW`, a Step
-/// whose Environment selection is not applied yet has none, among Steps
-/// that have them); `environment_parameters_equal` is equality of
+/// whose Environment selection is not applied, because its `enableIf` is
+/// pending or it is skipped, has none among Steps that have them);
+/// `environment_parameters_equal` is equality of
 /// the per-Environment values, matched by `(document, environment)`.
 fn step_comparisons(job: &Job) {
     let steps = &job.steps[..job.steps.len().min(8)];

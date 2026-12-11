@@ -786,8 +786,9 @@ struct HelperResponses<'a> {
     saw_fail: bool,
     /// A long line or resolved `@` directive whose data frames are arriving
     /// (CONTROL_FLOW, RFC 0012). Between its header and its last data frame
-    /// only data frames may arrive. It outlives a timeout or cancel, so
-    /// frames that arrive after one still complete their line.
+    /// only data frames (or the helper's one `pid`) may arrive. It outlives
+    /// a timeout or cancel, so frames that arrive after one still complete
+    /// their line.
     pending_frames: Option<PendingFrames>,
 }
 
@@ -849,7 +850,7 @@ impl HelperResponses<'_> {
 
         if let Some(pending) = self.pending_frames.as_mut() {
             // Between an `outLong` or `outputFile` header and its last data
-            // frame, only data frames may arrive.
+            // frame, only data frames may arrive (a `pid` is handled above).
             let Some(data) = resp.get("data").and_then(|v| v.as_str()) else {
                 return Err(SessionError::HelperCommunication(format!(
                     "Expected a data frame from the helper, got: {resp}"
@@ -2292,16 +2293,22 @@ mod run_via_helper_gate_tests {
         let mut filter = output_filter();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let gate = HelperRunGate::new();
-        let r = run_via_helper(
-            &mut s.helper,
-            &s.config,
-            &mut filter,
-            "s",
-            tx,
-            Some(&gate),
-            token,
+        // A bound, so a fault that leaves the loop waiting fails the test
+        // rather than hanging it.
+        let r = tokio::time::timeout(
+            Duration::from_secs(30),
+            run_via_helper(
+                &mut s.helper,
+                &s.config,
+                &mut filter,
+                "s",
+                tx,
+                Some(&gate),
+                token,
+            ),
         )
-        .await;
+        .await
+        .expect("run_via_helper did not end");
         let mut outputs = Vec::new();
         while let Ok(msg) = rx.try_recv() {
             if let ActionMessage::OutputVar { name, value, .. } = msg {
@@ -2433,17 +2440,22 @@ mod run_via_helper_gate_tests {
     /// protocol error, after a cancel as without one.
     #[tokio::test]
     async fn exit_with_at_frames_pending_is_a_protocol_error() {
-        let mut s = setup(CancelMethod::Terminate, None);
-        s.cancel_tx.send(None).unwrap();
-        for resp in [at_header(), json_exit(0)] {
-            s.responses.send(resp).unwrap();
+        for cancel in [false, true] {
+            let mut s = setup(CancelMethod::Terminate, None);
+            if cancel {
+                s.cancel_tx.send(None).unwrap();
+            }
+            for resp in [at_header(), json_exit(0)] {
+                s.responses.send(resp).unwrap();
+            }
+            let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+            assert_eq!(
+                r.unwrap_err().to_string(),
+                "Cross-user helper error: Expected a data frame from the helper, got: {\"exited\":0}",
+                "cancel: {cancel}"
+            );
+            assert_eq!(outputs, [], "cancel: {cancel}");
         }
-        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
-        assert_eq!(
-            r.unwrap_err().to_string(),
-            "Cross-user helper error: Expected a data frame from the helper, got: {\"exited\":0}"
-        );
-        assert_eq!(outputs, []);
     }
 
     fn json_exit(code: i64) -> serde_json::Value {

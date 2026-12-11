@@ -317,8 +317,9 @@ before any later line) falls out of the stream.
   with a number from a header without checking it. An error phrase from the helper is cut
   and escaped like quoted text before it goes into a message.
 - Between an `outLong` or `outputFile` header and its last `data` frame, only `data`
-  frames may arrive; anything else, including the command's `exited`, is a
-  `SessionError::HelperCommunication`. The frames received so far are held in
+  frames may arrive, apart from the helper's one `pid` response, which is handled first
+  (the helper sends it before any output); anything else, including the command's
+  `exited`, is a `SessionError::HelperCommunication`. The frames received so far are held in
   `HelperResponses` (`pending_frames`), which both the response branch of
   `run_via_helper` and the drain before a timeout or token cancel
   (`HelperResponses::handle_queued`, see [Timeout](#timeout)) handle responses through.
