@@ -1,0 +1,8 @@
+specificationVersion: environment-2023-09
+environment:
+  name: ExtEnv
+  script:
+    actions:
+      onExit:
+        command: python
+        args: ['-c', "print('EXT' + 'ENV_EXIT_RAN')"]

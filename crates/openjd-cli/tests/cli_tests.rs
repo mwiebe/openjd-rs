@@ -1692,6 +1692,29 @@ steps:
         assert!(stdout.contains("Env1 Exit"), "stdout: {stdout}");
     }
 
+    /// A failed Task stops the Step: the run starts no further Task and
+    /// reports the failure in its summary rather than as an error.
+    #[test]
+    fn test_task_fails_runs_no_further_task() {
+        let tdir = templates_dir();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            tdir.join("job_first_task_fails.yaml").to_str().unwrap(),
+        ]);
+        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains("TASK_RAN 1"), "stdout: {stdout}");
+        assert_eq!(
+            stdout.matches("Running Task").count(),
+            1,
+            "only the first Task may start. stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("Session ended with errors."),
+            "stdout: {stdout}"
+        );
+        assert!(stderr.is_empty(), "stderr: {stderr}");
+    }
+
     #[test]
     fn test_env_exit_fails() {
         let tdir = templates_dir();
@@ -4616,7 +4639,7 @@ mod interruption {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// Deliver an interruption to the CLI process only (not the whole
     /// test-process group).
@@ -4625,7 +4648,9 @@ mod interruption {
     /// `GenerateConsoleCtrlEvent` — the CLI is spawned with
     /// CREATE_NEW_PROCESS_GROUP so the event reaches only its group, and
     /// because that flag disables Ctrl+C for the child, Ctrl+Break is the
-    /// only console event that can interrupt it.
+    /// only console event that can interrupt it. The Session starts every
+    /// action's process in a process group (Windows) or session (Unix) of
+    /// its own, so the event reaches the CLI and not the action.
     fn send_interrupt(child: &std::process::Child) -> bool {
         #[cfg(unix)]
         {
@@ -4642,59 +4667,64 @@ mod interruption {
         }
     }
 
-    /// End-to-end coverage for the RESULTS-phase rule "treat any observed
-    /// interruption as a failed run" (specs/cli/run.md): an interrupted run
-    /// must cancel the in-flight task, print the interruption message and
-    /// failure summary, and exit with code 1.
-    #[test]
-    fn test_interrupt_during_task_fails_run() {
-        let tdir = templates_dir();
-        let template = tdir.join("job_interruptible_sleep.yaml");
-        let mut cmd = cli_command(&["run", template.to_str().unwrap()]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-        }
-        let mut child = cmd
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("failed to spawn openjd");
+    /// How [`Interruptible::recv_until`] stopped: the marker appeared
+    /// (`Marker`), the sender disconnected because the CLI exited and
+    /// closed stdout (`Eof`), or 60s passed without a line (`TimedOut`).
+    #[derive(PartialEq, Debug)]
+    enum RecvEnd {
+        Marker,
+        Eof,
+        TimedOut,
+    }
 
-        // Stream stdout from a thread so the wait below can time out instead
-        // of blocking forever if the interruption is never acted on.
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let (tx, rx) = mpsc::channel::<String>();
-        let reader_thread = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
+    /// An `openjd run` process whose stdout is streamed from a thread, so
+    /// that every wait can time out instead of blocking forever if an
+    /// interruption is never acted on.
+    struct Interruptible {
+        child: std::process::Child,
+        rx: mpsc::Receiver<String>,
+        reader_thread: Option<std::thread::JoinHandle<()>>,
+        collected: String,
+    }
+
+    impl Interruptible {
+        fn spawn(args: &[&str]) -> Self {
+            let mut cmd = cli_command(args);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
             }
-        });
-
-        /// Collect lines until the marker appears (`Marker`), the sender
-        /// disconnects because the CLI exited and closed stdout (`Eof`),
-        /// or 60s pass without a line (`TimedOut`).
-        #[derive(PartialEq, Debug)]
-        enum RecvEnd {
-            Marker,
-            Eof,
-            TimedOut,
+            let mut child = cmd
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("failed to spawn openjd");
+            let stdout = child.stdout.take().expect("stdout is piped");
+            let (tx, rx) = mpsc::channel::<String>();
+            let reader_thread = std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                child,
+                rx,
+                reader_thread: Some(reader_thread),
+                collected: String::new(),
+            }
         }
-        fn recv_until(
-            rx: &mpsc::Receiver<String>,
-            collected: &mut String,
-            marker: Option<&str>,
-        ) -> RecvEnd {
+
+        fn recv_until(&mut self, marker: Option<&str>) -> RecvEnd {
             loop {
-                match rx.recv_timeout(Duration::from_secs(60)) {
+                match self.rx.recv_timeout(Duration::from_secs(60)) {
                     Ok(line) => {
-                        collected.push_str(&line);
-                        collected.push('\n');
+                        self.collected.push_str(&line);
+                        self.collected.push('\n');
                         if marker.is_some_and(|m| line.contains(m)) {
                             return RecvEnd::Marker;
                         }
@@ -4705,39 +4735,67 @@ mod interruption {
             }
         }
 
-        // Interrupt only once the task subprocess is demonstrably running:
-        // the signal handler is installed before any action starts.
-        let mut collected = String::new();
-        assert_eq!(
-            recv_until(&rx, &mut collected, Some("READY_FOR_SIGNAL")),
-            RecvEnd::Marker,
-            "task never signaled readiness. output so far:\n{collected}"
-        );
-        if !send_interrupt(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            // On Windows, console ctrl events cannot be generated without a
-            // console (e.g. some service contexts). Skip rather than fail.
+        /// Wait for `marker` on stdout, then interrupt the CLI. Returns
+        /// `false` when the test must be skipped because Windows has no
+        /// console to deliver the event (e.g. some service contexts).
+        fn interrupt_after(&mut self, marker: &str) -> bool {
+            assert_eq!(
+                self.recv_until(Some(marker)),
+                RecvEnd::Marker,
+                "never saw {marker}. output so far:\n{}",
+                self.collected
+            );
+            if send_interrupt(&self.child) {
+                return true;
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
             #[cfg(windows)]
             {
                 eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
-                return;
+                false
             }
             #[cfg(not(windows))]
             panic!("failed to deliver SIGINT to the CLI process");
         }
 
-        // Drain the remaining output; EOF means the process closed stdout.
-        if recv_until(&rx, &mut collected, None) != RecvEnd::Eof {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
+        /// Drain the remaining output and wait for the CLI to exit.
+        /// Returns its exit code and the whole of stdout.
+        fn finish(mut self) -> (Option<i32>, String) {
+            if self.recv_until(None) != RecvEnd::Eof {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "CLI did not exit within 60s of interruption. output:\n{}",
+                    self.collected
+                );
+            }
+            if let Some(reader) = self.reader_thread.take() {
+                reader.join().expect("reader thread panicked");
+            }
+            let status = self.child.wait().expect("failed to wait for openjd");
+            (status.code(), std::mem::take(&mut self.collected))
         }
-        reader_thread.join().expect("reader thread panicked");
-        let status = child.wait().expect("failed to wait for openjd");
+    }
+
+    /// End-to-end coverage for the RESULTS-phase rule "treat any observed
+    /// interruption as a failed run" (specs/cli/run.md): an interrupted run
+    /// must cancel the in-flight task, print the interruption message and
+    /// failure summary, and exit with code 1.
+    #[test]
+    fn test_interrupt_during_task_fails_run() {
+        let tdir = templates_dir();
+        let template = tdir.join("job_interruptible_sleep.yaml");
+        let mut run = Interruptible::spawn(&["run", template.to_str().unwrap()]);
+        // Interrupt only once the task subprocess is demonstrably running:
+        // the signal handler is installed before any action starts.
+        if !run.interrupt_after("READY_FOR_SIGNAL") {
+            return;
+        }
+        let (code, collected) = run.finish();
 
         assert_eq!(
-            status.code(),
+            code,
             Some(1),
             "an interrupted run must exit with code 1. output:\n{collected}"
         );
@@ -4752,6 +4810,82 @@ mod interruption {
         assert!(
             !collected.contains("EXIT_NORMAL"),
             "the task must be canceled, not run to completion. output:\n{collected}"
+        );
+    }
+
+    /// An interruption cancels only the running Task: every entered
+    /// Environment (Step, Job and `--environment`) still has its `onExit`
+    /// run, innermost first (specs/cli/run.md, the cleanup guarantee).
+    #[test]
+    fn test_interrupt_during_task_runs_every_environment_exit() {
+        let tdir = templates_dir();
+        let template = tdir.join("job_interrupt_env_exits.yaml");
+        let env = tdir.join("env_interrupt_env_exit.yaml");
+        let mut run = Interruptible::spawn(&[
+            "run",
+            template.to_str().unwrap(),
+            "--environment",
+            env.to_str().unwrap(),
+        ]);
+        if !run.interrupt_after("READY_FOR_SIGNAL") {
+            return;
+        }
+        let (code, collected) = run.finish();
+
+        assert_eq!(code, Some(1), "output:\n{collected}");
+        assert!(
+            !collected.contains("EXIT_NORMAL"),
+            "the task must be canceled, not run to completion. output:\n{collected}"
+        );
+        let positions: Vec<usize> = ["STEPENV_EXIT_RAN", "JOBENV_EXIT_RAN", "EXTENV_EXIT_RAN"]
+            .iter()
+            .map(|marker| {
+                collected.find(marker).unwrap_or_else(|| {
+                    panic!("{marker} missing: that onExit did not run. output:\n{collected}")
+                })
+            })
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "environments must exit innermost first. output:\n{collected}"
+        );
+        assert!(
+            collected.contains("Interruption signal received."),
+            "missing interruption message. output:\n{collected}"
+        );
+    }
+
+    /// A second interruption cancels the `onExit` that is running then, so
+    /// a hung exit can be stopped, and the remaining Environments are still
+    /// exited.
+    #[test]
+    fn test_second_interrupt_stops_hung_environment_exit() {
+        let tdir = templates_dir();
+        let template = tdir.join("job_interrupt_hung_exit.yaml");
+        let started = Instant::now();
+        let mut run = Interruptible::spawn(&["run", template.to_str().unwrap()]);
+        if !run.interrupt_after("READY_FOR_SIGNAL") {
+            return;
+        }
+        if !run.interrupt_after("HUNG_EXIT_STARTED") {
+            return;
+        }
+        let (code, collected) = run.finish();
+
+        assert_eq!(code, Some(1), "output:\n{collected}");
+        assert!(
+            !collected.contains("HUNG_EXIT_FINISHED"),
+            "the second interruption must cancel the hung onExit. output:\n{collected}"
+        );
+        assert!(
+            collected.contains("JOBENV_EXIT_RAN"),
+            "the Job Environment must still be exited. output:\n{collected}"
+        );
+        // Each sleep is 60s; the run must not have waited for either.
+        assert!(
+            started.elapsed() < Duration::from_secs(50),
+            "the run took {:?}. output:\n{collected}",
+            started.elapsed()
         );
     }
 }
