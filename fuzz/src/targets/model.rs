@@ -454,11 +454,20 @@ fn template_environment_surface(template: &JobTemplate) {
     for env in template.job_environments.iter().flatten() {
         environment_surface(env);
     }
-    for step in &template.steps {
-        for env in step.step_environments.iter().flatten() {
+    // Every Step, top-level or in a loop's body, and every entry's
+    // dependencies: a loop's own, and its body Steps'.
+    for step in template.step_templates() {
+        for env in step.step.step_environments.iter().flatten() {
             environment_surface(env);
         }
-        for dep in step.dependencies.iter().flatten() {
+        if step.step_loop.is_some() {
+            for dep in step.step.dependencies.iter().flatten() {
+                step_dependency_surface(dep);
+            }
+        }
+    }
+    for entry in &template.steps {
+        for dep in entry.dependencies() {
             step_dependency_surface(dep);
         }
     }
@@ -805,8 +814,10 @@ fn document_surface(d: &Document, labels: &[String]) {
 /// Which Job Environments two Steps enter, and with which values, compared
 /// the way a scheduler compares them to share a Session: both comparisons
 /// are reflexive and symmetric; `enters_same_job_environments` is equality
-/// of `Job::entered_job_environments` (a Job from `create_job` has statuses
-/// on every Step or on none); `environment_parameters_equal` is equality of
+/// of `Job::entered_job_environments` when both Steps have statuses or
+/// neither does, and false when only one does (with `CONTROL_FLOW`, a Step
+/// whose Environment selection is not applied yet has none, among Steps
+/// that have them); `environment_parameters_equal` is equality of
 /// the per-Environment values, matched by `(document, environment)`.
 fn step_comparisons(job: &Job) {
     let steps = &job.steps[..job.steps.len().min(8)];
@@ -834,8 +845,10 @@ fn step_comparisons(job: &Job) {
         }
         for b in steps {
             let same = a.enters_same_job_environments(b);
+            let expect_same = a.environment_statuses.is_some() == b.environment_statuses.is_some()
+                && entered(a) == entered(b);
             oracle!(
-                same == b.enters_same_job_environments(a) && same == (entered(a) == entered(b)),
+                same == b.enters_same_job_environments(a) && same == expect_same,
                 "steps {:?} and {:?}: enters_same_job_environments is {same} for {:?} and {:?}",
                 a.name,
                 b.name,
@@ -902,7 +915,7 @@ fn enter_environments(
     values: &JobParameterValues,
     rules: &[openjd_expr::PathMappingRule],
 ) {
-    use openjd_sessions::{Session, SessionError, SessionState};
+    use openjd_sessions::{EnvironmentOptions, Session, SessionError, SessionState};
     let mut session = Session::new_for_test(PathBuf::from(if cfg!(windows) {
         "C:\\openjd-fuzz-session"
     } else {
@@ -935,6 +948,7 @@ fn enter_environments(
                 Some(&other),
                 Some(&id),
                 None,
+                &EnvironmentOptions::default(),
             )) {
                 Some(Err(SessionError::InvalidEnvironmentParameters { .. })) => {}
                 // The single-layer rule is checked first.
@@ -960,6 +974,7 @@ fn enter_environments(
             parameters,
             Some(&id),
             None,
+            &EnvironmentOptions::default(),
         )) {
             Some(Ok((entered, _))) => {
                 oracle!(entered == id, "entered {:?} as {entered:?}", env.name);
