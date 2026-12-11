@@ -1,0 +1,25 @@
+specificationVersion: 'jobtemplate-2023-09'
+name: InterruptDuringEnterTest
+# Each marker is printed from concatenated pieces so that it doesn't appear
+# in the log when Windows prints the command that's run.
+jobEnvironments:
+  - name: JobEnv
+    script:
+      actions:
+        onEnter:
+          command: python
+          args:
+            - '-c'
+            - "import time,sys; print('READY_FOR_' + 'SIGNAL'); sys.stdout.flush(); time.sleep(60); print('ENTER_' + 'NORMAL')"
+          cancelation:
+            mode: TERMINATE
+        onExit:
+          command: python
+          args: ['-c', "print('JOB' + 'ENV_EXIT_RAN')"]
+steps:
+  - name: S
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ['-c', "print('TASK_' + 'RAN')"]
