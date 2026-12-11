@@ -17,13 +17,11 @@ use openjd_model::types::{JobParameterValues, ModelProfile, TaskParameterSet};
 use openjd_model::StepDependencyGraph;
 use openjd_sessions::action::ActionState;
 use openjd_sessions::path_mapping::PathMappingRule;
-use openjd_sessions::session::Session;
+use openjd_sessions::session::{Session, SessionCancelHandle};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio_util::sync::CancellationToken;
 
 use params::*;
 use result::RunResult;
@@ -90,10 +88,83 @@ struct JobEnvironmentTarget<'a> {
     values: Option<&'a EnvironmentParameterValues>,
 }
 
+/// What the signal handler and the run loop share.
+#[derive(Default)]
+struct InterruptState {
+    /// An interruption signal has been received.
+    interrupted: bool,
+    /// The run loop is between [`Interruption::begin_work_action`] and
+    /// [`Interruption::end_work_action`]: it is entering an Environment or
+    /// running a Task, as opposed to exiting an Environment.
+    in_work_action: bool,
+}
+
+/// Interruption state shared between the signal handler and the run loop.
+///
+/// Every signal cancels the action running when it arrives, through a
+/// [`openjd_sessions::session::SessionCancelHandle`], so later actions
+/// (the Environment exits) still run. A signal can arrive after the run loop
+/// has decided to start an enter or Task action but before the Session has
+/// installed that action's cancel token, when the handle has nothing to
+/// cancel. The handler then retries until the action can be canceled or
+/// has ended. The one lock orders the two sides: the run loop starts an
+/// enter or Task action only while `interrupted` is false, and the handler
+/// retries only while `in_work_action` is true, so a retry can never reach
+/// an exit action.
+#[derive(Clone, Default)]
+struct Interruption(Arc<Mutex<InterruptState>>);
+
+impl Interruption {
+    fn lock(&self) -> std::sync::MutexGuard<'_, InterruptState> {
+        // The state is two flags with no invariant across a panic.
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn is_interrupted(&self) -> bool {
+        self.lock().interrupted
+    }
+
+    /// Mark the start of an enter or Task action. Returns `false`, and
+    /// marks nothing, once an interruption has been received; the caller
+    /// then must not start the action.
+    fn begin_work_action(&self) -> bool {
+        let mut state = self.lock();
+        if state.interrupted {
+            return false;
+        }
+        state.in_work_action = true;
+        true
+    }
+
+    /// Mark the end of the action [`Self::begin_work_action`] started.
+    fn end_work_action(&self) {
+        self.lock().in_work_action = false;
+    }
+
+    /// Record a signal and cancel the running action with `cancel`, which
+    /// returns whether an action was running. Returns `true` when the
+    /// caller must retry with [`Self::retry_cancel`]: nothing was running
+    /// yet, but an enter or Task action has been started.
+    fn on_signal(&self, cancel: impl FnOnce() -> bool) -> bool {
+        let mut state = self.lock();
+        state.interrupted = true;
+        !cancel() && state.in_work_action
+    }
+
+    /// Retry the cancel of the enter or Task action that [`Self::on_signal`]
+    /// found starting. Returns `true` while the caller must keep retrying.
+    fn retry_cancel(&self, cancel: impl FnOnce() -> bool) -> bool {
+        let state = self.lock();
+        state.in_work_action && !cancel()
+    }
+}
+
 struct RunContext {
     session: Session,
     entered_envs: Vec<EnteredEnvironment>,
-    interrupted: Arc<AtomicBool>,
+    interruption: Interruption,
     started_at: Instant,
     tasks_run: usize,
     session_failed: bool,
@@ -125,7 +196,7 @@ impl RunContext {
     }
 
     fn is_stopping(&self) -> bool {
-        self.session_failed || self.interrupted.load(Ordering::SeqCst)
+        self.session_failed || self.interruption.is_interrupted()
     }
 
     /// End the Session with [`Session::cleanup`], which keeps its working
@@ -200,6 +271,9 @@ impl RunContext {
     /// banner, as given (before path mapping), and travel to the Session in
     /// the symbol table it enters with
     /// ([`EnvironmentParameterValues::environment_symbol_table`]).
+    ///
+    /// Once an interruption has been received it enters nothing and
+    /// records nothing.
     async fn enter_environment(
         &mut self,
         env: &Environment,
@@ -207,6 +281,9 @@ impl RunContext {
         symtab: openjd_expr::SerializedSymbolTable,
         job_environment: Option<EnteredJobEnvironment>,
     ) {
+        if !self.interruption.begin_work_action() {
+            return;
+        }
         let values = job_environment.as_ref().and_then(|j| j.values.as_ref());
         self.print_action_banner(&format!("Entering Environment: {name}"));
         let symtab = match values {
@@ -226,16 +303,18 @@ impl RunContext {
                         // enter without the values.
                         eprintln!("ERROR: Environment setup failed: {e}");
                         self.session_failed = true;
+                        self.interruption.end_work_action();
                         return;
                     }
                 }
             }
         };
-        match self
+        let entered = self
             .session
             .enter_environment(env, &symtab, None, None)
-            .await
-        {
+            .await;
+        self.interruption.end_work_action();
+        match entered {
             Ok(identifier) => self.entered_envs.push(EnteredEnvironment {
                 identifier,
                 name: name.to_string(),
@@ -287,11 +366,17 @@ impl RunContext {
         }
     }
 
+    /// Run one Task and return its duration in seconds. Once an interruption
+    /// has been received it runs nothing and returns `Ok(0.0)`; callers stop
+    /// at their next `is_stopping()` check.
     async fn run_task(
         &mut self,
         step: &Step,
         task_values: Option<&TaskParameterSet>,
     ) -> Result<f64, RunError> {
+        if !self.interruption.begin_work_action() {
+            return Ok(0.0);
+        }
         let task_start = Instant::now();
         let result = self
             .session
@@ -302,8 +387,9 @@ impl RunContext {
                 &step.resolved_symtab,
                 None,
             )
-            .await
-            .map_err(|e| format!("Step '{}': {e}", step.name))?;
+            .await;
+        self.interruption.end_work_action();
+        let result = result.map_err(|e| format!("Step '{}': {e}", step.name))?;
         let task_duration = task_start.elapsed().as_secs_f64();
 
         println!(
@@ -319,7 +405,7 @@ impl RunContext {
     }
 
     fn record_interruption(&mut self) {
-        if self.interrupted.load(Ordering::SeqCst) {
+        if self.interruption.is_interrupted() {
             println!("{}\tInterruption signal received.", self.timestamp());
             self.session_failed = true;
         }
@@ -472,11 +558,11 @@ mod tests {
             limits: Default::default(),
         })
         .unwrap();
-        let interrupted = Arc::new(AtomicBool::new(false));
+        let interruption = Interruption::default();
         let mut ctx = RunContext {
             session,
             entered_envs: Vec::new(),
-            interrupted: interrupted.clone(),
+            interruption: interruption.clone(),
             started_at: Instant::now(),
             tasks_run: 0,
             session_failed: false,
@@ -486,7 +572,7 @@ mod tests {
         ctx.record_interruption();
         assert!(!ctx.session_failed);
 
-        interrupted.store(true, Ordering::SeqCst);
+        assert!(!interruption.on_signal(|| false));
         ctx.record_interruption();
         assert!(ctx.session_failed);
         ctx.session.cleanup();
@@ -519,7 +605,7 @@ mod tests {
             let mut ctx = RunContext {
                 session,
                 entered_envs: Vec::new(),
-                interrupted: Arc::new(AtomicBool::new(false)),
+                interruption: Interruption::default(),
                 started_at: Instant::now(),
                 tasks_run: 0,
                 session_failed: false,
@@ -540,5 +626,53 @@ mod tests {
                 "preserve={preserve}"
             );
         }
+    }
+
+    #[test]
+    fn signal_cancels_the_running_action() {
+        let interruption = Interruption::default();
+        let mut calls = 0;
+        assert!(!interruption.on_signal(|| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 1);
+        assert!(interruption.is_interrupted());
+    }
+
+    #[test]
+    fn signal_between_actions_needs_no_retry() {
+        // No action running and none starting: the run loop sees the flag
+        // before it starts another enter or Task action.
+        let interruption = Interruption::default();
+        assert!(!interruption.on_signal(|| false));
+        assert!(!interruption.begin_work_action());
+    }
+
+    #[test]
+    fn signal_before_a_started_work_action_installs_its_token_retries() {
+        let interruption = Interruption::default();
+        assert!(interruption.begin_work_action());
+        // The Session has not installed the action's token yet.
+        assert!(interruption.on_signal(|| false));
+        assert!(interruption.retry_cancel(|| false));
+        // The token is installed: the retry delivers the cancel and stops.
+        assert!(!interruption.retry_cancel(|| true));
+    }
+
+    #[test]
+    fn retry_stops_once_the_work_action_ends_and_never_reaches_an_exit() {
+        let interruption = Interruption::default();
+        assert!(interruption.begin_work_action());
+        assert!(interruption.on_signal(|| false));
+        interruption.end_work_action();
+        // The run loop now exits Environments; a retry must not cancel the
+        // exit action that is running.
+        let mut called = false;
+        assert!(!interruption.retry_cancel(|| {
+            called = true;
+            true
+        }));
+        assert!(!called);
     }
 }

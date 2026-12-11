@@ -1,0 +1,29 @@
+specificationVersion: 'jobtemplate-2023-09'
+name: InterruptEnvExitsTest
+# Each marker is printed from concatenated pieces so that it doesn't appear
+# in the log when Windows prints the command that's run.
+jobEnvironments:
+  - name: JobEnv
+    script:
+      actions:
+        onExit:
+          command: python
+          args: ['-c', "print('JOB' + 'ENV_EXIT_RAN')"]
+steps:
+  - name: SleepStep
+    stepEnvironments:
+      - name: StepEnv
+        script:
+          actions:
+            onExit:
+              command: python
+              args: ['-c', "print('STEP' + 'ENV_EXIT_RAN')"]
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - '-c'
+            - "import time,sys; print('READY_FOR_' + 'SIGNAL'); sys.stdout.flush(); time.sleep(60); print('EXIT_' + 'NORMAL')"
+          cancelation:
+            mode: TERMINATE

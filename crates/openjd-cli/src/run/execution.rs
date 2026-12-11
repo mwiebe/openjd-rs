@@ -20,13 +20,16 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
     // Step's Environment set, attached Environments included.
     let selection = prepare_selection(&args, &prepared.job)?;
 
-    let cancel_token = CancellationToken::new();
-    let session = create_session(&args, &prepared, cancel_token.clone())?;
-    let interrupted = install_signal_handler(cancel_token);
+    // Registered before the Session exists, so a failure to register
+    // leaves nothing to clean up.
+    let signals = InterruptSignals::new()?;
+    let session = create_session(&args, &prepared)?;
+    let interruption = Interruption::default();
+    install_signal_handler(signals, session.cancel_handle(), interruption.clone());
     let mut ctx = RunContext {
         session,
         entered_envs: Vec::new(),
-        interrupted,
+        interruption,
         started_at,
         tasks_run: 0,
         session_failed: false,
@@ -203,11 +206,7 @@ fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError
     })
 }
 
-fn create_session(
-    args: &RunArgs,
-    prepared: &PreparedRun,
-    cancel_token: CancellationToken,
-) -> Result<Session, RunError> {
+fn create_session(args: &RunArgs, prepared: &PreparedRun) -> Result<Session, RunError> {
     let session_config = openjd_sessions::session::SessionConfig {
         session_id: format!("cli-{}", std::process::id()),
         job_parameter_values: prepared.param_values.clone(),
@@ -218,7 +217,10 @@ fn create_session(
         session_root_directory: None,
         user: None,
         profile: Some(prepared.revision_profile.clone()),
-        cancel_token: Some(cancel_token),
+        // No session-wide token: an interruption cancels only the running
+        // action (`install_signal_handler`), so every Environment exit
+        // still runs.
+        cancel_token: None,
         sticky_bit_policy: Default::default(),
         debug_collect_stdout: false,
         echo_openjd_directives: true,
@@ -231,46 +233,85 @@ fn create_session(
         .map_err(|e| format!("Failed to create session: {e}").into())
 }
 
-fn install_signal_handler(cancel_token: CancellationToken) -> Arc<AtomicBool> {
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let handler_interrupted = interrupted.clone();
+/// Listen for interruption signals for the rest of the run. Each signal
+/// marks the run interrupted and cancels the action running at that time,
+/// following its cancelation method; see [`Interruption`].
+///
+/// `signals` is registered before this is called, so no signal is left to
+/// its default action once any action has started.
+fn install_signal_handler(
+    mut signals: InterruptSignals,
+    cancel: SessionCancelHandle,
+    interruption: Interruption,
+) {
     tokio::spawn(async move {
+        while signals.recv().await {
+            let mut retry = interruption.on_signal(|| cancel.cancel(None, false));
+            while retry {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                retry = interruption.retry_cancel(|| cancel.cancel(None, false));
+            }
+        }
+    });
+}
+
+/// The interruption signals `openjd run` handles. On Unix these are
+/// SIGINT and SIGTERM. On Windows they are Ctrl+C and Ctrl+Break: Ctrl+Break
+/// is the only console event another process can target at this process
+/// group alone (CTRL_C_EVENT is broadcast to every process on the console),
+/// so listening for it gives worker tooling a graceful interruption channel.
+struct InterruptSignals {
+    #[cfg(unix)]
+    sigint: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    sigterm: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+    #[cfg(windows)]
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+}
+
+impl InterruptSignals {
+    fn new() -> Result<Self, RunError> {
+        let install = |what: &str, e: std::io::Error| -> RunError {
+            format!("Failed to install the {what} handler: {e}").into()
+        };
+        Ok(Self {
+            #[cfg(unix)]
+            sigint: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                .map_err(|e| install("SIGINT", e))?,
+            #[cfg(unix)]
+            sigterm: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .map_err(|e| install("SIGTERM", e))?,
+            #[cfg(windows)]
+            ctrl_c: tokio::signal::windows::ctrl_c().map_err(|e| install("Ctrl+C", e))?,
+            #[cfg(windows)]
+            ctrl_break: tokio::signal::windows::ctrl_break()
+                .map_err(|e| install("Ctrl+Break", e))?,
+        })
+    }
+
+    /// Wait for the next signal. Returns `false` once no more can arrive.
+    async fn recv(&mut self) -> bool {
         #[cfg(unix)]
         {
-            let mut sigint =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-                    .expect("failed to install SIGINT handler");
-            let mut sigterm =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("failed to install SIGTERM handler");
             tokio::select! {
-                _ = sigint.recv() => {}
-                _ = sigterm.recv() => {}
+                received = self.sigint.recv() => received.is_some(),
+                received = self.sigterm.recv() => received.is_some(),
             }
         }
         #[cfg(windows)]
         {
-            // Ctrl+Break is the only console event another process can
-            // target at this process group alone (CTRL_C_EVENT is
-            // broadcast to every process on the console), so listening
-            // for it gives worker tooling a graceful interruption channel.
-            let mut ctrl_c =
-                tokio::signal::windows::ctrl_c().expect("failed to install Ctrl+C handler");
-            let mut ctrl_break =
-                tokio::signal::windows::ctrl_break().expect("failed to install Ctrl+Break handler");
             tokio::select! {
-                _ = ctrl_c.recv() => {}
-                _ = ctrl_break.recv() => {}
+                received = self.ctrl_c.recv() => received.is_some(),
+                received = self.ctrl_break.recv() => received.is_some(),
             }
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::signal::ctrl_c().await.is_ok()
         }
-        handler_interrupted.store(true, Ordering::SeqCst);
-        cancel_token.cancel();
-    });
-    interrupted
+    }
 }
 
 /// Run the selected Steps, in order, in the run's one Session. Before each

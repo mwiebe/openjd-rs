@@ -2190,7 +2190,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tokio-util",
  "windows",
 ]
 
