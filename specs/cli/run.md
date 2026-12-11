@@ -523,11 +523,14 @@ action:
    hung one, for example), cancels the action running then. A canceled exit's
    teardown is reported as failed, and the remaining Environments are still
    exited. Each signal cancels at most one exit.
-3. A signal between actions cancels nothing. A signal after the CLI has decided
-   to start an enter or Task action, but before the Session has installed that
-   action's cancel token, is retried every 10 ms until the action can be
-   canceled or has ended; the retry never reaches an exit action, because the
-   run starts an enter or Task action only while no signal has been received.
+3. A signal between actions cancels nothing. A signal after the CLI has begun
+   an enter or Task action, but before the Session has installed that action's
+   cancel token, is retried every 10 ms (`CANCEL_RETRY_INTERVAL`) until the
+   action can be canceled or has ended, so an action that ends within one
+   interval runs to completion. The retry never reaches an exit action: the
+   CLI begins an enter or Task action only while no signal has been received,
+   and the handler retries only while that action is in progress, under the
+   same lock (`Interruption` in `run/mod.rs`).
 
 The handler listens until the process ends. An interruption observed between
 actions also marks the run failed, so stopping between environment entries
@@ -542,7 +545,7 @@ via `Result::Err`, which `main()` prints to stderr before exiting with code 1.
 | Aspect | Python | Rust |
 |--------|--------|------|
 | Session wrapper | `LocalSession` context manager | Direct `Session` API calls |
-| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal |
+| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 3 above), where Python cancels nothing |
 | Adaptive chunking | In `LocalSession._run_tasks_adaptive_chunking()` | Inline in task iteration loop |
 | Step ordering | `StepDependencyGraph` topological sort for all-steps mode | `StepDependencyGraph` topological sort |
 | Environment conversion | Implicit (Python sessions accept template types) | Done by job creation (`create_job`) |

@@ -107,10 +107,13 @@ struct InterruptState {
 /// has decided to start an enter or Task action but before the Session has
 /// installed that action's cancel token, when the handle has nothing to
 /// cancel. The handler then retries until the action can be canceled or
-/// has ended. The one lock orders the two sides: the run loop starts an
-/// enter or Task action only while `interrupted` is false, and the handler
-/// retries only while `in_work_action` is true, so a retry can never reach
-/// an exit action.
+/// has ended. The one lock orders the two sides: the run loop begins an
+/// enter or Task action ([`Self::begin_work_action`]) only while
+/// `interrupted` is false, and the handler cancels and retries while
+/// holding the lock and only while `in_work_action` is true, so a retry
+/// never reaches an exit action. An action the run loop began just before
+/// a signal can still start its process after the signal, and one that
+/// ends within a retry interval runs to completion.
 #[derive(Clone, Default)]
 struct Interruption(Arc<Mutex<InterruptState>>);
 
@@ -538,9 +541,7 @@ fn resolve_step_dependencies(job: &openjd_model::job::Job, target_idx: usize) ->
 mod tests {
     use super::*;
 
-    #[test]
-    fn observed_interruption_marks_run_failed() {
-        let root = tempfile::tempdir().unwrap();
+    fn test_context(root: &std::path::Path, interruption: &Interruption) -> RunContext {
         let session = Session::with_config(openjd_sessions::session::SessionConfig {
             session_id: "interrupt-test".to_string(),
             job_parameter_values: HashMap::new(),
@@ -548,7 +549,7 @@ mod tests {
             retain_working_dir: false,
             callback: None,
             os_env_vars: None,
-            session_root_directory: Some(root.path().to_path_buf()),
+            session_root_directory: Some(root.to_path_buf()),
             user: None,
             profile: None,
             cancel_token: None,
@@ -558,8 +559,7 @@ mod tests {
             limits: Default::default(),
         })
         .unwrap();
-        let interruption = Interruption::default();
-        let mut ctx = RunContext {
+        RunContext {
             session,
             entered_envs: Vec::new(),
             interruption: interruption.clone(),
@@ -567,7 +567,41 @@ mod tests {
             tasks_run: 0,
             session_failed: false,
             preserved_dir: None,
-        };
+        }
+    }
+
+    /// A Job whose Job Environment's `onEnter` and whose Task run a command
+    /// that does not exist, so each action fails at once on every platform.
+    fn missing_command_job() -> Job {
+        let yaml = r#"
+specificationVersion: 'jobtemplate-2023-09'
+name: J
+jobEnvironments:
+  - name: E
+    script:
+      actions:
+        onEnter:
+          command: openjd-cli-test-command-that-does-not-exist
+steps:
+  - name: S
+    script:
+      actions:
+        onRun:
+          command: openjd-cli-test-command-that-does-not-exist
+"#;
+        let limits = crate::common::caller_limits();
+        let value =
+            parse::document_string_to_object(yaml, parse::DocumentType::Yaml, &limits).unwrap();
+        let template = parse::decode_job_template(value, Some(&[]), &limits).unwrap();
+        let ctx = template.default_validation_context();
+        openjd_model::create_job(&template, &[], &HashMap::new(), &ctx).unwrap()
+    }
+
+    #[test]
+    fn observed_interruption_marks_run_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let interruption = Interruption::default();
+        let mut ctx = test_context(root.path(), &interruption);
 
         ctx.record_interruption();
         assert!(!ctx.session_failed);
@@ -626,6 +660,64 @@ mod tests {
                 "preserve={preserve}"
             );
         }
+    }
+
+    #[test]
+    fn cancel_runs_under_the_interruption_lock() {
+        // The handler's cancel must hold the lock that `begin_work_action`
+        // and `end_work_action` take, or a retry could cancel an exit that
+        // started after the work action ended.
+        let interruption = Interruption::default();
+        assert!(interruption.begin_work_action());
+        assert!(interruption.on_signal(|| {
+            assert!(interruption.0.try_lock().is_err());
+            false
+        }));
+        let mut called = false;
+        assert!(!interruption.retry_cancel(|| {
+            assert!(interruption.0.try_lock().is_err());
+            called = true;
+            true
+        }));
+        assert!(called);
+    }
+
+    #[tokio::test]
+    async fn work_actions_mark_their_start_and_end() {
+        let root = tempfile::tempdir().unwrap();
+        let interruption = Interruption::default();
+        let mut ctx = test_context(root.path(), &interruption);
+        let job = missing_command_job();
+        let env = &job.job_environments.as_ref().unwrap()[0];
+
+        ctx.enter_environment(env, &env.name, None, None).await;
+        assert!(ctx.session.action_status().is_some(), "the enter ran");
+        assert!(!interruption.lock().in_work_action);
+        ctx.session.cleanup();
+
+        let mut ctx = test_context(root.path(), &interruption);
+        let _ = ctx.run_task(&job.steps[0], None).await;
+        assert!(ctx.session.action_status().is_some(), "the Task ran");
+        assert!(!interruption.lock().in_work_action);
+        ctx.session.cleanup();
+    }
+
+    #[tokio::test]
+    async fn no_work_action_starts_after_a_signal() {
+        let root = tempfile::tempdir().unwrap();
+        let interruption = Interruption::default();
+        let mut ctx = test_context(root.path(), &interruption);
+        let job = missing_command_job();
+        let env = &job.job_environments.as_ref().unwrap()[0];
+        assert!(!interruption.on_signal(|| false));
+
+        ctx.enter_environment(env, &env.name, None, None).await;
+        assert!(ctx.entered_envs.is_empty());
+        assert_eq!(ctx.run_task(&job.steps[0], None).await.unwrap(), 0.0);
+        assert_eq!(ctx.tasks_run, 0);
+        assert!(ctx.session.action_status().is_none(), "no action ran");
+        assert!(!interruption.lock().in_work_action);
+        ctx.session.cleanup();
     }
 
     #[test]

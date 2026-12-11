@@ -233,6 +233,10 @@ fn create_session(args: &RunArgs, prepared: &PreparedRun) -> Result<Session, Run
         .map_err(|e| format!("Failed to create session: {e}").into())
 }
 
+/// How often the signal handler retries the cancel of an enter or Task
+/// action that is starting (see [`Interruption`]).
+const CANCEL_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// Listen for interruption signals for the rest of the run. Each signal
 /// marks the run interrupted and cancels the action running at that time,
 /// following its cancelation method; see [`Interruption`].
@@ -248,7 +252,7 @@ fn install_signal_handler(
         while signals.recv().await {
             let mut retry = interruption.on_signal(|| cancel.cancel(None, false));
             while retry {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                tokio::time::sleep(CANCEL_RETRY_INTERVAL).await;
                 retry = interruption.retry_cancel(|| cancel.cancel(None, false));
             }
         }
