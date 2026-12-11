@@ -536,13 +536,24 @@ fn attached(
              {checked_labelled:?}"
         ),
     }
+    // One entry per Step, top-level or in a loop's body, in
+    // `step_templates` order.
     let known = known_environment_statuses(template, &labelled, ctx);
+    let step_count = template.step_templates().count();
     oracle!(
-        known.len() == template.steps.len(),
+        known.len() == step_count,
         "known_environment_statuses has {} entries for {} Steps",
         known.len(),
-        template.steps.len()
+        step_count
     );
+    // A Job's `steps` are its top-level Steps; a loop's body Steps are
+    // created per iteration, so they have no Step to compare with here.
+    let known_top_level: Vec<_> = template
+        .step_templates()
+        .zip(&known)
+        .filter(|(r, _)| r.step_loop.is_none())
+        .map(|(r, k)| (r.step.name.as_str(), k))
+        .collect();
     let created = create_job(template, &plain, values, ctx);
     let job = match (created, create_job(template, &labelled, values, ctx)) {
         (Ok(_), Ok(job)) => job,
@@ -570,7 +581,16 @@ fn attached(
              {e}"
         );
     }
-    for (step, known) in job.steps.iter().zip(&known) {
+    oracle!(
+        job.steps.len() == known_top_level.len()
+            && job
+                .steps
+                .iter()
+                .zip(&known_top_level)
+                .all(|(step, (name, _))| step.name == *name),
+        "the Job's Steps are not the template's top-level Steps"
+    );
+    for (step, (_, known)) in job.steps.iter().zip(&known_top_level) {
         for k in known
             .environments
             .iter()
