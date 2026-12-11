@@ -964,14 +964,15 @@ fn wrong_value_type_message(
     use openjd_expr::ExprValue;
     let value_type = value.expr_type().to_string();
     let mut message = format!(
-        "Parameter '{name}': a value of expression type {value_type} was given for a parameter of type {}",
+        "Parameter '{name}': a value of expression type {value_type} \
+         was given for a parameter of type {}",
         param_type.as_spec_str()
     );
     let ExprValue::ListList(items, _, _) = value else {
         return message;
     };
-    // The expression types the value's held forms have: `expr_type`, and for PATH and
-    // LIST[PATH] the string form too, which `raw_expr_type` is.
+    // The expression types of the definition's held forms: `expr_type`, and for
+    // LIST[PATH] also `raw_expr_type` (`list[string]`).
     if value_type != param_type.expr_type().to_string()
         && value_type != param_type.raw_expr_type().to_string()
     {
@@ -1812,6 +1813,10 @@ pub fn build_symbol_table(params: &JobParameterValues) -> Result<SymbolTable, Mo
             symtab.set(&format!("Param.{name}"), pv.value.clone())?;
         }
 
+        // The forms read here are the held forms `value_is_held_form_of_job_parameter_type`
+        // accepts for PATH and LIST[PATH]; `create_job` checks a value against it first.
+        // `path_forms_give_the_same_raw_param_values_as_string_forms` pins that both forms
+        // give the same `RawParam` value.
         let raw_value = match pv.param_type {
             JobParameterType::Path => match &pv.value {
                 openjd_expr::ExprValue::String(s) => openjd_expr::ExprValue::String(s.clone()),

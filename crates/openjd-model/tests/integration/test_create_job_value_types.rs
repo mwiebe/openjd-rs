@@ -110,13 +110,15 @@ fn string_value_for_int_parameter_is_rejected() {
     );
     assert_eq!(
         create_job_err(&jt, &values),
-        "Validation error: Parameter 'N': a value of type STRING was given for a parameter of type INT"
+        "Validation error: Parameter 'N': a value of type STRING \
+         was given for a parameter of type INT"
     );
     // With the right `param_type`, the value itself is still a string.
     values.get_mut("N").unwrap().param_type = JobParameterType::Int;
     assert_eq!(
         create_job_err(&jt, &values),
-        "Validation error: Parameter 'N': a value of expression type string was given for a parameter of type INT"
+        "Validation error: Parameter 'N': a value of expression type string \
+         was given for a parameter of type INT"
     );
 }
 
@@ -146,7 +148,8 @@ fn param_type_other_than_the_definitions_is_rejected_for_every_type() {
             assert_eq!(
                 create_job_err(&jt, &values),
                 format!(
-                    "Validation error: Parameter '{def_name}': a value of type {} was given for a parameter of type {}",
+                    "Validation error: Parameter '{def_name}': a value of type {} \
+                     was given for a parameter of type {}",
                     given_type.as_spec_str(),
                     def_type.as_spec_str()
                 ),
@@ -185,7 +188,8 @@ fn value_of_another_type_is_rejected_for_every_type() {
                 assert_eq!(
                     result.expect_err("accepted").to_string(),
                     format!(
-                        "Validation error: Parameter '{def_name}': a value of expression type {} was given for a parameter of type {}",
+                        "Validation error: Parameter '{def_name}': a value of expression type {} \
+                         was given for a parameter of type {}",
                         coerced_expr_type(given_type),
                         def_type.as_spec_str()
                     ),
@@ -234,7 +238,8 @@ fn path_and_list_path_values_are_accepted_for_path_types_only() {
             assert_eq!(
                 result.expect_err("accepted").to_string(),
                 format!(
-                    "Validation error: Parameter '{name}': a value of expression type {} was given for a parameter of type {}",
+                    "Validation error: Parameter '{name}': a value of expression type {} \
+                     was given for a parameter of type {}",
                     value.expr_type(),
                     param_type.as_spec_str()
                 )
@@ -437,7 +442,65 @@ fn check_constraints_rejects_a_value_of_another_type() {
             .check_constraints(&ExprValue::String("abc".into()))
             .unwrap_err()
             .to_string(),
-        "Validation error: Parameter 'I': a value of expression type string was given for a parameter of type INT"
+        "Validation error: Parameter 'I': a value of expression type string \
+         was given for a parameter of type INT"
     );
     int_param.check_constraints(&ExprValue::Int(3)).unwrap();
+}
+
+/// A `Path` and a `ListPath`, the second held forms of PATH and LIST[PATH],
+/// give the Job the same `RawParam` values as the `String` and `ListString`
+/// forms coercion produces: `build_symbol_table` reads both as strings, so a
+/// string-only method works on either.
+#[test]
+fn path_forms_give_the_same_raw_param_values_as_string_forms() {
+    let v = serde_json::json!({
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "{{ RawParam.P.upper() }} {{ RawParam.LP[0].upper() }}",
+        "parameterDefinitions": [
+            {"name": "P", "type": "PATH"},
+            {"name": "LP", "type": "LIST[PATH]"},
+        ],
+        "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "echo"}}}}],
+    });
+    let jt = decode_job_template(v, Some(&["EXPR"]), &CallerLimits::default()).unwrap();
+    let job_name = |p: ExprValue, lp: ExprValue| {
+        let mut values = JobParameterValues::new();
+        values.insert(
+            "P".into(),
+            JobParameterValue {
+                param_type: JobParameterType::Path,
+                value: p,
+            },
+        );
+        values.insert(
+            "LP".into(),
+            JobParameterValue {
+                param_type: JobParameterType::ListPath,
+                value: lp,
+            },
+        );
+        create_job(&jt, &values, &jt.default_validation_context())
+            .unwrap()
+            .name
+    };
+    let strings = job_name(
+        ExprValue::String("/a".into()),
+        ExprValue::make_list(
+            vec![ExprValue::String("/b".into())],
+            openjd_expr::ExprType::STRING,
+        )
+        .unwrap(),
+    );
+    let paths = job_name(
+        ExprValue::new_path("/a", PathFormat::Posix),
+        ExprValue::make_list(
+            vec![ExprValue::new_path("/b", PathFormat::Posix)],
+            openjd_expr::ExprType::PATH,
+        )
+        .unwrap(),
+    );
+    assert_eq!(strings, "/A /B");
+    assert_eq!(paths, strings);
 }

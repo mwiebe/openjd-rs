@@ -105,9 +105,11 @@ impl EvalBudgets {
 /// effective Environment parameter values
 /// ([`job::Step::environment_parameters`]). Every check failure
 /// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
-/// the order of §7.4.1's steps; a failure that makes a Step
-/// uninstantiable (resolving its host requirements or parameter space)
-/// aborts job creation and is reported alone, and the caller limits are
+/// the order of §7.4.1's steps; a Job Parameter value that fails the
+/// check above (the first one, as `ModelError::DecodeValidation`) and a
+/// failure that makes a Step uninstantiable (resolving its host
+/// requirements or parameter space) abort job creation and are reported
+/// alone, and the caller limits are
 /// checked only when there is no other error. In particular, with
 /// `ENV_PARAMS` an enabled `environment:` entry that names no
 /// `jobEnvironments` entry is an error unless it has `required: false`,

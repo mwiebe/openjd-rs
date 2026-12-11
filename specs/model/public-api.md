@@ -258,9 +258,11 @@ about its Environments: with `ENV_PARAMS`, `job::Step::environment_statuses`,
 which `job::Job::entered_job_environments` reads (see
 [job-types.md](job-types.md#environment-statuses-env_params)). Every check
 failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
-in §7.4.1 order; a caller limit, checked only when there is no other error,
-and a failure to resolve a Step's own host requirements or parameter space
-keep their own error forms. An enabled `environment:` entry that names no
+in §7.4.1 order; a Job Parameter value that is not of its definition's type
+or breaks its constraints (only the first, as `ModelError::DecodeValidation`),
+a caller limit, checked only when there is no other error, and a failure to
+resolve a Step's own host requirements or parameter space keep their own
+error forms. An enabled `environment:` entry that names no
 Job Environment is an error unless it has `required: false`, when it has
 no effect and the Step's statuses record it. The steps,
 their checks and the error order are in

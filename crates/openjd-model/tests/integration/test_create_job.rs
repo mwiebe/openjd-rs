@@ -8032,8 +8032,9 @@ fn test_single_valued_attr_deferred_count_still_capped_at_50_at_decode() {
 // so a caller can hand its output straight back to it. `create_job` does something
 // adjacent already: it checks every value it is given for a Job Template parameter
 // against that parameter's definition, its type and then `check_constraints` (the
-// "Validate parameter values against their definitions" loop in create_job/mod.rs). "Every value it emits, it accepts" is therefore a requirement,
-// and LIST[PATH] is where it first failed. Scalar PATH under a constraint holds it
+// "Validate parameter values against their definitions" loop in create_job/mod.rs).
+// "Every value it emits, it accepts" is therefore a requirement, and LIST[PATH] is
+// where it first failed. Scalar PATH under a constraint holds it
 // too, because every pass checks the joined value; see "Scalar PATH constraints
 // across passes" below and "Round trip" in specs/model/job-creation.md.
 

@@ -120,22 +120,25 @@ pub struct PathParameterOptions<'a> {
 Both its input and output types are public, so a caller can hand its output straight back to it.
 `create_job` checks each value it is given for one of the Job Template's own parameters against
 that parameter's definition, after checking the context and before anything else, which holds for
-every caller. A value for any
-other name, such as a parameter only an Environment Template defines, which only
-`preprocess_job_parameters` checks, is recorded as given. The check rejects a value whose
-`param_type` is not the definition's type, with `Parameter '<name>': a value of type <type> was
-given for a parameter of type <type>`, and then runs `check_constraints`, which first rejects a
-value whose `ExprValue` is not of the definition's type, with `Parameter '<name>': a value of
-expression type <expression type> was given for a parameter of type <type>`. A value of a type is
-what coercion produces for it, plus a `Path` for PATH and a `ListPath` for LIST[PATH], which
-`build_symbol_table` also reads. So an INT value held as a `Float`, an empty list of another
-element type or a list holding one, `null` and an unresolved value are rejected. A `ListList`'s
-expression type is read from its element type hint, so a hand-built one can have the expression
-type of one of the definition's held forms (`list[string]` or `list[path]` for LIST[PATH]) and
-still be rejected; the message then adds which element is not a `ListInt` (LIST[LIST[INT]]) or
-which variants the list type takes.
+every caller. A value for any other name, such as a parameter only an Environment Template
+defines, which only `preprocess_job_parameters` checks, is recorded as given. The check rejects a
+value whose `param_type` is not the definition's type, with `Parameter '<name>': a value of type
+<type> was given for a parameter of type <type>`, and then runs `check_constraints`, which first
+rejects a value whose `ExprValue` is not of the definition's type, with `Parameter '<name>': a
+value of expression type <expression type> was given for a parameter of type <type>`. The first
+failing value aborts job creation ([Error order](#error-order)).
 
-A RANGE_EXPR value reaches `create_job` as a `range_expr`, whose spelling as submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
+The forms a value of a type is held in, its held forms, are what coercion produces for it, plus a
+`Path` for PATH and a `ListPath` for LIST[PATH], which `build_symbol_table` also reads. So these
+are rejected: an INT value held as a `Float`, an empty list of another element type, a list of
+lists holding an untyped empty list (`[[]]` as `make_list` builds it), `null`, and an unresolved
+value. A `ListList`'s expression type is read from its element type hint, so a hand-built one can
+have the expression type of one of the definition's held forms (`list[string]` or `list[path]` for
+LIST[PATH]) and still be rejected; the message then adds which element is not a `ListInt`
+(LIST[LIST[INT]]) or which variants the list type takes.
+
+A RANGE_EXPR value reaches `create_job` as a `range_expr`, whose spelling as submitted is gone,
+so the re-check tests only its canonical form, and only against the lengths of a
 template that lists `ENV_PARAMS`; `preprocess_job_parameters` has already checked the value as
 written and in canonical form against the same lengths. For a RANGE_EXPR Job Parameter in a template
 that does not list `ENV_PARAMS`, neither pass enforces length bounds.
@@ -850,6 +853,9 @@ binding that fails leaves its Step uninstantiable. The other Steps are still ins
 only the Validation errors and step 2's are reported for them. These abort job creation at once
 and keep their own forms:
 
+- a Job Parameter value that is not of its definition's type or breaks its constraints, checked
+  first ("Round trip" in [preprocess_job_parameters](#preprocess_job_parameters)): only the first
+  such value, in definition order, is reported, as a `DecodeValidation` error;
 - resolving a Step's own host requirements or parameter space (a value that cannot coerce, a
   duplicate resolved capability name, an association length mismatch, …);
 - a caller limit (task count, script and Environment sizes), checked only when no other error
