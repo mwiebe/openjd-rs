@@ -115,8 +115,10 @@ execute(args).await
   │   └── Determine step execution order
   │
   ├── 3. SESSION CREATION
+  │   ├── Register the interruption signal listeners (a failure is a setup error)
   │   ├── Create SessionConfig from parameters, path rules, and model profile
-  │   └── Session::with_config()
+  │   ├── Session::with_config()
+  │   └── Start the signal task with the Session's cancel handle
   │
   ├── 4. STEP EXECUTION
   │   └── For each step, in order (stopping after a failure or an interruption):
@@ -532,9 +534,12 @@ action:
    and the handler retries only while that action is in progress, under the
    same lock (`Interruption` in `run/mod.rs`).
 
-The handler listens until the process ends. An interruption observed between
-actions also marks the run failed, so stopping between environment entries
-cannot produce a successful zero-task result. The run prints "Interruption
+The handler listens until the process ends. A signal that arrives after the
+last Environment exit, while the run reports its result and cleans up the
+session, is recorded but changes nothing: the run finishes and exits with the
+code it would have had. An interruption observed between actions also marks
+the run failed, so stopping between environment entries cannot produce a
+successful zero-task result. The run prints "Interruption
 signal received.", reports the session as failed, and exits with code 1.
 
 Setup errors (file not found, parse failure, invalid parameters) return immediately
@@ -545,7 +550,7 @@ via `Result::Err`, which `main()` prints to stderr before exiting with code 1.
 | Aspect | Python | Rust |
 |--------|--------|------|
 | Session wrapper | `LocalSession` context manager | Direct `Session` API calls |
-| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 3 above), where Python cancels nothing |
+| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any; after the Environment exits the default handlers are restored, so a signal during cleanup kills the process | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 3 above), where Python cancels nothing; a signal after the last exit changes nothing |
 | Adaptive chunking | In `LocalSession._run_tasks_adaptive_chunking()` | Inline in task iteration loop |
 | Step ordering | `StepDependencyGraph` topological sort for all-steps mode | `StepDependencyGraph` topological sort |
 | Environment conversion | Implicit (Python sessions accept template types) | Done by job creation (`create_job`) |
