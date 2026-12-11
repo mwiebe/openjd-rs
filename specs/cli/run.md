@@ -534,9 +534,10 @@ action:
    and the handler retries only while that action is in progress, under the
    same lock (`Interruption` in `run/mod.rs`).
 
-The handler listens until the process ends. A signal that arrives after the
-last Environment exit, while the run reports its result and cleans up the
-session, is recorded but changes nothing: the run finishes and exits with the
+The handler listens until the process ends. After the last Environment exit
+the run checks once for an interruption (`RunContext::record_interruption`). A
+signal that arrives after that check, while the run reports its result and
+cleans up the session, is recorded but changes nothing: the run finishes and exits with the
 code it would have had. An interruption observed between actions also marks
 the run failed, so stopping between environment entries cannot produce a
 successful zero-task result. The run prints "Interruption
@@ -550,7 +551,7 @@ via `Result::Err`, which `main()` prints to stderr before exiting with code 1.
 | Aspect | Python | Rust |
 |--------|--------|------|
 | Session wrapper | `LocalSession` context manager | Direct `Session` API calls |
-| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any; after the Environment exits the default handlers are restored, so a signal during cleanup kills the process | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 3 above), where Python cancels nothing; a signal after the last exit changes nothing |
+| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any; after the Environment exits the default handlers are restored, so a signal during cleanup kills the process | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 3 above), where Python cancels nothing; a signal after the run's last interruption check, which follows the last exit, changes nothing |
 | Adaptive chunking | In `LocalSession._run_tasks_adaptive_chunking()` | Inline in task iteration loop |
 | Step ordering | `StepDependencyGraph` topological sort for all-steps mode | `StepDependencyGraph` topological sort |
 | Environment conversion | Implicit (Python sessions accept template types) | Done by job creation (`create_job`) |
