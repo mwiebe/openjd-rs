@@ -2400,6 +2400,25 @@ mod run_via_helper_gate_tests {
         assert_eq!(outputs, n_is_x());
     }
 
+    /// The helper's `pid` response between an `@` directive's header and its
+    /// data frames is handled, and the directive still completes.
+    #[tokio::test]
+    async fn a_pid_between_at_frames_is_handled() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        for resp in [
+            at_header(),
+            serde_json::json!({"pid": 7}),
+            data(AT_LINE),
+            data("\"x\""),
+            json_exit(0),
+        ] {
+            s.responses.send(resp).unwrap();
+        }
+        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+        assert_eq!(r.unwrap().state, ActionState::Success);
+        assert_eq!(outputs, n_is_x());
+    }
+
     /// A helper that exits after a cancel with an `@` directive's frames
     /// still pending ends the action Canceled; the incomplete directive is
     /// neither reported nor logged.

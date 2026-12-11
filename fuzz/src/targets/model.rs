@@ -462,8 +462,11 @@ fn attachment_label(i: usize) -> String {
 /// - Labels rename the documents of `check_environment_templates`'
 ///   warnings and errors and nothing else; a warning displays as its path,
 ///   starting with its document, then its message.
-/// - `known_environment_statuses` has one entry per Step, and a status it
-///   knows is the status job creation gives.
+/// - `known_environment_statuses` has one entry per Step, top-level or in a
+///   loop's body. The Job's Steps are the template's top-level Steps, in
+///   order, and for each a status it knows is the status job creation
+///   gives. A loop's body Steps are not compared: their instances are
+///   created per iteration (RFC 0013), not by job creation.
 /// - A Job that job creation creates is one `check_environment_templates`
 ///   reports no error for, since it reports only violations that are
 ///   certain before any value is known.
