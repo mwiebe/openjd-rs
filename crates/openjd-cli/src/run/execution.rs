@@ -418,6 +418,9 @@ async fn execute_step_tasks(
     selection: &RunSelection,
 ) -> Result<(), RunError> {
     let Some(parameter_space) = &step.parameter_space else {
+        if ctx.is_stopping() {
+            return Ok(());
+        }
         ctx.print_banner("Running Task");
         ctx.run_task(step, None).await?;
         return Ok(());
