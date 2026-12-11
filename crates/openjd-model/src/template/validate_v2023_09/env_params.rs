@@ -63,7 +63,8 @@
 //! scopes in pass 8.
 
 use super::helpers::{
-    validate_environment_name, validate_identifier, validate_parameter_definitions, EnvPlacement,
+    validate_environment_name, validate_identifier, validate_parameter_definitions,
+    validate_parameter_name_length, EnvPlacement,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};

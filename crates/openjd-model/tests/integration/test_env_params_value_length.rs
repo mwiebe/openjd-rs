@@ -5,8 +5,9 @@
 //! `ENV_PARAMS`: a STRING or PATH effective value, and each element of a
 //! LIST[STRING] or LIST[PATH] one, is at most 1024 characters (Template
 //! Schemas §4.5 item 5). The limit is one of the parameter's constraints, so
-//! a literal is checked at template validation, and a resolved value when
-//! the Job is created.
+//! a literal is checked at template validation, a resolved value when the
+//! Job is created, and neither where the Environment is disabled for the
+//! Step (§3.2.2 item 3).
 
 use crate::env_params_common::{
     check_err_and_create_err, create_err, create_ok, doc_expect, env, table, HEAD,
