@@ -243,100 +243,146 @@ fn path_and_list_path_values_are_accepted_for_path_types_only() {
     }
 }
 
+/// How a hand-built `ListList` refused under a flat list type is held, as the
+/// message gives it.
+const HELD_AS_LIST_LIST_NOT_LIST_INT: &str =
+    ", held as an ExprValue::ListList rather than an ExprValue::ListInt";
+const HELD_AS_LIST_LIST_NOT_LIST_STRING: &str =
+    ", held as an ExprValue::ListList rather than an ExprValue::ListString";
+const HELD_AS_LIST_LIST_NOT_LIST_FLOAT: &str =
+    ", held as an ExprValue::ListList rather than an ExprValue::ListFloat";
+const HELD_AS_LIST_LIST_NOT_LIST_BOOL: &str =
+    ", held as an ExprValue::ListList rather than an ExprValue::ListBool";
+const HELD_AS_LIST_LIST_NOT_LIST_PATH: &str = concat!(
+    ", held as an ExprValue::ListList rather than an ExprValue::ListString",
+    " or an ExprValue::ListPath"
+);
+const ITEM_1_NOT_LIST_INT: &str = ", but its item[1] is not an ExprValue::ListInt";
+
 /// Values a caller can build by hand that no coercion produces: a number of
 /// the other numeric type, an empty list of another element type, a list of
 /// lists of strings, a list holding an untyped empty list, a list of lists
 /// whose element type hint does not describe its elements, `null`, and an
 /// unresolved value.
+///
+/// A `ListList`'s expression type is read from its hint, so a hand-built one
+/// can have the expression type of one of the parameter's held forms: the
+/// message then says how it is held, for every list type.
 #[test]
 fn hand_built_values_of_other_shapes_are_rejected() {
+    use openjd_expr::ExprType;
     let jt = all_types_template();
     let base = preprocessed(&jt);
     let float = |f: f64| ExprValue::Float(openjd_expr::value::Float64::new(f).unwrap());
-    let empty_strings = ExprValue::make_list(vec![], openjd_expr::ExprType::STRING).unwrap();
-    let empty_untyped = ExprValue::make_list(vec![], openjd_expr::ExprType::NULLTYPE).unwrap();
-    let list_of_string_lists = ExprValue::make_list(
-        vec![ExprValue::make_list(
-            vec![ExprValue::String("a".into())],
-            openjd_expr::ExprType::STRING,
-        )
-        .unwrap()],
-        openjd_expr::ExprType::NULLTYPE,
-    )
-    .unwrap();
-    let list_holding_untyped_empty = ExprValue::make_list(
-        vec![ExprValue::make_list(vec![], openjd_expr::ExprType::NULLTYPE).unwrap()],
-        openjd_expr::ExprType::NULLTYPE,
-    )
-    .unwrap();
+    let list = |elements, hint| ExprValue::make_list(elements, hint).unwrap();
+    let list_list = |elements, hint| ExprValue::ListList(elements, hint, 0);
+    let string_list = list(vec![ExprValue::String("a".into())], ExprType::STRING);
     let cases: Vec<(JobParameterType, &str, ExprValue, &str, &str)> = vec![
         (JobParameterType::Int, "I", float(7.0), "float", ""),
         (JobParameterType::Float, "F", ExprValue::Int(1), "int", ""),
         (
             JobParameterType::ListInt,
             "LI",
-            empty_strings.clone(),
-            "list[string]", ""
+            list(vec![], ExprType::STRING),
+            "list[string]",
+            "",
         ),
         (
             JobParameterType::ListInt,
             "LI",
-            empty_untyped.clone(),
-            "list[nulltype]", ""
+            list(vec![], ExprType::NULLTYPE),
+            "list[nulltype]",
+            "",
         ),
         (
             JobParameterType::ListListInt,
             "LLI",
-            empty_strings,
-            "list[string]", ""
+            list(vec![], ExprType::STRING),
+            "list[string]",
+            "",
         ),
         (
             JobParameterType::ListListInt,
             "LLI",
-            list_of_string_lists,
-            "list[list[string]]", ""
-        ),
-        (JobParameterType::String, "S", ExprValue::Null, "nulltype", ""),
-        (
-            JobParameterType::Int,
-            "I",
-            ExprValue::Unresolved(openjd_expr::ExprType::INT),
-            "unresolved[int]", ""
+            list(vec![string_list], ExprType::NULLTYPE),
+            "list[list[string]]",
+            "",
         ),
         // `[[]]` as `make_list` builds it: the inner empty list is untyped.
         (
             JobParameterType::ListListInt,
             "LLI",
-            list_holding_untyped_empty,
+            list(vec![list(vec![], ExprType::NULLTYPE)], ExprType::NULLTYPE),
             "list[list[nulltype]]",
             "",
         ),
-        // A `ListList`'s expression type is read from its hint, so a hand-built one can
-        // have the parameter's expression type: the message says how it is held.
+        (
+            JobParameterType::String,
+            "S",
+            ExprValue::Null,
+            "nulltype",
+            "",
+        ),
+        (
+            JobParameterType::Int,
+            "I",
+            ExprValue::Unresolved(ExprType::INT),
+            "unresolved[int]",
+            "",
+        ),
+        // Hand-built `ListList`s with the expression type of a held form.
         (
             JobParameterType::ListListInt,
             "LLI",
-            ExprValue::ListList(
+            list_list(
                 vec![ExprValue::ListInt(vec![1]), ExprValue::String("a".into())],
                 JobParameterType::ListInt.expr_type(),
-                0,
             ),
             "list[list[int]]",
-            ", but its item[1] is not an ExprValue::ListInt",
+            ITEM_1_NOT_LIST_INT,
         ),
         (
             JobParameterType::ListInt,
             "LI",
-            ExprValue::ListList(vec![ExprValue::Int(1)], openjd_expr::ExprType::INT, 0),
+            list_list(vec![ExprValue::Int(1)], ExprType::INT),
             "list[int]",
-            ", held as an ExprValue::ListList rather than an ExprValue::ListInt",
+            HELD_AS_LIST_LIST_NOT_LIST_INT,
+        ),
+        (
+            JobParameterType::ListString,
+            "LS",
+            list_list(vec![], ExprType::STRING),
+            "list[string]",
+            HELD_AS_LIST_LIST_NOT_LIST_STRING,
+        ),
+        (
+            JobParameterType::ListFloat,
+            "LF",
+            list_list(vec![], ExprType::FLOAT),
+            "list[float]",
+            HELD_AS_LIST_LIST_NOT_LIST_FLOAT,
+        ),
+        (
+            JobParameterType::ListBool,
+            "LB",
+            list_list(vec![], ExprType::BOOL),
+            "list[bool]",
+            HELD_AS_LIST_LIST_NOT_LIST_BOOL,
         ),
         (
             JobParameterType::ListPath,
             "LP",
-            ExprValue::ListList(vec![], openjd_expr::ExprType::PATH, 0),
+            list_list(vec![], ExprType::PATH),
             "list[path]",
-            ", held as an ExprValue::ListList rather than an ExprValue::ListString or an ExprValue::ListPath",
+            HELD_AS_LIST_LIST_NOT_LIST_PATH,
+        ),
+        // LIST[PATH] is also held as a list of strings.
+        (
+            JobParameterType::ListPath,
+            "LP",
+            list_list(vec![ExprValue::String("/a".into())], ExprType::STRING),
+            "list[string]",
+            HELD_AS_LIST_LIST_NOT_LIST_PATH,
         ),
     ];
     for (param_type, name, value, value_type, held_as) in cases {
@@ -345,7 +391,8 @@ fn hand_built_values_of_other_shapes_are_rejected() {
         assert_eq!(
             create_job_err(&jt, &values),
             format!(
-                "Validation error: Parameter '{name}': a value of expression type {value_type} was given for a parameter of type {}{held_as}",
+                "Validation error: Parameter '{name}': a value of expression type {value_type} \
+                 was given for a parameter of type {}{held_as}",
                 param_type.as_spec_str()
             )
         );

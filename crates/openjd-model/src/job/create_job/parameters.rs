@@ -384,10 +384,12 @@ impl MergedParameterDefinition {
     }
 
     /// Check a coerced value against the merged constraints. The value must
-    /// first be of the definition's type: the `ExprValue` variant
-    /// [`preprocess_job_parameters`] produces for it, or also an
-    /// `ExprValue::Path` for PATH and an `ExprValue::ListPath` for
-    /// LIST\[PATH\] (`specs/model/job-creation.md`, "Round trip"). Otherwise
+    /// first be of the definition's type: of the form
+    /// [`preprocess_job_parameters`] produces for it (for LIST\[LIST\[INT\]\],
+    /// an `ExprValue::ListList` of type `list[list[int]]` whose elements are
+    /// all `ExprValue::ListInt`), or also an `ExprValue::Path` for PATH and an
+    /// `ExprValue::ListPath` for LIST\[PATH\] (`specs/model/job-creation.md`,
+    /// "Round trip"). Otherwise
     /// the check fails naming the value's expression type and the
     /// definition's type. A RANGE_EXPR
     /// `range_expr` is checked in canonical form against the lengths of the
@@ -909,9 +911,10 @@ fn value_matches_type(value: &openjd_expr::ExprValue, param_type: JobParameterTy
 }
 
 /// Whether `value` is a value of a Job Parameter of type `param_type`, as job creation
-/// holds one: what [`coerce_to_job_parameter_type`] produces, which
-/// [`value_matches_type`] also accepts unchanged, plus the second forms
-/// [`build_symbol_table`] reads for a path. Per type:
+/// holds one: what [`coerce_to_job_parameter_type`] produces, plus the second forms
+/// [`build_symbol_table`] reads for a path. For every type but LIST\[LIST\[INT\]\],
+/// what coercion produces is what [`value_matches_type`] accepts unchanged; a list of
+/// lists is rebuilt instead. Per type:
 ///
 /// - STRING: `String`.
 /// - PATH: `String`, or `Path`.
@@ -948,9 +951,10 @@ fn value_is_held_form_of_job_parameter_type(
 /// parameter `name` of type `param_type`, naming the value's expression type.
 ///
 /// An `ExprValue::ListList`'s expression type is read from its element type hint, not
-/// from its elements, so a hand-built one can have the expression type of `param_type`
-/// and still be refused. The message then also says how it is held: which element is not
-/// an `ExprValue::ListInt` under LIST\[LIST\[INT\]\], or which variants a flat list type
+/// from its elements, so a hand-built one can have the expression type of a held form of
+/// `param_type` (`list[string]` or `list[path]` for LIST\[PATH\]) and still be refused.
+/// The message then also says how it is held: which element is not an
+/// `ExprValue::ListInt` under LIST\[LIST\[INT\]\], or which variants a flat list type
 /// takes instead.
 fn wrong_value_type_message(
     name: &str,
@@ -966,7 +970,11 @@ fn wrong_value_type_message(
     let ExprValue::ListList(items, _, _) = value else {
         return message;
     };
-    if value_type != param_type.expr_type().to_string() {
+    // The expression types the value's held forms have: `expr_type`, and for PATH and
+    // LIST[PATH] the string form too, which `raw_expr_type` is.
+    if value_type != param_type.expr_type().to_string()
+        && value_type != param_type.raw_expr_type().to_string()
+    {
         return message;
     }
     let flat_list_forms = match param_type {
