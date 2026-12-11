@@ -59,7 +59,6 @@ src/
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
-    ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
     ├── create_job/           # Job creation pipeline
     │   ├── mod.rs            # create_job(), create_job_with_environment_templates() entry points
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table

@@ -59,19 +59,23 @@ short-circuiting), so users see all problems at once. The one exception is the
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
 checks have nothing to walk). The checks run in this order, so errors are listed in it:
 
-- **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
+- **Parameter definitions** — `parameterDefinitions` through `validate_parameter_definitions`
   (see [Shared Helpers](#utility-functions)) with its own cap,
-  `max_env_template_param_count`, then `validate_single_environment` for the env body, which
-  reports an environment with neither `script` nor `variables` once, as it does for a Job or
-  Step Environment, and with ENV_PARAMS checks its `hostRequirements`. With `ENV_PARAMS`,
-  each parameter definition is also checked by the rules a Job Template's are, since an
-  Environment Template's `parameterDefinitions` are `<JobParameterDefinition>`s (Template
-  Schemas §1.2 item 4, §2): pass 6's per-definition checks (`validate_job_parameter_definition`:
-  the name length, the allowed types, `validate_definition`, and the PATH and LIST[PATH] default
-  check), with the same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness
-  and the default's type are checked, so, for example, `minLength` greater than `maxLength`, a
-  `default` that breaks its own constraints, or a RANGE_EXPR parameter in a document without
-  `EXPR` passes there.
+  `max_env_template_param_count`. With `ENV_PARAMS`, each parameter definition is also
+  checked by the rules a Job Template's are, since an Environment Template's
+  `parameterDefinitions` are `<JobParameterDefinition>`s (Template Schemas §1.2 item 4, §2):
+  pass 6's per-definition checks (`validate_job_parameter_definition`: the name length, the
+  allowed types, `validate_definition`, and the PATH and LIST[PATH] default check), with the
+  same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness, the name
+  length (`validate_parameter_name_length`, as for a Job Template) and the default's type are
+  checked, so, for example, `minLength` greater than `maxLength`, a `default` that breaks its
+  own constraints, or a RANGE_EXPR parameter in a document without `EXPR` passes there.
+- **Pass 5** — `enforce_environment_template_limits`: the Environment's name
+  (`validate_environment_name`), then its embedded file names and filenames, at
+  `environment`, as for a Job or Step Environment.
+- **Structure** — `validate_single_environment` for the env body, as for a Job or Step
+  Environment: it reports an environment with neither `script` nor `variables` once, and
+  with ENV_PARAMS checks its `hostRequirements`.
 - **Pass 7** — `validate_feature_bundle_1_environment_template`: `endOfLine` on the
   environment's embedded files requires FEATURE_BUNDLE_1.
 - **Pass 8** — `validate_format_strings_environment_template`: the environment body
@@ -130,7 +134,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - No duplicate names (case-sensitive)
 - Per definition, `validate_job_parameter_definition`, which an Environment Template with
   `ENV_PARAMS` shares (see [Environment template pipeline](#environment-template-pipeline)):
-  - Name length vs `max_identifier_len`
+  - Name length vs `max_identifier_len` (`validate_parameter_name_length`)
   - Parameter type in `rules.allowed_job_param_types`
   - Type-specific validation via `validate_definition(limits)`, and in a document that lists
     `ENV_PARAMS` the canonical-form length check of a RANGE_EXPR `default` (§2.10; see

@@ -45,11 +45,6 @@ pub use environment_status::{
 
 use crate::types::{EndOfLine, FileType};
 
-pub use environment_status::{
-    DiscardedHostRequirement, EnvironmentScope, EnvironmentStatus, HostRequirementKind,
-    OptionalEntryNotFound, StepEnvironmentStatus, StepEnvironmentStatuses, SupersedingEnvironment,
-};
-
 use crate::template::RangeConstraint;
 use crate::types::JobParameterType;
 
