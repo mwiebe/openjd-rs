@@ -2240,6 +2240,215 @@ mod run_via_helper_gate_tests {
         );
         assert_eq!(captured_warnings(), Vec::<String>::new());
     }
+
+    // `@` file-read frames (CONTROL_FLOW, RFC 0012) around a timeout, a
+    // cancel and a helper exit. The frames' state lives in
+    // `HelperResponses`, so the drain before a cancel and the response
+    // branch share it.
+
+    /// The directive the frames below carry, and its `outputFile` header
+    /// for a file whose content is `"x"`.
+    const AT_LINE: &str = "openjd_output_var: N=@f";
+
+    fn at_header() -> serde_json::Value {
+        serde_json::json!({"outputFile": {"lineLen": 23, "name": [19, 20], "task": null,
+                                          "path": [22, 23], "size": 3, "validUtf8": 3}})
+    }
+
+    fn data(text: &str) -> serde_json::Value {
+        serde_json::json!({ "data": text })
+    }
+
+    /// A filter whose Action may report the STRING output `N`.
+    fn output_filter() -> crate::action_filter::ActionFilter {
+        let declared: Vec<openjd_model::job::OutputVariable> =
+            serde_json::from_str(r#"[{"name": "N", "type": "STRING"}]"#).unwrap();
+        let collector = openjd_model::outputs::OutputCollector::new(
+            &declared,
+            100,
+            std::sync::Arc::new(openjd_expr::PathMapper::default()),
+            openjd_expr::PathFormat::host(),
+            None,
+        )
+        .unwrap();
+        let mut f = crate::action_filter::ActionFilter::new("s", true, false);
+        f.set_output_vars(crate::output_vars::OutputVars::allowed(
+            collector,
+            std::env::temp_dir(),
+            100,
+        ));
+        f
+    }
+
+    /// [`try_run`] with [`output_filter`], returning the output values the
+    /// action reported.
+    async fn run_with_outputs(
+        s: &mut Setup,
+        token: &tokio_util::sync::CancellationToken,
+    ) -> (
+        Result<crate::subprocess::SubprocessResult, SessionError>,
+        Vec<(String, openjd_expr::ExprValue)>,
+    ) {
+        let mut filter = output_filter();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let gate = HelperRunGate::new();
+        let r = run_via_helper(
+            &mut s.helper,
+            &s.config,
+            &mut filter,
+            "s",
+            tx,
+            Some(&gate),
+            token,
+        )
+        .await;
+        let mut outputs = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let ActionMessage::OutputVar { name, value, .. } = msg {
+                outputs.push((name, value));
+            }
+        }
+        (r, outputs)
+    }
+
+    fn n_is_x() -> Vec<(String, openjd_expr::ExprValue)> {
+        vec![("N".into(), openjd_expr::ExprValue::String("x".into()))]
+    }
+
+    /// A timeout that fires with a whole `@` directive and the command's
+    /// exit queued handles the frames in the drain: the value is reported,
+    /// no cancel is written, and the action is Timeout.
+    #[tokio::test]
+    async fn timeout_drains_queued_at_frames_and_writes_no_cancel() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        s.config.debug_collect_stdout = true;
+        for resp in [at_header(), data(AT_LINE), data("\"x\""), json_exit(0)] {
+            s.responses.send(resp).unwrap();
+        }
+        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+        let r = r.unwrap();
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, Some(0));
+        assert_eq!(outputs, n_is_x());
+    }
+
+    /// A timeout that fires part way through an `@` directive's frames
+    /// writes its cancel after the frames already queued, and the frames
+    /// that arrive after the cancel complete the directive.
+    #[tokio::test]
+    async fn at_frames_that_arrive_after_a_timeout_complete_the_directive() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        // The drain before the cancel handles these two, leaving the
+        // directive part way through its frames.
+        s.responses.send(at_header()).unwrap();
+        s.responses.send(data(AT_LINE)).unwrap();
+        // The rest arrives once the cancel is written; Hold mode answers from
+        // the channel only then, so the response branch reads it.
+        let responses = s.responses.clone();
+        let cancel_sent = s.helper.reader.cancel_sent.clone();
+        tokio::spawn(async move {
+            while !cancel_sent.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            for resp in [data("\"x\""), json_exit(137)] {
+                responses.send(resp).unwrap();
+            }
+        });
+        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+        let r = r.unwrap();
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, Some(137));
+        assert_eq!(outputs, n_is_x());
+    }
+
+    /// A bare token cancel while an `@` directive's frames are pending
+    /// writes one cancel, and the frames that arrive after it complete the
+    /// directive.
+    #[tokio::test]
+    async fn at_frames_that_arrive_after_a_token_cancel_complete_the_directive() {
+        let mut s = setup(ntt(8), None);
+        s.responses.send(at_header()).unwrap();
+        let responses = s.responses.clone();
+        let token = tokio_util::sync::CancellationToken::new();
+        let late_token = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            late_token.cancel();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            for resp in [data(AT_LINE), data("\"x\""), json_exit(143)] {
+                responses.send(resp).unwrap();
+            }
+        });
+        let (r, outputs) = run_with_outputs(&mut s, &token).await;
+        let r = r.unwrap();
+        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(outputs, n_is_x());
+    }
+
+    /// A helper that exits after a cancel with an `@` directive's frames
+    /// still pending ends the action Canceled; the incomplete directive is
+    /// neither reported nor logged.
+    #[tokio::test]
+    async fn helper_exit_with_at_frames_pending_after_a_cancel_is_canceled() {
+        let mut s = setup(ntt(8), None);
+        s.config.debug_collect_stdout = true;
+        s.cancel_tx.send(Some(Duration::from_secs(2))).unwrap();
+        helper_exits_after(
+            &mut s,
+            &[at_header(), data(AT_LINE)],
+            Duration::from_millis(50),
+        );
+        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+        let r = r.unwrap();
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, None);
+        assert_eq!(r.stdout, "");
+        assert_eq!(outputs, []);
+    }
+
+    /// Without a cancel, a helper that exits with an `@` directive's frames
+    /// pending is a helper error, as any helper exit without the command's
+    /// exit is.
+    #[tokio::test]
+    async fn helper_exit_with_at_frames_pending_without_a_cancel_is_a_helper_error() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        helper_exits_after(&mut s, &[at_header()], Duration::from_millis(10));
+        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            "Cross-user helper error: Helper process closed stdout unexpectedly"
+        );
+        assert_eq!(outputs, []);
+    }
+
+    /// The command's exit while an `@` directive's frames are pending is a
+    /// protocol error, after a cancel as without one.
+    #[tokio::test]
+    async fn exit_with_at_frames_pending_is_a_protocol_error() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.cancel_tx.send(None).unwrap();
+        for resp in [at_header(), json_exit(0)] {
+            s.responses.send(resp).unwrap();
+        }
+        let (r, outputs) = run_with_outputs(&mut s, &Default::default()).await;
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            "Cross-user helper error: Expected a data frame from the helper, got: {\"exited\":0}"
+        );
+        assert_eq!(outputs, []);
+    }
+
+    fn json_exit(code: i64) -> serde_json::Value {
+        serde_json::json!({ "exited": code })
+    }
 }
 
 #[cfg(test)]
