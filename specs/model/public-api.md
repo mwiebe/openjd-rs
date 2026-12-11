@@ -1391,8 +1391,8 @@ impl MergedParameterDefinition {
 
     /// Check that `value` is of the definition's type, then that it meets
     /// the merged constraints. `create_job` calls it on each value it is
-    /// given, after checking the value's `param_type` (job-creation.md,
-    /// "Round trip").
+    /// given for a Job Template parameter, after checking the value's
+    /// `param_type` (job-creation.md, "Round trip").
     pub fn check_constraints(&self, value: &ExprValue) -> Result<(), ModelError>;
     pub fn min_value_i64(&self) -> Option<i64>;
     pub fn max_value_i64(&self) -> Option<i64>;

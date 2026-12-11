@@ -118,15 +118,22 @@ pub struct PathParameterOptions<'a> {
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
-`create_job` checks each value it is given against its definition, before anything else, which
-holds for every caller. It rejects a value whose `param_type` is not the definition's type, with
-`Parameter '<name>': a value of type <type> was given for a parameter of type <type>.`, and then
-runs `check_constraints`, which first rejects a value whose `ExprValue` is not of the definition's
-type, with `Parameter '<name>': a value of expression type <expression type> was given for a
-parameter of type <type>.` A value of a type is what coercion produces for it, plus a `Path` for
-PATH and a `ListPath` for LIST[PATH], which `build_symbol_table` also reads: an INT value held as a
-`Float`, an empty list of another element type, `null` or an unresolved value is rejected. A RANGE_EXPR value reaches it as a `range_expr`, whose spelling as
-submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
+`create_job` checks each value it is given for one of the Job Template's own parameters against
+that parameter's definition, before anything else, which holds for every caller. A value for any
+other name, such as a parameter only an Environment Template defines, which only
+`preprocess_job_parameters` checks, is recorded as given. The check rejects a value whose
+`param_type` is not the definition's type, with `Parameter '<name>': a value of type <type> was
+given for a parameter of type <type>`, and then runs `check_constraints`, which first rejects a
+value whose `ExprValue` is not of the definition's type, with `Parameter '<name>': a value of
+expression type <expression type> was given for a parameter of type <type>`. A value of a type is
+what coercion produces for it, plus a `Path` for PATH and a `ListPath` for LIST[PATH], which
+`build_symbol_table` also reads. So an INT value held as a `Float`, an empty list of another
+element type or a list holding one, `null` and an unresolved value are rejected. A `ListList`'s
+expression type is read from its element type hint, so a hand-built one can have the definition's
+expression type and still be rejected; the message then adds which element is not a `ListInt`
+(LIST[LIST[INT]]) or which variants the list type takes.
+
+A RANGE_EXPR value reaches `create_job` as a `range_expr`, whose spelling as submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
 template that lists `ENV_PARAMS`; `preprocess_job_parameters` has already checked the value as
 written and in canonical form against the same lengths. For a RANGE_EXPR Job Parameter in a template
 that does not list `ENV_PARAMS`, neither pass enforces length bounds.

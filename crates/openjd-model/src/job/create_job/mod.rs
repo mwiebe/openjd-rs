@@ -79,10 +79,14 @@ impl EvalBudgets {
 ///
 /// Environment template parameters should already be merged into
 /// `job_parameter_values` via [`preprocess_job_parameters`] before calling
-/// this function. Each value must be of its definition's type, both its
-/// `param_type` and the `ExprValue` it holds, and meet the definition's
-/// constraints ([`MergedParameterDefinition::check_constraints`]); a value
-/// [`preprocess_job_parameters`] returns always is and does.
+/// this function. Each value for a Job Template parameter must be of its
+/// definition's type, both its `param_type` and the `ExprValue` it holds,
+/// and meet the definition's constraints
+/// ([`MergedParameterDefinition::check_constraints`]). A value
+/// [`preprocess_job_parameters`] returns is, for every parameter type
+/// (pinned by `preprocessed_values_of_every_type_are_accepted` in
+/// `tests/integration/test_create_job_value_types.rs`). A value for a name
+/// the Job Template does not define is recorded as given.
 ///
 /// `ctx` carries the specification revision, enabled extensions, and caller
 /// limits that apply to this job instance. Its revision must match the

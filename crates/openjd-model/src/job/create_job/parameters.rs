@@ -394,12 +394,11 @@ impl MergedParameterDefinition {
     /// definitions whose document lists `ENV_PARAMS`, and against no lengths
     /// when none does (§2.10).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
-        if !value_has_job_parameter_type(value, self.param_type) {
-            return Err(ModelError::DecodeValidation(format!(
-                "Parameter '{}': a value of expression type {} was given for a parameter of type {}.",
-                self.name,
-                value.expr_type(),
-                self.param_type.as_spec_str()
+        if !value_is_held_form_of_job_parameter_type(value, self.param_type) {
+            return Err(ModelError::DecodeValidation(wrong_value_type_message(
+                &self.name,
+                value,
+                self.param_type,
             )));
         }
         match value {
@@ -719,7 +718,7 @@ impl MergedParameterDefinition {
     ) -> Result<(), ModelError> {
         if value.param_type != self.param_type {
             return Err(ModelError::DecodeValidation(format!(
-                "Parameter '{}': a value of type {} was given for a parameter of type {}.",
+                "Parameter '{}': a value of type {} was given for a parameter of type {}",
                 self.name,
                 value.param_type.as_spec_str(),
                 self.param_type.as_spec_str()
@@ -925,9 +924,9 @@ fn value_matches_type(value: &openjd_expr::ExprValue, param_type: JobParameterTy
 ///
 /// Nothing else is: an INT value as a `Float`, a FLOAT value as an `Int`, an empty
 /// list of another element type, `Null`, or an `Unresolved` value.
-/// `parameters::tests::value_has_job_parameter_type_accepts_what_value_matches_type_does`
-/// pins that it accepts every value [`value_matches_type`] does.
-fn value_has_job_parameter_type(
+/// `parameters::tests::held_forms_include_every_coerced_form_and_the_path_forms` pins
+/// that it accepts every value [`value_matches_type`] does, and the forms it accepts.
+fn value_is_held_form_of_job_parameter_type(
     value: &openjd_expr::ExprValue,
     param_type: JobParameterType,
 ) -> bool {
@@ -943,6 +942,55 @@ fn value_has_job_parameter_type(
         }
         _ => value_matches_type(value, param_type),
     }
+}
+
+/// The message for a value [`value_is_held_form_of_job_parameter_type`] refuses for a
+/// parameter `name` of type `param_type`, naming the value's expression type.
+///
+/// An `ExprValue::ListList`'s expression type is read from its element type hint, not
+/// from its elements, so a hand-built one can have the expression type of `param_type`
+/// and still be refused. The message then also says how it is held: which element is not
+/// an `ExprValue::ListInt` under LIST\[LIST\[INT\]\], or which variants a flat list type
+/// takes instead.
+fn wrong_value_type_message(
+    name: &str,
+    value: &openjd_expr::ExprValue,
+    param_type: JobParameterType,
+) -> String {
+    use openjd_expr::ExprValue;
+    let value_type = value.expr_type().to_string();
+    let mut message = format!(
+        "Parameter '{name}': a value of expression type {value_type} was given for a parameter of type {}",
+        param_type.as_spec_str()
+    );
+    let ExprValue::ListList(items, _, _) = value else {
+        return message;
+    };
+    if value_type != param_type.expr_type().to_string() {
+        return message;
+    }
+    let flat_list_forms = match param_type {
+        JobParameterType::ListString => Some("an ExprValue::ListString"),
+        JobParameterType::ListPath => Some("an ExprValue::ListString or an ExprValue::ListPath"),
+        JobParameterType::ListInt => Some("an ExprValue::ListInt"),
+        JobParameterType::ListFloat => Some("an ExprValue::ListFloat"),
+        JobParameterType::ListBool => Some("an ExprValue::ListBool"),
+        _ => None,
+    };
+    let suffix = match (param_type, flat_list_forms) {
+        (JobParameterType::ListListInt, _) => items
+            .iter()
+            .position(|item| !matches!(item, ExprValue::ListInt(_)))
+            .map(|i| format!(", but its item[{i}] is not an ExprValue::ListInt")),
+        (_, Some(forms)) => Some(format!(
+            ", held as an ExprValue::ListList rather than {forms}"
+        )),
+        (_, None) => None,
+    };
+    if let Some(suffix) = suffix {
+        message.push_str(&suffix);
+    }
+    message
 }
 
 /// Options controlling how PATH parameters are resolved in [`preprocess_job_parameters`].
@@ -2223,13 +2271,13 @@ mod tests {
         }
     }
 
-    /// Every value `value_matches_type` passes through unchanged for a type is a value
-    /// of that type for `value_has_job_parameter_type`, so `create_job` accepts every
-    /// value coercion returns as it was given. Also pins the extra forms the second
-    /// accepts, and that a value accepted for one type is refused for the others but
-    /// its sibling path or string type.
+    /// Every value `value_matches_type` passes through unchanged for a type is a held
+    /// form of that type for `value_is_held_form_of_job_parameter_type`, so
+    /// `create_job` accepts every value coercion returns as it was given. The count
+    /// pins the forms it accepts beyond those: `Path` for PATH, `ListPath` for
+    /// LIST[PATH], and a list of int lists for LIST[LIST[INT]].
     #[test]
-    fn value_has_job_parameter_type_accepts_what_value_matches_type_does() {
+    fn held_forms_include_every_coerced_form_and_the_path_forms() {
         use openjd_expr::{ExprType, ExprValue, PathFormat};
         let types = [
             JobParameterType::String,
@@ -2279,12 +2327,19 @@ mod tests {
                 vec![list(vec![ExprValue::String("a".into())], ExprType::STRING)],
                 ExprType::NULLTYPE,
             ),
+            // A hint that does not describe the elements, refused under
+            // LIST[LIST[INT]] for its string element.
+            ExprValue::ListList(
+                vec![ExprValue::ListInt(vec![1]), ExprValue::String("a".into())],
+                JobParameterType::ListInt.expr_type(),
+                0,
+            ),
             ExprValue::Unresolved(ExprType::INT),
         ];
         let mut accepted = 0;
         for param_type in types {
             for value in &values {
-                let has = value_has_job_parameter_type(value, param_type);
+                let has = value_is_held_form_of_job_parameter_type(value, param_type);
                 if value_matches_type(value, param_type) {
                     assert!(has, "{value:?} for {param_type}");
                 }

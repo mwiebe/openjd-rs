@@ -110,13 +110,13 @@ fn string_value_for_int_parameter_is_rejected() {
     );
     assert_eq!(
         create_job_err(&jt, &values),
-        "Validation error: Parameter 'N': a value of type STRING was given for a parameter of type INT."
+        "Validation error: Parameter 'N': a value of type STRING was given for a parameter of type INT"
     );
     // With the right `param_type`, the value itself is still a string.
     values.get_mut("N").unwrap().param_type = JobParameterType::Int;
     assert_eq!(
         create_job_err(&jt, &values),
-        "Validation error: Parameter 'N': a value of expression type string was given for a parameter of type INT."
+        "Validation error: Parameter 'N': a value of expression type string was given for a parameter of type INT"
     );
 }
 
@@ -146,7 +146,7 @@ fn param_type_other_than_the_definitions_is_rejected_for_every_type() {
             assert_eq!(
                 create_job_err(&jt, &values),
                 format!(
-                    "Validation error: Parameter '{def_name}': a value of type {} was given for a parameter of type {}.",
+                    "Validation error: Parameter '{def_name}': a value of type {} was given for a parameter of type {}",
                     given_type.as_spec_str(),
                     def_type.as_spec_str()
                 ),
@@ -185,7 +185,7 @@ fn value_of_another_type_is_rejected_for_every_type() {
                 assert_eq!(
                     result.expect_err("accepted").to_string(),
                     format!(
-                        "Validation error: Parameter '{def_name}': a value of expression type {} was given for a parameter of type {}.",
+                        "Validation error: Parameter '{def_name}': a value of expression type {} was given for a parameter of type {}",
                         coerced_expr_type(given_type),
                         def_type.as_spec_str()
                     ),
@@ -234,7 +234,7 @@ fn path_and_list_path_values_are_accepted_for_path_types_only() {
             assert_eq!(
                 result.expect_err("accepted").to_string(),
                 format!(
-                    "Validation error: Parameter '{name}': a value of expression type {} was given for a parameter of type {}.",
+                    "Validation error: Parameter '{name}': a value of expression type {} was given for a parameter of type {}",
                     value.expr_type(),
                     param_type.as_spec_str()
                 )
@@ -245,7 +245,9 @@ fn path_and_list_path_values_are_accepted_for_path_types_only() {
 
 /// Values a caller can build by hand that no coercion produces: a number of
 /// the other numeric type, an empty list of another element type, a list of
-/// lists of strings, `null`, and an unresolved value.
+/// lists of strings, a list holding an untyped empty list, a list of lists
+/// whose element type hint does not describe its elements, `null`, and an
+/// unresolved value.
 #[test]
 fn hand_built_values_of_other_shapes_are_rejected() {
     let jt = all_types_template();
@@ -262,48 +264,88 @@ fn hand_built_values_of_other_shapes_are_rejected() {
         openjd_expr::ExprType::NULLTYPE,
     )
     .unwrap();
-    let cases: Vec<(JobParameterType, &str, ExprValue, &str)> = vec![
-        (JobParameterType::Int, "I", float(7.0), "float"),
-        (JobParameterType::Float, "F", ExprValue::Int(1), "int"),
+    let list_holding_untyped_empty = ExprValue::make_list(
+        vec![ExprValue::make_list(vec![], openjd_expr::ExprType::NULLTYPE).unwrap()],
+        openjd_expr::ExprType::NULLTYPE,
+    )
+    .unwrap();
+    let cases: Vec<(JobParameterType, &str, ExprValue, &str, &str)> = vec![
+        (JobParameterType::Int, "I", float(7.0), "float", ""),
+        (JobParameterType::Float, "F", ExprValue::Int(1), "int", ""),
         (
             JobParameterType::ListInt,
             "LI",
             empty_strings.clone(),
-            "list[string]",
+            "list[string]", ""
         ),
         (
             JobParameterType::ListInt,
             "LI",
             empty_untyped.clone(),
-            "list[nulltype]",
+            "list[nulltype]", ""
         ),
         (
             JobParameterType::ListListInt,
             "LLI",
             empty_strings,
-            "list[string]",
+            "list[string]", ""
         ),
         (
             JobParameterType::ListListInt,
             "LLI",
             list_of_string_lists,
-            "list[list[string]]",
+            "list[list[string]]", ""
         ),
-        (JobParameterType::String, "S", ExprValue::Null, "nulltype"),
+        (JobParameterType::String, "S", ExprValue::Null, "nulltype", ""),
         (
             JobParameterType::Int,
             "I",
             ExprValue::Unresolved(openjd_expr::ExprType::INT),
-            "unresolved[int]",
+            "unresolved[int]", ""
+        ),
+        // `[[]]` as `make_list` builds it: the inner empty list is untyped.
+        (
+            JobParameterType::ListListInt,
+            "LLI",
+            list_holding_untyped_empty,
+            "list[list[nulltype]]",
+            "",
+        ),
+        // A `ListList`'s expression type is read from its hint, so a hand-built one can
+        // have the parameter's expression type: the message says how it is held.
+        (
+            JobParameterType::ListListInt,
+            "LLI",
+            ExprValue::ListList(
+                vec![ExprValue::ListInt(vec![1]), ExprValue::String("a".into())],
+                JobParameterType::ListInt.expr_type(),
+                0,
+            ),
+            "list[list[int]]",
+            ", but its item[1] is not an ExprValue::ListInt",
+        ),
+        (
+            JobParameterType::ListInt,
+            "LI",
+            ExprValue::ListList(vec![ExprValue::Int(1)], openjd_expr::ExprType::INT, 0),
+            "list[int]",
+            ", held as an ExprValue::ListList rather than an ExprValue::ListInt",
+        ),
+        (
+            JobParameterType::ListPath,
+            "LP",
+            ExprValue::ListList(vec![], openjd_expr::ExprType::PATH, 0),
+            "list[path]",
+            ", held as an ExprValue::ListList rather than an ExprValue::ListString or an ExprValue::ListPath",
         ),
     ];
-    for (param_type, name, value, value_type) in cases {
+    for (param_type, name, value, value_type, held_as) in cases {
         let mut values = base.clone();
         values.insert(name.into(), JobParameterValue { param_type, value });
         assert_eq!(
             create_job_err(&jt, &values),
             format!(
-                "Validation error: Parameter '{name}': a value of expression type {value_type} was given for a parameter of type {}.",
+                "Validation error: Parameter '{name}': a value of expression type {value_type} was given for a parameter of type {}{held_as}",
                 param_type.as_spec_str()
             )
         );
@@ -348,7 +390,7 @@ fn check_constraints_rejects_a_value_of_another_type() {
             .check_constraints(&ExprValue::String("abc".into()))
             .unwrap_err()
             .to_string(),
-        "Validation error: Parameter 'I': a value of expression type string was given for a parameter of type INT."
+        "Validation error: Parameter 'I': a value of expression type string was given for a parameter of type INT"
     );
     int_param.check_constraints(&ExprValue::Int(3)).unwrap();
 }
