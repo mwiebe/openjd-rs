@@ -79,7 +79,10 @@ impl EvalBudgets {
 ///
 /// Environment template parameters should already be merged into
 /// `job_parameter_values` via [`preprocess_job_parameters`] before calling
-/// this function.
+/// this function. Each value must be of its definition's type, both its
+/// `param_type` and the `ExprValue` it holds, and meet the definition's
+/// constraints ([`MergedParameterDefinition::check_constraints`]); a value
+/// [`preprocess_job_parameters`] returns always is and does.
 ///
 /// `ctx` carries the specification revision, enabled extensions, and caller
 /// limits that apply to this job instance. Its revision must match the
@@ -222,11 +225,11 @@ impl<'a> Submission<'a> {
         staged: &mut StagedErrors,
     ) -> Result<Self, ModelError> {
         check_context_compatible(job_template, ctx)?;
-        // Validate parameter values against template constraints.
+        // Validate parameter values against their definitions: type, then constraints.
         let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
         for param in &merged {
             if let Some(jpv) = job_parameter_values.get(&param.name) {
-                param.check_constraints(&jpv.value)?;
+                param.check_job_parameter_value(jpv)?;
             }
         }
         let parameter_order = merged.into_iter().map(|p| p.name).collect();

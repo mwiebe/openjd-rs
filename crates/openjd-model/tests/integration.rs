@@ -25,6 +25,8 @@ mod test_chunk_scaling;
 mod test_combination_expr;
 #[path = "integration/test_create_job.rs"]
 mod test_create_job;
+#[path = "integration/test_create_job_value_types.rs"]
+mod test_create_job_value_types;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
 #[path = "integration/test_env_params_as_written.rs"]

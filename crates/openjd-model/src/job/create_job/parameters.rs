@@ -383,11 +383,25 @@ impl MergedParameterDefinition {
         Ok(())
     }
 
-    /// Check a coerced value against the merged constraints. A RANGE_EXPR
+    /// Check a coerced value against the merged constraints. The value must
+    /// first be of the definition's type: the `ExprValue` variant
+    /// [`preprocess_job_parameters`] produces for it, or also an
+    /// `ExprValue::Path` for PATH and an `ExprValue::ListPath` for
+    /// LIST\[PATH\] (`specs/model/job-creation.md`, "Round trip"). Otherwise
+    /// the check fails naming the value's expression type and the
+    /// definition's type. A RANGE_EXPR
     /// `range_expr` is checked in canonical form against the lengths of the
     /// definitions whose document lists `ENV_PARAMS`, and against no lengths
     /// when none does (§2.10).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
+        if !value_has_job_parameter_type(value, self.param_type) {
+            return Err(ModelError::DecodeValidation(format!(
+                "Parameter '{}': a value of expression type {} was given for a parameter of type {}.",
+                self.name,
+                value.expr_type(),
+                self.param_type.as_spec_str()
+            )));
+        }
         match value {
             openjd_expr::ExprValue::Int(v) => {
                 if let Some(min) = self.min_value_i64 {
@@ -695,6 +709,25 @@ impl MergedParameterDefinition {
         Ok(())
     }
 
+    /// Check a Job Parameter value given to `create_job`: its `param_type`
+    /// must be the definition's type, and then the value must pass
+    /// [`check_constraints`](Self::check_constraints), which also checks
+    /// that the value itself is of that type.
+    pub(crate) fn check_job_parameter_value(
+        &self,
+        value: &JobParameterValue,
+    ) -> Result<(), ModelError> {
+        if value.param_type != self.param_type {
+            return Err(ModelError::DecodeValidation(format!(
+                "Parameter '{}': a value of type {} was given for a parameter of type {}.",
+                self.name,
+                value.param_type.as_spec_str(),
+                self.param_type.as_spec_str()
+            )));
+        }
+        self.check_constraints(&value.value)
+    }
+
     /// Check a RANGE_EXPR value `r`, and its spelling as `written` when it
     /// has one (a submitted string or number, or a `default`), against the
     /// merged `minLength` and `maxLength` of the definitions whose document
@@ -874,6 +907,42 @@ fn value_matches_type(value: &openjd_expr::ExprValue, param_type: JobParameterTy
     // No `ListList` arm: a list of lists is rebuilt element by element (see
     // `coerce_to_job_parameter_type`), so its inner lists and its element type come out
     // as `list[int]` even when it is empty or holds lists of strings.
+}
+
+/// Whether `value` is a value of a Job Parameter of type `param_type`, as job creation
+/// holds one: what [`coerce_to_job_parameter_type`] produces, which
+/// [`value_matches_type`] also accepts unchanged, plus the second forms
+/// [`build_symbol_table`] reads for a path. Per type:
+///
+/// - STRING: `String`.
+/// - PATH: `String`, or `Path`.
+/// - INT, FLOAT, BOOL, RANGE_EXPR: `Int`, `Float`, `Bool`, `RangeExpr`.
+/// - LIST\[STRING\]: `ListString`.
+/// - LIST\[PATH\]: `ListString`, or `ListPath`.
+/// - LIST\[INT\], LIST\[FLOAT\], LIST\[BOOL\]: `ListInt`, `ListFloat`, `ListBool`.
+/// - LIST\[LIST\[INT\]\]: a `ListList` of type `list[list[int]]` whose every element is
+///   a `ListInt`.
+///
+/// Nothing else is: an INT value as a `Float`, a FLOAT value as an `Int`, an empty
+/// list of another element type, `Null`, or an `Unresolved` value.
+/// `parameters::tests::value_has_job_parameter_type_accepts_what_value_matches_type_does`
+/// pins that it accepts every value [`value_matches_type`] does.
+fn value_has_job_parameter_type(
+    value: &openjd_expr::ExprValue,
+    param_type: JobParameterType,
+) -> bool {
+    use openjd_expr::ExprValue;
+    match (value, param_type) {
+        (ExprValue::Path { .. }, JobParameterType::Path)
+        | (ExprValue::ListPath(_, _, _), JobParameterType::ListPath) => true,
+        (ExprValue::ListList(items, _, _), JobParameterType::ListListInt) => {
+            value.expr_type() == param_type.expr_type()
+                && items
+                    .iter()
+                    .all(|item| matches!(item, ExprValue::ListInt(_)))
+        }
+        _ => value_matches_type(value, param_type),
+    }
 }
 
 /// Options controlling how PATH parameters are resolved in [`preprocess_job_parameters`].
@@ -1517,8 +1586,8 @@ pub(crate) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 /// accepts, by construction rather than by a parallel table. A leaf that already matches
 /// its type is returned untouched.
 ///
-/// A value that is not a list where a list type is declared is an error: the declared type
-/// is the only thing that can say so, and no later stage checks it.
+/// A value that is not a list where a list type is declared is an error that names the
+/// value's JSON type.
 pub(crate) fn coerce_json_to_job_parameter_type(
     val: &serde_json::Value,
     param_type: JobParameterType,
@@ -1529,9 +1598,9 @@ pub(crate) fn coerce_json_to_job_parameter_type(
         (serde_json::Value::Array(arr), Some(element_type)) => {
             coerce_list_elements(arr, element_type, coerce_json_to_job_parameter_type)
         }
-        // A list type whose value is not a list. Refused here because nothing downstream
-        // does: `check_constraints` has no arm for a scalar under a list type, so passing it
-        // through leaves a value that contradicts its own declared type.
+        // A list type whose value is not a list, refused with the JSON type it has.
+        // `check_constraints` refuses a scalar under a list type too, but names only its
+        // expression type.
         (other, Some(_)) => Err(format!(
             "Value is not a list for parameter type {}. Got {}.",
             param_type.as_spec_str(),
@@ -2023,9 +2092,8 @@ mod tests {
 
         #[test]
         fn a_scalar_under_a_list_type_is_refused() {
-            // A list type needs a list. Nothing downstream checks this -- check_constraints has
-            // no arm for a scalar under a list type -- so a value that parses as a JSON scalar
-            // has to be refused here or it survives as a value contradicting its own type.
+            // A list type needs a list: a value that parses as a JSON scalar is refused here,
+            // with a message naming the JSON type it has.
             for (json, param_type, expected_got) in [
                 ("5", JobParameterType::ListInt, "a number"),
                 ("true", JobParameterType::ListBool, "a boolean"),
@@ -2153,5 +2221,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every value `value_matches_type` passes through unchanged for a type is a value
+    /// of that type for `value_has_job_parameter_type`, so `create_job` accepts every
+    /// value coercion returns as it was given. Also pins the extra forms the second
+    /// accepts, and that a value accepted for one type is refused for the others but
+    /// its sibling path or string type.
+    #[test]
+    fn value_has_job_parameter_type_accepts_what_value_matches_type_does() {
+        use openjd_expr::{ExprType, ExprValue, PathFormat};
+        let types = [
+            JobParameterType::String,
+            JobParameterType::Int,
+            JobParameterType::Float,
+            JobParameterType::Path,
+            JobParameterType::Bool,
+            JobParameterType::RangeExpr,
+            JobParameterType::ListString,
+            JobParameterType::ListInt,
+            JobParameterType::ListFloat,
+            JobParameterType::ListPath,
+            JobParameterType::ListBool,
+            JobParameterType::ListListInt,
+        ];
+        let list = |elements, hint| ExprValue::make_list(elements, hint).unwrap();
+        let values = [
+            ExprValue::Null,
+            ExprValue::Bool(true),
+            ExprValue::Int(1),
+            ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            ExprValue::String("a".into()),
+            ExprValue::new_path("/a", PathFormat::Posix),
+            ExprValue::RangeExpr("1-3".parse().unwrap()),
+            list(vec![ExprValue::Bool(true)], ExprType::BOOL),
+            list(vec![ExprValue::Int(1)], ExprType::INT),
+            list(vec![], ExprType::INT),
+            list(
+                vec![ExprValue::Float(
+                    openjd_expr::value::Float64::new(1.5).unwrap(),
+                )],
+                ExprType::FLOAT,
+            ),
+            list(vec![ExprValue::String("a".into())], ExprType::STRING),
+            list(vec![], ExprType::STRING),
+            list(
+                vec![ExprValue::new_path("/a", PathFormat::Posix)],
+                ExprType::PATH,
+            ),
+            list(vec![], ExprType::NULLTYPE),
+            list(
+                vec![list(vec![ExprValue::Int(1)], ExprType::INT)],
+                ExprType::NULLTYPE,
+            ),
+            list(vec![], JobParameterType::ListInt.expr_type()),
+            list(
+                vec![list(vec![ExprValue::String("a".into())], ExprType::STRING)],
+                ExprType::NULLTYPE,
+            ),
+            ExprValue::Unresolved(ExprType::INT),
+        ];
+        let mut accepted = 0;
+        for param_type in types {
+            for value in &values {
+                let has = value_has_job_parameter_type(value, param_type);
+                if value_matches_type(value, param_type) {
+                    assert!(has, "{value:?} for {param_type}");
+                }
+                if has {
+                    accepted += 1;
+                }
+            }
+        }
+        // STRING: String. PATH: String, Path. INT, FLOAT, BOOL, RANGE_EXPR: one each.
+        // LIST[STRING]: two ListString. LIST[PATH]: two ListString, one ListPath.
+        // LIST[INT]: two ListInt. LIST[FLOAT], LIST[BOOL]: one each.
+        // LIST[LIST[INT]]: one non-empty and one empty list of int lists.
+        assert_eq!(accepted, 1 + 2 + 4 + 2 + 3 + 2 + 2 + 2);
     }
 }

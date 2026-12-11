@@ -118,8 +118,14 @@ pub struct PathParameterOptions<'a> {
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
-`create_job` re-runs `check_constraints` over each value it is given, before anything else, which
-holds for every caller. A RANGE_EXPR value reaches it as a `range_expr`, whose spelling as
+`create_job` checks each value it is given against its definition, before anything else, which
+holds for every caller. It rejects a value whose `param_type` is not the definition's type, with
+`Parameter '<name>': a value of type <type> was given for a parameter of type <type>.`, and then
+runs `check_constraints`, which first rejects a value whose `ExprValue` is not of the definition's
+type, with `Parameter '<name>': a value of expression type <expression type> was given for a
+parameter of type <type>.` A value of a type is what coercion produces for it, plus a `Path` for
+PATH and a `ListPath` for LIST[PATH], which `build_symbol_table` also reads: an INT value held as a
+`Float`, an empty list of another element type, `null` or an unresolved value is rejected. A RANGE_EXPR value reaches it as a `range_expr`, whose spelling as
 submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
 template that lists `ENV_PARAMS`; `preprocess_job_parameters` has already checked the value as
 written and in canonical form against the same lengths. For a RANGE_EXPR Job Parameter in a template

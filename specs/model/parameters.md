@@ -111,7 +111,8 @@ These are two distinct operations:
   min/max range, value in allowedValues, string length within bounds. Job creation applies the
   same checks to user-provided values through the merged definition
   (`MergedParameterDefinition::check_constraints`, called by `preprocess_job_parameters` and
-  `create_job`).
+  `create_job`), which first checks that the value is of the definition's type
+  ([job-creation.md](job-creation.md), "Round trip").
 
 - **`validate_definition`** runs during template validation (pass 6). For every type it checks
   that the default satisfies the definition's constraints and that the UI control is compatible
