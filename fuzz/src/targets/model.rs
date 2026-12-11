@@ -31,8 +31,9 @@
 //! - **Entering with values**: a Session refuses one Environment's values
 //!   for another, and reads back the values an Environment was entered with.
 //! - **Attachments** (`ENV_PARAMS`): labels rename only the documents; a
-//!   status `known_environment_statuses` knows is job creation's; a Job that
-//!   is created has no error `check_environment_templates` reports.
+//!   status `known_environment_statuses` knows for a top-level Step is job
+//!   creation's; a Job that is created has no error
+//!   `check_environment_templates` reports.
 
 use crate::gen::template::{environment_template, job_template, ParamInfo};
 use crate::gen::{self, one_in, pick, upto};
@@ -595,8 +596,11 @@ fn attachment_label(i: usize) -> String {
 /// - Labels rename the documents and nothing else: the same warnings, the
 ///   same error, with each `EnvironmentTemplate[i]` named by its label.
 /// - A warning displays as its path's document, then its message.
-/// - `known_environment_statuses` has one entry per Step, and a status it
-///   knows is the status job creation gives.
+/// - `known_environment_statuses` has one entry per Step, top-level or in a
+///   loop's body. The Job's Steps are the template's top-level Steps, in
+///   order, and for each a status it knows is the status job creation
+///   gives. A loop's body Steps are not compared: their instances are
+///   created per iteration (RFC 0013), not by job creation.
 /// - A Job that job creation creates is one `check_environment_templates`
 ///   reports no error for, since it reports only violations that are
 ///   certain before any value is known.
