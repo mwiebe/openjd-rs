@@ -269,6 +269,11 @@ pub(super) struct FsCtx<'a> {
     /// Job (§7.4.1 step 1). `None` at template validation, where it is
     /// `unresolved[list[string]]`.
     pub(super) env_names: Option<ExprValue>,
+    /// `Step.Name` when it is known: the one Step's own name, for
+    /// `check_environment_templates`, which checks a Job Template of that
+    /// one Step. `None` at template validation, where it is
+    /// `unresolved[string]`.
+    pub(super) step_name: Option<String>,
 }
 
 impl<'a> FsCtx<'a> {
@@ -305,6 +310,7 @@ impl<'a> FsCtx<'a> {
                 attributes,
             },
             env_names: None,
+            step_name: None,
         }
     }
 
@@ -338,10 +344,19 @@ impl<'a> FsCtx<'a> {
         let mut symtab = self.job_scope();
         if self.expr {
             symtab
-                .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                .set("Step.Name", self.step_name_value())
                 .expect("symtab");
         }
         symtab
+    }
+
+    /// `Step.Name`'s value: [`step_name`](Self::step_name) when it is known,
+    /// else `unresolved[string]`.
+    fn step_name_value(&self) -> ExprValue {
+        self.step_name.as_ref().map_or_else(
+            || ExprValue::unresolved(ExprType::STRING),
+            |name| ExprValue::String(name.clone()),
+        )
     }
 
     /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
@@ -409,7 +424,7 @@ impl<'a> FsCtx<'a> {
             add_job_symbols(&mut symtab, self.env_params, self.env_names.as_ref());
             if step {
                 symtab
-                    .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                    .set("Step.Name", self.step_name_value())
                     .expect("symtab");
             }
         }
