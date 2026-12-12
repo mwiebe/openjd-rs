@@ -10,7 +10,6 @@ use super::env_parameters::EnvironmentParameterDefinition;
 use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
 use crate::format_string::FormatString;
-use crate::job::EnvironmentStatus;
 use crate::types::{EndOfLine, FileType};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -139,17 +138,8 @@ impl Environment {
     /// 3.2); and for `ON_REQUEST` when its `enableIf` is known to be `true`
     /// and an entry known to be enabled requests it.
     ///
-    /// Template validation decides with what is known before the Job is
-    /// created (§7.6 rule 5), job creation with what it evaluated, so the
-    /// two read the rule from one place. It applies, or not, by its
-    /// `activation` and the entry ([`applies`](Self::applies)). One that
-    /// applies is entered when it cannot be disabled (`ALWAYS`, for which an
-    /// `enableIf` that is `false` is an error the caller reports, §3.2.2
-    /// item 6) or its `enableIf` is `true`, and disabled when that is
-    /// `false`. One that does not apply is declined by a disabled entry
-    /// (`BY_DEFAULT`), or not considered.
-    ///
-    /// Whether it applies is not what constraint 7 reads: that does not
+    /// This is before the `exclusiveGroup` rule (§4 item 7). It is not what
+    /// constraint 7 reads: whether an Environment applies to a Step does not
     /// depend on its `enableIf` or its group (§3.2 constraint 7).
     pub(crate) fn certainly_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
         self.applies(true, entry) == KnownApplicability::Applies
@@ -220,40 +210,6 @@ pub(crate) enum KnownApplicability {
     DoesNotApply,
     /// Not known before the Job is created; decided then.
     NotKnown,
-}
-
-/// What §7.4.1 steps 4 and 6 decide about one Environment for one Step, as
-/// far as their inputs are known ([`Environment::step_status`]). Job creation
-/// knows every input, so it never gets `NotKnown`; template validation gets
-/// it wherever an `enableIf` it depends on is not known (§7.6 rule 5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KnownStatus {
-    /// The Step considers it, with this status.
-    Known(EnvironmentStatus),
-    /// The Step does not consider it: an `ON_REQUEST` one it does not
-    /// request.
-    NotConsidered,
-    /// Decided only when the Job is created.
-    NotKnown,
-}
-
-impl KnownStatus {
-    /// The status of an Environment that applies to the Step and can be
-    /// disabled, or of a Step Environment, whose own `enableIf` is
-    /// `enabled` (`None` when not known): entered when `true`, disabled
-    /// when `false`.
-    pub(crate) fn from_enable_if(enabled: Option<bool>) -> Self {
-        match enabled {
-            Some(true) => Self::Known(EnvironmentStatus::Entered),
-            Some(false) => Self::Known(EnvironmentStatus::Disabled),
-            None => Self::NotKnown,
-        }
-    }
-
-    /// Whether the Step's Sessions certainly enter it.
-    pub(crate) fn certainly_entered(self) -> bool {
-        self == Self::Known(EnvironmentStatus::Entered)
-    }
 }
 
 /// What a Step's `environment:` entry for one Environment is known to be

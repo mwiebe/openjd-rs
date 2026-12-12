@@ -1018,27 +1018,6 @@ impl job::EnvironmentParameterValues {
     #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
 }
 
-/// Bind one Environment parameter's value as `Env.RawParam.<name>` and
-/// `Env.Param.<name>` (§7.3.1). Job creation binds an Environment's own
-/// `enableIf` values with it, and a Session that binds a Step's effective
-/// values should use it too. A `path` or `list[path]` value is bound raw as
-/// its unmapped string (or list of strings) and, when `map_path` is given,
-/// as `Env.Param` with each path mapped (`map_path` must return a `path`); with `map_path` `None` no
-/// `Env.Param` is bound. Any other value is bound unchanged under both
-/// names, with the types template validation gives them. A symbol that
-/// cannot be set is reported through `error` as `cannot bind '<key>': ...`;
-/// an error of `map_path` is returned as it is. On an error,
-/// `Env.RawParam.<name>` may already be bound.
-pub fn job::bind_environment_parameter<E>(
-    symtab: &mut SymbolTable,
-    name: &str,
-    value: &ExprValue,
-    map_path: Option<job::MapPath<'_, E>>,
-    error: impl Fn(String) -> E,
-) -> Result<(), E>;
-/// Maps one unmapped path string to its mapped `path` value.
-pub type job::MapPath<'a, E> = &'a mut dyn FnMut(&str) -> Result<ExprValue, E>;
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::EnvironmentRef {

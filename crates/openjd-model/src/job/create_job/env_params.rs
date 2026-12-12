@@ -1187,12 +1187,7 @@ impl<'a> StepState<'a> {
             symtab,
             entries: Vec::new(),
             envs: (0..sub.candidates.len())
-                .map(|_| EnvState {
-                    entry: KnownEntry::Absent,
-                    status: None,
-                    pending: None,
-                    values: None,
-                })
+                .map(|_| EnvState::default())
                 .collect(),
             step_environments_enabled: vec![
                 Some(true);
@@ -1690,101 +1685,6 @@ impl KnownInputs {
             self.enable_ifs.job_environment(c - attached)
         };
         (known.filter(|k| *k || !may_fail), false)
-    }
-}
-
-/// §7.4.1 step 6: the Environments' own `enableIf`s (§4 item 6).
-///
-/// First each Step Environment's, in the Step's template scope (§7.3.2),
-/// as step 2 resolves an entry's: one that is `false` is disabled, and one
-/// that fails is reported and kept. In a Job Template that does not list
-/// `ENV_PARAMS` neither kind of Environment has an `enableIf` (§4 item 4),
-/// so one that a template edited in code carries is not read. Then each Job Environment's that the
-/// Step's Sessions would enter, in the Job's Environment order, with the
-/// Step's effective values ([`DeclaringEnvironment::decide_enable_if`]):
-/// its status is decided again with the result
-/// ([`DeclaringEnvironment::step_status`]), so one whose `enableIf` is
-/// `false` is `Disabled`. A Job Environment whose name an earlier one has
-/// gets no decision of its own: one that step 4 enters takes the first's.
-pub(crate) fn step6_enable_ifs(
-    sub: &Submission<'_>,
-    envs: &Environments<'_>,
-    state: &mut StepState<'_>,
-    staged: &mut StagedErrors,
-) {
-    let st = state.template;
-    // Without ENV_PARAMS no Environment has an `enableIf` (§4 item 4); only
-    // a template built or edited in code can carry one, and it is not read.
-    let lists_env_params = sub
-        .job_template
-        .profile()
-        .has_extension(crate::types::ModelExtension::EnvParams);
-    for (j, env) in st
-        .step_environments
-        .iter()
-        .flatten()
-        .enumerate()
-        .filter(|_| lists_env_params)
-    {
-        let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
-        // Step Environments come after every Job Environment in the Job's
-        // Environment order.
-        let errors = staged.at(Stage::Step6, state.index, envs.len() + j);
-        let enabled = resolve_enable_if(
-            env.enable_if.as_ref(),
-            &state.symtab,
-            sub.ctx,
-            &path,
-            errors,
-        );
-        state.step_environments_enabled[j] = enabled != Some(false);
-    }
-    for (c, env) in state.envs.iter_mut().enumerate() {
-        if env.status != Some(EnvironmentStatus::Entered) || envs.reached_environment(c) != c {
-            continue;
-        }
-        let Some(pending) = &env.pending else {
-            unreachable!("step 5 gives every entered Environment values")
-        };
-        let de = envs.get(c);
-        let base = de.enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx);
-        let enabled = de.decide_enable_if(pending, &st.name, base, sub.ctx) != EnableIf::Disabled;
-        if let KnownStatus::Known(status) = de.step_status(env.entry, enabled) {
-            env.status = Some(status);
-        }
-    }
-    // A Job Environment whose name an earlier one has, which step 4 enters,
-    // follows the first's decision: no entry reaches it, so it has no values
-    // of its own for an `enableIf` to read.
-    for c in 0..envs.len() {
-        let first = envs.reached_environment(c);
-        if first != c && state.envs[c].status == Some(EnvironmentStatus::Entered) {
-            state.envs[c].status = state.envs[first].status;
-        }
-    }
-}
-
-/// The errors of the Environments' own `enableIf`s that are about no single
-/// Step (§7.4.1 step 6): each failed evaluation, reported once for all the
-/// Steps it was evaluated for, and each `ALWAYS` Environment's `enableIf`
-/// that is `false` for some Step, each filed under the first Step it names.
-pub(crate) fn report_enable_if_errors(
-    sub: &Submission<'_>,
-    envs: &Environments<'_>,
-    staged: &mut StagedErrors,
-) {
-    let step_index: HashMap<&str, usize> = sub
-        .job_template
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, st)| (st.name.as_str(), i))
-        .collect();
-    for c in 0..envs.len() {
-        envs.get(c).report_enable_if_errors(|first, path, message| {
-            let i = step_index.get(first).copied().unwrap_or(NO_SINGLE_INDEX);
-            staged.at(Stage::Step6, i, c).add(&path, message);
-        });
     }
 }
 

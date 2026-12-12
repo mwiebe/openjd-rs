@@ -916,60 +916,6 @@ so constraint 7 holds for it (step 5), and so does constraint 5 for the Step's e
   Schemas §4 item 4)." (or "for Steps 'B' and 'C'"). A `false` known at template validation, a
   constant expression such as `"false"` included (§7.6 rule 5), is rejected there.
 
-#### Step 6: Environment enableIf
-
-An Environment's own `enableIf` (§4 item 6) is an expression field of type `bool`. It is decided
-for each Step, the Step Environments first, then the Job Environments that remain in the Step's
-set after step 4, in the Job's Environment order. `false` **disables** the Environment for the
-Step (`Disabled`); `true`, absent, not evaluated, or failed leaves it entered. In a Job Template
-that does not list `ENV_PARAMS` it is not read (§4 item 4); only a template built or edited in
-code can carry one.
-
-A disabled Environment is not entered by the Step's Sessions: it is not entered or exited, sets
-no `variables` and gets no values. Its values for the Step are not checked (§3.2.2 item 3), the
-single-layer rule does not count it, and `Job::entered_job_environments` and
-`environment_parameters` leave it out. It still applies to the Step, so constraint 7 holds for
-it (step 5), and so does constraint 5 for the Step's entry for it. A failed resolved `default`
-is reported for the first Step for which the Environment is not disabled. `Job.EnvNames` lists
-every Job Environment whatever its `enableIf` (§7.3.1). A declined Environment (step 4) is not
-considered here, so its `enableIf` is not evaluated for the Step.
-
-- **A Step Environment** reads no effective values (§7.3.2). Its `enableIf` resolves in step 2's
-  scope and policy. A disabled one is dropped from `job::Step::step_environments` (`None` when
-  none remain), and its statuses row is `Disabled`. A failure (the step 2 messages) is an error
-  at `steps[i] -> stepEnvironments[j] -> enableIf`, filed after the Step's Job Environments, and
-  the Step Environment is kept.
-- **A Job Environment** reads its own effective values. Its `enableIf` is evaluated with
-  concrete values only (§3.2.2 item 2): one that reads (references, whether or not evaluation
-  reaches the reference) an `Env.Param.<name>` or `Env.RawParam.<name>` whose value is missing,
-  fails to resolve or does not convert (step 5) is not evaluated, the Environment is not
-  disabled, and that value's error is reported. Any other is evaluated under the Job Template's
-  template-scope profile, the caller's budgets and POSIX paths, in its `hostRequirements` scope:
-  the Job Parameters, `Job.Name`, `Job.EnvNames`, and each `Env.RawParam.<name>` (a path as its
-  unmapped string) and non-PATH `Env.Param.<name>` it reads, bound to its value with
-  `job::bind_environment_parameter`; a value it does not read is not bound and need not convert.
-  Steps with equal values (§3.2.2) of the parameters it reads share one evaluation, a RANGE_EXPR
-  compared by its canonical form. A failure (or a `null`, or a value that does not fit `bool`) is
-  reported once for those Steps, at `jobEnvironments[k] -> enableIf` with "Evaluated for Step
-  'A'." (or "Steps 'A' and 'B'") after its first line, and filed under the first Step it names.
-  Job creation fails either way; openjd-rs then checks the Environment for those Steps as if it
-  is not disabled, so their other mistakes for it (a value that breaks a constraint, a
-  `default` that does not convert, a second wrapping layer) are reported in the same run. A Job
-  Environment named like an earlier one (a template-validation error) gets no decision of its
-  own: one that step 4 enters takes the first's decision, since no entry reaches it, so it has
-  no values of its own for an `enableIf` to read.
-- **An `ALWAYS` Environment** cannot be disabled (§4 item 4, §3.2.2 item 6). The Steps its
-  `enableIf` is `false` for are treated as entering it, so it is checked as entered for them,
-  and one error at `jobEnvironments[k] -> enableIf` names them all: "Environment 'Lic' has
-  activation ALWAYS, so it cannot be disabled, but its enableIf is false for Step 'B' (Template
-  Schemas §4 item 4)." (or "for Steps 'B' and 'C'"), filed under the first. A `false` known at
-  template validation, a constant expression such as `"false"` included (§7.6 rule 5), is
-  rejected there.
-
-Job creation doesn't yet evaluate an `enableIf` that no Step evaluates. Template Schemas §4
-item 6 says it is evaluated once for the Job, so until then an error in it isn't reported. It
-doesn't yet apply an Environment's `exclusiveGroup` (§4 item 7).
-
 #### Step 7: value checks and the single-layer rule
 
 For each Environment the Step enters after step 6, the checks step 5 kept are reported, by the

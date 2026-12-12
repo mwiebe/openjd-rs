@@ -915,22 +915,14 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   - a Job Environment whose `activation` is `ALWAYS`;
   - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
     `ON_REQUEST` one that the step requests with an entry known to be enabled, each only when
-    its own `enableIf` is known not to disable it for the step (see [Known enableIf
-    values](#known-enableif-values-env_params));
+    its own `enableIf` is known to be `true`;
   - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
     group may supersede (§4 item 7);
   - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.
 
   Those layers depend on the step, so none are named once for every step. An environment
   whose entry or `enableIf` is not known here is not counted. Two `ON_REQUEST`
-  wrapping environments requested by different steps are valid. Pass 10 decides each
-  environment's status for the step with `Environment::step_status`, the rule job creation's
-  §7.4.1 steps 4 and 6 decide with, and builds the step's layers from those statuses with
-  `wrap_layers`, the function job creation's single-layer check builds them with, so wherever a
-  status is known here job creation decides the same one
-  ([job-creation.md](job-creation.md#step-7-value-checks-and-the-single-layer-rule)). Job
-  creation does not yet apply the `exclusiveGroup` rule, so it counts a grouped environment
-  the step enters, which pass 10 leaves not known.
+  wrapping environments requested by different steps are valid.
 
 The single-layer rule runs only in the job-template path. An environment template defines
 one environment, so the rule is trivially satisfied for an isolated env template;
