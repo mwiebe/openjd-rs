@@ -216,7 +216,7 @@ pub fn create_job_with_environment_templates(
             "internal error: a step was skipped without a recorded error".to_string(),
         ));
     }
-    env_params::report_enable_if_errors(&sub, &envs, &mut staged);
+    env_params::report_enable_if_errors(&sub, &envs, |_| true, &mut staged);
     env_params::report_unreachable_attachments(&envs, &states, &mut staged);
     let job = sub.job(steps);
     statuses::created_job(&sub, &envs, job, states, staged)
