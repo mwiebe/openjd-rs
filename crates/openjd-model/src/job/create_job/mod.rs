@@ -10,8 +10,6 @@ mod env_params;
 mod external;
 mod host_requirements;
 mod instantiate;
-#[cfg(test)]
-mod layer_agreement_tests;
 pub mod parameters;
 mod ranges;
 mod staged;

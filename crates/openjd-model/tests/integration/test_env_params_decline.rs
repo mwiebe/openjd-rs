@@ -27,8 +27,6 @@ use crate::env_params_common::JobView;
 use openjd_model::job::Document;
 use openjd_model::job::EnvironmentStatus;
 
-use openjd_model::job::Document;
-
 use crate::env_params_common::{
     always_disabled, ambiguous, amount_conflict, at, attached_env, check_err_and_create_err,
     check_ok, create_err, create_ok, job_err, job_ok, left_out_refs, missing_entry,
