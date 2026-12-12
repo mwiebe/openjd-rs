@@ -39,7 +39,8 @@ stages of the job lifecycle:
 
 2. **`job::*` types** — A validated template is combined with specific job parameter values
    via `create_job()`, or with the Environment Templates a scheduler attaches via
-   `create_job_with_environment_templates()`, to produce a runnable job. Template-scope format strings are resolved
+   `create_job_with_environment_templates()`, to produce a runnable job (`check_environment_templates()` runs the
+   checks of the latter that need no Job Parameter values). Template-scope format strings are resolved
    to concrete values; session/task-scope strings remain as `FormatString` for evaluation
    at runtime when the execution environment is known.
 

@@ -127,7 +127,8 @@ Core template library. Depends on openjd-expr. Provides:
 - YAML/JSON template parsing and deserialization (serde)
 - Schema validation (structural + cross-field constraints, including format string checks)
 - Job creation (`create_job`, and `create_job_with_environment_templates` with attached
-  Environment Templates): parameter resolution and format string evaluation
+  Environment Templates): parameter resolution and format string evaluation; and
+  `check_environment_templates`, its checks that need no Job Parameter values
 - Parameter space iteration and the step dependency graph
 - Capability definitions for host requirements
 - All v2023-09 model types
