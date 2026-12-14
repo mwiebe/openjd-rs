@@ -3129,9 +3129,12 @@ impl PendingFrames {
         {
             return Err(bad());
         }
+        // With no limit on the content, the announced data length can
+        // exceed `usize::MAX`: a header that cannot be received.
+        let expected = line_len.checked_add(valid_utf8).ok_or_else(bad)?;
         Ok(Self {
             line_len,
-            expected: line_len + valid_utf8,
+            expected,
             data: String::new(),
             kind: FramesKind::File {
                 parts,
@@ -3322,6 +3325,29 @@ mod frames_tests {
         // Exactly max_bytes + 1 is allowed: that is how the helper reports a
         // file that is too large.
         assert!(PendingFrames::file(&header(23, 101, 101), 100).is_ok());
+    }
+
+    #[test]
+    fn file_header_data_length_overflow_is_refused() {
+        // With no limit on the content, `size` and `validUtf8` may be as
+        // large as `usize::MAX`, and the data the header announces is
+        // `lineLen + validUtf8` bytes. At the boundary that sum is exactly
+        // `usize::MAX`; one byte more overflows, which is the same protocol
+        // error as a header over the limits.
+        let at_max = header(23, usize::MAX, usize::MAX - 23);
+        let p = PendingFrames::file(&at_max, usize::MAX).unwrap();
+        assert_eq!(p.expected, usize::MAX);
+        for bad in [
+            header(23, usize::MAX, usize::MAX - 22),
+            header(23, usize::MAX, usize::MAX),
+            header(65_536, usize::MAX, usize::MAX),
+        ] {
+            let e = PendingFrames::file(&bad, usize::MAX).unwrap_err();
+            assert_eq!(
+                message(e),
+                format!("Cross-user helper error: Malformed outputFile header: {bad}")
+            );
+        }
     }
 
     #[test]
