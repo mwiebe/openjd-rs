@@ -37,6 +37,7 @@ use openjd_expr::{
     ExprValue, ExpressionError, FormatString, FormatStringOptions, FunctionLibrary, HostContext,
     PathFormat, SymbolTable,
 };
+use openjd_model::job::step_dependency_graph::StepNodeKind;
 use openjd_model::job::{Document, EnvironmentStatus, Job, Step, StepBinding};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
@@ -373,14 +374,51 @@ fn check_dependencies(job: &Job) {
     let Ok(graph) = StepDependencyGraph::new(job) else {
         return;
     };
-    let _ = (
-        graph.max_indegree(),
-        graph.max_outdegree(),
+    let _ = (graph.max_indegree(), graph.max_outdegree());
+    // The nodes are the top-level entries of the template's `steps`: each
+    // top-level Step and each loop once, in template order. A loop is one
+    // node, and its body Steps are not nodes: a body Step's dependencies
+    // name only Steps in the same body, and a top-level Step's only
+    // top-level Steps (RFC 0013 §Design Choices item 1, §`<StepLoop>`
+    // item 5.3, and the constraints on `steps`, item 2).
+    let nodes = job.steps.len() + job.loops.len();
+    oracle!(
+        graph.node_count() == nodes,
+        "graph has {} nodes for {} Steps and {} loops",
         graph.node_count(),
+        job.steps.len(),
+        job.loops.len()
     );
     for (i, step) in job.steps.iter().enumerate() {
         let node = graph.step_node(&step.name);
-        oracle!(node.is_some(), "graph has no node for step {:?}", step.name);
+        oracle!(
+            node.is_some_and(|n| n.kind == StepNodeKind::Step && n.step_index == i),
+            "graph has no Step node for step {i} {:?}",
+            step.name
+        );
+    }
+    for (i, l) in job.loops.iter().enumerate() {
+        let node = graph.step_node(&l.name);
+        oracle!(
+            node.is_some_and(|n| n.kind == StepNodeKind::Loop && n.step_index == i),
+            "graph has no loop node for loop {i} {:?}",
+            l.name
+        );
+        oracle!(
+            graph.node(l.entry_index).is_some_and(|n| n.name == l.name),
+            "loop {:?} is not the node at its entry index {}",
+            l.name,
+            l.entry_index
+        );
+        for b in &l.body {
+            oracle!(
+                graph.step_node(b).is_none(),
+                "body step {b:?} of loop {:?} is a node of the step graph",
+                l.name
+            );
+        }
+    }
+    for i in 0..graph.node_count() {
         if let Some(n) = graph.node(i) {
             for &e in n.in_edges.iter().chain(&n.out_edges) {
                 oracle!(graph.edge(e).is_some(), "node {i} lists missing edge {e}");
@@ -408,15 +446,23 @@ fn check_dependencies(job: &Job) {
         }
     }
     if let Ok(order) = graph.topo_sorted() {
-        oracle!(order.len() == job.steps.len(), "topo sort dropped steps");
-        let pos = |name: &str| order.iter().position(|&i| job.steps[i].name == name);
-        for step in &job.steps {
-            for dep in step.dependencies.iter().flatten() {
-                let (a, b) = (pos(&dep.depends_on), pos(&step.name));
+        oracle!(order.len() == nodes, "topo sort dropped Steps or loops");
+        let pos = |name: &str| {
+            order
+                .iter()
+                .position(|&i| graph.node(i).is_some_and(|n| n.name == name))
+        };
+        let entries = job
+            .steps
+            .iter()
+            .map(|s| (&s.name, &s.dependencies))
+            .chain(job.loops.iter().map(|l| (&l.name, &l.dependencies)));
+        for (name, deps) in entries {
+            for dep in deps.iter().flatten() {
+                let (a, b) = (pos(&dep.depends_on), pos(name));
                 oracle!(
-                    a < b,
-                    "topo order puts {:?} before its dependency {:?}",
-                    step.name,
+                    a.is_some() && a < b,
+                    "topo order puts {name:?} before its dependency {:?}",
                     dep.depends_on
                 );
             }

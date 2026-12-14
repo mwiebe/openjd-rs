@@ -133,7 +133,7 @@ formats, and requires:
 space iteration → dependency graph → run-time resolution, and requires:
 preprocessing is idempotent; `create_job` is deterministic and
 Eq/Hash agree; `len()` matches iteration, `get(i)` equals the i-th iterated
-set, and every iterated set passes `contains`/`validate_containment`; topological order respects every dependency; every job task parameter and cancelation mode survives a serde round trip unchanged; and **a template that
+set, and every iterated set passes `contains`/`validate_containment`; the dependency graph has one node per top-level Step and per loop, and none for a loop's body Steps, and its topological order respects every dependency; every job task parameter and cancelation mode survives a serde round trip unchanged; and **a template that
 validates and instantiates never fails at run time with an error no value can
 cause** (an undefined symbol, an unknown function, a method or property no type
 has, or unsupported syntax), or with a refusal to order operands the library

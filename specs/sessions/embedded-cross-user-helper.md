@@ -310,8 +310,8 @@ before any later line) falls out of the stream.
   helper's name, selector, or path is invalid. An `@` directive that arrives as a plain
   `out` line in an Allowed action (the helper did not recognize it) is invalid too. The
   parent never reads the file. A header that is inconsistent (a line over 64 KiB, `size`
-  over `maxBytes + 1`, `validUtf8` over `size`, an error with data, a `lineLen` that ends
-  inside a character) or data frames that run past what the header announced are a
+  over `maxBytes + 1`, `validUtf8` over `size`, `lineLen + validUtf8` over `usize::MAX`,
+  an error with data, a `lineLen` that ends inside a character) or data frames that run past what the header announced are a
   `SessionError::HelperCommunication`, not a directive error. The helper's stdout carries
   whatever processes of the job user write to it, so the parent never indexes the data
   with a number from a header without checking it. An error phrase from the helper is cut
