@@ -22,7 +22,9 @@
 //! - **Parameter-space consistency**: `len` matches
 //!   iteration, `get(i)` equals the i-th iterated set, and every iterated set
 //!   passes `contains` / `validate_containment`.
-//! - **Topological order** respects every declared dependency.
+//! - **Dependency graph**: one node per top-level Step and per loop, in
+//!   template order, and none for a loop's body Steps; its topological order
+//!   respects every declared dependency.
 //! - **Serde round trips**: every job task parameter and cancelation mode
 //!   survives a serde round trip unchanged.
 //! - **Attachments**: labels rename only the documents, and the Job names
@@ -380,7 +382,7 @@ fn check_dependencies(job: &Job) {
     // top-level Step and each loop once, in template order. A loop is one
     // node, and its body Steps are not nodes: a body Step's dependencies
     // name only Steps in the same body, and a top-level Step's only
-    // top-level Steps (RFC 0013 §Design Choices item 1, §`<StepLoop>`
+    // top-level Steps (RFC 0013 §Design Choices item 1, §`<LoopDefinition>`
     // item 5.3, and the constraints on `steps`, item 2).
     let nodes = job.steps.len() + job.loops.len();
     oracle!(
@@ -419,6 +421,17 @@ fn check_dependencies(job: &Job) {
             );
         }
     }
+    // Template order: the Step nodes in `job.steps` order, around the loops
+    // at their entry indexes.
+    let step_order: Vec<usize> = (0..graph.node_count())
+        .filter_map(|i| graph.node(i))
+        .filter(|n| n.kind == StepNodeKind::Step)
+        .map(|n| n.step_index)
+        .collect();
+    oracle!(
+        step_order.iter().copied().eq(0..job.steps.len()),
+        "the graph's Step nodes are not in template order: {step_order:?}"
+    );
     for i in 0..graph.node_count() {
         if let Some(n) = graph.node(i) {
             for &e in n.in_edges.iter().chain(&n.out_edges) {
