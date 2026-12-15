@@ -241,9 +241,13 @@ checked and used). It accepts:
 
 - `file://path`: JSON when the file name ends in `.json`, YAML otherwise, read with the
   same `MAX_FILE_INPUT_SIZE` cap as the other `file://` inputs and parsed by
-  `openjd_model::template::parse::document_string_to_value`, as a `--tasks` file is: the
-  nesting limits, YAML budgets, any number of aliases per anchor, and strict YAML 1.2 Core
-  booleans of [Task Sets](#task-sets---tasks) apply;
+  `openjd_model::template::parse::document_string_to_value`, as a `--tasks` file is (see
+  [Task Sets](#task-sets---tasks)): it has the same nesting limits and YAML budgets, takes
+  any number of aliases per anchor, and reads only `true`, `True`, `TRUE`, `false`, `False`
+  and `FALSE` as YAML booleans, so `yes`, `on`, `.inf` and `.nan` are strings. Unlike a task
+  file, a step inputs file may hold a boolean. Each value is then converted to its output's
+  declared type, so the string `yes` given for a `BOOL` output is `true`, and `.inf` given for
+  a `FLOAT` output is refused as a string that does not convert to float;
 - inline JSON otherwise.
 
 The decoded value must be a map from `Steps.<Step>.Output.<Name>` to a value. A `PATH`
