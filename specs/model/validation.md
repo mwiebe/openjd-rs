@@ -670,7 +670,7 @@ deferring it to job submission or the worker. Two stages of checking:
 | Field | Target type | Bound | Fully-static check |
 |---|---|---|---|
 | job `name` (Template Schemas §1.1.1) | `string` | ≤ `max_job_name_len` (128, 512 with FB1) | non-empty (§1.1.1 min 1); no Cc control characters |
-| attribute `anyOf`/`allOf` written as one expression (ENV_PARAMS, Template Schemas §3.3.2) | `list[string]?` | — | `null` omits the field; a list must have 1 to 50 elements, each passing `validate_attribute_capability_value` (an error is prefixed "list element i: "), and at most one for the `allOf` of a single-valued standard attribute (§3.3.2.1); a list of more than 50 elements gets only the count error. A static type that is a list of numbers is rejected whether or not the value is static (see below) |
+| attribute `anyOf`/`allOf` written as one expression (ENV_PARAMS, Template Schemas §3.3.2) | `list[string]?` | — | `null` omits the field; a list must have 1 to 50 elements, each passing `validate_attribute_capability_value` (an error is prefixed "list element i: "), and at most one for the `allOf` of a single-valued standard attribute (§3.3.2.1). A static type that is a list of numbers is rejected whether or not the value is static (see below) |
 | attribute `anyOf`/`allOf` values (Template Schemas §3.3.2.2) | `string? \| list[string]` | when certainly a string: ≤ 100; for a standard capability, ≤ longest allowed value | `validate_attribute_capability_value` (charset / allowed set) on the value, or on each element when a list flattens; `null` skips the element |
 | amount / attribute `name` (Template Schemas §3.3.1.1 / §3.3.2.1) | `string` | ≤ 100 | `helpers::check_capability_name` (length, pattern, reserved scope); then, across the requirements, uniqueness of the known names, and for a standard attribute name the standard-value and single-valued `allOf` checks on literal values |
 | task param STRING/PATH range elements (Template Schemas §3.4.2) | `string? \| list[string]` | when certainly a string: ≤ 1024 | ≤ 1024 chars per element (a list flattens); PATH elements additionally must be non-empty (see below); `null` skips the element |
@@ -934,8 +934,7 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
     `ON_REQUEST` one that the step requests with an entry known to be enabled, each only when
     its own `enableIf` is known to be `true`;
   - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
-    group may supersede (§4 item 7), though one is known to be superseded, so not entered,
-    where an earlier one of its group would be known to be entered by the bullets above;
+    group may supersede (§4 item 7);
   - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.
 
   Those layers depend on the step, so none are named once for every step. An environment

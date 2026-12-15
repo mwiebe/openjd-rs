@@ -32,7 +32,6 @@ use crate::template::validate_v2023_09::helpers::{
 };
 use crate::types::ValidationContext;
 
-use super::env_params::with_note;
 use super::ranges;
 
 /// Where one `hostRequirements` object being resolved is, which decides

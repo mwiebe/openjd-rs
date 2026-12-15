@@ -161,9 +161,9 @@ fn a_range_expr_value_that_does_not_parse_is_rejected() {
     job_err(
         &jt(RANGES).replace("'1,3,5,7,9'", "\"{{ '1-' }}\""),
         &[
-            "steps[1] -> dependencies[0] -> parameters -> Frames:\n\tcould not be resolved as a \
-             value of type RANGE_EXPR: Cannot convert '1-' to range_expr: Unexpected end of \
-             expression: '1-'",
+            "steps[1] -> dependencies[0] -> parameters -> Frames:\n\tFailed to parse \
+             interpolation expression at [0, 10]. Cannot convert '1-' to range_expr: Unexpected \
+             end of expression: '1-'",
         ],
     );
     // One that depends on a value known only then is rejected then.

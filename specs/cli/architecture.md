@@ -37,7 +37,7 @@ Each command module exports an `Args` struct (clap derive) and an `execute()` fu
 
 | Dependency | Purpose |
 |------------|---------|
-| `openjd-model` | `parse::*` (template decoding), `create_job_with_environment_templates`, `preprocess_job_parameters`, `check_environment_templates` and `known_environment_statuses` (`ENV_PARAMS`), `StepParameterSpaceIterator`, job/template types |
+| `openjd-model` | `parse::*` (template, job parameter file and task file parsing and template decoding), `create_job_with_environment_templates`, `preprocess_job_parameters`, `check_environment_templates` and `known_environment_statuses` (`ENV_PARAMS`), `StepParameterSpaceIterator`, job/template types |
 | `openjd-sessions` | `Session`, `SessionConfig`, `ActionState`, `PathMappingRule` |
 | `openjd-expr` | `ExprValue`, `SymbolTable`, serialized symbol tables, host path format |
 | `clap` | Argument parsing via derive macros (`Parser`, `Subcommand`, `Args`) |

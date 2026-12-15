@@ -51,10 +51,11 @@ use openjd_model::{
     capabilities, check_environment_templates, create_job, create_job_with_environment_templates,
     decode_environment_template, decode_job_template, decode_template, evaluate_let_bindings,
     known_environment_statuses, merge_job_parameter_definitions, preprocess_job_parameters,
-    template::parse::document_string_to_object, AttachedEnvironmentTemplate, CallerLimits,
-    DocumentType, JobParameterInputValues, JobParameterType, JobParameterValues, ModelError,
-    ModelExtension, PathElement, PathParameterOptions, StepDependencyGraph,
-    StepParameterSpaceIterator, SubmissionWarning, TaskParameterSet, TemplateSpecificationVersion,
+    template::parse::{document_string_to_object, document_string_to_value},
+    AttachedEnvironmentTemplate, CallerLimits, DocumentType, JobParameterInputValues,
+    JobParameterType, JobParameterValues, ModelError, ModelExtension, PathElement,
+    PathParameterOptions, StepDependencyGraph, StepParameterSpaceIterator, SubmissionWarning,
+    TaskParameterSet, TemplateSpecificationVersion,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

@@ -649,10 +649,9 @@ evaluated, as at run time; see IfExp and BoolOp in
 `specs/expr/evaluator.md`). One coarseness caveat:
 for an unresolved-test conditional the evaluator charges both branches
 against the budget, while a run-time evaluation with the test resolved
-charges one, so an evaluation can fail here and pass there, under the
-default budgets too (the same rule as for an Environment's `enableIf`;
-see "Budgets on these evaluations" below). Resolved-value constraint
-violations (the table above)
+charges one, so a budget within a branch-cost of the limit can fail
+here and pass there. Callers lowering the budgets accept that
+granularity. Resolved-value constraint violations (the table above)
 are always reported.
 
 Cost note: the pass does work proportional to what a single worker would

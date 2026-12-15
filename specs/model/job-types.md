@@ -243,33 +243,6 @@ spelled other than as job creation writes them (`"007"`, `"yes"`) compares them 
 can cost an exit and enter that was not needed, but never shares an Environment between values a
 Session can tell apart.
 
-### Discarded host requirements (ENV_PARAMS)
-
-```rust
-pub struct DiscardedHostRequirement {     // serde: {"environment": {"document": {...},
-    pub environment: Option<EnvironmentRef>, //   "environment": "E"}, "kind": "AMOUNT",
-    pub kind: HostRequirementKind,        //   "name": "amount.worker.gpu"}; "environment"
-    pub name: String,                     //   skipped when None
-}
-
-pub enum HostRequirementKind { Amount, Attribute }  // serde: "AMOUNT", "ATTRIBUTE"
-```
-
-`Step::discarded_host_requirements` lists the host requirements that resolved to nothing for the
-Step and were discarded (Template Schemas §3.3): an amount whose `min` and `max` both resolved to
-`null`, and an attribute whose `anyOf` and `allOf`, each written as one expression, resolved to
-`null`. Each names its kind, its resolved capability name, and the Job Environment whose
-`hostRequirements` held it (`environment`, by `(document, environment)`), or `None` for the
-Step's own. The Step's own come first, then each entered Job Environment's in the Job's
-Environment order, each in written order with amounts first. A superseded Environment's
-requirements are resolved for the Step only to report their errors, so their discards are not
-listed. Only a document that lists `ENV_PARAMS` discards, so the list is empty for a Job Template
-without it. The field is `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, so a Step
-with none serializes without the key, and a reader that does not know the key ignores it, as
-`Step` does not deny unknown fields. It takes part in the derived `PartialEq` and `Hash` of
-`Step`. A §3.3 requirement is an amount or an attribute, so `HostRequirementKind` has no other
-variant to read.
-
 ### StepScript, StepActions, Action
 
 ```rust

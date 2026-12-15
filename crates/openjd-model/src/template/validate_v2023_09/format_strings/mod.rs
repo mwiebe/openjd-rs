@@ -29,13 +29,12 @@ pub(crate) use carried_forward::{
 };
 use constraints::ResolvedConstraint;
 pub(crate) use env_params::{
-    known_enable_ifs, known_environment_template_enable_if, step_template_scope, KnownEnableIfs,
+    known_enable_ifs, known_environment_template_enable_if, KnownEnableIfs,
 };
 use env_params::{
     validate_enable_if, validate_env_enable_if, validate_env_entry_values,
     validate_env_param_defaults,
 };
-pub(crate) use eval::FS_ERROR_PREFIX;
 use eval::{validate_fs_with, validate_int_range_fs};
 pub(crate) use host_requirements::check_partially_resolved_host_requirements;
 use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};

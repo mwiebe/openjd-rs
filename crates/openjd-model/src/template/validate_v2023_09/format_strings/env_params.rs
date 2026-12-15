@@ -75,27 +75,6 @@ impl KnownEnableIfs {
     }
 }
 
-/// `step`'s template scope as template validation builds it (pass 8,
-/// §7.3.2), under `ctx`'s profile and caller budgets, with every Job
-/// Parameter, `Job.*` and `Step.Name` value as `unresolved[T]` of its type
-/// and each `let` binding evaluated there, so bound to a value whose type
-/// is the binding's static type; `None` when a binding failed there (for
-/// example under a caller budget lower than the one the template was
-/// validated with), so its static type is not known. Job creation reads a
-/// stopped Step's binding types from it to evaluate its Step Environments'
-/// `enableIf`s once for the Job (§4 item 6: the bindings are
-/// `unresolved[T]` of their types).
-pub(crate) fn step_template_scope(
-    jt: &JobTemplate,
-    ctx: &ValidationContext,
-    step: &crate::template::StepTemplate,
-) -> Option<openjd_expr::SymbolTable> {
-    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
-    let mut errors = ValidationErrors::default();
-    let scope = f.step_let_scope(step, &[], &mut errors);
-    errors.is_empty().then_some(scope.symtab)
-}
-
 /// [`KnownEnableIfs`] for `jt`, in each `enableIf`'s template-validation
 /// scope (§7.3.2): a Job Environment's, the `hostRequirements` scope; an
 /// entry's and a Step Environment's, the Step's template scope with its
@@ -180,18 +159,9 @@ pub(crate) fn known_environment_template_enable_if(
 
 /// Pass-8 check of one format-string Environment parameter value against
 /// `symtab`: the default scope for a `default`, the entry-value scope for
-/// an `environment:` entry value. `param_type` is the parameter's type,
-/// whose expression type a single `{{ }}` expression resolves with (§3.2,
-/// §4.5 item 1), or `None` when the parameter is not known here.
-///
-/// An error of a value whose type is known, which job creation can report
-/// too, is worded as job creation words it
-/// (`create_job::env_params::resolve_format_string`): `could not be
-/// resolved as a value of type T: ` and the evaluation error, in place of
-/// pass 8's `Failed to parse interpolation expression at [s, e]. `, so one
-/// failing value reads the same at both stages. A name that resolves
-/// nowhere keeps pass 8's wording: a template with one is rejected here, so
-/// job creation never reports it.
+/// an `environment:` entry value. `target` is the parameter's expression
+/// type, which a single `{{ }}` expression resolves with (§3.2, §4.5 item
+/// 1), or `None` when the parameter is not known here.
 ///
 /// `full` says whether job creation certainly evaluates the value and
 /// reports its failures. Where it may not (`false`), an error is reported
@@ -205,7 +175,7 @@ pub(crate) fn known_environment_template_enable_if(
 /// reports them where it evaluates the value.
 fn validate_env_param_value_fs(
     fs: &FormatString,
-    param_type: Option<crate::types::JobParameterType>,
+    target: Option<&ExprType>,
     full: bool,
     symtab: &SymbolTable,
     ev: &FsEval,
@@ -215,46 +185,15 @@ fn validate_env_param_value_fs(
     if fs.is_literal() {
         return;
     }
-    let target = param_type.map(|t| t.expr_type());
-    if let Err(e) = fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
+    if let Err(e) = fs.validate_expressions(symtab, &ev.options(target)) {
         let reported = full
             || e.expression_error
                 .as_deref()
                 .is_none_or(openjd_expr::ExpressionError::is_independent_of_values);
-        if !reported {
-            return;
-        }
-        let before = errors.len();
-        add_fs_validation_error(&e, path, errors);
-        let Some(param_type) = param_type else {
-            return;
-        };
-        if e.expression_error
-            .as_deref()
-            .is_none_or(names_resolve_nowhere)
-        {
-            return;
-        }
-        let prefix = format!("{}{}, {}]. ", super::eval::FS_ERROR_PREFIX, e.start, e.end);
-        for error in &mut errors.errors[before..] {
-            if let Some(rest) = error.message.strip_prefix(&prefix) {
-                error.message = format!(
-                    "could not be resolved as a value of type {}: {rest}",
-                    param_type.as_spec_str()
-                );
-            }
+        if reported {
+            add_fs_validation_error(&e, path, errors);
         }
     }
-}
-
-/// Whether `e` is, or contains, a name that resolves nowhere: an undefined
-/// symbol, an unknown function, or a member no type has.
-fn names_resolve_nowhere(e: &openjd_expr::ExpressionError) -> bool {
-    use openjd_expr::ExpressionErrorKind as K;
-    matches!(
-        e.kind(),
-        K::UndefinedVariable { .. } | K::UnknownFunction { .. } | K::UnknownMember { .. }
-    ) || e.sub_errors().iter().any(names_resolve_nowhere)
 }
 
 /// Pass-8 checks of a Step's format-string `environment:` entry values
@@ -295,13 +234,13 @@ pub(super) fn validate_env_entry_values(
             let EnvironmentParameterValue::FormatString(fs) = value else {
                 continue;
             };
-            let param_type = job_env
+            let target = job_env
                 .and_then(|e| e.defs.get(key.as_str()))
-                .map(|d| d.job_param_type());
+                .map(|d| d.job_param_type().expr_type());
             let full = resolved.as_ref().is_some_and(|r| r(key));
             validate_env_param_value_fs(
                 fs,
-                param_type,
+                target.as_ref(),
                 full,
                 symtab,
                 &f.template,
@@ -391,7 +330,7 @@ pub(super) fn validate_env_param_defaults(
         };
         validate_env_param_value_fs(
             fs,
-            Some(def.job_param_type()),
+            Some(&def.job_param_type().expr_type()),
             taken(def.name()),
             default_symtab,
             ev,
