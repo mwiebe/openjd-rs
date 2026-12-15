@@ -240,7 +240,10 @@ reads (see [run.md](run.md) § CONTROL_FLOW and § CONTROL_FLOW: loops for how t
 checked and used). It accepts:
 
 - `file://path`: JSON when the file name ends in `.json`, YAML otherwise, read with the
-  same `MAX_FILE_INPUT_SIZE` cap as the other `file://` inputs;
+  same `MAX_FILE_INPUT_SIZE` cap as the other `file://` inputs and parsed by
+  `openjd_model::template::parse::document_string_to_value`, as a `--tasks` file is: the
+  nesting limits, YAML budgets, any number of aliases per anchor, and strict YAML 1.2 Core
+  booleans of [Task Sets](#task-sets---tasks) apply;
 - inline JSON otherwise.
 
 The decoded value must be a map from `Steps.<Step>.Output.<Name>` to a value. A `PATH`
@@ -258,7 +261,10 @@ form. Errors:
   Steps.<Step>.Output.<Name> to a value when decoded.`
 - a missing or unreadable file: `Provided step inputs file '<path>' does not exist.` or
   `Cannot read step inputs file '<path>': <error>`;
-- a file that does not parse: `Cannot parse step inputs file '<path>': <error>`.
+- a file that does not parse or breaches a budget: `Cannot parse step inputs file '<path>':
+  <error>`, where `<error>` is `document_string_to_value`'s message, for example
+  `Validation error: The document is not a valid JSON document. key must be a string at line
+  1 column 2`.
 
 ## Extension Parsing
 
