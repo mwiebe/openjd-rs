@@ -6220,6 +6220,39 @@ steps:
         assert!(stdout.contains("J=8 [1, 2]"), "stdout: {stdout}");
     }
 
+    /// A YAML `--step-inputs` file goes through openjd-model's YAML parser,
+    /// as templates and `--tasks` files do: one anchor aliased 100 times is
+    /// accepted (openjd-rs#451).
+    #[test]
+    fn step_inputs_yaml_file_takes_an_anchor_aliased_100_times() {
+        let job = write(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: J
+steps:
+- name: P
+  outputVariables: [{name: L, type: "LIST[INT]"}]
+  script: {actions: {onRun: {command: x}}}
+- name: C
+  dependencies: [{dependsOn: P}]
+  script: {actions: {onRun: {command: python, args: [-c, "print('len={{len(Steps.P.Output.L)}}')"]}}}
+"#,
+        );
+        let mut inputs = NamedTempFile::with_suffix(".yaml").unwrap();
+        writeln!(inputs, "Steps.P.Output.L: [&a 7{}]", ", *a".repeat(100)).unwrap();
+        let arg = format!("file://{}", inputs.path().display());
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            job.path().to_str().unwrap(),
+            "--step",
+            "C",
+            "--step-inputs",
+            &arg,
+        ]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains("len=101"), "stdout: {stdout}");
+    }
+
     #[test]
     fn step_inputs_are_checked_against_the_declared_types() {
         let job = write(CONSUMER);
@@ -7169,7 +7202,8 @@ steps:
         assert_ne!(code, 0);
         assert!(
             stderr.ends_with(&format!(
-                "Cannot parse step inputs file '{}': key must be a string at line 1 column 2\n",
+                "Cannot parse step inputs file '{}': Validation error: The document is not a valid \
+                 JSON document. key must be a string at line 1 column 2\n",
                 bad.path().display()
             )),
             "stderr: {stderr}"
