@@ -93,9 +93,14 @@ fn one_anchor_aliased_by_many_steps_decodes() {
             .unwrap_or_else(|e| panic!("{aliases} aliases: {e}"));
         assert_eq!(template.steps.len(), aliases + 1);
         for step in &template.steps {
-            let envs = step.step_environments.as_deref().unwrap();
-            assert_eq!(envs.len(), 1, "{}", step.name);
-            assert_eq!(envs[0].name.as_str(), "E", "{}", step.name);
+            let envs = step
+                .as_step()
+                .unwrap()
+                .step_environments
+                .as_deref()
+                .unwrap();
+            assert_eq!(envs.len(), 1, "{}", step.name());
+            assert_eq!(envs[0].name.as_str(), "E", "{}", step.name());
         }
     }
 }
