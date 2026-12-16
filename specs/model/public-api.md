@@ -2952,10 +2952,14 @@ impl StepParameterSpaceIterator {
     /// values: a chunk is a window of its range's consecutive values, so a
     /// value a list repeats is a Task each time it occurs in the window,
     /// and Tasks whose values repeat others' are found at their own
-    /// indices. Empty before the first `next` and after `reset`. O(1) a
+    /// indices. Empty before the first `next`, after `reset`, and for a
+    /// space without per-Task indices (whose space with chunking disabled
+    /// cannot be built, as when its Task count does not fit a u64). O(1) a
     /// Task.
     pub fn last_tasks(&self) -> Box<dyn Iterator<Item = (Option<i64>, u64)> + '_>;
-    /// How many Tasks last_tasks gives, without walking them.
+    /// How many Tasks the set next last returned covers, without walking
+    /// them: last_tasks' count, or for a space without per-Task indices the
+    /// count last_tasks cannot give.
     pub fn last_task_count(&self) -> Option<u64>;
 
     /// Rewind the iterator so a fresh `Iterator::next` walk yields the
