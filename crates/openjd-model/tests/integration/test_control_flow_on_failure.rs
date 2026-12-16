@@ -415,7 +415,7 @@ fn succeeded_with_failed_tasks_refuses_a_mismatched_state() {
     assert_eq!(
         add("Many", None),
         compatibility(
-            "Step 'Many': its failure flags were not given, but add_producer builds its TaskFailed whatever its size, so they must be; add_producer_within refuses a TaskFailed over the expression memory limit without them."
+            "Step 'Many': its failure flags were not given, but add_producer builds its TaskFailed whatever its size, so they must be; add_producer_within accepts them missing when its TaskFailed is over the expression memory limit."
         )
     );
     // So does add_producer_within when the list fits.
