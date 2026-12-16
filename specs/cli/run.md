@@ -450,37 +450,40 @@ run all of them, it is `Succeeded`, and the simulator gives its consumers:
   succeed, in per-Task iteration order. The run prints `Step 'S' succeeded with 1 of its 3
   tasks failed: its onFailure is CONTINUE`.
 
-What the run records of which Tasks failed is bounded by the Actions it ran and by the CLI's
-`max_eval_memory_bytes`, never by the Task count alone, since a Step whose Sessions could
-not enter an Environment has failed Tasks that never ran:
+What the run records of which Tasks failed is bounded by the CLI's `max_eval_memory_bytes`,
+never by the Task count alone, since a Step whose Sessions could not enter an Environment
+has failed Tasks that never ran. The model charges each `TaskFailed` flag
+`job::TASK_FAILED_FLAG_BYTES`, 512 bytes, its worst measured cost on the paths a flag
+travels (a consumer whose Action reads it receives the list in its `resolved_symtab`, about
+290 bytes a flag at its peak; the placement below about 80 bytes a Task; the `--output json`
+result about 25 a flag), rounded up. So at the default limit of 100,000,000 bytes a Step has
+a `TaskFailed` only up to 192,307 Tasks with one `INT` or `CHUNK[INT]` parameter, 189,393
+with two, and fewer with `STRING`, `PATH` or `FLOAT` parameters, whose `TaskParam` lists
+count first (`specs/model/job-creation.md`). Above that the run builds no flags, and the
+model refuses `TaskFailed`.
 
-* An unchunked Step with output variables, or one whose Tasks are given with `--tasks`
-  or `--task-param`, places each Task's outputs as any Step does; a failed Action advances
-  an in-order placement past its Task (`Simulator::record_failed_action`). Any other such
-  Step (one without output variables, or a chunked one run from its parameter space)
-  records each successful Action once, with its outputs (`Placement::Successes`): one entry
-  per Action however many Tasks its chunk holds, the Tasks it covers counted from its
-  `CHUNK[INT]` value, and nothing for a failed one; an unchunked Step records just the
-  per-Task index of each success. A Task given more than once with `--tasks` counts once.
-  Every Task without a success failed: in a chunked Step, a chunk that fails fails each of
-  its Tasks (RFC 0012 §Chunked Steps).
-* When the Step finishes, the successful Actions are placed in per-Task order
-  (`resolve_successes`), and the flags of a Step one of whose Tasks failed are built, only
-  when `job::task_failed_fits` says the `TaskFailed` value fits that limit, or, for the
-  outputs, when every Task succeeded (the run has then done that much work). For a space of
-  the chunk parameter alone, a value's per-Task index is its position in the range, so each
-  successful chunk is placed directly, in time of its own Tasks. Otherwise the per-Task
-  iteration is walked once, with the successful Actions indexed by their other parameters'
-  values and their chunks' runs, so the index costs one entry per successful Action (per
-  Task of one only when a list chunk range repeats a value), and a Task of a failed chunk
-  costs only its flag. A Step none of whose Tasks succeeded is not walked. Over the limit no
-  flags are built and the outputs are kept for the result in run order, the Step's
-  consumers get `SucceededWithFailedTasks { task_failed: None }`, and the model refuses
-  `TaskFailed`: an expression that reads it fails with the model's message. The model also
+* A Step with output variables places each Task's outputs as any Step does (unchunked in
+  order, chunked through `ChunkTaskIndex`, given Tasks by their parameter values); a failed
+  Action advances an in-order placement past its Task (`Simulator::record_failed_action`).
+  Its flags are the Tasks with no placed outputs. A chunked one run from its parameter
+  space whose `TaskFailed` is over the limit is placed only once every Task succeeded, so
+  a failed chunk of many Tasks is never walked past; the Tasks that did not succeed are
+  counted instead.
+* A Step without output variables records, within the limit, the Tasks of each successful
+  Action (`Placement::Successes`), each keyed by its other parameters' values and its
+  `CHUNK[INT]` value, wherever the chunker put it: a chunk covers the Tasks of each value of
+  its `CHUNK[INT]`, and a failed chunk fails each of them (RFC 0012 §Chunked Steps). A list
+  that repeats a value (allowed only without output variables) gives each repeated value
+  once in a chunk, and that chunk covers every Task with the value. A Task given more than
+  once with `--tasks` counts once. When the Step finishes, its per-Task iteration is walked
+  once, and every Task no successful Action ran failed. Over the limit nothing is recorded
+  per Task: the run counts the successful Actions' Tasks and knows that one failed.
+* Over the limit, the Step's consumers get `SucceededWithFailedTasks { task_failed: None }`,
+  and an expression that reads `TaskFailed` fails with the model's message. The model also
   bounds the list it builds with the lists it holds.
 * The flags kept for the `--output json|yaml` result are charged to the run's one history
-  budget (`max_loop_value_bytes`, shared with the loop history, **Limits** below) at the
-  size the result tree gives them, one JSON value per flag, for top-level Steps and loop
+  budget (`max_loop_value_bytes`, shared with the loop history, **Limits** below) at
+  `TASK_FAILED_FLAG_BYTES` a flag, for top-level Steps and loop
   body instances alike, once each when the Step finishes. Past the budget, or over the
   limit above, the Step's entry has `task_failed_omitted: true` in place of `task_failed`. A
 caught failure is not a failure of the run, so a Job whose only failures were caught ends
@@ -600,7 +603,7 @@ fit, nothing later is kept: such an iteration has `values_omitted: true` in
 `iteration_values` in place of its `variables` and `outputs`, such an instance has
 `outputs_omitted: true` in place of its `outputs`, the `TaskFailed` flags of a Step or
 instance whose `onFailure` is `CONTINUE`, charged when it finishes, are kept only while they
-fit too (one JSON value's size per flag; `task_failed_omitted: true` past it), and each
+fit too (`job::TASK_FAILED_FLAG_BYTES` per flag; `task_failed_omitted: true` past it), and each
 instance's own entry (its reduced
 Step, record and result entry, about 1.5 KB) counts too: an iteration whose instances do not
 fit keeps none of them, and its `iteration_values` entry has `instances_omitted: <n>`. The

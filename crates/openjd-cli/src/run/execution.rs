@@ -550,6 +550,7 @@ async fn run_bound_step(
         if ctx.catches_failure(step) {
             println!("{}\tRunning step '{name}'", ctx.timestamp());
             if fail_every_task(ctx, name).await {
+                sim.record_failed_action(slot);
                 let ran_all = runs_every_task(ctx, args, step, explicit)?;
                 sim.finish_step(slot, false, ran_all)?;
                 return Ok(true);
@@ -915,6 +916,7 @@ async fn execute_step(
         // A Step Environment failed to enter: each Task fails, which
         // onFailure: CONTINUE catches.
         if ctx.catches_failure(step) && fail_every_task(ctx, name).await {
+            sim.record_failed_action(slot);
             runs_every_task(ctx, args, step, explicit)
         } else {
             Ok(false)
@@ -1023,6 +1025,7 @@ async fn execute_explicit_tasks(
             match resume_after_caught_failure(ctx, step, name, job_targets).await {
                 Resume::Continue => {}
                 Resume::RestFailed => {
+                    sim.record_failed_action(slot);
                     ran = typed_sets.len();
                     break;
                 }
@@ -1184,6 +1187,7 @@ async fn execute_parameter_space_tasks(
                 // included: the Step ran all of its Tasks unless
                 // --maximum-tasks leaves some it would not have run.
                 Resume::RestFailed => {
+                    sim.record_failed_action(slot);
                     return Ok(covers_the_rest(
                         ctx,
                         step,

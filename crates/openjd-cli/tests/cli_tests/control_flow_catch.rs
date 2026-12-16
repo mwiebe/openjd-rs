@@ -588,7 +588,7 @@ fn a_task_failed_list_too_large_to_read_is_not_built() {
         &["Step 'P' succeeded with 100000000000 of its 100000000000 tasks failed: its onFailure is CONTINUE"],
     );
     assert!(
-        stderr.contains("ERROR: Step 'C': Failed to resolve argument: 'Steps.P.TaskFailed' cannot be read: Step 'P' has 100000000000 Tasks, so its Steps.P.TaskFailed list needs 100000000064 bytes, more than the expression memory limit of 100000000 bytes; it is not built, and no expression can read it."),
+        stderr.contains("ERROR: Step 'C': Failed to resolve argument: 'Steps.P.TaskFailed' cannot be read: Step 'P' has 100000000000 Tasks, so its Steps.P.TaskFailed list needs 51200000000064 bytes, more than the expression memory limit of 100000000 bytes; it is not built, and no expression can read it."),
         "{stderr}"
     );
     let p = step_entry(&stdout, "P");
@@ -791,72 +791,96 @@ fn recording_which_tasks_failed_is_bounded_by_the_work_done() {
             lines: vec!["Step 'P' is not known to have run all of its Tasks: after its Environment failed to enter, openjd run counted at least 1000001 Actions of its adaptive chunks left, its limit for counting them, and does not decide whether --maximum-tasks 99999999999 covers them"],
         },
     ];
-    // Just under and at the limit on TaskFailed (64 + one byte per Task of
-    // the expression memory limit, 100,000,000 bytes, so at most 99,999,936
-    // Tasks), with the first or the last chunk of 10^7 Tasks failing: the
-    // flags are built, from the successful chunks alone, and a job output
-    // reads them. (Chunks of a CONTIGUOUS range are balanced, so the first
-    // and last are found by their bounds.)
+    // Just under, at, and just over the limit on TaskFailed: 64 bytes and
+    // TASK_FAILED_FLAG_BYTES (512) a Task, after the Step's own TaskParam
+    // lists (64 and 8 a Task per INT parameter), of the expression memory
+    // limit, 100,000,000 bytes: at most 192,307 Tasks with one parameter,
+    // 189,393 with two. The first or the last chunk of 25,000 fails, with
+    // and without another parameter and output variables. Within the limit
+    // a job output and a consumer's Action read TaskFailed; over it the
+    // job output fails with the refusal.
     let mut rows = rows;
-    for (name, range, failing, ends, line) in [
-        (
-            "9*10^7 Tasks, first chunk fails",
-            "0-89999999",
-            "'.startswith('0-')",
-            "[true, false]",
-            "of its 90000000 tasks failed: its onFailure is CONTINUE",
-        ),
-        (
-            "9*10^7 Tasks, last chunk fails",
-            "0-89999999",
-            "'.endswith('-89999999')",
-            "[false, true]",
-            "of its 90000000 tasks failed: its onFailure is CONTINUE",
-        ),
-        (
-            "99,999,936 Tasks, first chunk fails",
-            "0-99999935",
-            "'.startswith('0-')",
-            "[true, false]",
-            "of its 99999936 tasks failed: its onFailure is CONTINUE",
-        ),
-        (
-            "99,999,936 Tasks, last chunk fails",
-            "0-99999935",
-            "'.endswith('-99999935')",
-            "[false, true]",
-            "of its 99999936 tasks failed: its onFailure is CONTINUE",
-        ),
+    let refusal = "Step 'P' has 192308 Tasks, so its Steps.P.TaskFailed list needs 98461760 bytes, and with the 1538528 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 100000000 bytes";
+    for (tasks, other, outputs) in [
+        (192_000u64, false, false),
+        (192_307, false, false),
+        (189_393, true, false),
+        (192_307, false, true),
+        (192_308, false, false),
     ] {
-        let code = format!("import sys; sys.exit(3 if '{{{{Task.Param.F}}}}{failing} else 0)");
-        let at_limit = range == "0-99999935";
-        rows.push(Row {
-            name: Box::leak(name.to_string().into_boxed_str()),
-            template: job(&continue_step(
-                "P",
-                &space(range, Some(("10000000", "CONTIGUOUS"))),
-                "",
-                &code,
-            ))
-            .replace(
-                "steps:\n",
-                "jobOutputDefinitions:\n- {name: Ends, type: 'LIST[BOOL]', value: '{{[Steps.P.TaskFailed[0], Steps.P.TaskFailed[-1]]}}'}\nsteps:\n",
-            ),
-            extra: &["--output", "json"],
-            // At the limit the list is built, and so fits nothing more: an
-            // expression that reads it is over EXPR's memory limit, which
-            // is not the refusal a list over the limit gets.
-            code: if at_limit { 1 } else { 0 },
-            lines: if at_limit {
-                vec![
-                    line,
-                    "Expression memory usage (100000064 bytes) exceeded limit (100000000 bytes)",
-                ]
+        let over = tasks == 192_308;
+        let last = tasks - 1;
+        let mut space = format!(
+            "  parameterSpace:\n    taskParameterDefinitions:\n    - name: F\n      type: CHUNK[INT]\n      range: '0-{last}'\n      chunks: {{defaultTaskCount: 25000, rangeConstraint: CONTIGUOUS}}\n"
+        );
+        if other {
+            // J has one value, so the Task count is the chunk range's.
+            space.push_str("    - {name: J, type: INT, range: '0'}\n");
+        }
+        let outputs_decl = if outputs {
+            "  outputVariables: [{name: X, type: INT}]\n"
+        } else {
+            ""
+        };
+        for (which, failing, ends) in [
+            ("first", ".startswith('0-')".to_string(), "[true, false]"),
+            ("last", format!(".endswith('-{last}')"), "[false, true]"),
+        ] {
+            let report = if outputs {
+                "; [print('openjd_output_var: X[%d]=1' % f) for f in range(int(r.split('-')[0]), int(r.split('-')[1]) + 1)]"
             } else {
-                vec![line, Box::leak(format!("Job output Ends = {ends}").into_boxed_str())]
-            },
-        });
+                ""
+            };
+            let code = format!(
+                "import sys; r = '{{{{Task.Param.F}}}}'{report}; sys.exit(3 if r{failing} else 0)"
+            );
+            let template = format!(
+                "{HEADER}jobOutputDefinitions:\n- {{name: Ends, type: 'LIST[BOOL]', value: '{{{{[Steps.P.TaskFailed[0], Steps.P.TaskFailed[-1]]}}}}'}}\nsteps:\n- name: P\n  onFailure: CONTINUE\n{outputs_decl}{space}{}- name: C\n  dependencies: [{{dependsOn: P}}]\n{}",
+                python(&code),
+                python("print('N:' + str({{len(Steps.P.TaskFailed)}}))")
+            );
+            rows.push(Row {
+                name: Box::leak(
+                    format!("{tasks} Tasks, other {other}, outputs {outputs}, {which} chunk fails")
+                        .into_boxed_str(),
+                ),
+                template,
+                extra: &["--output", "json"],
+                code: if over { 1 } else { 0 },
+                lines: if over {
+                    vec![
+                        "of its 192308 tasks failed: its onFailure is CONTINUE",
+                        refusal,
+                    ]
+                } else {
+                    vec![
+                        Box::leak(
+                            format!("of its {tasks} tasks failed: its onFailure is CONTINUE")
+                                .into_boxed_str(),
+                        ),
+                        Box::leak(format!("Job output Ends = {ends}").into_boxed_str()),
+                        Box::leak(format!("N:{tasks}").into_boxed_str()),
+                    ]
+                },
+            });
+        }
     }
+    // A chunked Step with outputs over the limit, whose first chunk of 10^7
+    // Tasks fails before a one-Task chunk succeeds: no Task is walked past
+    // the failed chunk, and the failed Tasks are counted.
+    rows.push(Row {
+        name: "outputs over the limit, a large failed chunk before a small success",
+        template: job(&continue_step(
+            "P",
+            &space("1-10000000,20000000", Some(("10000000", "CONTIGUOUS"))),
+            "",
+            "import sys; r = '{{Task.Param.F}}'; ok = r.startswith('20000000'); print('openjd_output_var: X[20000000]=7') if ok else None; sys.exit(0 if ok else 3)",
+        ))
+        .replace("  onFailure: CONTINUE\n", "  onFailure: CONTINUE\n  outputVariables: [{name: X, type: INT}]\n"),
+        extra: &["--output", "json"],
+        code: 0,
+        lines: vec!["Step 'P' succeeded with 10000000 of its 10000001 tasks failed: its onFailure is CONTINUE"],
+    });
     // A Step of 10^11 Tasks in 10 chunks that all succeed: its TaskFailed,
     // all false, is over the limit, so the result builds no flags.
     rows.push(Row {
@@ -886,16 +910,29 @@ fn recording_which_tasks_failed_is_bounded_by_the_work_done() {
                 "row '{}': exit {code} (want {}), missing {missing:?}\nstderr: {}",
                 row.name,
                 row.code,
-                stderr.lines().take(5).collect::<Vec<_>>().join("\n")
+                stderr
+                    .lines()
+                    .chain(stdout.lines().filter(|l| l.contains("Job output")))
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             ));
             continue;
         }
+        // The rows within the TaskFailed limit keep P's flags; the others'
+        // Steps are over it, so their flags are omitted.
+        let within = row.name.contains("Tasks, other") && !row.name.starts_with("192308");
         if row.extra.contains(&"json") {
             let result = json_result(&stdout);
             for entry in result["steps"].as_array().unwrap() {
-                if entry["state"] == "SUCCEEDED"
+                if within && entry["name"] == "P" {
+                    if entry["task_failed"].as_array().map(Vec::len).is_none() {
+                        failures.push(format!("row '{}': P omitted its flags", row.name));
+                    }
+                } else if entry["state"] == "SUCCEEDED"
                     && entry.get("incomplete").is_none()
                     && entry["kind"] != "loop"
+                    && entry["name"] != "C"
                 {
                     // Over the result's budget, or over the limit: omitted.
                     if entry.get("task_failed").is_some() || entry["task_failed_omitted"] != true {
@@ -1023,12 +1060,20 @@ fn a_task_given_twice_counts_once() {
 #[cfg(target_os = "linux")]
 #[test]
 fn once_the_result_budget_is_spent_no_later_flags_are_kept() {
-    // P's 4,000,000 flags are within the expression memory limit, but at a
-    // JSON value each, 128 MB, over the 100,000,000-byte history budget; Q's
-    // two flags come later and are omitted too.
+    // O's and P's 100,000 flags each are within the expression memory
+    // limit, but at 512 bytes a flag (TASK_FAILED_FLAG_BYTES), 102.4 MB
+    // together, over the 100,000,000-byte history budget: O's are kept,
+    // and P's and Q's two flags, which come later, are omitted.
+    let failing = |name: &str| {
+        format!(
+            "- name: {name}\n  onFailure: CONTINUE\n  stepEnvironments:\n  - name: S\n    script:\n      actions:\n        onEnter: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-99999}}]}}\n{}",
+            python("print('P')")
+        )
+    };
     let template = format!(
-        "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  stepEnvironments:\n  - name: S\n    script:\n      actions:\n        onEnter: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-3999999}}]}}\n{}- name: Q\n  dependencies: [{{dependsOn: P}}]\n  onFailure: CONTINUE\n  parameterSpace: {{taskParameterDefinitions: [{{name: J, type: INT, range: 0-1}}]}}\n{}",
-        python("print('P')"),
+        "{HEADER}steps:\n{}{}- name: Q\n  dependencies: [{{dependsOn: P}}]\n  onFailure: CONTINUE\n  parameterSpace: {{taskParameterDefinitions: [{{name: J, type: INT, range: 0-1}}]}}\n{}",
+        failing("O"),
+        failing("P"),
         python("import sys; sys.exit(3 if {{Task.Param.J}} == 1 else 0)")
     );
     let (code, stdout, stderr) = run_bounded(&template, &["--output", "json"]);
@@ -1038,13 +1083,19 @@ fn once_the_result_budget_is_spent_no_later_flags_are_kept() {
         "stdout: {}\nstderr: {stderr}",
         &stdout[..stdout.len().min(2000)]
     );
+    let o = step_entry(&stdout, "O");
+    assert_eq!(
+        o["task_failed"].as_array().map(Vec::len),
+        Some(100_000),
+        "O"
+    );
     for name in ["P", "Q"] {
         let entry = step_entry(&stdout, name);
         assert_eq!(entry["task_failed_omitted"], true, "{name}: {entry}");
         assert!(entry.get("task_failed").is_none(), "{name}: {entry}");
     }
     // Without P, Q keeps its flags.
-    let q_alone = template.replacen("range: 0-3999999", "range: 0-0", 1);
+    let q_alone = template.replace("range: 0-99999", "range: 0-0");
     let (_, stdout, _) = run_bounded(&q_alone, &["--output", "json"]);
     assert_eq!(
         step_entry(&stdout, "Q")["task_failed"],
@@ -1075,4 +1126,155 @@ fn adaptive_chunks_left_exactly_at_the_maximum_are_covered() {
             assert_eq!(p["incomplete"], true, "{maximum}: {p}");
         }
     }
+}
+
+/// Python that sets `vals` to the values of a chunk, `{{Task.Param.F}}`, a
+/// range expression such as `1-5:2,8`.
+const CHUNK_VALUES: &str = "import re, sys\nvals = [v for p in '{{Task.Param.F}}'.split(',') for m in [re.fullmatch(r'(-?\\d+)(?:-(-?\\d+)(?::(\\d+))?)?', p)] for v in range(int(m[1]), int(m[2] or m[1]) + 1, int(m[3] or 1))]\n";
+
+#[test]
+fn a_chunk_fails_exactly_the_tasks_of_its_values() {
+    // RFC 0012 §Chunked Steps: a chunk covers the Tasks of each value of
+    // its CHUNK[INT], and a failed chunk fails each of them. Each row is a
+    // CHUNK[INT] range, its chunking, whether a parameter J (0-1) is beside
+    // it, whether the Step declares an output, the chunks (by their values
+    // and J) that fail, and TaskFailed in per-Task order (F's values in
+    // range order, then J).
+    struct Row {
+        name: &'static str,
+        range: &'static str,
+        chunks: &'static str,
+        with_j: bool,
+        outputs: bool,
+        failing: &'static str,
+        task_failed: &'static [bool],
+    }
+    const T: bool = true;
+    const F: bool = false;
+    let rows = [
+        Row {
+            // Interleaved runs: the chunks 1,3,5 and 2,4,6 cover values
+            // that alternate in range order.
+            name: "interleaved runs beside J",
+            range: "[1, 3, 5, 2, 4, 6]",
+            chunks: "{defaultTaskCount: 3, rangeConstraint: NONCONTIGUOUS}",
+            with_j: true,
+            outputs: false,
+            failing: "vals == [1, 3, 5] and j == 0",
+            task_failed: &[T, F, T, F, T, F, F, F, F, F, F, F],
+        },
+        Row {
+            name: "interleaved runs beside J, with outputs",
+            range: "[1, 3, 5, 2, 4, 6]",
+            chunks: "{defaultTaskCount: 3, rangeConstraint: NONCONTIGUOUS}",
+            with_j: true,
+            outputs: true,
+            failing: "vals == [2, 4, 6] and j == 1",
+            task_failed: &[F, F, F, F, F, F, F, T, F, T, F, T],
+        },
+        Row {
+            // A stepped range of several runs, with outputs: the chunks
+            // are 1,5 and 9,11 and 13,15, so 5's chunk fails 1 too.
+            name: "a stepped range of several runs, with outputs",
+            range: "'1-9:4,11-15:2'",
+            chunks: "{defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS}",
+            with_j: true,
+            outputs: true,
+            failing: "5 in vals and j == 0",
+            task_failed: &[T, F, T, F, F, F, F, F, F, F, F, F],
+        },
+        Row {
+            // The chunker gives each repeated value once in a chunk, and
+            // that chunk covers both of its Tasks.
+            name: "repeated values, all succeed",
+            range: "[1, 1, 2, 2, 3, 3]",
+            chunks: "{defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS}",
+            with_j: false,
+            outputs: false,
+            failing: "False",
+            task_failed: &[F, F, F, F, F, F],
+        },
+        Row {
+            name: "repeated values, the chunk of one fails",
+            range: "[1, 1, 2, 2, 3, 3]",
+            chunks: "{defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS}",
+            with_j: false,
+            outputs: false,
+            failing: "2 in vals",
+            task_failed: &[F, F, T, T, F, F],
+        },
+    ];
+    let mut failures = Vec::new();
+    for row in &rows {
+        let mut code = String::from(CHUNK_VALUES);
+        code.push_str(if row.with_j {
+            "j = {{Task.Param.J}}\n"
+        } else {
+            "j = 0\n"
+        });
+        if row.outputs {
+            code.push_str(
+                "[print('openjd_output_var: X[%d]=%d' % (v, 10 * v + j)) for v in vals]\n",
+            );
+        }
+        code.push_str(&format!("sys.exit(3 if {} else 0)\n", row.failing));
+        let j = if row.with_j {
+            "\n    - {name: J, type: INT, range: '0-1'}"
+        } else {
+            ""
+        };
+        let outputs = if row.outputs {
+            "  outputVariables: [{name: X, type: INT}]\n"
+        } else {
+            ""
+        };
+        let template = format!(
+            "{HEADER}jobOutputDefinitions:\n- {{name: TF, type: 'LIST[BOOL]', value: '{{{{Steps.P.TaskFailed}}}}'}}\nsteps:\n- name: P\n  onFailure: CONTINUE\n{outputs}  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: F, type: 'CHUNK[INT]', range: {}, chunks: {}}}{j}\n{}",
+            row.range,
+            row.chunks,
+            python(&code)
+        );
+        let (code, stdout, stderr) = run(&template, &["--output", "json"]);
+        if !stdout.contains("\n{") {
+            failures.push(format!(
+                "row '{}': exit {code}, no result\nstdout: {stdout}\nstderr: {stderr}",
+                row.name
+            ));
+            continue;
+        }
+        let got = step_entry(&stdout, "P")["task_failed"].clone();
+        let want = serde_json::json!(row.task_failed);
+        let job_output =
+            format!("Job output TF = {}", serde_json::json!(row.task_failed)).replace(',', ", ");
+        if code != 0 || got != want || !stdout.contains(&job_output) {
+            failures.push(format!(
+                "row '{}': exit {code}, task_failed {got} (want {want}), job output line present {}\nstderr: {stderr}",
+                row.name,
+                stdout.contains(&job_output)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_chunked_step_with_outputs_whose_tasks_all_succeed_gives_every_output() {
+    // Under onFailure: CONTINUE with no Task failed, every Task's output is
+    // placed in per-Task order, across interleaved chunks and beside J.
+    let mut code = String::from(CHUNK_VALUES);
+    code.push_str("j = {{Task.Param.J}}\n[print('openjd_output_var: X[%d]=%d' % (v, 10 * v + j)) for v in vals]\n");
+    let template = format!(
+        "{HEADER}jobOutputDefinitions:\n- {{name: Xs, type: 'LIST[INT]', value: '{{{{Steps.P.Output.X}}}}'}}\nsteps:\n- name: P\n  onFailure: CONTINUE\n  outputVariables: [{{name: X, type: INT}}]\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: F, type: 'CHUNK[INT]', range: [1, 3, 5, 2, 4, 6], chunks: {{defaultTaskCount: 3, rangeConstraint: NONCONTIGUOUS}}}}\n    - {{name: J, type: INT, range: '0-1'}}\n{}",
+        python(&code)
+    );
+    let (code, stdout, stderr) = run(&template, &["--output", "json"]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &["Job output Xs = [10, 11, 30, 31, 50, 51, 20, 21, 40, 41, 60, 61]"],
+    );
+    assert_eq!(
+        step_entry(&stdout, "P")["task_failed"],
+        serde_json::json!(vec![false; 12])
+    );
 }
