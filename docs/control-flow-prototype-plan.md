@@ -721,13 +721,13 @@ Added for spec `dc3e8d10` (RFC 0011 §Continuing after Task failures, Design Cho
   outputs and the flags, bounded by the expression memory limit as `TaskParam` lists are, but charged
   `job::TASK_FAILED_FLAG_BYTES` (512 bytes) a flag, their worst measured cost on the paths they travel, so that at the
   default limit a Step of more than about 192,000 Tasks has its `TaskFailed` refused; `None` when they are over it
-  (`job::task_failed_fits`), which the CLI then does not build. `Succeeded` gives a `CONTINUE` producer a `TaskFailed`
+  (`StepInputs::task_failed_fits_within` is `false`), which the CLI then does not build. `Succeeded` gives a `CONTINUE` producer a `TaskFailed`
   of all `false`.
 * `openjd run` catches a failed Task, and an Environment that fails to enter, for such a Step; ends the Session's
   work (it exits every entered Environment and clears ending-only mode); enters the Step's Environments again for its
   next Task; and gives the Step's consumers the flags of the Tasks that did not succeed, recording which Tasks
-  succeeded by their per-Task position only within that limit (`StepParameterSpaceIterator::last_chunk_task_count`
-  gives a chunk's window of a list that repeats a value), dropping the record when the Step finishes, giving the
+  succeeded by their per-Task position only within that limit (`StepParameterSpaceIterator::last_tasks` gives each
+  Action's Tasks by per-Task index, from their positions in the parameters' ranges), dropping the record when the Step finishes, giving the
   flags exactly when `StepInputs::task_failed_fits_within` says the model builds them, charging a consumer's Step
   Environments' copies of a `TaskFailed` list against the same limit, and keeping flags for the result within the
   history budget. See `specs/cli/run.md`

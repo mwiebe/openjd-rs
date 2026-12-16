@@ -1169,12 +1169,15 @@ fn check_param_space(step: &Step) -> Vec<TaskParameterSet> {
     if adaptive {
         // Adaptive chunking: resize mid-walk; the walk still terminates.
         if let Ok(mut it2) = StepParameterSpaceIterator::new(space) {
+            let tasks = StepParameterSpaceIterator::new_with_chunk_override(space, Some(1))
+                .map_or(u64::MAX, |per_task| per_task.len());
             let mut n = 0;
             while it2.next().is_some() && n < 2000 {
-                // A chunk covers at least one Task, and at most the new
-                // size or the value count.
-                let covered = it2.last_chunk_task_count();
+                // A chunk covers at least one Task, each at an index below
+                // the space's Task count.
+                let covered = it2.last_task_count();
                 assert!(covered.is_none_or(|c| c >= 1), "a chunk of {covered:?} Tasks");
+                assert!(it2.last_tasks().all(|(_, i)| i < tasks), "a Task index past {tasks}");
                 it2.set_chunks_default_task_count(1 + n % 7);
                 n += 1;
             }

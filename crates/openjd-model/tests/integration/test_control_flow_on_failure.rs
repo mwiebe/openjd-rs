@@ -473,7 +473,7 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 1687 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with its own TaskParam lists of 88 bytes that is more than the expression memory limit of 1687 bytes; it is not built, and no expression can read it."
         )
     );
     // The outputs are null either way.
@@ -495,7 +495,7 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 100 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with its own TaskParam lists of 88 bytes that is more than the expression memory limit of 100 bytes; it is not built, and no expression can read it."
         )
     );
     // A Step without a parameterSpace has a bool, charged one flag, 512
@@ -540,7 +540,7 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     assert!(openjd_model::job::task_failed_fits(one, Some(512)));
     assert!(!openjd_model::job::task_failed_fits(one, Some(511)));
     // Lists held from another producer count toward the total: One's
-    // TaskFailed is 512 bytes, and with Many's TaskParam that is 600.
+    // TaskFailed is 512 bytes, with Many's own TaskParam of 88.
     let mut inputs = StepInputs::new();
     inputs
         .add_producer_within(
@@ -561,7 +561,7 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with the 600 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 2000 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with its own TaskParam lists of 88 bytes and the 512 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 2000 bytes; it is not built, and no expression can read it."
         )
     );
     // And a TaskParam list after them names both kinds.
