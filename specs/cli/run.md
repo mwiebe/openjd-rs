@@ -516,12 +516,13 @@ exceed: the second one read is refused.
 * The flags kept for the `--output json|yaml` result are charged to the run's one history
   budget (`max_loop_value_bytes`, shared with the loop history, **Limits** below) at
   `TASK_FAILED_FLAG_BYTES` a flag, for top-level Steps and loop
-  body instances alike, once each when the Step finishes. The result keeps the flags the run
-  built: for a Step that any consumer or job output reads (any of its `Steps.*` symbols, even
-  in a branch never evaluated), only when its consumers get them
-  (`StepInputs::task_failed_fits_within` on the `StepInputs` it is added to, which counts the
-  lists other Steps' consumers already hold); for any other Step, when they fit alone
-  (`job::task_failed_fits`). Past the budget, or when the flags are not built, the Step's
+  body instances alike, once each when the Step finishes. For a Step one of whose Tasks
+  failed, the result keeps the flags the run built: for a Step that any consumer or job
+  output reads (any of its `Steps.*` symbols, even in a branch never evaluated), only when its
+  consumers get them (`StepInputs::task_failed_fits_within` on the `StepInputs` it is added
+  to, which counts the lists other Steps' consumers already hold); for any other Step, when
+  they fit alone (`job::task_failed_fits`). A Step all of whose Tasks succeeded keeps its
+  all-`false` flags when they fit alone, whether or not its consumers get them. Past the budget, or when the flags are not built, the Step's
   entry has `task_failed_omitted: true` in place of `task_failed`. A
 caught failure is not a failure of the run, so a Job whose only failures were caught ends
 `Session ended successfully` and exits 0, unless a job output fails to evaluate, such as
