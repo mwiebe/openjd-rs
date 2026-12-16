@@ -619,6 +619,8 @@ struct StaticChunkIterator {
     range: job::TaskParamRange<i64>,
     layout: StaticLayout,
     index: u64,
+    /// See [`ChunkCells::last_chunk_len`].
+    last_chunk_len: Arc<AtomicU64>,
 }
 
 impl NodeIterator for StaticChunkIterator {
@@ -626,6 +628,8 @@ impl NodeIterator for StaticChunkIterator {
         if self.index >= self.layout.num_chunks {
             return false;
         }
+        self.last_chunk_len
+            .store(self.layout.bounds(self.index).1, Ordering::Relaxed);
         result.insert(
             self.name.clone(),
             TaskParameterValue {
@@ -1002,6 +1006,8 @@ struct StaticChunkNode {
     name: String,
     range: job::TaskParamRange<i64>,
     layout: StaticLayout,
+    /// See [`ChunkCells::last_chunk_len`].
+    last_chunk_len: Arc<AtomicU64>,
 }
 
 impl StaticChunkNode {
@@ -1028,6 +1034,8 @@ impl Node for StaticChunkNode {
         self.layout.num_chunks
     }
     fn get(&self, index: u64, result: &mut TaskParameterSet) {
+        self.last_chunk_len
+            .store(self.layout.bounds(index).1, Ordering::Relaxed);
         result.insert(
             self.name.clone(),
             TaskParameterValue {
@@ -1070,6 +1078,7 @@ impl Node for StaticChunkNode {
             range: self.range.clone(),
             layout: self.layout,
             index: 0,
+            last_chunk_len: self.last_chunk_len.clone(),
         })
     }
 }
@@ -1299,6 +1308,8 @@ struct AdaptiveChunkNode {
     /// The interval groups, for CONTIGUOUS chunking only.
     groups: Option<Arc<[IntervalGroup]>>,
     default_task_count: Arc<AtomicU64>,
+    /// See [`ChunkCells::last_chunk_len`].
+    last_chunk_len: Arc<AtomicU64>,
 }
 
 impl Node for AdaptiveChunkNode {
@@ -1352,6 +1363,7 @@ impl Node for AdaptiveChunkNode {
             total_len: self.total_len,
             groups: self.groups.clone(),
             default_task_count: self.default_task_count.clone(),
+            last_chunk_len: self.last_chunk_len.clone(),
             cursor: 0,
             group: 0,
         })
@@ -1365,6 +1377,8 @@ struct AdaptiveChunkIterator {
     total_len: u64,
     groups: Option<Arc<[IntervalGroup]>>,
     default_task_count: Arc<AtomicU64>,
+    /// See [`ChunkCells::last_chunk_len`]; written for NONCONTIGUOUS only.
+    last_chunk_len: Arc<AtomicU64>,
     /// NONCONTIGUOUS: the index of the next value. CONTIGUOUS: the offset of
     /// the next value within group `group`.
     cursor: u64,
@@ -1379,6 +1393,7 @@ impl AdaptiveChunkIterator {
             return None;
         }
         // Saturating: any chunk size, up to u64::MAX, is valid.
+        let start = self.cursor;
         let end = self.cursor.saturating_add(chunk_size).min(self.total_len);
         let chunk = match noncontiguous_chunk(&self.range, self.cursor, end) {
             Ok(chunk) => {
@@ -1402,6 +1417,8 @@ impl AdaptiveChunkIterator {
                 chunk
             }
         };
+        self.last_chunk_len
+            .store(self.cursor - start, Ordering::Relaxed);
         Some(chunk)
     }
 
@@ -1479,6 +1496,12 @@ pub struct StepParameterSpaceIterator {
     chunk_size: Option<u64>,
     /// True when iteration must be sequential (adaptive or contiguous chunking).
     sequential: bool,
+    /// For a chunked space, where a NONCONTIGUOUS chunk node records how
+    /// many of its range's values the chunk it last built covers (see
+    /// [`ChunkCells::last_chunk_len`]).
+    last_chunk_len: Option<Arc<AtomicU64>>,
+    /// What [`last_chunk_task_count`](Self::last_chunk_task_count) reports.
+    last_chunk_tasks: Option<u64>,
 }
 
 impl StepParameterSpaceIterator {
@@ -1540,6 +1563,8 @@ impl StepParameterSpaceIterator {
                 chunks_param_name: None,
                 chunk_size: None,
                 sequential: false,
+                last_chunk_len: None,
+                last_chunk_tasks: None,
             });
         }
 
@@ -1551,23 +1576,31 @@ impl StepParameterSpaceIterator {
         // part-way through iteration.
         let mut chunks_param_name: Option<String> = None;
         let mut chunk_size: Option<u64> = None;
-        let mut adaptive_info: Option<(String, Arc<AtomicU64>)> = None;
+        let mut adaptive: Option<(String, Arc<AtomicU64>)> = None;
         if let Some((name, chunks)) = chunked {
             let effective = chunk_override.unwrap_or(chunks.default_task_count).max(1);
             chunks_param_name = Some(name.clone());
             chunk_size = Some(effective);
             // An override pins the size, which rules out adaptive.
             if chunk_override.is_none() && chunks.target_runtime_seconds.is_some_and(|t| t > 0) {
-                adaptive_info = Some((name.clone(), Arc::new(AtomicU64::new(effective))));
+                adaptive = Some((name.clone(), Arc::new(AtomicU64::new(effective))));
             }
         }
+        let adaptive_info = ChunkCells {
+            adaptive,
+            last_chunk_len: Arc::new(AtomicU64::new(NO_CHUNK_LEN)),
+        };
 
         let root = if expr.trim() == "*" {
             // Default: no explicit combination — product of all params in definition order
             let mut children: Vec<Box<dyn Node>> = Vec::new();
             let mut adaptive_idx = None;
             for (i, name) in space.task_parameter_definitions.keys().enumerate() {
-                if adaptive_info.as_ref().is_some_and(|(n, _)| n == name) {
+                if adaptive_info
+                    .adaptive
+                    .as_ref()
+                    .is_some_and(|(n, _)| n == name)
+                {
                     adaptive_idx = Some(i);
                 }
                 children.push(make_leaf_node(name, space, &adaptive_info, chunk_override)?);
@@ -1593,8 +1626,11 @@ impl StepParameterSpaceIterator {
             parse_node_expr(&tokens, space, &adaptive_info, chunk_override)?
         };
 
-        let adaptive = adaptive_info.is_some();
-        let adaptive_chunk_size = adaptive_info.map(|(_, rc)| rc);
+        let adaptive = adaptive_info.adaptive.is_some();
+        let last_chunk_len = chunks_param_name
+            .is_some()
+            .then(|| adaptive_info.last_chunk_len.clone());
+        let adaptive_chunk_size = adaptive_info.adaptive.map(|(_, rc)| rc);
 
         // Which path `Iterator::next` takes. Contiguous chunking stays sequential here
         // even though it supports random access: `get` locates a chunk by binary search
@@ -1620,6 +1656,8 @@ impl StepParameterSpaceIterator {
             chunks_param_name,
             chunk_size,
             sequential: needs_sequential,
+            last_chunk_len,
+            last_chunk_tasks: None,
         })
     }
 
@@ -1659,6 +1697,34 @@ impl StepParameterSpaceIterator {
         } else {
             self.root.len() == 0
         }
+    }
+
+    /// How many Tasks the set [`next`](Iterator::next) last returned
+    /// covers: the values of the `CHUNK[INT]` parameter's range in its
+    /// chunk, counting a value a list range repeats each time it occurs in
+    /// the chunk's window (a NONCONTIGUOUS chunk is a window of consecutive
+    /// values, and its `RangeExpr` holds each once; a CONTIGUOUS chunk's
+    /// values are distinct). `None` for a space without a `CHUNK[INT]`
+    /// parameter, and before the first `next` (or after a
+    /// [`reset`](Self::reset)). With chunking disabled
+    /// (`new_with_chunk_override(.., Some(1))`) it is 1.
+    pub fn last_chunk_task_count(&self) -> Option<u64> {
+        self.last_chunk_tasks
+    }
+
+    /// [`last_chunk_task_count`](Self::last_chunk_task_count) for `item`,
+    /// just built.
+    fn chunk_task_count_of(&self, item: &TaskParameterSet) -> Option<u64> {
+        let name = self.chunks_param_name.as_ref()?;
+        let recorded = self
+            .last_chunk_len
+            .as_ref()
+            .map(|cell| cell.load(Ordering::Relaxed))
+            .filter(|&n| n != NO_CHUNK_LEN);
+        recorded.or_else(|| match item.get(name).map(|v| &v.value) {
+            Some(ExprValue::RangeExpr(r)) => Some(r.len()),
+            _ => None,
+        })
     }
 
     /// Random access to a specific task parameter set by index.
@@ -1752,6 +1818,7 @@ impl StepParameterSpaceIterator {
     /// `set_chunks_default_task_count`.
     pub fn reset(&mut self) {
         self.current_index = 0;
+        self.last_chunk_tasks = None;
         if let Some(iter) = self.node_iter.as_mut() {
             iter.reset();
         }
@@ -1784,20 +1851,20 @@ fn expr_value_eq(a: &ExprValue, b: &ExprValue) -> bool {
 impl Iterator for StepParameterSpaceIterator {
     type Item = TaskParameterSet;
     fn next(&mut self) -> Option<TaskParameterSet> {
-        if self.sequential {
+        let item = if self.sequential {
             let iter = self.node_iter.as_mut()?;
             let mut result = TaskParameterSet::new();
             if !iter.next(&mut result) {
                 return None;
             }
-            // Counted so `size_hint` stays exact on this path too.
-            self.current_index += 1;
-            Some(result)
+            result
         } else {
-            let item = self.get(self.current_index)?;
-            self.current_index += 1;
-            Some(item)
-        }
+            self.get(self.current_index)?
+        };
+        // Counted so `size_hint` stays exact on the sequential path too.
+        self.current_index += 1;
+        self.last_chunk_tasks = self.chunk_task_count_of(&item);
+        Some(item)
     }
 
     /// The number of remaining items, exactly, when it fits a `usize`. On
@@ -1831,10 +1898,28 @@ fn size_hint_in<T: TryFrom<u64> + Copy>(remaining: u64, max: T) -> (T, Option<T>
 
 // ── Node construction from combination expression ──
 
+/// [`ChunkCells::last_chunk_len`] before a NONCONTIGUOUS chunk node has
+/// built a chunk, and for other nodes.
+const NO_CHUNK_LEN: u64 = u64::MAX;
+
+/// State the chunk node of a space shares with its
+/// [`StepParameterSpaceIterator`].
+struct ChunkCells {
+    /// The adaptive `CHUNK[INT]` parameter's name and its mutable chunk
+    /// size, for a space with adaptive chunking.
+    adaptive: Option<(String, Arc<AtomicU64>)>,
+    /// How many of the `CHUNK[INT]` range's values the chunk a NONCONTIGUOUS
+    /// chunk node last built covers, counting a value a list repeats each
+    /// time: such a chunk is a window of consecutive values, and its
+    /// `RangeExpr` holds each value once. A chunk is built once for all the
+    /// sets of a product that share it, so this is read, never cleared.
+    last_chunk_len: Arc<AtomicU64>,
+}
+
 fn parse_node_expr(
     tokens: &[String],
     space: &job::StepParameterSpace,
-    adaptive_info: &Option<(String, Arc<AtomicU64>)>,
+    adaptive_info: &ChunkCells,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
     let mut pos = 0;
@@ -1852,7 +1937,7 @@ fn parse_node_product(
     tokens: &[String],
     pos: &mut usize,
     space: &job::StepParameterSpace,
-    adaptive_info: &Option<(String, Arc<AtomicU64>)>,
+    adaptive_info: &ChunkCells,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
     // An adaptive CHUNK[INT] child of a product moves to the end (innermost,
@@ -1861,6 +1946,7 @@ fn parse_node_product(
     // chunk. This matches the Python reference.
     let is_adaptive = |pos: usize| {
         adaptive_info
+            .adaptive
             .as_ref()
             .is_some_and(|(name, _)| tokens.get(pos) == Some(name))
     };
@@ -1906,7 +1992,7 @@ fn parse_node_element(
     tokens: &[String],
     pos: &mut usize,
     space: &job::StepParameterSpace,
-    adaptive_info: &Option<(String, Arc<AtomicU64>)>,
+    adaptive_info: &ChunkCells,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
     if *pos >= tokens.len() {
@@ -1966,7 +2052,7 @@ fn parse_node_element(
 fn make_leaf_node(
     name: &str,
     space: &job::StepParameterSpace,
-    adaptive_info: &Option<(String, Arc<AtomicU64>)>,
+    adaptive_info: &ChunkCells,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
     let param = space.task_parameter_definitions.get(name).ok_or_else(|| {
@@ -2017,11 +2103,11 @@ fn make_chunk_node(
     name: &str,
     range: &job::TaskParamRange<i64>,
     chunks: &job::ResolvedChunks,
-    adaptive_info: &Option<(String, Arc<AtomicU64>)>,
+    adaptive_info: &ChunkCells,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
     // Check if this parameter should use adaptive chunking
-    if let Some((adaptive_name, rc)) = adaptive_info {
+    if let Some((adaptive_name, rc)) = &adaptive_info.adaptive {
         if adaptive_name == name {
             let groups = (chunks.range_constraint == RangeConstraint::Contiguous)
                 .then(|| interval_groups(range).into());
@@ -2031,6 +2117,7 @@ fn make_chunk_node(
                 total_len: range_len(range),
                 groups,
                 default_task_count: rc.clone(),
+                last_chunk_len: adaptive_info.last_chunk_len.clone(),
             }));
         }
     }
@@ -2063,6 +2150,7 @@ fn make_chunk_node(
         name: name.to_string(),
         range: range.clone(),
         layout,
+        last_chunk_len: adaptive_info.last_chunk_len.clone(),
     }))
 }
 
@@ -3049,7 +3137,11 @@ mod tests {
                 target_runtime_seconds: None,
                 range_constraint: RangeConstraint::Noncontiguous,
             };
-            let node = make_chunk_node("F", &range, &chunks, &None, None).unwrap();
+            let cells = ChunkCells {
+                adaptive: None,
+                last_chunk_len: Arc::new(AtomicU64::new(NO_CHUNK_LEN)),
+            };
+            let node = make_chunk_node("F", &range, &chunks, &cells, None).unwrap();
             // `TaskParameterValue` has no `PartialEq`; compare the chunks' text.
             let text = |set: &TaskParameterSet| match &set["F"].value {
                 ExprValue::RangeExpr(r) => r.to_string(),
@@ -3266,5 +3358,152 @@ mod tests {
             };
             assert_eq!(&(a, chunk_via_get(&iter, i)), want, "product index {i}");
         }
+    }
+
+    /// A space of the `CHUNK[INT]` list `values`, chunked by `chunks`, and,
+    /// with `j`, an `INT` parameter `J` of those values beside it.
+    fn chunk_space(
+        values: Vec<i64>,
+        chunks: job::ResolvedChunks,
+        j: Option<Vec<i64>>,
+    ) -> job::StepParameterSpace {
+        let mut defs = indexmap::IndexMap::new();
+        defs.insert(
+            "F".to_string(),
+            job::TaskParameter::ChunkInt {
+                range: job::TaskParamRange::List(values),
+                chunks,
+            },
+        );
+        if let Some(j) = j {
+            defs.insert(
+                "J".to_string(),
+                job::TaskParameter::Int {
+                    range: job::TaskParamRange::List(j),
+                },
+            );
+        }
+        job::StepParameterSpace {
+            task_parameter_definitions: defs,
+            combination: None,
+        }
+    }
+
+    fn chunks(count: u64, constraint: RangeConstraint, adaptive: bool) -> job::ResolvedChunks {
+        job::ResolvedChunks {
+            default_task_count: count,
+            target_runtime_seconds: adaptive.then_some(1),
+            range_constraint: constraint,
+        }
+    }
+
+    /// Each chunk's display form and `last_chunk_task_count`, in order.
+    fn chunk_counts(
+        space: &job::StepParameterSpace,
+        chunk_override: Option<u64>,
+    ) -> Vec<(String, Option<u64>)> {
+        let mut iter =
+            StepParameterSpaceIterator::new_with_chunk_override(space, chunk_override).unwrap();
+        let mut got = Vec::new();
+        while let Some(set) = iter.next() {
+            let mut label = set["F"].value.to_display_string();
+            if let Some(j) = set.get("J") {
+                label = format!("{label}/{}", j.value.to_display_string());
+            }
+            got.push((label, iter.last_chunk_task_count()));
+        }
+        got
+    }
+
+    #[test]
+    fn last_chunk_task_count_counts_a_repeated_value_each_time() {
+        let pairs = |v: &[(&str, u64)]| -> Vec<(String, Option<u64>)> {
+            v.iter().map(|(l, n)| (l.to_string(), Some(*n))).collect()
+        };
+        let repeated = vec![1, 1, 2, 2, 3, 3];
+        // Static NONCONTIGUOUS: each window of two values holds one value
+        // twice, and of three, a value twice and another once.
+        let space = chunk_space(
+            repeated.clone(),
+            chunks(2, RangeConstraint::Noncontiguous, false),
+            None,
+        );
+        assert_eq!(
+            chunk_counts(&space, None),
+            pairs(&[("1", 2), ("2", 2), ("3", 2)])
+        );
+        let space = chunk_space(
+            repeated.clone(),
+            chunks(3, RangeConstraint::Noncontiguous, false),
+            None,
+        );
+        assert_eq!(chunk_counts(&space, None), pairs(&[("1,2", 3), ("2,3", 3)]));
+        // Adaptive NONCONTIGUOUS: a window of the current chunk size.
+        let space = chunk_space(
+            repeated.clone(),
+            chunks(2, RangeConstraint::Noncontiguous, true),
+            None,
+        );
+        let mut iter = StepParameterSpaceIterator::new(&space).unwrap();
+        assert_eq!(iter.last_chunk_task_count(), None);
+        iter.next().unwrap();
+        assert_eq!(iter.last_chunk_task_count(), Some(2));
+        iter.set_chunks_default_task_count(4);
+        assert_eq!(iter.next().unwrap()["F"].value.to_display_string(), "2,3");
+        assert_eq!(iter.last_chunk_task_count(), Some(4));
+        // CONTIGUOUS: a chunk's values are distinct, so it is their count.
+        let space = chunk_space(
+            repeated.clone(),
+            chunks(2, RangeConstraint::Contiguous, false),
+            None,
+        );
+        assert_eq!(
+            chunk_counts(&space, None),
+            pairs(&[("1-1", 1), ("1-2", 2), ("2-3", 2), ("3-3", 1)])
+        );
+        // Beside another parameter, every set of a chunk reports it, on the
+        // random-access path (static) and the sequential one (adaptive).
+        let space = chunk_space(
+            vec![1, 1, 2],
+            chunks(2, RangeConstraint::Noncontiguous, false),
+            Some(vec![5, 6]),
+        );
+        assert_eq!(
+            chunk_counts(&space, None),
+            pairs(&[("1/5", 2), ("1/6", 2), ("2/5", 1), ("2/6", 1)])
+        );
+        let space = chunk_space(
+            vec![1, 1, 2],
+            chunks(2, RangeConstraint::Noncontiguous, true),
+            Some(vec![5, 6]),
+        );
+        assert_eq!(
+            chunk_counts(&space, None),
+            pairs(&[("1/5", 2), ("2/5", 1), ("1/6", 2), ("2/6", 1)])
+        );
+        // With chunking disabled, each Task is one.
+        let space = chunk_space(
+            repeated,
+            chunks(2, RangeConstraint::Noncontiguous, false),
+            None,
+        );
+        assert!(chunk_counts(&space, Some(1))
+            .iter()
+            .all(|(_, n)| *n == Some(1)));
+        // No CHUNK[INT] parameter: none.
+        let mut defs = indexmap::IndexMap::new();
+        defs.insert(
+            "I".to_string(),
+            job::TaskParameter::Int {
+                range: job::TaskParamRange::List(vec![1, 1]),
+            },
+        );
+        let space = job::StepParameterSpace {
+            task_parameter_definitions: defs,
+            combination: None,
+        };
+        let mut iter = StepParameterSpaceIterator::new(&space).unwrap();
+        iter.next().unwrap();
+        assert_eq!(iter.last_chunk_task_count(), None);
     }
 }

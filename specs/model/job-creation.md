@@ -2105,22 +2105,30 @@ needs B bytes, more than the expression memory limit of L bytes; it is not built
 expression can read it.` (`Step 'P' has one Task, so its Steps.P.TaskFailed value needs 512
 bytes, ...` without a `parameterSpace`; and, with lists already held, `... needs B bytes,
 and with the H bytes of TaskParam and TaskFailed lists already built that is more than
-...`). `job::task_failed_fits(producer, max_eval_memory_bytes)` is the same rule with
-only the producer's own `TaskParam` lists held, when they fit, for a caller that would build
-the flags first: it builds them only when it is `true`.
+...`). One function makes that charge (`StepInputs::task_failed_charge`, private), and
+two public ones ask it for a caller that builds the flags first:
+`StepInputs::task_failed_fits_within(producer, max_eval_memory_bytes)` is exactly the
+decision `add_producer_within` makes for that `StepInputs` now, so a caller that asks it
+just before adding the producer gives the flags exactly when they are built and never
+gives `None` where they fit; `job::task_failed_fits(producer, max_eval_memory_bytes)` is
+the charge for the flags alone, with nothing held, which no `StepInputs` exceeds: a caller
+records which Tasks failed only when it is `true`.
 
 Each flag is charged its worst measured cost on the paths it travels, rounded up, because
 EXPR's one byte a flag is far below what holding the list costs elsewhere. A consumer whose
 Action reads `TaskFailed` gets the whole list in its `resolved_symtab`, a JSON value, which
 peaks at up to about 290 bytes a flag while the Session decodes it (measured as peak RSS of
 `openjd run` at 50,000 to 367,000 flags, with and without a second Task parameter). `openjd
-run` holds about 80 bytes a Task while it places a `CONTINUE` Step's successful Tasks, and
-its `--output json` result about 25 a flag. So at the default limit of 100,000,000 bytes
-`TaskFailed` is refused for a Step of more than 192,307 Tasks with one `INT` or `CHUNK[INT]`
-parameter (`(100,000,000 - 128) / 520`), or 189,393 with two; the limit is lower with
-`STRING`, `PATH` or `FLOAT` parameters, whose `TaskParam` lists cost more, and with other
-producers' lists already held. A Step without a `parameterSpace` always has its `TaskFailed`.
-Charging the one byte EXPR counts would admit a list of about 10^8 flags, which a consumer
+run` holds up to about 230 bytes a Task while it records which of a `CONTINUE` Step's Tasks
+succeeded (its `ChunkTaskIndex`, which it drops when the Step finishes), and its `--output
+json` result about 25 a flag. So at the default limit of 100,000,000 bytes, with no other
+producer's lists held, `TaskFailed` is refused for a Step of more than 192,307 Tasks with
+one `INT` or `CHUNK[INT]` parameter (`(100,000,000 - 128) / 520`), or 189,393 with two.
+`STRING`, `PATH` and `FLOAT` parameters' `TaskParam` lists cost more, so they lower that
+count while those lists are built; lists other producers hold lower it too, until they refuse
+the Step's own `TaskParam` lists, which are then not counted, and the count is at most
+195,312 (`(100,000,000 - 64) / 512`). A Step without a `parameterSpace` is charged one
+flag, 512 bytes, which other producers' lists can still leave no room for. Charging the one byte EXPR counts would admit a list of about 10^8 flags, which a consumer
 that reads it would need tens of gigabytes to receive. The `TaskParam` refusal's held bytes count `TaskFailed` lists too, and its message
 says `other Steps' TaskParam and TaskFailed lists`. One `StepInputs` also holds at most that limit of such lists in all:
 a producer whose lists fit alone but would take the lists the `StepInputs` already holds from
