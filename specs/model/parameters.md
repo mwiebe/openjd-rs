@@ -257,7 +257,7 @@ These fields are stored as an `i64`: an INT parameter's `default`, `minValue`, `
 the elements of an `<IntRangeList>`, and the `CHUNK[INT]` chunk counts. That holds in a Job
 Template's and an Environment Template's `parameterDefinitions`, and with `ENV_PARAMS` in an
 `envParameterDefinitions` entry and in the INT values a Step's `dependencies` entry
-gives one. The string length constraints `minLength` and `maxLength` are not among them: they
+gives one, and with `CONTROL_FLOW` a loop's `maxIterations`. The string length constraints `minLength` and `maxLength` are not among them: they
 are `usize`, and refuse `4.0` and `'4'`. A number
 outside `[-2^63, 2^63)` is a decode error in every one of them, whichever form it is written in:
 a YAML integer (`9223372036854775808`), a YAML float with no fractional part (`1.0e19`), or a
