@@ -623,6 +623,12 @@ pub(super) struct Simulator {
     given_inputs: serde_json::Map<String, serde_json::Value>,
 }
 
+/// What the history budget is charged for a strand that ends:
+/// `job::strand_charge(1, 0)`, the one charge for a strand.
+fn strand_history_charge() -> usize {
+    usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap_or(usize::MAX)
+}
+
 /// Print one line of the run's log.
 fn say(line: &str) {
     println!("{}\t{line}", crate::format_log_timestamp());
@@ -1685,6 +1691,22 @@ impl Simulator {
                 let ty = ov.param_type.as_spec_str();
                 if !matches!(producer.binding, LoopBinding::Bound(_)) {
                     return (format!("{ty}; {}", pending("Loop")), None);
+                }
+                // A loop with a parameterSpace gives a list over its strands
+                // of what its one strand would (`supplied_loop_outputs`).
+                if producer.has_parameter_space {
+                    let n = crate::common::strand_count(producer).unwrap_or(0);
+                    let each = match ov.collect {
+                        OutputCollectMode::Append => format!("the whole {ty} list"),
+                        _ => format!("one {ty}"),
+                    };
+                    return (
+                        format!(
+                            "a list over the loop's strands, {each} per strand, {n} {}",
+                            plural(n, "strand")
+                        ),
+                        Some((key, Placeholder::PerTask(placeholder(ov.param_type), n))),
+                    );
                 }
                 let shape = match ov.collect {
                     OutputCollectMode::Append => format!("{ty}, the whole list"),
@@ -2898,6 +2920,11 @@ impl Simulator {
                             ended_by(LoopEnd::ZeroIterations)
                         ));
                     }
+                    if self.job.loops[li].has_parameter_space {
+                        // Every strand that ends is charged to the history
+                        // budget as a strand is (`job::strand_charge`).
+                        self.charge_history(strand_history_charge());
+                    }
                     if let Err(e) =
                         openjd_model::end_strand(&self.vctx, &self.job, li, &mut results, s, result)
                     {
@@ -3797,6 +3824,7 @@ impl Simulator {
             .take()
             .ok_or_else(|| internal("a running loop has no strand results"))?;
         let (iterations, ended) = (result.iterations, result.ended_by);
+        let strands = self.job.loops[li].has_parameter_space;
         let label = self.strand_label(li, progress.strand);
         if let Some(label) = &label {
             say(&format!(
@@ -3820,17 +3848,15 @@ impl Simulator {
             self.fail_loop(li, e.to_string());
             return Ok(IterationEnd::Failed);
         }
-        if label.is_some() {
+        if strands {
             // What the run keeps of an ended strand, for its result, is
             // charged as a strand is (`job::strand_charge`).
-            let charge =
-                usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap_or(usize::MAX);
-            self.charge_history(charge);
+            self.charge_history(strand_history_charge());
             let record = &mut self.loop_records[li];
             record.strand_iterations = record.strand_iterations.saturating_add(iterations);
         }
         self.loop_records[li].strand_results = Some(results);
-        if label.is_none() {
+        if !strands {
             let results = self.loop_records[li]
                 .strand_results
                 .take()
@@ -4020,6 +4046,7 @@ impl Simulator {
                             let mut h = serde_json::Map::new();
                             if let Some(strand) = &it.iteration.strand_label {
                                 h.insert("strand".into(), strand.clone().into());
+                                h.insert("strand_index".into(), it.iteration.strand.into());
                             }
                             h.insert("iteration".into(), it.iteration.index.into());
                             if it.instances_omitted > 0 {
@@ -4047,6 +4074,7 @@ impl Simulator {
                             m.insert("loop".into(), l.name.clone().into());
                             if let Some(strand) = &it.iteration.strand_label {
                                 m.insert("strand".into(), strand.clone().into());
+                                m.insert("strand_index".into(), it.iteration.strand.into());
                             }
                             m.insert("iteration".into(), it.iteration.index.into());
                             out.push(m.into());
@@ -4062,6 +4090,7 @@ impl Simulator {
                             });
                             if let Some(strand) = &it.iteration.strand_label {
                                 m["strand"] = strand.clone().into();
+                                m["strand_index"] = it.iteration.strand.into();
                             }
                             out.push(m);
                         }
@@ -4272,7 +4301,8 @@ fn job_output_line(output: &openjd_model::job::JobOutput, value: &JobOutputValue
 enum Placeholder {
     /// One value.
     Value(serde_json::Value),
-    /// A list with this value once per Task, for this many Tasks.
+    /// A list with this value once per Task, for this many Tasks (or once
+    /// per strand of a loop with a `parameterSpace`).
     PerTask(serde_json::Value, u64),
 }
 
@@ -4412,6 +4442,8 @@ fn supplied_loop_outputs(
                 "{where_}: the loop has a parameterSpace, so each of its outputs is a list over its strands; give a list"
             ));
         };
+        // `StepInputs::add_loop_producer` refuses a list of another length
+        // too, as a caller error; this is the user's message for it.
         if let Some(n) = strands.filter(|&n| n != list.len() as u64) {
             return Err(format!(
                 "{where_}: the loop has {n} strand{}, but {} value{} given",
@@ -5644,6 +5676,35 @@ steps:
     /// Once one item does not fit the history budget, nothing later is
     /// kept, even a smaller one that would; and an instance with no outputs
     /// is never marked `outputs_omitted`.
+    /// A strand that ends with zero iterations is charged to the history
+    /// budget as one that ran is.
+    #[test]
+    fn a_zero_iteration_strand_is_charged_to_the_history_budget() {
+        const STRANDS: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: J
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: T, type: INT, range: [0, 0, 0]}
+  loop:
+    while: "Loop.Iteration < Loop.Param.T"
+    maxIterations: 10
+    steps:
+    - name: B
+      script: {actions: {onRun: {command: x}}}
+"#;
+        let strand = usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap();
+        let mut sim = simulator_with(STRANDS, None, Default::default());
+        let LoopBegin::NotRun = sim.begin_loop(0).unwrap() else {
+            panic!("L ends without iterations")
+        };
+        assert_eq!(sim.loop_records[0].state, SimStepState::Succeeded);
+        assert_eq!(sim.history_bytes, 3 * strand);
+    }
+
     /// In a loop with a `parameterSpace`, whose iterations over every strand
     /// `maxIterations` does not bound, an iteration that keeps nothing past
     /// the history budget is dropped and counted, so the run holds nothing

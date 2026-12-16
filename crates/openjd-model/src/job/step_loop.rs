@@ -120,6 +120,39 @@ pub struct BoundLoop {
     /// combination of `parameter_space`, or exactly one for a loop without a
     /// `parameterSpace`.
     pub strands: Vec<LoopStart>,
+    /// The iterator over `parameter_space` that
+    /// [`strand_parameters`](Self::strand_parameters) reads, built the first
+    /// time it is needed and shared by every clone, so a strand's
+    /// parameters cost a random access rather than a rebuild of the space
+    /// (which copies every value list).
+    #[serde(skip)]
+    pub(crate) strand_index: StrandIndex,
+}
+
+/// The cached iterator of a [`BoundLoop`]'s parameter space. It is derived
+/// from the space, so it takes no part in equality or hashing, and it is
+/// not serialized.
+#[derive(Clone, Default)]
+pub(crate) struct StrandIndex(
+    std::sync::Arc<
+        std::sync::OnceLock<Option<crate::step_param_space::StepParameterSpaceIterator>>,
+    >,
+);
+
+impl fmt::Debug for StrandIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StrandIndex")
+    }
+}
+
+impl PartialEq for StrandIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Hash for StrandIndex {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 impl BoundLoop {
@@ -140,9 +173,14 @@ impl BoundLoop {
         match &self.parameter_space {
             None => Some(TaskParameterSet::new()),
             Some(space) => {
-                let mut set = crate::step_param_space::StepParameterSpaceIterator::new(space)
-                    .ok()?
-                    .get(u64::try_from(strand).ok()?)?;
+                let iter = self
+                    .strand_index
+                    .0
+                    .get_or_init(|| {
+                        crate::step_param_space::StepParameterSpaceIterator::new(space).ok()
+                    })
+                    .as_ref()?;
+                let mut set = iter.get(u64::try_from(strand).ok()?)?;
                 // The iterator gives the combination's order; a strand is
                 // shown with its parameters as they are declared.
                 let order: Vec<&String> = space.task_parameter_definitions.keys().collect();
@@ -352,18 +390,18 @@ impl LoopProgress {
 /// besides [`STRAND_VALUE_BYTES`] for each of its values in a list over the
 /// strands ([`strand_charge`]): the worst cost per strand measured on the
 /// paths a strand travels with one iteration, rounded up. The worst is
-/// `openjd run --output json`, at 7,183 bytes a strand (binding alone,
-/// every strand's start values held at once, is 966); see
-/// `specs/model/job-creation.md` § Limits for the measurements.
+/// `openjd run --output json`, at about 7,100 bytes a strand (binding alone,
+/// every strand's start values held at once, is about 1,000); see
+/// `specs/model/job-creation.md` § Loops, Limits for the measurements.
 pub const STRAND_BYTES: u128 = 8192;
 
 /// What each value a strand adds to a list over the strands is charged, in
 /// bytes ([`strand_charge`]): one element of a `Steps.<L>.TaskParam.<N>` list
 /// or of a loop output's list, for each loop parameter and loop output. Its
-/// worst measured cost, rounded up, is on a consumer's path, whose
-/// `resolved_symtab` and Step Environment hold the lists: 410 bytes for an
-/// element of an `APPEND` output.
-pub const STRAND_VALUE_BYTES: u128 = 512;
+/// worst measured cost, rounded up, is an element of an `APPEND` output on a
+/// path where a consumer's `resolved_symtab` and Step Environment, a job
+/// output, and `--output json` all hold the lists: about 1,300 bytes.
+pub const STRAND_VALUE_BYTES: u128 = 2048;
 
 /// The bytes `strands` strands of a loop are charged, each holding
 /// `values_per_strand` values in lists over the strands (its loop
@@ -722,6 +760,51 @@ mod tests {
         let mut h = DefaultHasher::new();
         start.hash(&mut h);
         h.finish()
+    }
+
+    /// `strand_parameters` builds the space's iterator once and shares it
+    /// with every clone, so a strand's parameters cost a random access, not
+    /// a rebuild of the space; the cache takes no part in equality.
+    #[test]
+    fn strand_parameters_build_the_iterator_once() {
+        let space = StepParameterSpace {
+            task_parameter_definitions: [(
+                "S".to_string(),
+                super::super::TaskParameter::String {
+                    range: vec!["a".into(), "b".into()],
+                },
+            )]
+            .into_iter()
+            .collect(),
+            combination: None,
+        };
+        let bound = BoundLoop {
+            max_iterations: 1,
+            parameter_space: Some(space),
+            strands: vec![
+                LoopStart {
+                    initial: IndexMap::new(),
+                    first_while: None,
+                };
+                2
+            ],
+            strand_index: StrandIndex::default(),
+        };
+        let copy = bound.clone();
+        assert!(bound.strand_index.0.get().is_none());
+        let label = |b: &BoundLoop, s| strand_label(&b.strand_parameters(s).unwrap());
+        assert_eq!(label(&bound, 1), "S=b");
+        assert!(
+            copy.strand_index.0.get().is_some(),
+            "a clone shares the cache"
+        );
+        assert_eq!(label(&copy, 0), "S=a");
+        assert!(bound.strand_parameters(2).is_none());
+        let fresh = BoundLoop {
+            strand_index: StrandIndex::default(),
+            ..bound.clone()
+        };
+        assert_eq!(fresh, bound);
     }
 
     /// A loop's start values take part in its hash: the `initial` values,

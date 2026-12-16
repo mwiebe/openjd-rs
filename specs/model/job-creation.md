@@ -2417,8 +2417,14 @@ memory limit, as `add_producer_within` does a Step's. `LoopProducerState::Given 
 it refuses an `ExprValue::Unresolved` value and a name the loop does not declare as a
 `ModelError::Compatibility`, and under
 `Succeeded` it refuses a `null` `LAST` output of an `until` loop, which ran at least one
-iteration, and any `null` output of a loop with a `parameterSpace` (RFC 0013 §`Steps.*` in
-and around a loop); `Given` accepts one, for the `T?` type an `enableIf` gives it.
+iteration (RFC 0013 §`Steps.*` in and around a loop); `Given` accepts a `null` `LAST`
+output of a loop without a `parameterSpace`, for the `T?` type a `while` loop or an
+`enableIf` gives it, and leaves it to its caller to check which (the CLI's `--step-inputs`
+does). Under either state, for a loop with a `parameterSpace` it refuses a `null` output,
+and, once its strands are known, an output list whose length is not the strand count
+(`loop 'L' has 3 strands, but output 'O' was given 1 values.`), as `add_producer` refuses
+outputs that are not one per Task; the CLI refuses the same shapes first, with its own
+messages.
 `create_job` uses a skipped loop's `null`s, and the `TaskParam` lists of a loop whose
 strands are known, for the Steps and job outputs that read them.
 
@@ -2639,43 +2645,50 @@ item 4's MUST in those templates.
   (`CallerLimits::max_eval_memory_bytes`, EXPR's default of 100,000,000 bytes when unset),
   checked when the strand enumeration group is evaluated, where `values` is the loop's
   number of loop parameters plus loop outputs. `strand_charge` is the one charge for a
-  strand: `STRAND_BYTES` (8,192) per strand and `STRAND_VALUE_BYTES` (512) per value per
+  strand: `STRAND_BYTES` (8,192) per strand and `STRAND_VALUE_BYTES` (2,048) per value per
   strand, saturating. Over it the group fails, finally, at `steps[i] -> parameterSpace`:
-  `Loop 'L' has 11 strands, over this implementation's limit on strands: at 9216 bytes a
-  strand (8192 for the strand and 512 for each of its 2 loop parameters and outputs) they
-  are charged 101376 bytes, more than the expression memory limit of 92160 bytes (RFC 0013
+  `Loop 'L' has 11 strands, over this implementation's limit on strands: at 12288 bytes a
+  strand (8192 for the strand and 2048 for each of its 2 loop parameters and outputs) they
+  are charged 135168 bytes, more than the expression memory limit of 122880 bytes (RFC 0013
   §Limits item 6).` At the default limit a loop with one parameter and one output has at
-  most 10,850 strands, and one with 16 parameters and 32 outputs at most 3,051. `openjd run`
-  also charges `strand_charge(1, 0)` to its history budget for each strand that ends
-  ([../cli/run.md](../cli/run.md) § Loops, Limits).
+  most 8,138 strands, and one with 16 parameters and 32 outputs at most 939. `openjd run`
+  also charges `strand_charge(1, 0)` to its history budget for each strand that ends,
+  with or without iterations ([../cli/run.md](../cli/run.md) § Loops, Limits).
 
 The two constants are the worst costs measured per strand, rounded up: peak RSS
 (`getrusage` `ru_maxrss` of the child) of a release `openjd run` of this implementation at
-1,000 and 10,000 strands, with an `INT` parameter `I` over `0-<n-1>` and the Action `true`;
-the cost per strand is the difference divided by 9,000. Measured on an aarch64 Linux host:
+two strand counts, with `INT` parameters over `0-<n-1>` (an association when there are
+several) and the Action `true`; the cost per strand is the difference divided by the
+difference in strands. The strand counts are within the strand limit, so a loop with more
+values is measured at fewer strands. Measured on an aarch64 Linux host:
 
-| Path | 1,000 strands | 10,000 strands | Per strand |
-|---|---|---|---|
-| Binding only: a `while` loop whose every strand's first `while` is false, one `INT` variable, one `APPEND` output | 11,740 KB | 19,980 KB | 937 B |
-| The same with 8 parameters (an association) | 11,752 KB | 19,728 KB | 907 B |
-| One iteration per strand, an `until` loop, a `LAST` and an `APPEND` output, plain output | 13,316 KB | 48,172 KB | 3,966 B |
-| The same with a Step Environment on the body Step that reads `Loop.Param.I` | 13,556 KB | 48,400 KB | 3,964 B |
-| The same with a consumer that reads `TaskParam.I`, both outputs (in its `parameterSpace`, its script, and a Step Environment) and a job output over them | 14,432 KB | 57,584 KB | 4,910 B |
-| One iteration per strand, `--output json` | 15,196 KB | 78,328 KB | 7,183 B |
-| Three iterations per strand, plain output | 18,392 KB | 105,300 KB | 9,888 B |
-| Three iterations per strand, `--output json` | 27,100 KB | 201,320 KB | 19,822 B |
-| Binding only, one `INT` variable and one `APPEND` output, no consumer | 11,480 KB | 19,972 KB | 966 B |
-| The same with a consumer of `TaskParam` and the output | 12,196 KB | 23,916 KB | 1,333 B |
-| Binding only, 8 parameters, consumer of all 8 `TaskParam` lists and one output | 14,296 KB | 43,772 KB | 3,354 B |
-| Binding only, 1 parameter and 8 `APPEND` outputs, consumer of all 9 lists | 15,708 KB | 56,604 KB | 4,653 B |
+| Path | Values | Strands | Peak RSS | Per strand |
+|---|---|---|---|---|
+| Binding only: a `while` loop whose every strand's first `while` is false, one `INT` variable, one `APPEND` output | 2 | 1,000 / 6,000 | 12,064 / 16,164 KB | 839 B |
+| The same with 8 parameters | 9 | 1,000 / 3,500 | 11,508 / 14,020 KB | 1,028 B |
+| One iteration per strand, an `until` loop, a `LAST` and an `APPEND` output, plain output | 3 | 1,000 / 6,000 | 13,552 / 29,984 KB | 3,365 B |
+| The same with a Step Environment on the body Step that reads `Loop.Param.I` | 3 | 1,000 / 6,000 | 13,296 / 30,856 KB | 3,596 B |
+| The same with a consumer that reads `TaskParam.I` and both outputs (in its `parameterSpace`, its script, and a Step Environment) and a job output over them | 3 | 1,000 / 6,000 | 12,788 / 37,176 KB | 4,994 B |
+| One iteration per strand, `--output json` | 3 | 1,000 / 6,000 | 15,228 / 49,872 KB | 7,095 B |
+| Three iterations per strand, plain output | 3 | 1,000 / 6,000 | 16,884 / 64,896 KB | 9,832 B |
+| Three iterations per strand, `--output json` | 3 | 1,000 / 6,000 | 27,104 / 125,316 KB | 20,113 B |
+| Binding only, a consumer of `TaskParam` and one `APPEND` output | 2 | 1,000 / 6,000 | 11,976 / 18,820 KB | 1,401 B |
+| Binding only, 8 parameters, a consumer of all 8 `TaskParam` lists and one output | 9 | 1,000 / 3,500 | 14,316 / 22,532 KB | 3,365 B |
+| Binding only, 1 parameter and 8 `APPEND` outputs, a consumer of all 9 lists | 9 | 1,000 / 3,500 | 15,616 / 27,016 KB | 4,669 B |
+| One iteration, `--output json`, a consumer of every list (`parameterSpace`, script, Step Environment) and a job output over them: 1 parameter, 1 `APPEND` output | 2 | 1,000 / 6,000 | 14,276 / 40,764 KB | 5,424 B |
+| The same, 1 parameter and 8 `APPEND` outputs | 9 | 1,000 / 3,500 | 22,196 / 57,596 KB | 14,499 B |
+| The same, 8 parameters and 1 `APPEND` output | 9 | 1,000 / 3,500 | 15,288 / 32,336 KB | 6,982 B |
+| The same, 16 parameters and 32 `APPEND` outputs | 48 | 200 / 900 | 21,740 / 56,428 KB | 50,743 B |
 
-`STRAND_BYTES` is the worst cost of a strand with one iteration, 7,183 bytes
-(`--output json`), rounded up; it covers binding (937 bytes) and the strand's iteration
+`STRAND_BYTES` is the worst cost of a strand with one iteration, 7,095 bytes
+(`--output json`), rounded up; it covers binding (839 bytes) and the strand's iteration
 state and record. Each further iteration is charged to `openjd run`'s history budget, as
-for any loop. `STRAND_VALUE_BYTES` is the worst cost of one value of a list over the
-strands that a consumer reads, from the last four rows: (3,354 − 907) / 9 = 272 bytes for
-a `TaskParam` element and (4,653 − 966) / 9 = 410 bytes for an element of an `APPEND`
-output, rounded up to 512, the charge of a `TaskFailed` flag. A consumer's copies of the
+for any loop (whose `--output json` copies cost more than that budget counts, as for a loop
+without a `parameterSpace`). `STRAND_VALUE_BYTES` is the worst cost of one value of a list
+over the strands, from the last four rows: (14,499 − 5,424) / 7 = 1,296 bytes for an
+element of an `APPEND` output, and (6,982 − 5,424) / 7 = 222 bytes for a `TaskParam`
+element, rounded up to 2,048. With them the charge covers every row: the 16-parameter,
+32-output loop is charged 106,496 bytes a strand for its 50,743. A consumer's copies of the
 lists are its own, as for a Step's `TaskParam`, so a Job with many consumers of one large
 loop holds a copy in each.
 

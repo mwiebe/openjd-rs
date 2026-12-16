@@ -2177,7 +2177,7 @@ pub fn job::strand_label(parameters: &TaskParameterSet) -> String;
 /// The charge per strand and per value of a list over the strands, in
 /// bytes (see job-creation.md § Loops, Limits).
 pub const job::STRAND_BYTES: u128 = 8192;
-pub const job::STRAND_VALUE_BYTES: u128 = 512;
+pub const job::STRAND_VALUE_BYTES: u128 = 2048;
 /// strands × (STRAND_BYTES + values_per_strand × STRAND_VALUE_BYTES),
 /// saturating: the one charge for strands.
 pub fn job::strand_charge(strands: u64, values_per_strand: u64) -> u128;

@@ -767,6 +767,7 @@ pub(super) fn bind_loop(
         max_iterations,
         parameter_space: space,
         strands,
+        strand_index: Default::default(),
     });
     Ok(job_loop)
 }

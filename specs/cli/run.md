@@ -629,7 +629,8 @@ checking its `minLength`s, whatever its place in the space; then it runs the oth
 one after another, in parameter-space iteration order, each to its end before the next
 starts. Each iteration prints `Loop 'L' strand [T=2] iteration 0: V = 3`, its instances are
 named `L[T=2][0].W` (`<Loop>[<label>][<N>].<Step>`, the label the strand's parameters as
-`<Name>=<value>, ...` in declaration order), its boundary's outputs print as `Loop 'L'
+`<Name>=<value>, ...` in declaration order, for display: two strands with equal values
+share a label), its boundary's outputs print as `Loop 'L'
 strand [T=2] iteration 0 outputs: H = 20`, and its end as `Loop 'L' strand [T=2] ended
 after 2 iterations (while is false)`. Each strand's result goes to `end_strand`, and when
 the last has ended, `collect_loop_outputs` gives the loop's outputs, printed once as lists
@@ -666,8 +667,8 @@ run's loops keep at most the loop value limit of them (the same 100,000,000 byte
 each value's memory as EXPR counts it (`ExprValue::memory_size`), the spellings its `float`
 list elements keep (which that count leaves out), and a JSON value's size for every scalar in
 it, which bounds the tree `--output json|yaml` builds from them, in run order; from the first that does not
-fit, nothing later is kept. In a loop with a `parameterSpace`, each strand that ends is
-charged `job::strand_charge(1, 0)` (8,192 bytes, the measured worst cost of a strand with
+fit, nothing later is kept. In a loop with a `parameterSpace`, each strand that ends, with
+or without iterations, is charged `job::strand_charge(1, 0)` (8,192 bytes, the measured worst cost of a strand with
 one iteration, [../model/job-creation.md](../model/job-creation.md) § Loops, Limits), and
 an iteration's strand label counts with its instances. An iteration of such a loop that
 keeps nothing, neither its values nor its instances, is dropped and counted in the loop's
@@ -752,7 +753,10 @@ the instances that read it as for any producer.
   complete; the message says "the first ones it found" for that reason.
 * For a Step that reads a loop, `--step-inputs` supplies each loop output in its declared
   type: one value under `LAST` and the whole list under `APPEND`, each element checked as a
-  reported value is; for a loop with a `parameterSpace`, a list over its strands of those. `null` is accepted for a `LAST` output only when its type is `T?` (a
+  reported value is; for a loop with a `parameterSpace`, a list over its strands of those,
+  one per strand, none `null` (`Steps.L.Output.H: the loop has 2 strands, but 1 value was
+  given`), and the example a missing one prints is such a list (`{"Steps.L.Output.H": [[],
+  []]}`). `null` is accepted for a `LAST` output only when its type is `T?` (a
   `while` loop, or a loop with an `enableIf`; RFC 0013 §`Steps.*` in and around a loop).
   As for a Step producer, only the outputs the Step reads need values: the loop is added
   with `LoopProducerState::Given`, and an output not given stays unknown (the plan's L8,
@@ -1177,15 +1181,17 @@ output matches the Python CLI's):
   the committed loop outputs, for a loop that succeeded or is skipped (`null`s); and
   `iteration_values`, one `{iteration, variables, outputs?}` per iteration started, with
   its loop variable values and the loop output values its boundary evaluated, and `strand`
-  first, the strand's label, for a loop with a `parameterSpace` (or
+  and `strand_index` first, the strand's label and its position in parameter-space order,
+  for a loop with a `parameterSpace` (the label is for display, and two strands may share
+  one) (or
   `{iteration, values_omitted: true}` past the history budget in **Limits** above), omitted
   when no iteration started. An instance past that budget has `outputs_omitted: true` in
   place of `outputs`, and an iteration whose instances are past it lists none of them and
   has `instances_omitted: <n>`. `reason` and
   `inputs_supplied` are as for a Step. One entry per body Step instance follows it, in run
   order, with `name` `<Loop>[<N>].<Step>` (`<Loop>[<label>][<N>].<Step>` with a
-  `parameterSpace`), `loop`, `strand` (with a `parameterSpace`), `iteration`, and the
-  fields of a Step.
+  `parameterSpace`), `loop`, `strand` and `strand_index` (with a `parameterSpace`),
+  `iteration`, and the fields of a Step.
   When an instance's group fails as its iteration starts, `start_iteration` returns no
   instances, so that iteration has one entry, `{name, state: "FAILED", task_count: null,
   reason, loop, iteration}`, for the instance that failed. A boundary that fails after
