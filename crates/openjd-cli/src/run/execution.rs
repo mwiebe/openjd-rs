@@ -1210,13 +1210,13 @@ async fn execute_parameter_space_tasks(
             .iter()
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
-        // The Tasks this Action covers, read before the iterator moves on.
-        let tasks = iter.last_chunk_task_count();
         let run = ctx.run_task(step, Some(&task_values)).await?;
+        // The iterator has not moved on, so it still locates this Action's
+        // Tasks.
         if run.succeeded {
-            sim.record_action(slot, Some(&task_values), tasks, run.outputs)?;
+            sim.record_action(slot, Some(&task_values), Some(&*iter), run.outputs)?;
         } else {
-            sim.record_failed_action(slot, Some(&task_values), tasks)?;
+            sim.record_failed_action(slot, Some(&task_values), Some(&*iter))?;
             if catch_task_failure(ctx, step, name).await.is_some() {
                 resume = true;
             }

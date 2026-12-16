@@ -336,7 +336,8 @@ pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::chunks_p
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::contains(&self, &openjd_model::types::TaskParameterSet) -> bool
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::get(&self, u64) -> core::option::Option<openjd_model::types::TaskParameterSet>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::is_empty(&self) -> bool
-pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_chunk_task_count(&self) -> core::option::Option<u64>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_task_count(&self) -> core::option::Option<u64>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_tasks(&self) -> alloc::boxed::Box<(dyn core::iter::traits::iterator::Iterator<Item = (core::option::Option<i64>, u64)> + '_)>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::len(&self) -> u64
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names(&self) -> &std::collections::hash::set::HashSet<alloc::string::String>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new(&openjd_model::job::StepParameterSpace) -> core::result::Result<Self, openjd_model::error::ModelError>
@@ -1682,7 +1683,8 @@ pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::chunks_p
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::contains(&self, &openjd_model::types::TaskParameterSet) -> bool
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::get(&self, u64) -> core::option::Option<openjd_model::types::TaskParameterSet>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::is_empty(&self) -> bool
-pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_chunk_task_count(&self) -> core::option::Option<u64>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_task_count(&self) -> core::option::Option<u64>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_tasks(&self) -> alloc::boxed::Box<(dyn core::iter::traits::iterator::Iterator<Item = (core::option::Option<i64>, u64)> + '_)>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::len(&self) -> u64
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names(&self) -> &std::collections::hash::set::HashSet<alloc::string::String>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new(&openjd_model::job::StepParameterSpace) -> core::result::Result<Self, openjd_model::error::ModelError>
@@ -3558,7 +3560,8 @@ pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::chunks_p
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::contains(&self, &openjd_model::types::TaskParameterSet) -> bool
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::get(&self, u64) -> core::option::Option<openjd_model::types::TaskParameterSet>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::is_empty(&self) -> bool
-pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_chunk_task_count(&self) -> core::option::Option<u64>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_task_count(&self) -> core::option::Option<u64>
+pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::last_tasks(&self) -> alloc::boxed::Box<(dyn core::iter::traits::iterator::Iterator<Item = (core::option::Option<i64>, u64)> + '_)>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::len(&self) -> u64
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::names(&self) -> &std::collections::hash::set::HashSet<alloc::string::String>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::new(&openjd_model::job::StepParameterSpace) -> core::result::Result<Self, openjd_model::error::ModelError>

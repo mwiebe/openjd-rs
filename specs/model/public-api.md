@@ -1781,10 +1781,10 @@ pub enum job::ProducerState<'a> {
     /// null, and its TaskFailed is `task_failed` (one flag per Task, in
     /// iteration order, at least one true). `None`: the caller did not
     /// build the flags because they are over the limit; only
-    /// add_producer_within takes it, and only when it refuses TaskFailed:
-    /// the value is over the limit with the producer's own TaskParam lists,
-    /// if those are built (task_failed_fits is false), or with those and
-    /// the lists already held. A caller error: a producer not bound or not CONTINUE, flags
+    /// add_producer_within takes it, and only when it refuses TaskFailed,
+    /// which is exactly when task_failed_fits_within is false for that
+    /// StepInputs (it is whenever task_failed_fits is false). A caller
+    /// error: a producer not bound or not CONTINUE, flags
     /// not one per Task or none true, or `None` where the value fits with
     /// what is held.
     SucceededWithFailedTasks { task_failed: Option<&'a [bool]> },
@@ -2945,15 +2945,18 @@ impl StepParameterSpaceIterator {
     /// values.
     pub fn set_chunks_default_task_count(&mut self, value: u64);
 
-    /// How many Tasks the set `next` last returned covers: its CHUNK[INT]
-    /// range values, counting a value a list repeats each time it occurs in
-    /// a NONCONTIGUOUS chunk's window of consecutive values (the chunk's
-    /// RangeExpr holds it once; a CONTIGUOUS chunk's values are distinct).
-    /// `None` for a space without a CHUNK[INT] parameter, and before the
-    /// first `next` or after `reset`. A caller that maps a chunk's Tasks to
-    /// their per-Task positions reads it, since the chunk's value alone
-    /// does not say how many Tasks a repeated value stands for.
-    pub fn last_chunk_task_count(&self) -> Option<u64>;
+    /// The Tasks the set `next` last returned covers, each with its
+    /// CHUNK[INT] value (None without one) and its index in per-Task order
+    /// (chunking disabled, the order of a producer's Steps.* lists), found
+    /// from where the set is in each parameter's range, never from its
+    /// values: a chunk is a window of its range's consecutive values, so a
+    /// value a list repeats is a Task each time it occurs in the window,
+    /// and Tasks whose values repeat others' are found at their own
+    /// indices. Empty before the first `next` and after `reset`. O(1) a
+    /// Task.
+    pub fn last_tasks(&self) -> Box<dyn Iterator<Item = (Option<i64>, u64)> + '_>;
+    /// How many Tasks last_tasks gives, without walking them.
+    pub fn last_task_count(&self) -> Option<u64>;
 
     /// Rewind the iterator so a fresh `Iterator::next` walk yields the
     /// same elements again. Preserves the adaptive chunk size set via
