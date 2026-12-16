@@ -1904,3 +1904,61 @@ fn a_chunked_continue_steps_outputs_are_placed_by_position_over_and_under_the_li
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_chunk_beside_a_repeated_value_leaves_only_its_own_tasks_without_outputs() {
+    // F 0-(n-1) in three chunks beside J [8, 8, 8]: J repeats, so three
+    // Tasks share each F value. Only the middle chunk run with J at
+    // position 0 fails. Placed by position, exactly that chunk's Tasks have
+    // no outputs in the result; placed by value, a later Task with the
+    // same values would take a failed Task's place. n = 66,000 is over the
+    // TaskFailed limit (198,000 Tasks), n = 300 within it.
+    for n in [66_000u64, 300] {
+        let dir = tempfile::tempdir().unwrap();
+        let third = n / 3;
+        let mut code = String::from(CHUNK_VALUES);
+        code.push_str(&occurrence_outputs(&dir.path().join("counts.json"), n));
+        // The first Action to run the middle chunk is J's position 0.
+        let marker = serde_json::to_string(&dir.path().join("mid").to_string_lossy()).unwrap();
+        code.push_str(&format!(
+            "import os\nm = {marker}\nmid = vals[0] == {third}\nfirst = mid and not os.path.exists(m)\nif mid: open(m, 'a').close()\nsys.exit(3 if first else 0)\n"
+        ));
+        let template = format!(
+            "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  outputVariables: [{{name: X, type: INT}}]\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: J, type: INT, range: [8, 8, 8]}}\n    - {{name: F, type: 'CHUNK[INT]', range: '0-{}', chunks: {{defaultTaskCount: {third}, rangeConstraint: CONTIGUOUS}}}}\n{}",
+            n - 1,
+            python(&code)
+        );
+        let (code, stdout, stderr) = run_bounded(&template, &["--output", "json"]);
+        assert_eq!(code, 0, "n {n}: stderr: {stderr}");
+        assert_lines_in_order(
+            &stdout,
+            &[&format!(
+                "Step 'P' succeeded with {third} of its {} tasks failed: its onFailure is CONTINUE",
+                3 * n
+            )],
+        );
+        let outputs = step_entry(&stdout, "P")["outputs"].clone();
+        let outputs = outputs
+            .as_array()
+            .unwrap_or_else(|| panic!("n {n}: {outputs}"));
+        // Per-Task order is J's position, then F. A Task's X is its
+        // occurrence (J's position + 1, since J's positions run in order)
+        // times 1,000,000 plus F.
+        let mut mismatches = Vec::new();
+        for (i, entry) in outputs.iter().enumerate() {
+            let (p, f) = (i as u64 / n, i as u64 % n);
+            let failed = p == 0 && (third..2 * third).contains(&f);
+            let want = if failed {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!({"X": (p + 1) * 1_000_000 + f})
+            };
+            if *entry != want && mismatches.len() < 5 {
+                mismatches.push(format!("outputs[{i}] = {entry}, want {want}"));
+            }
+        }
+        assert_eq!(outputs.len() as u64, 3 * n, "n {n}");
+        assert!(mismatches.is_empty(), "n {n}: {}", mismatches.join("; "));
+    }
+}

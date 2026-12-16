@@ -480,7 +480,7 @@ impl StepInputs {
                     }
                     None if task_failed => {
                         return Err(misuse(format!(
-                            "Step '{p}': its failure flags were not given, but add_producer builds its TaskFailed whatever its size, so they must be; add_producer_within refuses a TaskFailed over the expression memory limit without them."
+                            "Step '{p}': its failure flags were not given, but add_producer builds its TaskFailed whatever its size, so they must be; add_producer_within accepts them missing when its TaskFailed is over the expression memory limit."
                         )));
                     }
                     _ => {}
