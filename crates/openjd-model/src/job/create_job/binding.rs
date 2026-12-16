@@ -1402,6 +1402,17 @@ pub(super) fn creation_inputs<'s>(
             Built::Loop(producer) => {
                 if matches!(producer.binding, job::LoopBinding::Skipped) {
                     inputs.add_loop_producer(producer, job::LoopProducerState::Skipped)?;
+                } else if matches!(producer.strands_known(), Some(Some(_)))
+                    && reads_task_params.contains(&producer.name)
+                {
+                    // A loop's strands are known once its parameterSpace has
+                    // evaluated, which can be at Job creation (RFC 0013
+                    // §`Steps.*` in and around a loop).
+                    inputs.add_loop_producer_within(
+                        producer,
+                        job::LoopProducerState::StrandsKnown,
+                        memory,
+                    )?;
                 }
             }
         }

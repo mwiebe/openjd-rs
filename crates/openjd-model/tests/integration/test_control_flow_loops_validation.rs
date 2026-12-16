@@ -275,14 +275,13 @@ fn a_loop_without_control_flow_is_an_error_at_its_loop_field() {
 fn a_loop_has_no_step_fields() {
     for (field, value) in [
         ("script", "{actions: {onRun: {command: x}}}"),
-        ("parameterSpace", "{taskParameterDefinitions: []}"),
         ("hostRequirements", "{}"),
         ("stepEnvironments", "[]"),
         ("let", "[]"),
     ] {
         assert_decode_err(
             &single_loop(UNTIL, &format!("  {field}: {value}\n")),
-            &format!("steps[0]: steps entry 'L' has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no such field: unknown field `{field}`, expected one of `name`, `description`, `enableIf`, `dependencies`, `loop`, `outputVariables`"),
+            &format!("steps[0]: steps entry 'L' has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no such field: unknown field `{field}`, expected one of `name`, `description`, `enableIf`, `dependencies`, `parameterSpace`, `loop`, `outputVariables`"),
         );
     }
 }
@@ -1142,7 +1141,7 @@ fn loop_symbols_are_available_in_body_steps_and_the_loops_own_conditions() {
 
 #[test]
 fn loop_symbols_are_not_available_outside_a_loop() {
-    let outside = "Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values.";
+    let outside = "Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values, and Loop.Param.* and RawLoop.Param.* also in the initials of a loop with a parameterSpace.";
     assert_errs(
         &template(
             "- name: S
@@ -1261,7 +1260,7 @@ fn an_incomplete_loop_reference_is_explained() {
         &single_loop("    until: \"len(Loop) > 0\"\n    maxIterations: 2\n", ""),
         &[(
             "steps[0] -> loop -> until",
-            "'Loop' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, or Loop.Iteration.",
+            "'Loop' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, Loop.Iteration, Loop.Param.<ParamName>, or RawLoop.Param.<ParamName>.",
         )],
     );
 }
@@ -1424,7 +1423,7 @@ fn a_loop_has_declared_outputs_and_no_task_parameters() {
         &[
             (
                 "steps[3] -> script -> actions -> onRun -> args[0]",
-                "'Steps.L.TaskParam.X': 'L' is a loop, which has no Task parameters. Declare a loop output and read Steps.L.Output.<Name> instead.",
+                "'Steps.L.TaskParam.X': 'L' is a loop without a parameterSpace, so it has no loop parameters. Declare a loop output and read Steps.L.Output.<Name> instead.",
             ),
             (
                 "steps[3] -> script -> actions -> onRun -> args[1]",
@@ -1688,7 +1687,7 @@ fn without_control_flow_a_loop_with_a_script_names_the_loop_field() {
 "
             ),
         ),
-        "steps[0]: steps entry 'L' has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no such field: unknown field `script`, expected one of `name`, `description`, `enableIf`, `dependencies`, `loop`, `outputVariables`",
+        "steps[0]: steps entry 'L' has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no such field: unknown field `script`, expected one of `name`, `description`, `enableIf`, `dependencies`, `parameterSpace`, `loop`, `outputVariables`",
     );
 }
 

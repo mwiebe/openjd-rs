@@ -358,7 +358,8 @@ pub fn convert_environment_with_symtab(
 ) -> job::Environment;
 
 /// CONTROL_FLOW (RFC 0013): advance pending loop `loop_index` of `job` (its
-/// enablement, bound, and start groups) with its dependencies in `inputs`.
+/// enablement, bound, strand enumeration, and start groups) with its
+/// dependencies in `inputs`.
 /// A caller error is a BindingError holding a ModelError::Compatibility.
 pub fn advance_loop_binding(
     job_template: &JobTemplate,
@@ -370,10 +371,11 @@ pub fn advance_loop_binding(
 ) -> Result<job::Loop, job::BindingError>;
 
 /// CONTROL_FLOW (RFC 0013): create iteration `progress.iteration`'s body
-/// Step instances of bound loop `loop_index`, each bound as far as the
-/// values concrete then allow. `inputs` holds the loop's dependencies. An
-/// error fails the loop finally; its BindingError::step is
-/// `<Loop>[<N>].<Step>`.
+/// Step instances of strand `progress.strand` of bound loop `loop_index`,
+/// each bound as far as the values concrete then allow. `inputs` holds the
+/// loop's dependencies. An error fails the loop finally; its
+/// BindingError::step is `<Loop>[<N>].<Step>` (`<Loop>[<strand>][<N>].<Step>`
+/// with a parameterSpace).
 pub fn start_iteration(
     job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,
@@ -402,10 +404,11 @@ pub fn advance_body_step_binding(
 ) -> Result<job::Step, job::BindingError>;
 
 /// CONTROL_FLOW (RFC 0013): evaluate the boundary of iteration
-/// `progress.iteration` (loop outputs, until, next, while, the bound, in
-/// that order). `inputs` holds the loop's dependencies and every instance
-/// of the iteration. A LoopError fails the loop finally, unless it is a
-/// caller error (LoopError::is_caller_error).
+/// `progress.iteration` of strand `progress.strand` (loop outputs, until,
+/// next, while, the bound, in that order). `inputs` holds the loop's
+/// dependencies and every instance of the iteration. Succeeded is the
+/// strand's end. A LoopError fails the loop finally, unless it is a caller
+/// error (LoopError::is_caller_error).
 pub fn evaluate_iteration_boundary(
     job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,
@@ -422,8 +425,9 @@ pub fn evaluate_iteration_boundary(
 /// Empty for an index past the template's loops.
 pub fn loop_inputs(job_template: &JobTemplate, loop_index: usize) -> Vec<String>;
 
-/// CONTROL_FLOW (RFC 0013): end a bound loop whose first `while` is false,
-/// once its dependencies are satisfied: the APPEND outputs' `minLength`
+/// CONTROL_FLOW (RFC 0013): end strand `strand` (0 without a
+/// parameterSpace) of a bound loop, whose first `while` is false, once the
+/// loop's dependencies are satisfied: the APPEND outputs' `minLength`
 /// against `[]`, then zero iterations with LAST `null` and APPEND `[]`.
 /// `job_template` is the one `job` was created from, which shapes the
 /// error for Submission with attached Environment Templates.
@@ -431,7 +435,39 @@ pub fn end_without_iterations(
     job_template: &JobTemplate,
     job: &job::Job,
     loop_index: usize,
+    strand: usize,
 ) -> Result<job::LoopResult, job::LoopError>;
+
+/// CONTROL_FLOW (RFC 0013): the results of bound loop `loop_index`'s
+/// strands before any has ended, one slot per strand, counting every
+/// strand's start values for max_loop_memory_bytes. A caller error is a
+/// ModelError::Compatibility.
+pub fn loop_strand_results(job: &job::Job, loop_index: usize)
+    -> Result<job::LoopStrandResults, ModelError>;
+
+/// CONTROL_FLOW (RFC 0013): record that strand `strand` ended with `result`,
+/// in any order, checking max_loop_memory_bytes with its outputs added (a
+/// failure is final, LoopErrorField::ValueSize). A caller error (a strand
+/// past the loop's or already ended, outputs not the loop's) is a
+/// LoopError holding a ModelError::Compatibility.
+pub fn end_strand(
+    ctx: &ValidationContext,
+    job: &job::Job,
+    loop_index: usize,
+    results: &mut job::LoopStrandResults,
+    strand: usize,
+    result: job::LoopResult,
+) -> Result<(), job::LoopError>;
+
+/// CONTROL_FLOW (RFC 0013): the loop's outputs once every strand has ended:
+/// its one strand's without a parameterSpace; with one, each output the
+/// list over the strands in parameter-space iteration order (`[]` for zero
+/// strands). A strand that has not ended is a caller error.
+pub fn collect_loop_outputs(
+    job: &job::Job,
+    loop_index: usize,
+    results: job::LoopStrandResults,
+) -> Result<IndexMap<String, ExprValue>, job::LoopError>;
 ```
 
 [`create_job`] is the high-level entry point: it resolves the job name
@@ -465,7 +501,7 @@ unresolved. It also stores each `jobOutputDefinitions` entry in
 concrete at creation; a job output that fails there fails `create_job` (see
 [job-outputs.md](job-outputs.md)). Each loop (RFC 0013) becomes a
 [`job::Loop`] in `job::Job::loops`, bound like a Step through its
-enablement, bound, and start groups; a loop group that fails at creation
+enablement, bound, strand enumeration, and start groups; a loop group that fails at creation
 fails `create_job`. Nothing of a loop's body Steps is evaluated at creation
 (see [job-creation.md](job-creation.md) § Loops).
 
@@ -479,10 +515,13 @@ in `job::Step::path_inputs`. Both take a [`job::StepInputs`] assembled with
 `StepInputs::add_producer`.
 
 [`advance_loop_binding`], [`start_iteration`], [`advance_body_step_binding`],
-[`evaluate_iteration_boundary`], and [`end_without_iterations`] run a loop
-(RFC 0013 §Running a loop): the caller keeps a [`job::LoopProgress`] between
+[`evaluate_iteration_boundary`], [`end_without_iterations`], [`end_strand`],
+and [`collect_loop_outputs`] run a loop (RFC 0013 §Running a loop and
+§Strands): the caller keeps a [`job::LoopProgress`] for each strand between
 iterations, binds each iteration's body Step instances as it binds Steps,
-and adds a succeeded or skipped loop to its consumers' inputs with
+records each strand's end in a [`job::LoopStrandResults`] (from
+[`loop_strand_results`]), and adds a succeeded or skipped loop, or one whose
+strands are known, to its consumers' inputs with
 `StepInputs::add_loop_producer`. Every loop failure these return is final;
 whether a body Task's failure is recoverable is the caller's decision. See
 [job-creation.md](job-creation.md) § Loops.
@@ -919,7 +958,7 @@ impl template::StepEntry {
     pub fn as_loop(&self) -> Option<&StepLoop>;
 }
 
-/// `<StepLoop>`: `deny_unknown_fields`, so `script`, `parameterSpace`,
+/// `<StepLoop>`: `deny_unknown_fields`, so `script`,
 /// `hostRequirements`, `stepEnvironments`, and `let` are unknown fields.
 #[derive(Debug, Clone, Deserialize)]
 pub struct template::StepLoop {
@@ -927,6 +966,8 @@ pub struct template::StepLoop {
     pub description: Option<Description>,
     pub enable_if: Option<ExprField>,
     pub dependencies: Option<Vec<StepDependency>>,
+    /// Its strands: one per combination (RFC 0013 §Strands). No CHUNK[INT].
+    pub parameter_space: Option<StepParameterSpaceDefinition>,
     pub loop_definition: LoopDefinition,            // serde name `loop`
     pub output_variables: Option<Vec<LoopOutputVariableDefinition>>,
 }
@@ -1733,11 +1774,13 @@ pub enum job::MaterializationGroup {
     Remaining,
     /// A loop's `maxIterations` (RFC 0013).
     LoopBound,
-    /// A loop's `initial` values and first `while` (RFC 0013).
+    /// A loop's `parameterSpace`, which enumerates its strands (RFC 0013).
+    StrandEnumeration,
+    /// A loop's `initial` values and first `while`, per strand (RFC 0013).
     LoopStart,
 }
 /// "enablement", "Task enumeration", "host selection", "remaining",
-/// "bound", "start".
+/// "bound", "strand enumeration", "start".
 impl Display for job::MaterializationGroup;
 
 /// What a BindingError is about: a Step (or a loop's body Step
@@ -1868,12 +1911,21 @@ impl job::StepInputs {
     /// add_tasks_known_within) over the limit.
     pub fn refusal(&self, symbol: &str) -> Option<&str>;
     /// Add or replace a loop's (RFC 0013) `Output` and `RawOutput` symbols:
-    /// each value itself (no per-Task list), converted to its type; a LAST
-    /// output may be null, except under Succeeded for an until loop (it ran
-    /// at least one iteration); a path-typed one only in its Raw form unless
-    /// null. Skipped: every symbol null. A caller error is a
-    /// ModelError::Compatibility.
+    /// each value converted to Loop::output_expr_type (no per-Task list; a
+    /// list over the strands with a parameterSpace); a LAST output may be
+    /// null, except under Succeeded for an until loop (it ran at least one
+    /// iteration) or a loop with a parameterSpace; a path-typed one only in
+    /// its Raw form unless null. With a parameterSpace, also `TaskParam` and
+    /// `TaskRawParam` lists, one element per strand; StrandsKnown adds only
+    /// those. Skipped: every symbol null. A caller error is a
+    /// ModelError::Compatibility. The lists are built whatever their size.
     pub fn add_loop_producer(&mut self, producer: &Loop, state: LoopProducerState<'_>)
+        -> Result<(), ModelError>;
+    /// add_loop_producer, with the TaskParam lists refused (concrete, no
+    /// value) when they would take this StepInputs over the expression
+    /// memory limit, as add_producer_within refuses a Step's.
+    pub fn add_loop_producer_within(&mut self, producer: &Loop,
+        state: LoopProducerState<'_>, max_eval_memory_bytes: Option<usize>)
         -> Result<(), ModelError>;
     /// The concrete value of `Steps.<Step>.<Member>.<Name>` (or
     /// `Steps.<Step>.TaskFailed`); `null` for any
@@ -1956,7 +2008,7 @@ serialized form, and [job-outputs.md](job-outputs.md).
 Re-exported from `job`. A loop is `Serialize` but not `Deserialize`, like `job::Job`,
 because its bound values are `openjd_expr::ExprValue`s. The working values a caller
 keeps while a loop runs (`LoopProgress`, `LoopIteration`, `BoundaryOutcome`,
-`LoopResult`, `LoopError`) are not parts of a job and are not serialized. See
+`LoopResult`, `LoopStrandResults`, `LoopError`) are not parts of a job and are not serialized. See
 [job-types.md](job-types.md) § Loops and [job-creation.md](job-creation.md) § Loops.
 
 ```rust
@@ -1969,6 +2021,8 @@ pub struct job::Loop {
     pub entry_index: usize,
     pub dependencies: Option<Vec<StepDependency>>,   // skipped when None
     pub condition: LoopCondition,
+    /// One strand per combination of a parameterSpace. Skipped when false.
+    pub has_parameter_space: bool,
     /// Declarations: name, type, constraints. Skipped when empty.
     pub variables: Vec<OutputVariable>,
     /// Declarations: name, type, collect (LAST or APPEND), unit,
@@ -1991,6 +2045,13 @@ impl job::Loop {
     /// The producers its own groups read, sorted; empty unless pending.
     pub fn input_producers(&self) -> Vec<String>;
     pub fn output_variable(&self, name: &str) -> Option<&OutputVariable>;
+    /// The strand enumeration result once known: Some(None) without a
+    /// parameterSpace, Some(Some(space)) once its strands are known, None
+    /// before and for a skipped loop.
+    pub fn strands_known(&self) -> Option<Option<&StepParameterSpace>>;
+    /// A loop output's type as its consumers read it: the declared type, or
+    /// a list over the strands of it with a parameterSpace.
+    pub fn output_expr_type(&self, decl: &OutputVariable) -> openjd_expr::ExprType;
     /// The `Steps.<Step>.<Member>.<Name>` symbols `expression` references,
     /// sorted, by symbol collection (RFC 0013 §Retries and re-runs). A
     /// caller error (no such loop in the template, variable, or output) is
@@ -2013,13 +2074,18 @@ pub enum job::LoopBinding {
 
 #[derive(Debug, Clone, PartialEq, Hash, Serialize)]
 pub struct job::BoundLoop {
-    /// 1 to 1,000.
+    /// 1 to 1,000; it bounds each strand.
     pub max_iterations: u32,
-    pub start: LoopStart,
+    /// The strands, for a loop with a parameterSpace. Skipped when None.
+    pub parameter_space: Option<StepParameterSpace>,
+    /// Each strand's start values, by position: one without a parameterSpace.
+    pub strands: Vec<LoopStart>,
 }
 impl job::BoundLoop {
-    /// false when the first `while` is false (zero iterations).
-    pub fn has_iterations(&self) -> bool;
+    pub fn strand_count(&self) -> usize;
+    /// Strand `strand`'s loop parameters, in declaration order (empty
+    /// without a parameterSpace); None past the strands.
+    pub fn strand_parameters(&self, strand: usize) -> Option<TaskParameterSet>;
 }
 
 /// Hash by hand: `initial` entries sorted by name.
@@ -2030,12 +2096,19 @@ pub struct job::LoopStart {
     /// The first `while`; None for an `until` loop. Skipped when None.
     pub first_while: Option<bool>,
 }
+impl job::LoopStart {
+    /// false when the first `while` is false (zero iterations).
+    pub fn has_iterations(&self) -> bool;
+}
 
 #[derive(Debug, Clone, PartialEq, Hash, Serialize)]
 pub struct job::PendingLoopBinding {
     pub enablement: GroupState<()>,
     pub bound: GroupState<u32>,
-    pub start: GroupState<LoopStart>,
+    /// Known(None) without a parameterSpace.
+    pub strand_enumeration: GroupState<Option<StepParameterSpace>>,
+    /// Every strand's start values, by position.
+    pub start: GroupState<Vec<LoopStart>>,
     pub producers: Vec<String>,               // skipped when empty
 }
 
@@ -2043,12 +2116,17 @@ pub struct job::PendingLoopBinding {
 pub struct job::LoopBindingReport {
     pub enablement: GroupReport,
     pub bound: GroupReport,
+    pub strand_enumeration: GroupReport,
     pub start: GroupReport,
 }
 
-/// A running loop's state between iterations, kept by the caller.
+/// A running strand's state between iterations, kept by the caller.
 #[derive(Debug, Clone, PartialEq)]
 pub struct job::LoopProgress {
+    /// The strand's position (0 without a parameterSpace).
+    pub strand: usize,
+    /// What the loop's other strands hold, for max_loop_memory_bytes.
+    pub other_strands_bytes: usize,
     pub iteration: u32,
     /// `Loop.<V>` for `iteration`.
     pub values: IndexMap<String, ExprValue>,
@@ -2057,21 +2135,52 @@ pub struct job::LoopProgress {
     pub outputs: IndexMap<String, ExprValue>,
 }
 impl job::LoopProgress {
-    /// Iteration 0 with the `initial` values; None unless the loop is bound.
+    /// Strand 0's iteration 0, nothing held elsewhere; None unless bound.
     pub fn new(job_loop: &Loop) -> Option<Self>;
+    /// Strand `strand`'s iteration 0 with its `initial` values, and what
+    /// `results` holds; None unless the loop is bound and has the strand.
+    pub fn for_strand(job_loop: &Loop, strand: usize,
+        results: Option<&LoopStrandResults>) -> Option<Self>;
+}
+
+/// The ended strands' outputs, by position (see end_strand).
+#[derive(Debug, Clone, PartialEq)]
+pub struct job::LoopStrandResults { /* private fields */ }
+impl job::LoopStrandResults {
+    pub fn strand_count(&self) -> usize;
+    pub fn ended(&self) -> usize;
+    pub fn is_ended(&self, strand: usize) -> bool;
+    /// Every strand's start values and the ended strands' outputs, as
+    /// max_loop_memory_bytes counts them.
+    pub fn held_bytes(&self) -> usize;
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct job::LoopIteration {
     pub loop_name: String,
+    /// The strand's position, and its label with a parameterSpace.
+    pub strand: usize,
+    pub strand_label: Option<String>,
     pub index: u32,
     /// One instance per body Step, in body order.
     pub steps: Vec<Step>,
 }
 impl job::LoopIteration {
-    /// `<Loop>[<N>].<Step>`; None past the body.
+    /// `<Loop>[<N>].<Step>`, or `<Loop>[<label>][<N>].<Step>` with a
+    /// parameterSpace; None past the body.
     pub fn instance_name(&self, body_index: usize) -> Option<String>;
 }
+
+/// A strand's loop parameters as `<Name>=<value>, ...`.
+pub fn job::strand_label(parameters: &TaskParameterSet) -> String;
+
+/// The charge per strand and per value of a list over the strands, in
+/// bytes (see job-creation.md § Loops, Limits).
+pub const job::STRAND_BYTES: u128 = 8192;
+pub const job::STRAND_VALUE_BYTES: u128 = 512;
+/// strands × (STRAND_BYTES + values_per_strand × STRAND_VALUE_BYTES),
+/// saturating: the one charge for strands.
+pub fn job::strand_charge(strands: u64, values_per_strand: u64) -> u128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum job::BoundaryOutcome {
@@ -2105,6 +2214,8 @@ impl Display for job::LoopErrorField;
 #[derive(Debug)]
 pub struct job::LoopError {
     pub loop_name: String,
+    /// The strand's label with a parameterSpace; None otherwise.
+    pub strand: Option<String>,
     /// None after zero iterations.
     pub iteration: Option<u32>,
     pub field: LoopErrorField,
@@ -2115,7 +2226,8 @@ impl job::LoopError {
     /// (a caller error).
     pub fn is_caller_error(&self) -> bool;
 }
-/// "Loop '<L>' failed at the boundary of iteration <N>, in <field>:" (or
+/// "Loop '<L>' failed at the boundary of iteration <N>, in <field>:" (with
+/// " strand [<label>]" after the name for a strand; or
 /// "after zero iterations"; for a caller error "Evaluating the boundary of
 /// iteration <N> of loop '<L>' was refused, in <field>:", or "Ending loop
 /// '<L>' without iterations was refused, ..."), then each error on its own
@@ -2125,11 +2237,14 @@ impl std::error::Error for job::LoopError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum job::LoopExpression {
-    EnableIf, Initial(String), While, Until, Next(String), OutputValue(String),
+    EnableIf, ParameterSpace, Initial(String), While, Until, Next(String),
+    OutputValue(String),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum job::LoopProducerState<'a> {
+    /// The strands of a loop with a parameterSpace are known: its TaskParam.
+    StrandsKnown,
     Succeeded { outputs: &'a IndexMap<String, ExprValue> },
     /// As Succeeded, but a declared output `outputs` lacks stays unknown.
     Given { outputs: &'a IndexMap<String, ExprValue> },

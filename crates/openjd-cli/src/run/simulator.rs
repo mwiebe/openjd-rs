@@ -18,18 +18,23 @@
 //! iteration's body Step instances are created with `start_iteration`,
 //! advanced with `advance_body_step_binding`, and run through the same
 //! per-Step path as a top-level Step ([`Slot::Body`]); then
-//! `evaluate_iteration_boundary` continues or ends the loop. A Job without
+//! `evaluate_iteration_boundary` continues or ends the strand. A loop with a
+//! `parameterSpace` has one strand per combination (RFC 0013 §Strands): the
+//! simulator first ends every strand with zero iterations, then runs the
+//! other strands one after another in parameter-space iteration order, each
+//! to its end, and records each with `end_strand`; `collect_loop_outputs`
+//! then gives the loop's outputs. A Job without
 //! `CONTROL_FLOW` has only bound Steps and no job outputs, so for it the
 //! simulator only records what ran.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use indexmap::IndexMap;
 use openjd_expr::ExprValue;
 use openjd_model::job::{
     BoundaryOutcome, GroupReport, GroupState, Job, JobOutputValue, Loop, LoopBinding, LoopEnd,
-    LoopExpression, LoopIteration, LoopProducerState, LoopProgress, LoopResult, ProducerState,
-    Step, StepBinding, StepInputs,
+    LoopExpression, LoopIteration, LoopProducerState, LoopProgress, LoopResult, LoopStart,
+    LoopStrandResults, ProducerState, Step, StepBinding, StepInputs,
 };
 use openjd_model::outputs::TaskOutputs;
 use openjd_model::step_dependency_graph::StepNodeKind;
@@ -463,9 +468,40 @@ pub(super) struct LoopRecord {
     /// The iterations it started, in order.
     pub(super) iterations: Vec<IterationRecord>,
     /// The loop's result once it succeeded.
-    pub(super) result: Option<LoopResult>,
+    pub(super) result: Option<LoopSuccess>,
     /// Whether `--step-inputs` gave its outputs.
     supplied: bool,
+    /// The results of the strands that have ended, while the loop runs.
+    strand_results: Option<LoopStrandResults>,
+    /// The strands with iterations still to start, in parameter-space
+    /// iteration order, after the one running.
+    pending_strands: VecDeque<usize>,
+    /// Why the first strand blocked by an incomplete body Step instance
+    /// (`--maximum-tasks`) is blocked: the run goes on to the later strands,
+    /// then reports the loop blocked for this reason.
+    blocked_strand: Option<String>,
+    /// Whether its `TaskParam` lists were given to the Steps that read them,
+    /// once its strands were known.
+    strands_given: bool,
+    /// The iterations its ended strands ran, for a loop with a
+    /// `parameterSpace`.
+    strand_iterations: u32,
+    /// How many of its ended iterations kept nothing for the result, past
+    /// the history budget, and so were not kept at all: in a loop with a
+    /// `parameterSpace`, whose iterations over every strand are not bounded
+    /// by `maxIterations`, an iteration record past the budget is dropped,
+    /// so the run's memory does not grow with them.
+    pub(super) iterations_omitted: u64,
+}
+
+/// A loop that succeeded.
+#[derive(Debug)]
+pub(super) struct LoopSuccess {
+    /// The iterations it ran, over every strand.
+    pub(super) iterations: u32,
+    /// Its committed outputs: lists over the strands for a loop with a
+    /// `parameterSpace`.
+    pub(super) outputs: IndexMap<String, ExprValue>,
 }
 
 /// What starting a Step comes to (see [`Simulator::begin_step`]).
@@ -1274,8 +1310,14 @@ impl Simulator {
                 iterations: Vec::new(),
                 result: None,
                 supplied: false,
+                strand_results: None,
+                pending_strands: VecDeque::new(),
+                blocked_strand: None,
+                strands_given: false,
+                strand_iterations: 0,
+                iterations_omitted: 0,
             })
-            .collect();
+            .collect::<Vec<_>>();
         let read = crate::common::read_producers(&job);
         let mut inputs = StepInputs::new();
         let mut tasks_known_pending = BTreeSet::new();
@@ -1288,11 +1330,26 @@ impl Simulator {
                 tasks_known_pending.insert(step.name.clone());
             }
         }
-        for l in job.loops.iter().filter(|l| read.contains(&l.name)) {
+        let mut loop_records = loop_records;
+        for (li, l) in job.loops.iter().enumerate() {
+            if !read.contains(&l.name) {
+                continue;
+            }
             if matches!(l.binding, LoopBinding::Skipped) {
                 inputs
                     .add_loop_producer(l, LoopProducerState::Skipped)
                     .map_err(internal)?;
+            } else if matches!(l.strands_known(), Some(Some(_))) {
+                // Its strands are known at Job creation, so its TaskParam
+                // lists are concrete before it runs.
+                inputs
+                    .add_loop_producer_within(
+                        l,
+                        LoopProducerState::StrandsKnown,
+                        vctx.caller_limits.max_eval_memory_bytes,
+                    )
+                    .map_err(internal)?;
+                loop_records[li].strands_given = true;
             }
         }
         let mut index_of: HashMap<String, Node> = job
@@ -1716,9 +1773,17 @@ impl Simulator {
                     .into());
                 }
                 if member == "TaskParam" {
-                    return Err(format!(
-                        "--step-inputs: Loop '{p}' has no Task parameters; remove '{key}'."
-                    )
+                    return Err(if !producer.has_parameter_space {
+                        format!("--step-inputs: Loop '{p}' has no Task parameters; remove '{key}'.")
+                    } else if matches!(producer.strands_known(), Some(Some(_))) {
+                        format!(
+                            "--step-inputs: the strands of Loop '{p}' are known at Job creation, so '{key}' comes from its parameterSpace; remove it."
+                        )
+                    } else {
+                        format!(
+                            "--step-inputs: the strands of Loop '{p}' are determined at run time, which --step-inputs cannot simulate; use --run-dependencies."
+                        )
+                    }
                     .into());
                 }
                 if !producers.contains(p) {
@@ -1797,12 +1862,13 @@ impl Simulator {
             Err(_) => return Ok(Vec::new()),
         };
         let mut symbols: BTreeSet<String> = BTreeSet::new();
-        let mut probe = false;
+        let mut probe = None;
         match &job_loop.binding {
             LoopBinding::PendingInputs(pending) => {
                 for group in [
                     waiting_on(&pending.enablement),
                     waiting_on(&pending.bound),
+                    waiting_on(&pending.strand_enumeration),
                     waiting_on(&pending.start),
                 ] {
                     symbols.extend(group.into_iter().flatten().cloned());
@@ -1831,17 +1897,17 @@ impl Simulator {
                     let read = job_loop.expression_inputs(&self.jt, e).map_err(internal)?;
                     symbols.extend(read.into_iter().filter(outside));
                 }
-                probe = bound.has_iterations();
+                probe = bound.strands.iter().position(LoopStart::has_iterations);
             }
         }
-        if probe {
+        if let Some(strand) = probe {
             // The bound loop takes the Job's place while iteration 0 is
             // probed, rather than the Job being copied: a loop's values can
             // be large.
             let body: BTreeSet<String> = job_loop.body.iter().cloned().collect();
             let outside =
                 |s: &String| crate::common::step_of_symbol(s).is_some_and(|p| !body.contains(p));
-            let progress = LoopProgress::new(&job_loop).expect("a bound loop");
+            let progress = LoopProgress::for_strand(&job_loop, strand, None).expect("a bound loop");
             let prior = std::mem::replace(&mut self.job.loops[li], job_loop);
             let probed = openjd_model::start_iteration(
                 &self.jt,
@@ -2123,14 +2189,40 @@ impl Simulator {
             if let (None, Some(n)) = (max_iterations(before), max_iterations(&job_loop)) {
                 say(&format!("Loop '{name}': maxIterations {n}"));
             }
+            let strands_known = matches!(job_loop.strands_known(), Some(Some(_)));
+            if strands_known && !matches!(before.strands_known(), Some(Some(_))) {
+                let n = crate::common::strand_count(&job_loop).unwrap_or(0);
+                say(&format!(
+                    "Loop '{name}': strands known ({n} strand{})",
+                    if n == 1 { "" } else { "s" }
+                ));
+            }
             if let LoopBinding::Bound(bound) = &job_loop.binding {
-                if !bound.has_iterations() {
+                let zero = bound.strands.iter().filter(|s| !s.has_iterations()).count();
+                if !job_loop.has_parameter_space && zero > 0 {
                     say(&format!(
                         "Loop '{name}': the first while is false, so it has 0 iterations"
+                    ));
+                } else if zero > 0 {
+                    say(&format!(
+                        "Loop '{name}': the first while is false in {zero} of its {} strands, so they have 0 iterations",
+                        bound.strands.len()
                     ));
                 }
                 say(&format!("Loop '{name}' is ready"));
                 self.loop_records[li].state = SimStepState::Bound;
+            }
+            if strands_known && self.read.contains(&name) && !self.loop_records[li].strands_given {
+                self.inputs
+                    .add_loop_producer_within(
+                        &job_loop,
+                        LoopProducerState::StrandsKnown,
+                        self.vctx.caller_limits.max_eval_memory_bytes,
+                    )
+                    .map_err(internal)?;
+                self.loop_records[li].strands_given = true;
+                self.mark_changed(&name);
+                opened = true;
             }
         }
         self.job.loops[li] = job_loop;
@@ -2747,8 +2839,10 @@ impl Simulator {
 
     /// Start loop `li` of the run (plan L8): block it behind a failed or
     /// blocked dependency, or a producer that did not run all of its Tasks;
-    /// end a bound loop whose first `while` is false with
-    /// `end_without_iterations`; and set any other bound loop running.
+    /// end each strand whose first `while` is false with
+    /// `end_without_iterations`, first, whatever the other strands do (RFC
+    /// 0013 §Strands item 3); succeed a loop with no other strand; and set
+    /// any other bound loop running its first strand with iterations.
     pub(super) fn begin_loop(&mut self, li: usize) -> Result<LoopBegin, RunError> {
         let node = Node::Loop(li);
         if self.loop_records[li].state == SimStepState::Failed {
@@ -2778,19 +2872,53 @@ impl Simulator {
                 let LoopBinding::Bound(bound) = &self.job.loops[li].binding else {
                     return Err(internal(format!("Loop '{name}' is ready but not bound")));
                 };
-                if !bound.has_iterations() {
-                    return match openjd_model::end_without_iterations(&self.jt, &self.job, li) {
-                        Ok(result) => {
-                            self.succeed_loop(li, result)?;
-                            Ok(LoopBegin::NotRun)
+                let with_iterations: VecDeque<usize> = (0..bound.strands.len())
+                    .filter(|&s| bound.strands[s].has_iterations())
+                    .collect();
+                let zero: Vec<usize> = (0..bound.strands.len())
+                    .filter(|&s| !bound.strands[s].has_iterations())
+                    .collect();
+                let strands = bound.strands.len();
+                let mut results =
+                    openjd_model::loop_strand_results(&self.job, li).map_err(internal)?;
+                for s in zero {
+                    let result =
+                        match openjd_model::end_without_iterations(&self.jt, &self.job, li, s) {
+                            Ok(result) => result,
+                            Err(e) if e.is_caller_error() => return Err(internal(e)),
+                            Err(e) => {
+                                eprintln!("ERROR: {e}");
+                                self.fail_loop(li, e.to_string());
+                                return Ok(LoopBegin::Failed);
+                            }
+                        };
+                    if let Some(label) = self.strand_label(li, s) {
+                        say(&format!(
+                            "Loop '{name}' strand [{label}] ended after 0 iterations ({})",
+                            ended_by(LoopEnd::ZeroIterations)
+                        ));
+                    }
+                    if let Err(e) =
+                        openjd_model::end_strand(&self.vctx, &self.job, li, &mut results, s, result)
+                    {
+                        if e.is_caller_error() {
+                            return Err(internal(e));
                         }
-                        Err(e) if e.is_caller_error() => Err(internal(e)),
-                        Err(e) => {
-                            eprintln!("ERROR: {e}");
-                            self.fail_loop(li, e.to_string());
-                            Ok(LoopBegin::Failed)
-                        }
+                        eprintln!("ERROR: {e}");
+                        self.fail_loop(li, e.to_string());
+                        return Ok(LoopBegin::Failed);
+                    }
+                }
+                if with_iterations.is_empty() {
+                    let outputs = openjd_model::collect_loop_outputs(&self.job, li, results)
+                        .map_err(internal)?;
+                    let ended = if self.job.loops[li].has_parameter_space {
+                        format!("{strands} strand{}", if strands == 1 { "" } else { "s" })
+                    } else {
+                        ended_by(LoopEnd::ZeroIterations).to_string()
                     };
+                    self.succeed_loop(li, 0, outputs, &ended)?;
+                    return Ok(LoopBegin::NotRun);
                 }
                 // The boundary may read a dependency that the loop's own
                 // groups do not, so one that did not run all of its Tasks
@@ -2804,8 +2932,13 @@ impl Simulator {
                 // The body and the boundary read the loop's dependencies'
                 // TaskParam lists from `inputs`.
                 self.ensure_for_loop(li)?;
+                let mut pending = with_iterations;
+                let first = pending.pop_front().expect("a strand with iterations");
+                let progress = LoopProgress::for_strand(&self.job.loops[li], first, Some(&results));
                 let record = &mut self.loop_records[li];
-                record.progress = LoopProgress::new(&self.job.loops[li]);
+                record.progress = progress;
+                record.strand_results = Some(results);
+                record.pending_strands = pending;
                 record.state = SimStepState::Running;
                 self.running = Some(li);
                 Ok(LoopBegin::Run)
@@ -2949,36 +3082,57 @@ impl Simulator {
             .map_or(0, |it| it.iteration.index)
     }
 
-    /// Record that loop `li` succeeded with `result`, print it, and give its
-    /// outputs to its consumers and to the job outputs.
-    fn succeed_loop(&mut self, li: usize, result: LoopResult) -> Result<(), RunError> {
+    /// Record that loop `li` succeeded with `outputs` after `iterations`
+    /// iterations over its strands, `ended` saying what ended it (or how
+    /// many strands it had), print it, and give its outputs to its consumers
+    /// and to the job outputs.
+    fn succeed_loop(
+        &mut self,
+        li: usize,
+        iterations: u32,
+        outputs: IndexMap<String, ExprValue>,
+        ended: &str,
+    ) -> Result<(), RunError> {
         let name = self.job.loops[li].name.clone();
         say(&format!(
-            "Loop '{name}' succeeded after {} {} ({})",
-            result.iterations,
-            iterations_noun(result.iterations),
-            ended_by(result.ended_by)
+            "Loop '{name}' succeeded after {iterations} {} ({ended})",
+            iterations_noun(iterations),
         ));
-        if let Some(outputs) = value_list(&result.outputs, |n| self.loop_unit(li, n)) {
-            say(&format!("Loop '{name}' outputs: {outputs}"));
+        if let Some(line) = value_list(&outputs, |n| self.loop_unit(li, n)) {
+            say(&format!("Loop '{name}' outputs: {line}"));
         }
         if self.read.contains(&name) {
             self.inputs
-                .add_loop_producer(
+                .add_loop_producer_within(
                     &self.job.loops[li],
-                    LoopProducerState::Succeeded {
-                        outputs: &result.outputs,
-                    },
+                    LoopProducerState::Succeeded { outputs: &outputs },
+                    self.vctx.caller_limits.max_eval_memory_bytes,
                 )
                 .map_err(internal)?;
             self.mark_changed(&name);
         }
         let record = &mut self.loop_records[li];
         record.state = SimStepState::Succeeded;
-        record.result = Some(result);
+        record.result = Some(LoopSuccess {
+            iterations,
+            outputs,
+        });
         record.progress = None;
+        record.strand_results = None;
         self.running = None;
         Ok(())
+    }
+
+    /// The label of strand `strand` of loop `li`, `<Name>=<value>, ...`, for
+    /// a bound loop with a `parameterSpace`; `None` otherwise.
+    fn strand_label(&self, li: usize, strand: usize) -> Option<String> {
+        let LoopBinding::Bound(bound) = &self.job.loops[li].binding else {
+            return None;
+        };
+        bound.parameter_space.as_ref()?;
+        bound
+            .strand_parameters(strand)
+            .map(|p| openjd_model::job::strand_label(&p))
     }
 
     fn loop_unit(&self, li: usize, output: &str) -> Option<String> {
@@ -3074,16 +3228,23 @@ impl Simulator {
             .fold(self.ended_tasks, u64::saturating_add);
         // What keeping the instances' entries costs, each with its result
         // entry; past the budget the iteration keeps none of them.
+        let label_bytes = it.iteration.strand_label.as_ref().map_or(0, String::len);
         let instances_bytes: usize = it
             .iteration
             .steps
             .iter()
             .map(|step| instance_bytes(&step.name))
-            .sum();
+            .sum::<usize>()
+            .saturating_add(label_bytes);
         if instances_bytes > 0 && !fits(instances_bytes) {
             it.instances_omitted = it.iteration.steps.len();
             it.iteration.steps = Vec::new();
             it.records = Vec::new();
+            if it.values_omitted && self.job.loops[li].has_parameter_space {
+                // Nothing of it is kept: drop the record, and count it.
+                self.loop_records[li].iterations.pop();
+                self.loop_records[li].iterations_omitted += 1;
+            }
             return;
         }
         for (step, rec) in it.iteration.steps.iter_mut().zip(&mut it.records) {
@@ -3151,9 +3312,14 @@ impl Simulator {
     ) -> Result<Option<IterationEnd>, RunError> {
         let name = self.job.loops[li].name.clone();
         let n = progress.iteration;
+        let strand_label = self.strand_label(li, progress.strand);
+        let strand = strand_label
+            .as_ref()
+            .map(|l| format!(" strand [{l}]"))
+            .unwrap_or_default();
         match value_list(&progress.values, |_| None) {
-            Some(values) => say(&format!("Loop '{name}' iteration {n}: {values}")),
-            None => say(&format!("Loop '{name}' iteration {n}")),
+            Some(values) => say(&format!("Loop '{name}'{strand} iteration {n}: {values}")),
+            None => say(&format!("Loop '{name}'{strand} iteration {n}")),
         }
         self.compact_last_iteration(li);
         let committed = self.committed_task_count(None);
@@ -3175,6 +3341,8 @@ impl Simulator {
                 self.loop_records[li].iterations.push(IterationRecord {
                     iteration: LoopIteration {
                         loop_name: name.clone(),
+                        strand: progress.strand,
+                        strand_label,
                         index: n,
                         steps: Vec::new(),
                     },
@@ -3533,6 +3701,17 @@ impl Simulator {
             let reason = format!(
                 "its body Step instance '{instance}' {why}, so iteration {n} never completes"
             );
+            if self.job.loops[li].has_parameter_space {
+                // The strand is blocked; the later strands, which do not
+                // read it, still run (RFC 0013 §Implementation Impact).
+                let strand = it.iteration.strand_label.clone().unwrap_or_default();
+                say(&format!(
+                    "Loop '{name}' strand [{strand}] is blocked: {reason}"
+                ));
+                let record = &mut self.loop_records[li];
+                record.blocked_strand.get_or_insert(reason);
+                return self.next_strand(li);
+            }
             self.block(Node::Loop(li), reason);
             self.running = None;
             return Ok(IterationEnd::Blocked);
@@ -3567,7 +3746,13 @@ impl Simulator {
         if let Some(so_far) = so_far {
             let values = iteration_outputs(&self.job.loops[li], so_far);
             if let Some(line) = value_list(&values, |o| self.loop_unit(li, o)) {
-                say(&format!("Loop '{name}' iteration {n} outputs: {line}"));
+                let strand = self
+                    .strand_label(li, progress.strand)
+                    .map(|l| format!(" strand [{l}]"))
+                    .unwrap_or_default();
+                say(&format!(
+                    "Loop '{name}'{strand} iteration {n} outputs: {line}"
+                ));
             }
             let it = self.loop_records[li]
                 .iterations
@@ -3582,10 +3767,7 @@ impl Simulator {
                 self.loop_records[li].progress = Some(next);
                 Ok(IterationEnd::Continue)
             }
-            Ok(BoundaryOutcome::Succeeded(result)) => {
-                self.succeed_loop(li, result)?;
-                Ok(IterationEnd::Succeeded)
-            }
+            Ok(BoundaryOutcome::Succeeded(result)) => self.end_running_strand(li, result),
             Err(e) if e.is_caller_error() => self.missing_loop_input(li, n, e),
             Err(e) => {
                 eprintln!("ERROR: {e}");
@@ -3593,6 +3775,106 @@ impl Simulator {
                 Ok(IterationEnd::Failed)
             }
         }
+    }
+
+    /// Record that the running strand of loop `li` ended with `result`: give
+    /// it to `end_strand`, and start the next strand with iterations, or,
+    /// when none is left, succeed the loop with `collect_loop_outputs` (or
+    /// block it, when a strand was blocked).
+    fn end_running_strand(
+        &mut self,
+        li: usize,
+        result: LoopResult,
+    ) -> Result<IterationEnd, RunError> {
+        let name = self.job.loops[li].name.clone();
+        let record = &mut self.loop_records[li];
+        let progress = record
+            .progress
+            .take()
+            .ok_or_else(|| internal("a running loop has no progress"))?;
+        let mut results = record
+            .strand_results
+            .take()
+            .ok_or_else(|| internal("a running loop has no strand results"))?;
+        let (iterations, ended) = (result.iterations, result.ended_by);
+        let label = self.strand_label(li, progress.strand);
+        if let Some(label) = &label {
+            say(&format!(
+                "Loop '{name}' strand [{label}] ended after {iterations} {} ({})",
+                iterations_noun(iterations),
+                ended_by(ended)
+            ));
+        }
+        if let Err(e) = openjd_model::end_strand(
+            &self.vctx,
+            &self.job,
+            li,
+            &mut results,
+            progress.strand,
+            result,
+        ) {
+            if e.is_caller_error() {
+                return Err(internal(e));
+            }
+            eprintln!("ERROR: {e}");
+            self.fail_loop(li, e.to_string());
+            return Ok(IterationEnd::Failed);
+        }
+        if label.is_some() {
+            // What the run keeps of an ended strand, for its result, is
+            // charged as a strand is (`job::strand_charge`).
+            let charge =
+                usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap_or(usize::MAX);
+            self.charge_history(charge);
+            let record = &mut self.loop_records[li];
+            record.strand_iterations = record.strand_iterations.saturating_add(iterations);
+        }
+        self.loop_records[li].strand_results = Some(results);
+        if label.is_none() {
+            let results = self.loop_records[li]
+                .strand_results
+                .take()
+                .expect("just set");
+            let outputs =
+                openjd_model::collect_loop_outputs(&self.job, li, results).map_err(internal)?;
+            self.succeed_loop(li, iterations, outputs, ended_by(ended))?;
+            return Ok(IterationEnd::Succeeded);
+        }
+        self.next_strand(li)
+    }
+
+    /// Start the next strand with iterations of loop `li`, whose running
+    /// strand has ended or is blocked; when none is left, succeed the loop,
+    /// or block it when a strand was blocked.
+    fn next_strand(&mut self, li: usize) -> Result<IterationEnd, RunError> {
+        let record = &mut self.loop_records[li];
+        if let Some(next) = record.pending_strands.pop_front() {
+            record.progress =
+                LoopProgress::for_strand(&self.job.loops[li], next, record.strand_results.as_ref());
+            return Ok(IterationEnd::Continue);
+        }
+        record.progress = None;
+        if let Some(reason) = record.blocked_strand.clone() {
+            record.strand_results = None;
+            self.block(Node::Loop(li), reason);
+            self.running = None;
+            return Ok(IterationEnd::Blocked);
+        }
+        let results = record
+            .strand_results
+            .take()
+            .ok_or_else(|| internal("a running loop has no strand results"))?;
+        let strands = results.strand_count();
+        let iterations = self.loop_records[li].strand_iterations;
+        let outputs =
+            openjd_model::collect_loop_outputs(&self.job, li, results).map_err(internal)?;
+        self.succeed_loop(
+            li,
+            iterations,
+            outputs,
+            &format!("{strands} strand{}", if strands == 1 { "" } else { "s" }),
+        )?;
+        Ok(IterationEnd::Succeeded)
     }
 
     /// Record that running loop `li` stopped before its iteration in
@@ -3697,11 +3979,22 @@ impl Simulator {
                     if let Some(n) = max_iterations(l) {
                         m.insert("max_iterations".into(), n.into());
                     }
-                    let iterations = record
-                        .result
-                        .as_ref()
-                        .map_or(record.iterations.len() as u32, |r| r.iterations);
+                    if l.has_parameter_space {
+                        if let Some(n) = crate::common::strand_count(l) {
+                            m.insert("strands".into(), n.into());
+                        }
+                    }
+                    let iterations = record.result.as_ref().map_or(
+                        (record.iterations.len() as u64).saturating_add(record.iterations_omitted),
+                        |r| u64::from(r.iterations),
+                    );
                     m.insert("iterations".into(), iterations.into());
+                    if record.iterations_omitted > 0 {
+                        m.insert(
+                            "iterations_omitted".into(),
+                            record.iterations_omitted.into(),
+                        );
+                    }
                     if let Some(result) = &record.result {
                         m.insert("outputs".into(), values_json(&result.outputs));
                     } else if record.state == SimStepState::Skipped {
@@ -3725,6 +4018,9 @@ impl Simulator {
                         .iter()
                         .map(|it| {
                             let mut h = serde_json::Map::new();
+                            if let Some(strand) = &it.iteration.strand_label {
+                                h.insert("strand".into(), strand.clone().into());
+                            }
                             h.insert("iteration".into(), it.iteration.index.into());
                             if it.instances_omitted > 0 {
                                 h.insert("instances_omitted".into(), it.instances_omitted.into());
@@ -3749,18 +4045,25 @@ impl Simulator {
                             let name = it.iteration.instance_name(j).unwrap_or_default();
                             let mut m = step_json(&name, step, &it.records[j]);
                             m.insert("loop".into(), l.name.clone().into());
+                            if let Some(strand) = &it.iteration.strand_label {
+                                m.insert("strand".into(), strand.clone().into());
+                            }
                             m.insert("iteration".into(), it.iteration.index.into());
                             out.push(m.into());
                         }
                         if let Some((name, reason)) = &it.failed_instance {
-                            out.push(serde_json::json!({
+                            let mut m = serde_json::json!({
                                 "name": name,
                                 "state": SimStepState::Failed.as_str(),
                                 "task_count": null,
                                 "reason": reason,
                                 "loop": l.name,
                                 "iteration": it.iteration.index,
-                            }));
+                            });
+                            if let Some(strand) = &it.iteration.strand_label {
+                                m["strand"] = strand.clone().into();
+                            }
+                            out.push(m);
                         }
                     }
                 }
@@ -4085,9 +4388,52 @@ fn output_symbols_in(text: &str, p: &str) -> Vec<String> {
 /// declared type, a single value under `LAST` and the whole list under
 /// `APPEND`, checked as reported values are, each element of an `APPEND`
 /// output separately. A `LAST` output may be `null` only when `nullable`
-/// (its type is `T?`). Only the outputs given are returned; the others stay
-/// unknown ([`LoopProducerState::Given`]).
+/// (its type is `T?`). For a loop with a `parameterSpace`, each is a list
+/// over the strands of such values (one per strand, once the strands are
+/// known), each checked so, and none `null`. Only the outputs given are
+/// returned; the others stay unknown ([`LoopProducerState::Given`]).
 fn supplied_loop_outputs(
+    producer: &Loop,
+    nullable: bool,
+    given: &[(String, &serde_json::Value)],
+) -> Result<IndexMap<String, ExprValue>, String> {
+    if !producer.has_parameter_space {
+        return supplied_strand_outputs(producer, nullable, given);
+    }
+    let strands = crate::common::strand_count(producer);
+    let mut outputs = IndexMap::new();
+    for (name, value) in given {
+        let where_ = format!("Steps.{}.Output.{name}", producer.name);
+        let decl = producer
+            .output_variable(name)
+            .ok_or_else(|| format!("{where_}: the loop declares no such output"))?;
+        let serde_json::Value::Array(list) = value else {
+            return Err(format!(
+                "{where_}: the loop has a parameterSpace, so each of its outputs is a list over its strands; give a list"
+            ));
+        };
+        if let Some(n) = strands.filter(|&n| n != list.len() as u64) {
+            return Err(format!(
+                "{where_}: the loop has {n} strand{}, but {} value{} given",
+                if n == 1 { "" } else { "s" },
+                list.len(),
+                if list.len() == 1 { " was" } else { "s were" }
+            ));
+        }
+        let mut elements = Vec::with_capacity(list.len());
+        for element in list {
+            let mut one = supplied_strand_outputs(producer, false, &[(name.clone(), element)])?;
+            elements.push(one.swap_remove(name).unwrap_or(ExprValue::Null));
+        }
+        let list = ExprValue::make_list(elements, decl.param_type.expr_type())
+            .map_err(|e| format!("{where_}: {e}"))?;
+        outputs.insert(name.clone(), list);
+    }
+    Ok(outputs)
+}
+
+/// [`supplied_loop_outputs`] for the values of one strand.
+fn supplied_strand_outputs(
     producer: &Loop,
     nullable: bool,
     given: &[(String, &serde_json::Value)],
@@ -5298,6 +5644,70 @@ steps:
     /// Once one item does not fit the history budget, nothing later is
     /// kept, even a smaller one that would; and an instance with no outputs
     /// is never marked `outputs_omitted`.
+    /// In a loop with a `parameterSpace`, whose iterations over every strand
+    /// `maxIterations` does not bound, an iteration that keeps nothing past
+    /// the history budget is dropped and counted, so the run holds nothing
+    /// for it; each ended strand is charged `strand_charge(1, 0)`.
+    #[test]
+    fn strand_iterations_past_the_history_budget_are_dropped_and_counted() {
+        const STRANDS: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: J
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: T, type: INT, range: [1, 2, 3]}
+  loop:
+    until: "Loop.Iteration >= 1"
+    maxIterations: 10
+    steps:
+    - name: B
+      script: {actions: {onRun: {command: x}}}
+"#;
+        let strand = usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap();
+        // An iteration's one instance, `B`, and its strand's label `T=<n>`.
+        let iteration = instance_bytes("B") + "T=1".len();
+        // Strand 0's two iterations and its strand fit; of strand 1's first
+        // iteration only its values (none, 0 bytes) do, and every later
+        // iteration keeps nothing.
+        let limits = openjd_model::CallerLimits {
+            max_loop_value_bytes: Some(2 * iteration + strand + iteration - 1),
+            ..Default::default()
+        };
+        let mut sim = simulator_with(STRANDS, None, limits);
+        let LoopBegin::Run = sim.begin_loop(0).unwrap() else {
+            panic!("L runs")
+        };
+        let mut ends = Vec::new();
+        loop {
+            assert_eq!(sim.start_next_iteration(0).unwrap(), None);
+            run_iteration(&mut sim);
+            let end = sim.end_iteration(0).unwrap();
+            ends.push(end);
+            if end != IterationEnd::Continue {
+                break;
+            }
+        }
+        sim.end_loop(0);
+        assert_eq!(ends.len(), 6);
+        assert_eq!(ends[5], IterationEnd::Succeeded);
+        let record = &sim.loop_records[0];
+        let kept: Vec<(Option<&str>, u32)> = record
+            .iterations
+            .iter()
+            .map(|it| (it.iteration.strand_label.as_deref(), it.iteration.index))
+            .collect();
+        assert_eq!(kept, [(Some("T=1"), 0), (Some("T=1"), 1), (Some("T=2"), 0)]);
+        assert_eq!(record.iterations[2].instances_omitted, 1);
+        assert_eq!(record.iterations_omitted, 3);
+        assert!(sim.history_full);
+        let json = sim.steps_json();
+        assert_eq!(json[0]["iterations"], 6);
+        assert_eq!(json[0]["iterations_omitted"], 3);
+    }
+
     #[test]
     fn nothing_is_kept_after_the_first_item_that_does_not_fit() {
         const SIZES: &str = r#"

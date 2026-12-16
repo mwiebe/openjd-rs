@@ -445,14 +445,15 @@ impl Session {
     ///
     /// `path_inputs` (`job::Step::path_inputs`, RFC 0012 §Path values) lists the
     /// path-typed `Steps.*` values in `base`, and a loop body Step
-    /// instance's path-typed `RawLoop.*` values (RFC 0013), stored there as
+    /// instance's path-typed `RawLoop.*` values (RFC 0013), its loop
+    /// variables' and its strand's `PATH` loop parameters', stored there as
     /// strings in the submission path context. Each `Steps.P.RawOutput.V` /
-    /// `Steps.P.TaskRawParam.N` / `RawLoop.V` becomes `path` values in that stored
+    /// `Steps.P.TaskRawParam.N` / `RawLoop.V` / `RawLoop.Param.N` becomes `path` values in that stored
     /// form, in the host's format (the only one the evaluator reads), as a
     /// PATH job parameter's `RawParam.*` is: on a POSIX host the text is
     /// kept, so a Windows submitter's path is read as POSIX, and on a
     /// Windows host `/` becomes `\\` (except in a URI). Its
-    /// `Output.V` / `TaskParam.N` / `Loop.V` twin becomes the forward-mapped `path`
+    /// `Output.V` / `TaskParam.N` / `Loop.V` / `Loop.Param.N` twin becomes the forward-mapped `path`
     /// values, element by element. A `null` stays `null`. A symbol of
     /// another form, one missing from `base`, a stored value whose shape
     /// does not match its `ty`, a stored path longer than `MAX_PATH_LEN`

@@ -564,7 +564,9 @@ the Session to its Job Environments as a top-level Step does, keeping the longes
 equal values (RFC 0013 §Sessions).
 
 **State.** A `LoopRecord` holds the loop's `SimStepState` (with `Running`, `RUNNING`), its
-`LoopProgress` while it runs, its `LoopResult` once it succeeds, why it failed or is
+`LoopProgress` while it runs, its `LoopSuccess` (iterations and outputs) once it succeeds,
+and for a loop with a `parameterSpace` its `LoopStrandResults` and the strands still to
+run (**Strands** below), why it failed or is
 blocked, and one `IterationRecord` per iteration started: its `LoopIteration` (the body
 Step instances, each as advanced so far), its loop variable values, a `StepRecord` per
 instance, and the loop output values its boundary evaluated. While an iteration runs, a
@@ -575,12 +577,17 @@ read, so its outputs are kept for the loop's body (`common::read_producers`).
 
 **Binding.** A pending loop is advanced in settling, after a producer it reads changes, with
 `advance_loop_binding`. Its facts are printed: `Loop 'L': enabled (enableIf is true)`,
-`Loop 'L': maxIterations 6`, `Loop 'L': the first while is false, so it has 0
-iterations`, `Loop 'L' is ready`, or `Loop 'L' skipped (enableIf is false)`. Before the
-first Step, a pending loop is reported as `Loop 'L' is pending inputs:` with one line per
-group (`common::loop_binding_lines`: `Enabled:`, `maxIterations:`, and `Start (initial
-values and first while):`). A group that fails prints its `BindingError` and fails the
-loop, as for a Step.
+`Loop 'L': maxIterations 6`, `Loop 'L': strands known (3 strands)`, `Loop 'L': the first
+while is false, so it has 0 iterations` (`... in 1 of its 3 strands, so they have 0
+iterations` with a `parameterSpace`), `Loop 'L' is ready`, or `Loop 'L' skipped (enableIf is
+false)`. Before the first Step, a pending loop is reported as `Loop 'L' is pending inputs:`
+with one line per group (`common::loop_binding_lines`: `Enabled:`, `maxIterations:`,
+`Strands:` for a loop with a `parameterSpace`, and `Start (initial values and first
+while):`). A group that fails prints its `BindingError` and fails the loop, as for a Step.
+Once a loop's strands are known, at Job creation or as it binds, a loop that something reads
+is added to the run's `StepInputs` with `LoopProducerState::StrandsKnown`
+(`add_loop_producer_within`), so its consumers can bind their Tasks from its `TaskParam`
+before it runs.
 
 **Starting it.** A loop behind a failed or blocked dependency is blocked, and one still
 pending because a producer did not run all of its Tasks is blocked as a Step is. A skipped
@@ -611,8 +618,31 @@ output values (`Loop 'L' iteration 0 outputs: FinalSamples = 64, NoisyFrameCount
 the `LAST` value, or the element `APPEND` added), and either starts the next iteration or
 ends the loop: `Loop 'L' succeeded after 3 iterations (until is true)` (or `while is
 false`), then `Loop 'L' outputs: FinalSamples = 256, NoisyFrameCounts = [2, 1, 0]`. A
-succeeded loop is added to the run's `StepInputs` with `add_loop_producer`, its
+succeeded loop is added to the run's `StepInputs` with `add_loop_producer_within`, its
 dependents are advanced, and the job outputs that read it are evaluated.
+
+**Strands.** A loop with a `parameterSpace` (RFC 0013 §Strands) runs in the order RFC 0013
+§Implementation Impact gives, one a scheduler may choose: when the loop starts, the
+simulator ends every strand with zero iterations first, with `end_without_iterations`,
+printing `Loop 'L' strand [T=0] ended after 0 iterations (the first while is false)` and
+checking its `minLength`s, whatever its place in the space; then it runs the other strands
+one after another, in parameter-space iteration order, each to its end before the next
+starts. Each iteration prints `Loop 'L' strand [T=2] iteration 0: V = 3`, its instances are
+named `L[T=2][0].W` (`<Loop>[<label>][<N>].<Step>`, the label the strand's parameters as
+`<Name>=<value>, ...` in declaration order), its boundary's outputs print as `Loop 'L'
+strand [T=2] iteration 0 outputs: H = 20`, and its end as `Loop 'L' strand [T=2] ended
+after 2 iterations (while is false)`. Each strand's result goes to `end_strand`, and when
+the last has ended, `collect_loop_outputs` gives the loop's outputs, printed once as lists
+over the strands: `Loop 'L' succeeded after 3 iterations (3 strands)` and `Loop 'L'
+outputs: H = [[20, 21], [], [10]]`. A loop with zero strands succeeds at once with `[]`
+outputs. Strands are recorded by position, never by their parameter values. A failure in a
+strand fails the loop finally and stops the run, as in a loop without strands, so the
+strands after it do not start (RFC 0013 §Failure, Strands). A strand whose body Step
+instance did not run all of its Tasks (`--maximum-tasks`) is blocked (`Loop 'L' strand
+[T=2] is blocked: its body Step instance 'L[T=2][0].W' did not run all of its Tasks, so
+iteration 0 never completes`); the run goes on to the later strands, which do not read it,
+and then blocks the loop for the first blocked strand's reason, with its dependents blocked
+behind it.
 
 **Limits.** The CLI limits the total size of a loop's variable and output values to
 100,000,000 bytes (`CallerLimits::max_loop_value_bytes` is
@@ -636,7 +666,13 @@ run's loops keep at most the loop value limit of them (the same 100,000,000 byte
 each value's memory as EXPR counts it (`ExprValue::memory_size`), the spellings its `float`
 list elements keep (which that count leaves out), and a JSON value's size for every scalar in
 it, which bounds the tree `--output json|yaml` builds from them, in run order; from the first that does not
-fit, nothing later is kept: such an iteration has `values_omitted: true` in
+fit, nothing later is kept. In a loop with a `parameterSpace`, each strand that ends is
+charged `job::strand_charge(1, 0)` (8,192 bytes, the measured worst cost of a strand with
+one iteration, [../model/job-creation.md](../model/job-creation.md) § Loops, Limits), and
+an iteration's strand label counts with its instances. An iteration of such a loop that
+keeps nothing, neither its values nor its instances, is dropped and counted in the loop's
+`iterations_omitted`, since `maxIterations` does not bound its iterations over every
+strand; otherwise such an iteration has `values_omitted: true` in
 `iteration_values` in place of its `variables` and `outputs`, such an instance has
 `outputs_omitted: true` in place of its `outputs`, the `TaskFailed` flags of a Step or
 instance whose `onFailure` is `CONTINUE`, charged when it finishes, are kept only while they
@@ -716,14 +752,17 @@ the instances that read it as for any producer.
   complete; the message says "the first ones it found" for that reason.
 * For a Step that reads a loop, `--step-inputs` supplies each loop output in its declared
   type: one value under `LAST` and the whole list under `APPEND`, each element checked as a
-  reported value is. `null` is accepted for a `LAST` output only when its type is `T?` (a
+  reported value is; for a loop with a `parameterSpace`, a list over its strands of those. `null` is accepted for a `LAST` output only when its type is `T?` (a
   `while` loop, or a loop with an `enableIf`; RFC 0013 §`Steps.*` in and around a loop).
   As for a Step producer, only the outputs the Step reads need values: the loop is added
   with `LoopProducerState::Given`, and an output not given stays unknown (the plan's L8,
   "each loop output it reads", in `docs/control-flow-prototype-plan.md`). A key
   that names the target itself is refused (`--step-inputs: 'Steps.L.Output.H' names Loop
   'L' itself; give the outputs of the Steps it reads.`). A `Steps.L.TaskParam.*` key is refused (`Loop 'L'
-  has no Task parameters`), as is a key naming a body Step (`Step 'P' is a body Step of
+  has no Task parameters` without a `parameterSpace`; with one, `the strands of Loop 'L' are
+  known at Job creation, so '<key>' comes from its parameterSpace; remove it.`, or, when
+  they are not, `... are determined at run time, which --step-inputs cannot simulate; use
+  --run-dependencies.`), as is a key naming a body Step (`Step 'P' is a body Step of
   loop 'L', and its outputs are not available outside the loop.`). As for a Step producer,
   a loop that is pending inputs at Job creation is refused (`--step-inputs: Loop 'L' is
   pending inputs itself, which --step-inputs cannot simulate; use --run-dependencies.`).
@@ -1131,16 +1170,22 @@ output matches the Python CLI's):
 
   A loop has its own entry, `{name, kind: "loop", state, max_iterations, iterations,
   outputs, iteration_values}`: `state` may also be `RUNNING`; `max_iterations` once known;
-  `iterations` the number it ran (or started, for a loop that did not succeed); `outputs`
+  `strands`, for a loop with a `parameterSpace` once its strands are known;
+  `iterations` the number it ran, over every strand (or started, for a loop that did not
+  succeed); `iterations_omitted`, when iterations of a loop with a `parameterSpace` were
+  dropped past the history budget; `outputs`
   the committed loop outputs, for a loop that succeeded or is skipped (`null`s); and
   `iteration_values`, one `{iteration, variables, outputs?}` per iteration started, with
-  its loop variable values and the loop output values its boundary evaluated (or
+  its loop variable values and the loop output values its boundary evaluated, and `strand`
+  first, the strand's label, for a loop with a `parameterSpace` (or
   `{iteration, values_omitted: true}` past the history budget in **Limits** above), omitted
   when no iteration started. An instance past that budget has `outputs_omitted: true` in
   place of `outputs`, and an iteration whose instances are past it lists none of them and
   has `instances_omitted: <n>`. `reason` and
   `inputs_supplied` are as for a Step. One entry per body Step instance follows it, in run
-  order, with `name` `<Loop>[<N>].<Step>`, `loop`, `iteration`, and the fields of a Step.
+  order, with `name` `<Loop>[<N>].<Step>` (`<Loop>[<label>][<N>].<Step>` with a
+  `parameterSpace`), `loop`, `strand` (with a `parameterSpace`), `iteration`, and the
+  fields of a Step.
   When an instance's group fails as its iteration starts, `start_iteration` returns no
   instances, so that iteration has one entry, `{name, state: "FAILED", task_count: null,
   reason, loop, iteration}`, for the instance that failed. A boundary that fails after

@@ -32,10 +32,10 @@ pub use error::{DiagnosticSpan, ErrorDetail};
 pub use error::{PathElement, ValidationError, ValidationErrors};
 pub use job::create_job::{
     advance_body_step_binding, advance_loop_binding, advance_step_binding, attach_step_inputs,
-    build_symbol_table, check_environment_templates, convert_environment,
-    convert_environment_with_symtab, create_job, end_without_iterations,
+    build_symbol_table, check_environment_templates, collect_loop_outputs, convert_environment,
+    convert_environment_with_symtab, create_job, end_strand, end_without_iterations,
     evaluate_iteration_boundary, evaluate_job_output, evaluate_let_bindings, job_output_inputs,
-    known_environment_statuses, loop_inputs, merge_job_parameter_definitions,
+    known_environment_statuses, loop_inputs, loop_strand_results, merge_job_parameter_definitions,
     preprocess_job_parameters, start_iteration, step_group_inputs, AttachedEnvironmentTemplate,
     MergedParameterDefinition, PathParameterOptions, SubmissionWarning,
 };

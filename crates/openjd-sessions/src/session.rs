@@ -3372,14 +3372,16 @@ impl Session {
     ///
     /// `path_inputs` lists the path-typed `Steps.*` values in `base`
     /// (`job::Step::path_inputs`, RFC 0012 §Path values), and for a body Step
-    /// instance its path-typed `RawLoop.*` values (RFC 0013). Each is stored
+    /// instance its path-typed `RawLoop.*` values (RFC 0013): its loop
+    /// variables and its strand's `PATH` loop parameters. Each is stored
     /// there as a string, or a list of them, in the submission path context. The table
-    /// gets its `RawOutput.<V>`, `TaskRawParam.<N>`, or `RawLoop.<V>` symbol as `path` values
+    /// gets its `RawOutput.<V>`, `TaskRawParam.<N>`, `RawLoop.<V>`, or
+    /// `RawLoop.Param.<N>` symbol as `path` values
     /// in that stored form, in the host's path format, the only one the
     /// evaluator reads, as a PATH job parameter's `RawParam.*` is: on a POSIX
     /// host the text is kept, and on a Windows host `/` becomes `\\` (except
-    /// in a URI). Its `Output.<V>`, `TaskParam.<N>`, or
-    /// `Loop.<V>` twin gets `path` values mapped forward with the Session's rules, element by
+    /// in a URI). Its `Output.<V>`, `TaskParam.<N>`, `Loop.<V>`, or
+    /// `Loop.Param.<N>` twin gets `path` values mapped forward with the Session's rules, element by
     /// element. A `null` (from a skipped producer) is left as it is. A stored
     /// path longer than [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN)
     /// bytes is a [`SessionError::Runtime`], with or without rules, as for a
@@ -3611,7 +3613,7 @@ impl Session {
         };
         let Some(twin) = forward_twin(&input.symbol) else {
             return Err(err(
-                "not a Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, or RawLoop.<Name> symbol"
+                "not a Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, RawLoop.<Name>, or RawLoop.Param.<Name> symbol"
                     .to_string(),
             ));
         };
@@ -4021,10 +4023,14 @@ fn chunk_values(
 }
 
 /// `Steps.P.Output.X` for `Steps.P.RawOutput.X`, `Steps.P.TaskParam.N` for
-/// `Steps.P.TaskRawParam.N`, and `Loop.V` for `RawLoop.V` (a body Step
-/// instance's path-typed loop variable, RFC 0013); `None` for any other
-/// symbol.
+/// `Steps.P.TaskRawParam.N`, `Loop.V` for `RawLoop.V` (a body Step
+/// instance's path-typed loop variable, RFC 0013), and `Loop.Param.N` for
+/// `RawLoop.Param.N` (its strand's `PATH` loop parameter); `None` for any
+/// other symbol.
 fn forward_twin(symbol: &str) -> Option<String> {
+    if let Some(name) = symbol.strip_prefix("RawLoop.Param.") {
+        return (!name.is_empty() && !name.contains('.')).then(|| format!("Loop.Param.{name}"));
+    }
     if let Some(name) = symbol.strip_prefix("RawLoop.") {
         return (!name.is_empty() && !name.contains('.')).then(|| format!("Loop.{name}"));
     }

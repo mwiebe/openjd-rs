@@ -3666,7 +3666,7 @@ environment:
                 panic!("the until fails")
             }
         };
-        let zero = openjd_model::end_without_iterations(&jt, &job, 4)
+        let zero = openjd_model::end_without_iterations(&jt, &job, 4, 0)
             .unwrap_err()
             .to_string();
         vec![start, iter, body, edge, zero]

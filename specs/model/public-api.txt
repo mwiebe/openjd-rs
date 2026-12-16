@@ -93,16 +93,19 @@ pub fn openjd_model::create_job::advance_step_binding(&openjd_model::template::J
 pub fn openjd_model::create_job::attach_step_inputs(&openjd_model::job::Step, &openjd_model::job::StepInputs) -> core::result::Result<openjd_model::job::Step, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::check_environment_templates(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> core::result::Result<alloc::vec::Vec<openjd_model::SubmissionWarning>, openjd_model::error::ModelError>
+pub fn openjd_model::create_job::collect_loop_outputs(&openjd_model::job::Job, usize, openjd_model::job::LoopStrandResults) -> core::result::Result<indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>, openjd_model::job::LoopError>
 pub fn openjd_model::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::create_job(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
-pub fn openjd_model::create_job::end_without_iterations(&openjd_model::template::JobTemplate, &openjd_model::job::Job, usize) -> core::result::Result<openjd_model::job::LoopResult, openjd_model::job::LoopError>
+pub fn openjd_model::create_job::end_strand(&openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &mut openjd_model::job::LoopStrandResults, usize, openjd_model::job::LoopResult) -> core::result::Result<(), openjd_model::job::LoopError>
+pub fn openjd_model::create_job::end_without_iterations(&openjd_model::template::JobTemplate, &openjd_model::job::Job, usize, usize) -> core::result::Result<openjd_model::job::LoopResult, openjd_model::job::LoopError>
 pub fn openjd_model::create_job::evaluate_iteration_boundary(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::LoopProgress, &openjd_model::job::StepInputs) -> core::result::Result<openjd_model::job::BoundaryOutcome, openjd_model::job::LoopError>
 pub fn openjd_model::create_job::evaluate_job_output(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::StepInputs) -> core::result::Result<core::option::Option<openjd_expr::value::ExprValue>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::job_output_inputs(&openjd_model::job::Job, usize) -> alloc::vec::Vec<alloc::string::String>
 pub fn openjd_model::create_job::known_environment_statuses(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> alloc::vec::Vec<openjd_model::job::StepEnvironmentStatuses>
 pub fn openjd_model::create_job::loop_inputs(&openjd_model::template::JobTemplate, usize) -> alloc::vec::Vec<alloc::string::String>
+pub fn openjd_model::create_job::loop_strand_results(&openjd_model::job::Job, usize) -> core::result::Result<openjd_model::job::LoopStrandResults, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::start_iteration(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::LoopProgress, &openjd_model::job::StepInputs, u64) -> core::result::Result<openjd_model::job::LoopIteration, openjd_model::job::BindingError>
@@ -274,16 +277,19 @@ pub fn openjd_model::job::create_job::advance_step_binding(&openjd_model::templa
 pub fn openjd_model::job::create_job::attach_step_inputs(&openjd_model::job::Step, &openjd_model::job::StepInputs) -> core::result::Result<openjd_model::job::Step, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::check_environment_templates(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> core::result::Result<alloc::vec::Vec<openjd_model::SubmissionWarning>, openjd_model::error::ModelError>
+pub fn openjd_model::job::create_job::collect_loop_outputs(&openjd_model::job::Job, usize, openjd_model::job::LoopStrandResults) -> core::result::Result<indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>, openjd_model::job::LoopError>
 pub fn openjd_model::job::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::create_job(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
-pub fn openjd_model::job::create_job::end_without_iterations(&openjd_model::template::JobTemplate, &openjd_model::job::Job, usize) -> core::result::Result<openjd_model::job::LoopResult, openjd_model::job::LoopError>
+pub fn openjd_model::job::create_job::end_strand(&openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &mut openjd_model::job::LoopStrandResults, usize, openjd_model::job::LoopResult) -> core::result::Result<(), openjd_model::job::LoopError>
+pub fn openjd_model::job::create_job::end_without_iterations(&openjd_model::template::JobTemplate, &openjd_model::job::Job, usize, usize) -> core::result::Result<openjd_model::job::LoopResult, openjd_model::job::LoopError>
 pub fn openjd_model::job::create_job::evaluate_iteration_boundary(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::LoopProgress, &openjd_model::job::StepInputs) -> core::result::Result<openjd_model::job::BoundaryOutcome, openjd_model::job::LoopError>
 pub fn openjd_model::job::create_job::evaluate_job_output(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::StepInputs) -> core::result::Result<core::option::Option<openjd_expr::value::ExprValue>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::job_output_inputs(&openjd_model::job::Job, usize) -> alloc::vec::Vec<alloc::string::String>
 pub fn openjd_model::job::create_job::known_environment_statuses(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> alloc::vec::Vec<openjd_model::job::StepEnvironmentStatuses>
 pub fn openjd_model::job::create_job::loop_inputs(&openjd_model::template::JobTemplate, usize) -> alloc::vec::Vec<alloc::string::String>
+pub fn openjd_model::job::create_job::loop_strand_results(&openjd_model::job::Job, usize) -> core::result::Result<openjd_model::job::LoopStrandResults, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::start_iteration(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::LoopProgress, &openjd_model::job::StepInputs, u64) -> core::result::Result<openjd_model::job::LoopIteration, openjd_model::job::BindingError>
@@ -603,6 +609,7 @@ pub openjd_model::job::LoopExpression::EnableIf
 pub openjd_model::job::LoopExpression::Initial(alloc::string::String)
 pub openjd_model::job::LoopExpression::Next(alloc::string::String)
 pub openjd_model::job::LoopExpression::OutputValue(alloc::string::String)
+pub openjd_model::job::LoopExpression::ParameterSpace
 pub openjd_model::job::LoopExpression::Until
 pub openjd_model::job::LoopExpression::While
 impl core::clone::Clone for openjd_model::job::LoopExpression
@@ -619,6 +626,7 @@ pub enum openjd_model::job::LoopProducerState<'a>
 pub openjd_model::job::LoopProducerState::Given
 pub openjd_model::job::LoopProducerState::Given::outputs: &'a indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>
 pub openjd_model::job::LoopProducerState::Skipped
+pub openjd_model::job::LoopProducerState::StrandsKnown
 pub openjd_model::job::LoopProducerState::Succeeded
 pub openjd_model::job::LoopProducerState::Succeeded::outputs: &'a indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>
 impl<'a> core::clone::Clone for openjd_model::job::LoopProducerState<'a>
@@ -632,6 +640,7 @@ pub openjd_model::job::MaterializationGroup::HostSelection
 pub openjd_model::job::MaterializationGroup::LoopBound
 pub openjd_model::job::MaterializationGroup::LoopStart
 pub openjd_model::job::MaterializationGroup::Remaining
+pub openjd_model::job::MaterializationGroup::StrandEnumeration
 pub openjd_model::job::MaterializationGroup::TaskEnumeration
 impl core::clone::Clone for openjd_model::job::MaterializationGroup
 pub fn openjd_model::job::MaterializationGroup::clone(&self) -> openjd_model::job::MaterializationGroup
@@ -839,9 +848,11 @@ pub fn openjd_model::job::BindingReport::hash<__H: core::hash::Hasher>(&self, &m
 impl core::marker::StructuralPartialEq for openjd_model::job::BindingReport
 pub struct openjd_model::job::BoundLoop
 pub openjd_model::job::BoundLoop::max_iterations: u32
-pub openjd_model::job::BoundLoop::start: openjd_model::job::LoopStart
+pub openjd_model::job::BoundLoop::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
+pub openjd_model::job::BoundLoop::strands: alloc::vec::Vec<openjd_model::job::LoopStart>
 impl openjd_model::job::BoundLoop
-pub fn openjd_model::job::BoundLoop::has_iterations(&self) -> bool
+pub fn openjd_model::job::BoundLoop::strand_count(&self) -> usize
+pub fn openjd_model::job::BoundLoop::strand_parameters(&self, usize) -> core::option::Option<openjd_model::types::TaskParameterSet>
 impl core::clone::Clone for openjd_model::job::BoundLoop
 pub fn openjd_model::job::BoundLoop::clone(&self) -> openjd_model::job::BoundLoop
 impl core::cmp::PartialEq for openjd_model::job::BoundLoop
@@ -1123,13 +1134,16 @@ pub openjd_model::job::Loop::condition: openjd_model::job::LoopCondition
 pub openjd_model::job::Loop::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Loop::description: core::option::Option<alloc::string::String>
 pub openjd_model::job::Loop::entry_index: usize
+pub openjd_model::job::Loop::has_parameter_space: bool
 pub openjd_model::job::Loop::name: alloc::string::String
 pub openjd_model::job::Loop::output_variables: alloc::vec::Vec<openjd_model::job::OutputVariable>
 pub openjd_model::job::Loop::variables: alloc::vec::Vec<openjd_model::job::OutputVariable>
 impl openjd_model::job::Loop
 pub fn openjd_model::job::Loop::binding_report(&self) -> core::option::Option<openjd_model::job::LoopBindingReport>
 pub fn openjd_model::job::Loop::input_producers(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn openjd_model::job::Loop::output_expr_type(&self, &openjd_model::job::OutputVariable) -> openjd_expr::types::ExprType
 pub fn openjd_model::job::Loop::output_variable(&self, &str) -> core::option::Option<&openjd_model::job::OutputVariable>
+pub fn openjd_model::job::Loop::strands_known(&self) -> core::option::Option<core::option::Option<&openjd_model::job::StepParameterSpace>>
 pub fn openjd_model::job::Loop::tasks_known(&self) -> core::option::Option<u64>
 impl openjd_model::job::Loop
 pub fn openjd_model::job::Loop::expression_inputs(&self, &openjd_model::template::JobTemplate, &openjd_model::job::LoopExpression) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, openjd_model::error::ModelError>
@@ -1148,6 +1162,7 @@ pub struct openjd_model::job::LoopBindingReport
 pub openjd_model::job::LoopBindingReport::bound: openjd_model::job::GroupReport
 pub openjd_model::job::LoopBindingReport::enablement: openjd_model::job::GroupReport
 pub openjd_model::job::LoopBindingReport::start: openjd_model::job::GroupReport
+pub openjd_model::job::LoopBindingReport::strand_enumeration: openjd_model::job::GroupReport
 impl core::clone::Clone for openjd_model::job::LoopBindingReport
 pub fn openjd_model::job::LoopBindingReport::clone(&self) -> openjd_model::job::LoopBindingReport
 impl core::cmp::Eq for openjd_model::job::LoopBindingReport
@@ -1163,6 +1178,7 @@ pub openjd_model::job::LoopError::errors: alloc::vec::Vec<openjd_model::error::M
 pub openjd_model::job::LoopError::field: openjd_model::job::LoopErrorField
 pub openjd_model::job::LoopError::iteration: core::option::Option<u32>
 pub openjd_model::job::LoopError::loop_name: alloc::string::String
+pub openjd_model::job::LoopError::strand: core::option::Option<alloc::string::String>
 impl openjd_model::job::LoopError
 pub fn openjd_model::job::LoopError::is_caller_error(&self) -> bool
 impl core::error::Error for openjd_model::job::LoopError
@@ -1174,6 +1190,8 @@ pub struct openjd_model::job::LoopIteration
 pub openjd_model::job::LoopIteration::index: u32
 pub openjd_model::job::LoopIteration::loop_name: alloc::string::String
 pub openjd_model::job::LoopIteration::steps: alloc::vec::Vec<openjd_model::job::Step>
+pub openjd_model::job::LoopIteration::strand: usize
+pub openjd_model::job::LoopIteration::strand_label: core::option::Option<alloc::string::String>
 impl openjd_model::job::LoopIteration
 pub fn openjd_model::job::LoopIteration::instance_name(&self, usize) -> core::option::Option<alloc::string::String>
 impl core::clone::Clone for openjd_model::job::LoopIteration
@@ -1185,9 +1203,12 @@ pub fn openjd_model::job::LoopIteration::fmt(&self, &mut core::fmt::Formatter<'_
 impl core::marker::StructuralPartialEq for openjd_model::job::LoopIteration
 pub struct openjd_model::job::LoopProgress
 pub openjd_model::job::LoopProgress::iteration: u32
+pub openjd_model::job::LoopProgress::other_strands_bytes: usize
 pub openjd_model::job::LoopProgress::outputs: indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>
+pub openjd_model::job::LoopProgress::strand: usize
 pub openjd_model::job::LoopProgress::values: indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>
 impl openjd_model::job::LoopProgress
+pub fn openjd_model::job::LoopProgress::for_strand(&openjd_model::job::Loop, usize, core::option::Option<&openjd_model::job::LoopStrandResults>) -> core::option::Option<Self>
 pub fn openjd_model::job::LoopProgress::new(&openjd_model::job::Loop) -> core::option::Option<Self>
 impl core::clone::Clone for openjd_model::job::LoopProgress
 pub fn openjd_model::job::LoopProgress::clone(&self) -> openjd_model::job::LoopProgress
@@ -1210,6 +1231,8 @@ impl core::marker::StructuralPartialEq for openjd_model::job::LoopResult
 pub struct openjd_model::job::LoopStart
 pub openjd_model::job::LoopStart::first_while: core::option::Option<bool>
 pub openjd_model::job::LoopStart::initial: indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>
+impl openjd_model::job::LoopStart
+pub fn openjd_model::job::LoopStart::has_iterations(&self) -> bool
 impl core::clone::Clone for openjd_model::job::LoopStart
 pub fn openjd_model::job::LoopStart::clone(&self) -> openjd_model::job::LoopStart
 impl core::cmp::PartialEq for openjd_model::job::LoopStart
@@ -1221,6 +1244,19 @@ pub fn openjd_model::job::LoopStart::hash<H: core::hash::Hasher>(&self, &mut H)
 impl core::marker::StructuralPartialEq for openjd_model::job::LoopStart
 impl serde_core::ser::Serialize for openjd_model::job::LoopStart
 pub fn openjd_model::job::LoopStart::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub struct openjd_model::job::LoopStrandResults
+impl openjd_model::job::LoopStrandResults
+pub fn openjd_model::job::LoopStrandResults::ended(&self) -> usize
+pub fn openjd_model::job::LoopStrandResults::held_bytes(&self) -> usize
+pub fn openjd_model::job::LoopStrandResults::is_ended(&self, usize) -> bool
+pub fn openjd_model::job::LoopStrandResults::strand_count(&self) -> usize
+impl core::clone::Clone for openjd_model::job::LoopStrandResults
+pub fn openjd_model::job::LoopStrandResults::clone(&self) -> openjd_model::job::LoopStrandResults
+impl core::cmp::PartialEq for openjd_model::job::LoopStrandResults
+pub fn openjd_model::job::LoopStrandResults::eq(&self, &openjd_model::job::LoopStrandResults) -> bool
+impl core::fmt::Debug for openjd_model::job::LoopStrandResults
+pub fn openjd_model::job::LoopStrandResults::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::job::LoopStrandResults
 pub struct openjd_model::job::OptionalEntryNotFound
 pub openjd_model::job::OptionalEntryNotFound::environment: alloc::string::String
 pub openjd_model::job::OptionalEntryNotFound::step_template_dependency_index: usize
@@ -1328,7 +1364,8 @@ pub struct openjd_model::job::PendingLoopBinding
 pub openjd_model::job::PendingLoopBinding::bound: openjd_model::job::GroupState<u32>
 pub openjd_model::job::PendingLoopBinding::enablement: openjd_model::job::GroupState<()>
 pub openjd_model::job::PendingLoopBinding::producers: alloc::vec::Vec<alloc::string::String>
-pub openjd_model::job::PendingLoopBinding::start: openjd_model::job::GroupState<openjd_model::job::LoopStart>
+pub openjd_model::job::PendingLoopBinding::start: openjd_model::job::GroupState<alloc::vec::Vec<openjd_model::job::LoopStart>>
+pub openjd_model::job::PendingLoopBinding::strand_enumeration: openjd_model::job::GroupState<core::option::Option<openjd_model::job::StepParameterSpace>>
 impl core::clone::Clone for openjd_model::job::PendingLoopBinding
 pub fn openjd_model::job::PendingLoopBinding::clone(&self) -> openjd_model::job::PendingLoopBinding
 impl core::cmp::PartialEq for openjd_model::job::PendingLoopBinding
@@ -1489,6 +1526,7 @@ pub fn openjd_model::job::StepEnvironmentStatuses::deserialize<__D>(__D) -> core
 pub struct openjd_model::job::StepInputs
 impl openjd_model::job::StepInputs
 pub fn openjd_model::job::StepInputs::add_loop_producer(&mut self, &openjd_model::job::Loop, openjd_model::job::LoopProducerState<'_>) -> core::result::Result<(), openjd_model::error::ModelError>
+pub fn openjd_model::job::StepInputs::add_loop_producer_within(&mut self, &openjd_model::job::Loop, openjd_model::job::LoopProducerState<'_>, core::option::Option<usize>) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::StepInputs::add_producer(&mut self, &openjd_model::job::Step, openjd_model::job::ProducerState<'_>) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::StepInputs::add_producer_within(&mut self, &openjd_model::job::Step, openjd_model::job::ProducerState<'_>, core::option::Option<usize>) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::StepInputs::add_tasks_known_within(&mut self, &openjd_model::job::Step, core::option::Option<usize>) -> core::result::Result<(), openjd_model::error::ModelError>
@@ -1556,8 +1594,12 @@ impl serde_core::ser::Serialize for openjd_model::job::SupersedingEnvironment
 pub fn openjd_model::job::SupersedingEnvironment::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::SupersedingEnvironment
 pub fn openjd_model::job::SupersedingEnvironment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub const openjd_model::job::STRAND_BYTES: u128
+pub const openjd_model::job::STRAND_VALUE_BYTES: u128
 pub const openjd_model::job::TASK_FAILED_FLAG_BYTES: u128
 pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
+pub fn openjd_model::job::strand_charge(u64, u64) -> u128
+pub fn openjd_model::job::strand_label(&openjd_model::types::TaskParameterSet) -> alloc::string::String
 pub fn openjd_model::job::task_failed_fits(&openjd_model::job::Step, core::option::Option<usize>) -> bool
 pub type openjd_model::job::MapPath<'a, E> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<openjd_expr::value::ExprValue, E>
 pub mod openjd_model::outputs
@@ -2696,6 +2738,7 @@ pub openjd_model::template::StepLoop::enable_if: core::option::Option<openjd_mod
 pub openjd_model::template::StepLoop::loop_definition: openjd_model::template::LoopDefinition
 pub openjd_model::template::StepLoop::name: alloc::string::String
 pub openjd_model::template::StepLoop::output_variables: core::option::Option<alloc::vec::Vec<openjd_model::template::LoopOutputVariableDefinition>>
+pub openjd_model::template::StepLoop::parameter_space: core::option::Option<openjd_model::template::StepParameterSpaceDefinition>
 impl openjd_model::template::StepLoop
 pub fn openjd_model::template::StepLoop::body(&self) -> &[openjd_model::template::StepTemplate]
 pub fn openjd_model::template::StepLoop::output_variables_list(&self) -> &[openjd_model::template::LoopOutputVariableDefinition]
@@ -3635,6 +3678,7 @@ pub fn openjd_model::advance_step_binding(&openjd_model::template::JobTemplate, 
 pub fn openjd_model::attach_step_inputs(&openjd_model::job::Step, &openjd_model::job::StepInputs) -> core::result::Result<openjd_model::job::Step, openjd_model::error::ModelError>
 pub fn openjd_model::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::check_environment_templates(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> core::result::Result<alloc::vec::Vec<openjd_model::SubmissionWarning>, openjd_model::error::ModelError>
+pub fn openjd_model::collect_loop_outputs(&openjd_model::job::Job, usize, openjd_model::job::LoopStrandResults) -> core::result::Result<indexmap::map::IndexMap<alloc::string::String, openjd_expr::value::ExprValue>, openjd_model::job::LoopError>
 pub fn openjd_model::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::create_job(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
@@ -3642,13 +3686,15 @@ pub fn openjd_model::decode_environment_template(serde_json::value::Value, core:
 pub fn openjd_model::decode_job_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::JobTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::decode_job_template_with_warnings(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<(openjd_model::template::JobTemplate, alloc::vec::Vec<openjd_model::SubmissionWarning>), openjd_model::error::ModelError>
 pub fn openjd_model::decode_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::parse::DecodedTemplate, openjd_model::error::ModelError>
-pub fn openjd_model::end_without_iterations(&openjd_model::template::JobTemplate, &openjd_model::job::Job, usize) -> core::result::Result<openjd_model::job::LoopResult, openjd_model::job::LoopError>
+pub fn openjd_model::end_strand(&openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &mut openjd_model::job::LoopStrandResults, usize, openjd_model::job::LoopResult) -> core::result::Result<(), openjd_model::job::LoopError>
+pub fn openjd_model::end_without_iterations(&openjd_model::template::JobTemplate, &openjd_model::job::Job, usize, usize) -> core::result::Result<openjd_model::job::LoopResult, openjd_model::job::LoopError>
 pub fn openjd_model::evaluate_iteration_boundary(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::LoopProgress, &openjd_model::job::StepInputs) -> core::result::Result<openjd_model::job::BoundaryOutcome, openjd_model::job::LoopError>
 pub fn openjd_model::evaluate_job_output(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::StepInputs) -> core::result::Result<core::option::Option<openjd_expr::value::ExprValue>, openjd_model::error::ModelError>
 pub fn openjd_model::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job_output_inputs(&openjd_model::job::Job, usize) -> alloc::vec::Vec<alloc::string::String>
 pub fn openjd_model::known_environment_statuses(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> alloc::vec::Vec<openjd_model::job::StepEnvironmentStatuses>
 pub fn openjd_model::loop_inputs(&openjd_model::template::JobTemplate, usize) -> alloc::vec::Vec<alloc::string::String>
+pub fn openjd_model::loop_strand_results(&openjd_model::job::Job, usize) -> core::result::Result<openjd_model::job::LoopStrandResults, openjd_model::error::ModelError>
 pub fn openjd_model::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub fn openjd_model::start_iteration(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext, &openjd_model::job::Job, usize, &openjd_model::job::LoopProgress, &openjd_model::job::StepInputs, u64) -> core::result::Result<openjd_model::job::LoopIteration, openjd_model::job::BindingError>

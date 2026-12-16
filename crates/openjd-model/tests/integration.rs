@@ -39,6 +39,8 @@ mod test_control_flow_job_env_names;
 mod test_control_flow_job_outputs;
 #[path = "integration/test_control_flow_job_types.rs"]
 mod test_control_flow_job_types;
+#[path = "integration/test_control_flow_loop_strands.rs"]
+mod test_control_flow_loop_strands;
 #[path = "integration/test_control_flow_loops_running.rs"]
 mod test_control_flow_loops_running;
 #[path = "integration/test_control_flow_loops_validation.rs"]

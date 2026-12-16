@@ -2222,11 +2222,14 @@ Steps run once per iteration: each iteration has an instance of every body Step,
 a `job::Step` bound by the same core as a top-level Step (`bind_step`, over a `StepSite`
 that names the Step's template, its location, its error path, and for an instance its
 iteration's `Loop.*` values). The caller keeps the loop's progress between iterations,
-as it keeps a Step's state. The functions are in `create_job/loops.rs`.
+as it keeps a Step's state. A loop with a `parameterSpace` runs one strand of iterations
+per combination (§ Strands, below); every rule of this section applies to each strand. The
+functions are in `create_job/loops.rs`.
 
 #### Loop binding
 
-`create_job` and `advance_loop_binding` bind a loop with three groups, in order:
+`create_job` and `advance_loop_binding` bind a loop with four groups, in order (the third
+only for a loop with a `parameterSpace`):
 
 1. **Enablement** (`MaterializationGroup::Enablement`): `enableIf`, an expression field
    of type `bool` evaluated as a Step's is (see Step input binding), with `Step.Name` the
@@ -2236,22 +2239,37 @@ as it keeps a Step's state. The functions are in `create_job/loops.rs`.
    from 1 to 1,000 (`maxIterations must be from 1 to 1000; it is <n>.`, with the
    expression on a line after it for a format string). It reads no `Steps.*` symbol, so it
    is evaluated as soon as `enableIf` is `true`.
-3. **Start** (`LoopStart`): each variable's `initial`, in declaration order, with its
+3. **Strand enumeration** (`StrandEnumeration`): the `parameterSpace`, resolved as a
+   Step's Task enumeration group is (`ranges::resolve_parameter_space_by_field`, then the
+   `StepParameterSpaceIterator` for its association checks), with errors at
+   `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` or
+   `steps[i] -> parameterSpace`, and then the strand limit (§ Limits, Strands). Its inputs
+   are the `Steps.*` symbols of its ranges. Once it has evaluated, the loop's strands are
+   known (`job::Loop::strands_known`), so its `TaskParam` lists are concrete, before its
+   start group (`LoopProducerState::StrandsKnown`). A strand is not a Task, so the
+   Task-count limits do not count it.
+4. **Start** (`LoopStart`): for each strand, in parameter-space iteration order, with
+   `Loop.Param.*` and `RawLoop.Param.*` holding the strand's values (a `PATH` parameter
+   only as `RawLoop.Param.<N>`, a `path` in the submission path context): each variable's
+   `initial`, in declaration order, with its
    type as the target type, converted with EXPR's implicit coercion and checked against
    its constraints (messages prefixed `Loop variable '<V>': `), a RANGE_EXPR value's
    lengths in its canonical form and as written, as a job output's are
    ([job-outputs.md](job-outputs.md) step 3), which also holds for `next` and for a loop
    output's `value`; then
-   `CallerLimits::max_loop_memory_bytes` after each of them, then
-   `CallerLimits::max_loop_value_bytes` on the initial values (see Limits); then, for a
-   `while` loop, the first `while` with `Loop.Iteration` 0 and the initial values. Its
-   inputs are the `Steps.*` symbols of the `initial`s and the `while`. `while` and
+   `CallerLimits::max_loop_memory_bytes` after each of them, counting every strand's values
+   so far, then `CallerLimits::max_loop_value_bytes` on the strand's initial values (see
+   Limits); then, for a `while` loop, the first `while` with `Loop.Iteration` 0 and the
+   initial values. Its inputs are the `Steps.*` symbols of the `initial`s and the `while`,
+   and strand enumeration's result: while that group waits, this one waits on its inputs
+   too. A message about one strand of a loop with a `parameterSpace` ends with
+   `(strand [<label>])`. `while` and
    `until` are expression fields of type `bool`, evaluated and reported as an `enableIf`
    is (at `steps[i] -> loop -> while` or `-> until`); `maxIterations`, `initial`, `next`,
    and the output `value`s are format strings.
 
 A group whose inputs are concrete at Job creation is evaluated then, and a failure in any
-of the three fails `create_job` (it is reported alone, as an `enableIf` error is). Later,
+of them fails `create_job` (it is reported alone, as an `enableIf` error is). Later,
 `advance_loop_binding(job_template, job_parameter_values, ctx, job, loop_index, inputs)`
 evaluates the rest as the loop's dependencies (`job::Loop::input_producers()`) become
 known, and returns the loop `PendingInputs` with more known, `Bound`, or `Skipped`, or a
@@ -2262,19 +2280,29 @@ found when iteration 0 starts (RFC 0013 Open Question 6). A body Step's Tasks ar
 counted in `max_task_count` at creation, and the `minLength` of a loop's `APPEND` outputs
 is never checked there.
 
-A bound loop whose first `while` is `false` has zero iterations
-(`BoundLoop::has_iterations`): once its dependencies are satisfied, the caller calls
-`end_without_iterations(job_template, job, loop_index)`, which checks each `APPEND` output's `minLength`
-against `[]` and gives a `LoopResult` with zero iterations, each `LAST` output `null`, and
-each `APPEND` output `[]`.
+A bound loop holds, in `BoundLoop`, its `max_iterations`, its `parameter_space` (the strand
+enumeration result, `None` without a `parameterSpace`), and `strands`, one `LoopStart`
+(`initial` values and first `while`) per strand by position: exactly one for a loop without
+a `parameterSpace`. `BoundLoop::strand_parameters(s)` gives strand `s`'s loop parameter
+values, in declaration order, from the space by random access, so the Job does not hold a
+copy of them per strand. A strand whose first `while` is `false` has zero iterations
+(`LoopStart::has_iterations`): once the loop's dependencies are satisfied, the caller calls
+`end_without_iterations(job_template, job, loop_index, strand)`, which checks each `APPEND`
+output's `minLength` against `[]` and gives a `LoopResult` with zero iterations, each
+`LAST` output `null`, and each `APPEND` output `[]`.
 
 `job::Loop::tasks_known()` is `Some(0)` for a skipped loop and `None` otherwise, since a
-loop's Tasks are not known until it ends. `job::Loop::binding_report()` reports the three
-groups as `job::Step::binding_report()` does a Step's.
+loop's Tasks are not known until it ends. `job::Loop::binding_report()` reports the groups
+as `job::Step::binding_report()` does a Step's (strand enumeration is `Known` for a loop
+without a `parameterSpace`).
 
 #### Iterations
 
-`LoopProgress::new(&job_loop)` gives iteration 0 with the `initial` values and no outputs.
+`LoopProgress::for_strand(&job_loop, strand, results)` gives strand `strand`'s iteration
+0 with its `initial` values and no outputs, and in `other_strands_bytes` what `results`, the
+loop's `LoopStrandResults` so far, holds (§ Limits); `LoopProgress::new(&job_loop)` is
+strand 0 with nothing held elsewhere, the only strand of a loop without a
+`parameterSpace`.
 Every loop function that takes a `LoopProgress` checks its shape: exactly the loop's
 variables, each of its declared type, and exactly its outputs (`LAST` `null` or of its
 type, `APPEND` a list of its type); anything else is a caller error, so a progress
@@ -2292,15 +2320,20 @@ per body Step, in body order.
   `StepInputs::add_producer`, `attach_step_inputs`, and `Step::input_producers()` work
   on it unchanged, and `Steps.<Body>.*` within the iteration needs no new symbol form.
   `Step.Name` in an instance is the body Step's name (plan A20).
-  `LoopIteration::instance_name(j)` is `<Loop>[<N>].<Step>`, and a `BindingError` from
-  an instance names it so.
+  `LoopIteration::instance_name(j)` is `<Loop>[<N>].<Step>`, or
+  `<Loop>[<label>][<N>].<Step>` in a loop with a `parameterSpace`, where the label is
+  the strand's parameters as `<Name>=<value>, ...` (`job::strand_label`, each value as it
+  displays, a string or path without quotes), and a `BindingError` from an instance names
+  it so. `LoopIteration::strand` is the strand's position and `strand_label` its label.
 - Its symbol table is the job table, `Step.Name`, the iteration's `Loop.Iteration`,
-  `Loop.<V>`, and `RawLoop.<V>`, and the concrete `Steps.*` values its groups read. A
-  variable whose type is or contains `path` has only `RawLoop.<V>` there, in the
-  submission path context. When the instance is bound, a path-typed variable that its
-  worker-resolved fields read, as `Loop.<V>` or `RawLoop.<V>`, is stored in its
-  `resolved_symtab` as `RawLoop.<V>`, a `string` or list of strings, and recorded in
-  `job::Step::path_inputs`; the Session derives `Loop.<V>` from it (see
+  `Loop.<V>`, and `RawLoop.<V>`, its strand's `Loop.Param.<N>` and `RawLoop.Param.<N>`,
+  and the concrete `Steps.*` values its groups read. A variable whose type is or contains
+  `path`, and a `PATH` loop parameter, has only its `RawLoop` form there, in the
+  submission path context. When the instance is bound, a path-typed variable or `PATH`
+  loop parameter that its worker-resolved fields read, in either form, is stored in its
+  `resolved_symtab` as `RawLoop.<V>` (`RawLoop.Param.<N>`), a `string` or list of
+  strings, and recorded in `job::Step::path_inputs`; the Session derives `Loop.<V>`
+  (`Loop.Param.<N>`) from it (see
   [../sessions/session.md](../sessions/session.md)). `attach_step_inputs` keeps these
   records and replaces only the `Steps.*` ones.
 - Task-count limits apply per instance as its Tasks become known:
@@ -2333,8 +2366,8 @@ order:
    `APPEND` the `item` constraints on the new element (`check_element`) and `maxLength`
    on the grown list, then `max_loop_memory_bytes` with it in place of the output's value
    (see Limits). It becomes the iteration's value. Then the size limit.
-2. `until`, if present: `true` ends the loop, with no `next`, and it succeeds with `N + 1`
-   iterations once each `APPEND` output's `minLength` holds.
+2. `until`, if present: `true` ends the strand, with no `next`, and it succeeds with
+   `N + 1` iterations once each `APPEND` output's `minLength` holds.
 3. Every variable's `next`, each reading iteration `N`'s values, converted and checked
    against its constraints, then `max_loop_memory_bytes` with it in place of the
    variable's value. Then the size limit on the new values and the outputs so far
@@ -2346,8 +2379,12 @@ order:
    the expression when `maxIterations` is a format string).
 
 It returns `BoundaryOutcome::Continue(LoopProgress)` for iteration `N + 1`, or
-`Succeeded(LoopResult { iterations, ended_by, outputs })`. The first error stops it and
-fails the loop finally: a `LoopError` with the loop's name, the iteration, the field
+`Succeeded(LoopResult { iterations, ended_by, outputs })`, the strand's outputs. In a loop
+with a `parameterSpace` every expression reads the strand's `Loop.Param.*`, and the
+messages name the strand (`Loop 'L' strand [T=9] has run maxIterations (3) iterations
+without ending, so it fails.`). The first error stops it and fails the loop finally: a
+`LoopError` with the loop's name, the strand's label (`LoopError::strand`, `None` without a
+`parameterSpace`), the iteration, the field
 (`LoopErrorField`), and the error, a `ModelValidation` at the field's path
 (`steps[i] -> outputVariables[k] -> value`, `steps[i] -> loop -> until`,
 `steps[i] -> loop -> variables[k] -> next`, `steps[i] -> loop -> while`,
@@ -2356,18 +2393,53 @@ fails the loop finally: a `LoopError` with the loop's name, the iteration, the f
 a conversion or constraint error ends with a line holding the expression. A symbol a
 boundary expression reads that is not concrete in `inputs` is a caller error.
 
+Each strand's `LoopResult` goes to `end_strand(ctx, job, loop_index, &mut results,
+strand, result)`, which records it in the loop's `LoopStrandResults` (from
+`loop_strand_results(job, loop_index)`, one slot per strand), in any order, and checks
+`max_loop_memory_bytes` with the strand's outputs added (§ Limits). Once every strand has
+ended, `collect_loop_outputs(job, loop_index, results)` gives the loop's outputs: for a loop
+without a `parameterSpace` its one strand's, and for one with a `parameterSpace` each output
+the list of the strands' values in parameter-space iteration order (`[]` for zero strands),
+so an `APPEND` output is a ragged list of lists. It refuses a strand that has not ended.
+
 A loop's outputs reach its consumers like a Step's:
 `StepInputs::add_loop_producer(&job_loop, LoopProducerState::Succeeded { outputs })` (or
-`Skipped`) sets `Output.<V>` and `RawOutput.<V>` to each value itself, with no per-Task
-list; a path-typed output is held only in its `Raw` form and derived on the worker, unless
-it is `null`. `LoopProducerState::Given { outputs }` is the same for only the outputs
+`Skipped`) sets `Output.<V>` and `RawOutput.<V>` to each value, of the type
+`job::Loop::output_expr_type` gives (the declared type, or a list over the strands of it),
+with no per-Task list; a path-typed output is held only in its `Raw` form and derived on
+the worker, unless it is `null`. For a loop with a `parameterSpace` it also sets
+`TaskParam.<N>` and `TaskRawParam.<N>`, a list per loop parameter with one element per
+strand, as for a Step's Tasks, and `LoopProducerState::StrandsKnown` sets those alone once
+the strands are known. `add_loop_producer_within(.., max_eval_memory_bytes)` refuses those
+lists, concrete with no value, when they would take a `StepInputs` over the expression
+memory limit, as `add_producer_within` does a Step's. `LoopProducerState::Given { outputs }` is the same for only the outputs
 `outputs` holds; the others stay unknown (`openjd run --step-inputs`). As `add_producer`,
 it refuses an `ExprValue::Unresolved` value and a name the loop does not declare as a
 `ModelError::Compatibility`, and under
 `Succeeded` it refuses a `null` `LAST` output of an `until` loop, which ran at least one
-iteration (RFC 0013 §`Steps.*` in and around a loop); `Given` accepts one, for the `T?`
-type an `enableIf` gives it. `create_job` uses a skipped loop's `null`s for the Steps and job outputs
-that read it.
+iteration, and any `null` output of a loop with a `parameterSpace` (RFC 0013 §`Steps.*` in
+and around a loop); `Given` accepts one, for the `T?` type an `enableIf` gives it.
+`create_job` uses a skipped loop's `null`s, and the `TaskParam` lists of a loop whose
+strands are known, for the Steps and job outputs that read them.
+
+#### Strands
+
+A loop with a `parameterSpace` runs one strand per combination of it (RFC 0013 §Strands),
+each the loop of the sections above run on its own: its own `Loop.Param.*`, its own
+`Loop.Iteration` from 0, its own variable values and outputs, its own `while` or `until`,
+and `maxIterations` bounding it. A strand is named by its position in parameter-space
+iteration order (`LoopProgress::strand`, `LoopIteration::strand`), never by its parameter
+values, which need not be distinct; its label is for display. The loop's start group is
+evaluated for every strand at binding, so every strand's start values are held from then
+on. The caller runs the strands in any order: `openjd run` ends every strand with zero
+iterations first, then runs the others one after another in parameter-space order
+([../cli/run.md](../cli/run.md) § Loops). A strand with zero iterations is ended with
+`end_without_iterations` when the loop's dependencies are satisfied, whatever the pace of
+the others. A loop with zero strands has no start values and succeeds once its dependencies
+are satisfied: `collect_loop_outputs` gives `[]` for every output and no `minLength` is
+checked. Every error the loop functions return for a strand fails the loop, finally; the
+model never sees a Task attempt, so whether the other strands go on after a recoverable
+failure of a strand's Tasks is the caller's choice (RFC 0013 §Failure, Strands).
 
 #### Failure, recovery, and consumption
 
@@ -2383,8 +2455,9 @@ for a caller error, whose group is always `Enablement`). A body Step instance's 
 `BindingSubject::Step` (`Step 'L[0].B' failed in its Task enumeration group:`).
 
 `job::Loop::expression_inputs(job_template, &LoopExpression)` lists the `Steps.*` symbols
-that one of the loop's expressions (`enableIf`, an `initial`, `while`, `until`, a `next`,
-or an output `value`) references, by symbol collection, so a scheduler that allows
+that one of the loop's expressions (`enableIf`, the `parameterSpace`, an `initial`,
+`while`, `until`, a `next`, or an output `value`) references, by symbol collection, so a
+scheduler that allows
 re-runs can mark them consumed when it evaluates the field (RFC 0013 §Retries and
 re-runs, RFC 0012 rule 3).
 
@@ -2548,6 +2621,63 @@ counts every copy in the running instance's table twice more: one body Step whos
 holds only `Loop.V` (r = 1) is refused with 5 Step Environments at 1,024-character spellings
 (12 + 18 = 30), and with 161 at short ones (12 + 330 = 342). Either way it departs from §Limits
 item 4's MUST in those templates.
+
+**Strands.** In a loop with a `parameterSpace`:
+
+- `max_loop_value_bytes` applies to each strand on its own, counting the strand's own
+  values, as RFC 0013 §Limits item 4's floor does, so a loop with `n` strands may hold `n`
+  times it. Its message names the strand: `Loop 'L' strand [T=22]: the strand's loop
+  variable and loop output values total 24 bytes, over the limit of 23 bytes.`
+- `max_loop_memory_bytes` counts the whole loop. At binding each `initial` is counted with
+  every strand's values so far. While a strand runs, its checks add
+  `LoopProgress::other_strands_bytes`, which `LoopProgress::for_strand` takes from the
+  loop's `LoopStrandResults::held_bytes`: every strand's start values, which the bound loop
+  holds for the whole run, and the outputs of the strands that have ended, which
+  `end_strand` adds as each ends and checks there (`LoopErrorField::ValueSize`).
+- **The strand limit** (RFC 0013 §Limits item 6, a scheduler's limit on strands) is
+  `job::strand_charge(strands, values)` within the expression memory limit
+  (`CallerLimits::max_eval_memory_bytes`, EXPR's default of 100,000,000 bytes when unset),
+  checked when the strand enumeration group is evaluated, where `values` is the loop's
+  number of loop parameters plus loop outputs. `strand_charge` is the one charge for a
+  strand: `STRAND_BYTES` (8,192) per strand and `STRAND_VALUE_BYTES` (512) per value per
+  strand, saturating. Over it the group fails, finally, at `steps[i] -> parameterSpace`:
+  `Loop 'L' has 11 strands, over this implementation's limit on strands: at 9216 bytes a
+  strand (8192 for the strand and 512 for each of its 2 loop parameters and outputs) they
+  are charged 101376 bytes, more than the expression memory limit of 92160 bytes (RFC 0013
+  §Limits item 6).` At the default limit a loop with one parameter and one output has at
+  most 10,850 strands, and one with 16 parameters and 32 outputs at most 3,051. `openjd run`
+  also charges `strand_charge(1, 0)` to its history budget for each strand that ends
+  ([../cli/run.md](../cli/run.md) § Loops, Limits).
+
+The two constants are the worst costs measured per strand, rounded up: peak RSS
+(`getrusage` `ru_maxrss` of the child) of a release `openjd run` of this implementation at
+1,000 and 10,000 strands, with an `INT` parameter `I` over `0-<n-1>` and the Action `true`;
+the cost per strand is the difference divided by 9,000. Measured on an aarch64 Linux host:
+
+| Path | 1,000 strands | 10,000 strands | Per strand |
+|---|---|---|---|
+| Binding only: a `while` loop whose every strand's first `while` is false, one `INT` variable, one `APPEND` output | 11,740 KB | 19,980 KB | 937 B |
+| The same with 8 parameters (an association) | 11,752 KB | 19,728 KB | 907 B |
+| One iteration per strand, an `until` loop, a `LAST` and an `APPEND` output, plain output | 13,316 KB | 48,172 KB | 3,966 B |
+| The same with a Step Environment on the body Step that reads `Loop.Param.I` | 13,556 KB | 48,400 KB | 3,964 B |
+| The same with a consumer that reads `TaskParam.I`, both outputs (in its `parameterSpace`, its script, and a Step Environment) and a job output over them | 14,432 KB | 57,584 KB | 4,910 B |
+| One iteration per strand, `--output json` | 15,196 KB | 78,328 KB | 7,183 B |
+| Three iterations per strand, plain output | 18,392 KB | 105,300 KB | 9,888 B |
+| Three iterations per strand, `--output json` | 27,100 KB | 201,320 KB | 19,822 B |
+| Binding only, one `INT` variable and one `APPEND` output, no consumer | 11,480 KB | 19,972 KB | 966 B |
+| The same with a consumer of `TaskParam` and the output | 12,196 KB | 23,916 KB | 1,333 B |
+| Binding only, 8 parameters, consumer of all 8 `TaskParam` lists and one output | 14,296 KB | 43,772 KB | 3,354 B |
+| Binding only, 1 parameter and 8 `APPEND` outputs, consumer of all 9 lists | 15,708 KB | 56,604 KB | 4,653 B |
+
+`STRAND_BYTES` is the worst cost of a strand with one iteration, 7,183 bytes
+(`--output json`), rounded up; it covers binding (937 bytes) and the strand's iteration
+state and record. Each further iteration is charged to `openjd run`'s history budget, as
+for any loop. `STRAND_VALUE_BYTES` is the worst cost of one value of a list over the
+strands that a consumer reads, from the last four rows: (3,354 − 907) / 9 = 272 bytes for
+a `TaskParam` element and (4,653 − 966) / 9 = 410 bytes for an element of an `APPEND`
+output, rounded up to 512, the charge of a `TaskFailed` flag. A consumer's copies of the
+lists are its own, as for a Step's `TaskParam`, so a Job with many consumers of one large
+loop holds a copy in each.
 
 ### convert_environment
 
