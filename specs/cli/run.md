@@ -455,16 +455,27 @@ What the run records of which Tasks failed is bounded by the Actions it ran and 
 `max_eval_memory_bytes`, never by the Task count alone, since a Step whose Sessions could
 not enter an Environment has failed Tasks that never ran:
 
-* A Step that declares output variables places each Task's outputs, as any Step does, and
-  a failed Action advances an in-order placement past its Task
-  (`Simulator::record_failed_action`). A Step without them records each successful Action
-  once (`Placement::Successes`, one entry per Action however many Tasks its chunk holds,
-  with the Tasks it covers counted from its `CHUNK[INT]` value); a Task given more than
-  once with `--tasks` counts once. Every Task without a success failed: in a chunked Step, a
-  chunk that fails fails each of its Tasks (RFC 0012 §Chunked Steps).
-* When a Task failed, the flags are built only when `job::task_failed_fits` says the
-  `TaskFailed` value fits that limit: from the placed outputs, or by walking a
-  `ChunkTaskIndex` for the successful Actions. Over it no flags are built, the Step's
+* An unchunked Step with output variables, or one whose Tasks are given with `--tasks`
+  or `--task-param`, places each Task's outputs as any Step does; a failed Action advances
+  an in-order placement past its Task (`Simulator::record_failed_action`). Any other such
+  Step (one without output variables, or a chunked one run from its parameter space)
+  records each successful Action once, with its outputs (`Placement::Successes`): one entry
+  per Action however many Tasks its chunk holds, the Tasks it covers counted from its
+  `CHUNK[INT]` value, and nothing for a failed one; an unchunked Step records just the
+  per-Task index of each success. A Task given more than once with `--tasks` counts once.
+  Every Task without a success failed: in a chunked Step, a chunk that fails fails each of
+  its Tasks (RFC 0012 §Chunked Steps).
+* When the Step finishes, the successful Actions are placed in per-Task order
+  (`resolve_successes`), and the flags of a Step one of whose Tasks failed are built, only
+  when `job::task_failed_fits` says the `TaskFailed` value fits that limit, or, for the
+  outputs, when every Task succeeded (the run has then done that much work). For a space of
+  the chunk parameter alone, a value's per-Task index is its position in the range, so each
+  successful chunk is placed directly, in time of its own Tasks. Otherwise the per-Task
+  iteration is walked once, with the successful Actions indexed by their other parameters'
+  values and their chunks' runs, so the index costs one entry per successful Action (per
+  Task of one only when a list chunk range repeats a value), and a Task of a failed chunk
+  costs only its flag. A Step none of whose Tasks succeeded is not walked. Over the limit no
+  flags are built and the outputs are kept for the result in run order, the Step's
   consumers get `SucceededWithFailedTasks { task_failed: None }`, and the model refuses
   `TaskFailed`: an expression that reads it fails with the model's message. The model also
   bounds the list it builds with the lists it holds.

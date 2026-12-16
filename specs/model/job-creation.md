@@ -2016,8 +2016,11 @@ producer. `add_producer(producer, state)` fills them, typed as RFC 0011 §The
   expression memory limit (`job::task_failed_fits` is `false`): a Step whose
   Sessions could not enter an Environment has a failed flag for every Task,
   including the ones that never ran, so the Task count alone sets their size.
-  Only `add_producer_within` takes `None`, and only over the limit, where it
-  refuses `TaskFailed` (below). It refuses a producer whose `onFailure` is not
+  Only `add_producer_within` takes `None`, and only when it refuses
+  `TaskFailed` (below): when the value alone is over the limit
+  (`task_failed_fits` is `false`), or with the producer's own `TaskParam`
+  lists and the lists already held; where it fits with those, `None` is a
+  caller error. It refuses a producer whose `onFailure` is not
   `CONTINUE` or that is not bound, flags not one per Task, and flags none of
   which is `true` (a producer whose Tasks all succeeded is added as
   `Succeeded`, with its outputs).
@@ -2057,7 +2060,8 @@ it is derived on the worker host. `add_producer` replaces a producer added
 before. `TasksKnown` on a skipped producer is the same as `Skipped`, since its
 `TaskParam` is concrete as `null` (and `tasks_known()` is `Some(0)`). It
 refuses, as a `ModelError::Compatibility`, a state that does not match the
-producer's binding, a `task_outputs` without one map per Task, a Task that
+producer's binding, a `task_outputs` without one map per Task (or none, for a
+producer that declares no output variables), a Task that
 lacks a declared output (under `Given`, one another Task has), a value for a name the
 Step does not declare, an `ExprValue::Unresolved`
 value at any depth of a list (an output value is concrete), and a value that does not convert. It does not check that the producer is a
