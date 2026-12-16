@@ -150,12 +150,13 @@ pub struct Step {
     pub environment_statuses: Option<StepEnvironmentStatuses>,            // ENV_PARAMS
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,       // ENV_PARAMS
     pub output_variables: Option<Vec<OutputVariable>>,   // CONTROL_FLOW
+    pub on_failure: StepFailurePolicy,                   // CONTROL_FLOW `onFailure`
     pub binding: StepBinding,                            // CONTROL_FLOW
     pub path_inputs: Vec<PathInput>,                     // CONTROL_FLOW
 }
 ```
 
-The three `CONTROL_FLOW` fields (RFC 0011, RFC 0012) are described in
+The four `CONTROL_FLOW` fields (RFC 0011, RFC 0012) are described in
 [CONTROL_FLOW fields](#control_flow-fields-rfc-0011-rfc-0012) below.
 
 `resolved_symtab` exists to transport symbol values across the network to the worker host
@@ -440,7 +441,13 @@ Deserialization does not re-check what binding guarantees when it writes these v
 its spelling parses to.
 
 `create_job` fills `output_variables` from the template's `outputVariables`
-(`OutputVariableDefinition::to_job_output_variable`). Under `CONTROL_FLOW` it binds each
+(`OutputVariableDefinition::to_job_output_variable`), and `on_failure` from its
+`onFailure` (`FAIL` when absent). `on_failure` serializes as `"onFailure": "CONTINUE"` and
+is left out when it is `FAIL`, so a Job without it serializes as before. A scheduler reads
+it to know whether a final failure of one of the Step's Tasks fails the Step (`FAIL`) or is
+caught (`CONTINUE`): the Step then runs all of its Tasks, succeeds, and gives its consumers
+`ProducerState::SucceededWithFailedTasks` when a Task failed (see
+[job-creation.md](job-creation.md) § StepInputs). Under `CONTROL_FLOW` it binds each
 Step as far as the values concrete at job creation allow, so `binding` is any of the three
 states, and `advance_step_binding` moves a pending Step on (see
 [job-creation.md](job-creation.md) § Step input binding). A `PendingInputs` Step keeps

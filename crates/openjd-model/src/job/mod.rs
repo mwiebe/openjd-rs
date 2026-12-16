@@ -78,7 +78,7 @@ pub use environment_status::{
 };
 
 use crate::template::RangeConstraint;
-use crate::types::JobParameterType;
+use crate::types::{JobParameterType, StepFailurePolicy};
 
 /// Hash the entries of a string-keyed map sorted by key, so that maps
 /// that compare equal (order-insensitively) hash identically regardless
@@ -274,6 +274,14 @@ pub struct Step {
     /// when it declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_variables: Option<Vec<OutputVariable>>,
+    /// What a final failure of one of the Step's Tasks does (`CONTROL_FLOW`,
+    /// the template's `onFailure`). [`StepFailurePolicy::Continue`] catches
+    /// it: the Step runs all of its Tasks and then succeeds, and a scheduler
+    /// gives its consumers
+    /// [`ProducerState::SucceededWithFailedTasks`] when a Task failed. Not
+    /// serialized when [`StepFailurePolicy::Fail`], the default.
+    #[serde(default, skip_serializing_if = "StepFailurePolicy::is_fail")]
+    pub on_failure: StepFailurePolicy,
     /// The Step's binding state (`CONTROL_FLOW`): [`StepBinding::Bound`]
     /// unless the Step is pending inputs or skipped. A pending Step keeps
     /// `parameter_space`, `host_requirements`, and `resolved_symtab` as

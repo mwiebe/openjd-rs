@@ -116,6 +116,20 @@ struct TaskRun {
     outputs: Option<openjd_sessions::action::ActionOutputs>,
 }
 
+/// What has failed the run's Session since it last started or was taken out
+/// of ending-only mode, which decides whether a Step whose `onFailure` is
+/// `CONTINUE` catches the failure ([`RunContext::catches_failure`]).
+#[derive(Debug, Default, Clone, Copy)]
+struct SessionFailures {
+    /// A Task's Action failed: it exited non-zero, reached its timeout,
+    /// failed for a directive or a missing output, or failed to set up.
+    task: bool,
+    /// An Environment failed to enter.
+    enter: bool,
+    /// An Environment failed to exit, which no `onFailure` catches.
+    exit: bool,
+}
+
 struct RunContext {
     session: Session,
     entered_envs: Vec<EnteredEnvironment>,
@@ -135,6 +149,8 @@ struct RunContext {
     /// reports it as for a Task that exits non-zero. Without CONTROL_FLOW
     /// the run stops with the error.
     control_flow: bool,
+    /// What failed the Session, for `onFailure: CONTINUE`.
+    failures: SessionFailures,
 }
 
 impl RunContext {
@@ -296,6 +312,7 @@ impl RunContext {
                     }
                 }
                 self.session_failed = true;
+                self.failures.enter = true;
                 self.failed_environment = Some(format!("its Environment '{name}' failed to enter"));
             }
         }
@@ -343,6 +360,7 @@ impl RunContext {
                         Some(format!("Environment '{}' failed to exit", entered.name));
                 }
                 self.session_failed = true;
+                self.failures.exit = true;
             }
         }
     }
@@ -381,6 +399,7 @@ impl RunContext {
                 eprintln!("ERROR: Step '{}': {e}", step.name);
                 self.tasks_run += 1;
                 self.session_failed = true;
+                self.failures.task = true;
                 return Ok(TaskRun {
                     duration: task_start.elapsed().as_secs_f64(),
                     succeeded: false,
@@ -400,12 +419,54 @@ impl RunContext {
         let succeeded = result.state == ActionState::Success;
         if !succeeded {
             self.session_failed = true;
+            self.failures.task = true;
         }
         Ok(TaskRun {
             duration,
             succeeded,
             outputs: result.outputs,
         })
+    }
+
+    /// Whether `step`'s `onFailure` catches what has failed the Session
+    /// (RFC 0011 §Continuing after Task failures item 2): in a
+    /// `CONTROL_FLOW` run, a Step whose `onFailure` is `CONTINUE` catches a
+    /// Task's failure and an Environment that failed to enter, which fails
+    /// each Task the Session was to run. An interruption cancels the Task,
+    /// and an Environment that failed to exit is not a Task's failure, so
+    /// neither is caught.
+    fn catches_failure(&self, step: &Step) -> bool {
+        self.control_flow
+            && step.on_failure == openjd_model::StepFailurePolicy::Continue
+            && self.session_failed
+            && !self.interrupted.load(Ordering::SeqCst)
+            && !self.failures.exit
+            && (self.failures.task || self.failures.enter)
+    }
+
+    /// End the work of a Session whose failure a Step's `onFailure:
+    /// CONTINUE` caught: a caught failure ends its Session as any Task's
+    /// failure does (RFC 0011 §Continuing after Task failures item 2), so
+    /// exit every Environment the Session entered, from the most recently
+    /// entered, and take the Session out of ending-only mode, so that it
+    /// runs the Step's other Tasks, and later Steps, as a new Session would,
+    /// entering their Environments again. Returns `false`, with the run
+    /// failed, when an Environment fails to exit, which no `onFailure`
+    /// catches, or when the run is interrupted.
+    async fn end_caught_session(&mut self) -> bool {
+        self.exit_environments_down_to(0).await;
+        if self.failures.exit || self.interrupted.load(Ordering::SeqCst) {
+            return false;
+        }
+        if self.session.state() == openjd_sessions::session::SessionState::ReadyEnding
+            && self.session.clear_ending_only().is_err()
+        {
+            return false;
+        }
+        self.session_failed = false;
+        self.failures = SessionFailures::default();
+        self.failed_environment = None;
+        true
     }
 
     fn record_interruption(&mut self) {
@@ -597,6 +658,7 @@ mod tests {
             tasks_run: 0,
             session_failed: false,
             failed_environment: None,
+            failures: SessionFailures::default(),
             preserved_dir: None,
             control_flow: false,
         };

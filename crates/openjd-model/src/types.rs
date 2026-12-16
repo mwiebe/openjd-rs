@@ -156,6 +156,45 @@ impl fmt::Display for OutputCollectMode {
     }
 }
 
+/// RFC 0011 `<StepFailurePolicy>`: what a final failure of one of a Step's
+/// Tasks does (`CONTROL_FLOW`, a Step's `onFailure`).
+///
+/// The template default is [`Fail`](Self::Fail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StepFailurePolicy {
+    /// The Step fails when one of its Tasks fails finally.
+    #[default]
+    Fail,
+    /// Each final failure of a Task is caught: the Step runs all of its
+    /// Tasks and then succeeds, its `Steps.<S>.Output.*` and `RawOutput.*`
+    /// values are `null` if a Task failed, and `Steps.<S>.TaskFailed` says
+    /// which Tasks failed (RFC 0011 §Continuing after Task failures).
+    Continue,
+}
+
+impl StepFailurePolicy {
+    /// Returns the canonical spec string (`FAIL` or `CONTINUE`).
+    pub fn as_spec_str(&self) -> &'static str {
+        match self {
+            Self::Fail => "FAIL",
+            Self::Continue => "CONTINUE",
+        }
+    }
+
+    /// Whether this is [`Fail`](Self::Fail), the default, which a
+    /// serialized Step omits.
+    pub fn is_fail(&self) -> bool {
+        *self == Self::Fail
+    }
+}
+
+impl fmt::Display for StepFailurePolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_spec_str())
+    }
+}
+
 /// Specification revision identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]

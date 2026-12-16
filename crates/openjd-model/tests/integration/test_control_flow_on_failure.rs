@@ -1,0 +1,544 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `CONTROL_FLOW` (RFC 0011 §Continuing after Task failures) `onFailure` and
+//! `Steps.<S>.TaskFailed`: decoding and validation, the `Steps.*` types a
+//! `CONTINUE` Step gives, its `StepInputs`, and step input binding and job
+//! outputs that read them.
+//!
+//! Failure tests assert the full error output (count, path, and message), as
+//! `AGENTS.md` § Test Quality Standard requires.
+
+use openjd_expr::ExprValue;
+use openjd_model::job::{ProducerState, StepInputs};
+use openjd_model::template::parse::decode_job_template_with_warnings;
+use openjd_model::{evaluate_job_output, CallerLimits, ModelError, StepFailurePolicy};
+
+use super::control_flow_binding_support::*;
+
+const CF: &str = "[EXPR, ENV_PARAMS, CONTROL_FLOW, TASK_CHUNKING]";
+
+/// A script that does nothing, indented for a Step's fields.
+const SCRIPT: &str = "    script: {actions: {onRun: {command: x}}}\n";
+
+/// The template of `steps`, a block YAML list, with `CF`'s extensions.
+fn tpl(steps: &str) -> String {
+    format!("{}steps:\n{steps}", header(CF))
+}
+
+/// Assert the complete validation error output of `template`.
+fn assert_errs(template: &str, errors: &[(&str, &str)]) {
+    assert_eq!(decode_err(template), expected(errors), "\n{template}");
+}
+
+/// A producer `P` with `onFailure: <policy>` (none when empty), and
+/// `p_fields`, and a consumer `C` that depends on it with `c_fields`.
+fn producer_consumer(policy: &str, p_fields: &str, c_fields: &str) -> String {
+    let on_failure = if policy.is_empty() {
+        String::new()
+    } else {
+        format!("    onFailure: {policy}\n")
+    };
+    tpl(&format!(
+        "  - name: P\n{on_failure}{p_fields}{SCRIPT}  - name: C\n    dependencies: [{{dependsOn: P}}]\n{c_fields}{SCRIPT}"
+    ))
+}
+
+// ── decoding and validation ───────────────────────────────────────
+
+#[test]
+fn on_failure_requires_control_flow() {
+    let template = format!(
+        "{}steps:\n  - name: P\n    onFailure: CONTINUE\n{SCRIPT}",
+        header("[EXPR, ENV_PARAMS]")
+    );
+    assert_errs(
+        &template,
+        &[(
+            "steps[0] -> onFailure",
+            "onFailure requires the CONTROL_FLOW extension.",
+        )],
+    );
+}
+
+#[test]
+fn on_failure_without_control_flow_is_reported_in_a_body_step_too() {
+    // Without CONTROL_FLOW the loop itself is reported, and its body Step's
+    // fields at their own paths.
+    let template = format!(
+        "{}steps:\n  - name: L\n    loop:\n      until: 'true'\n      maxIterations: 2\n      steps:\n        - name: W\n          onFailure: CONTINUE\n          script: {{actions: {{onRun: {{command: x}}}}}}\n",
+        header("[EXPR, ENV_PARAMS]")
+    );
+    assert_errs(
+        &template,
+        &[
+            (
+                "steps[0] -> loop",
+                "loop requires the CONTROL_FLOW extension (RFC 0013).",
+            ),
+            (
+                "steps[0] -> loop -> steps[0] -> onFailure",
+                "onFailure requires the CONTROL_FLOW extension.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn on_failure_values() {
+    for (policy, expected) in [
+        ("FAIL", Some(StepFailurePolicy::Fail)),
+        ("CONTINUE", Some(StepFailurePolicy::Continue)),
+    ] {
+        let jt = decode(&tpl(&format!(
+            "  - name: P\n    onFailure: {policy}\n{SCRIPT}"
+        )));
+        let step = jt.steps[0].as_step().unwrap();
+        assert_eq!(step.on_failure, expected);
+        assert_eq!(
+            step.continues_on_failure(),
+            expected == Some(StepFailurePolicy::Continue)
+        );
+    }
+    let jt = decode(&tpl(&format!("  - name: P\n{SCRIPT}")));
+    let step = jt.steps[0].as_step().unwrap();
+    assert_eq!(step.on_failure, None);
+    assert!(!step.continues_on_failure());
+}
+
+#[test]
+fn step_failure_policy_spelling() {
+    assert_eq!(StepFailurePolicy::default(), StepFailurePolicy::Fail);
+    for (policy, spelling, is_fail) in [
+        (StepFailurePolicy::Fail, "FAIL", true),
+        (StepFailurePolicy::Continue, "CONTINUE", false),
+    ] {
+        assert_eq!(policy.as_spec_str(), spelling);
+        assert_eq!(policy.to_string(), spelling);
+        assert_eq!(policy.is_fail(), is_fail);
+        assert_eq!(serde_json::to_value(policy).unwrap(), spelling);
+    }
+}
+
+#[test]
+fn on_failure_unknown_value() {
+    assert_eq!(
+        decode_err(&tpl(&format!("  - name: P\n    onFailure: IGNORE\n{SCRIPT}"))),
+        "Validation error: 'jobtemplate-2023-09' failed checks: steps[0] -> onFailure: unknown variant `IGNORE`, expected `FAIL` or `CONTINUE`"
+    );
+    // Matching is case-sensitive.
+    assert_eq!(
+        decode_err(&tpl(&format!("  - name: P\n    onFailure: continue\n{SCRIPT}"))),
+        "Validation error: 'jobtemplate-2023-09' failed checks: steps[0] -> onFailure: unknown variant `continue`, expected `FAIL` or `CONTINUE`"
+    );
+}
+
+#[test]
+fn a_loop_has_no_on_failure() {
+    let template = tpl(
+        "  - name: L\n    onFailure: CONTINUE\n    loop:\n      until: 'true'\n      maxIterations: 2\n      steps:\n        - name: W\n          script: {actions: {onRun: {command: x}}}\n",
+    );
+    assert_eq!(
+        decode_err(&template),
+        "Validation error: 'jobtemplate-2023-09' failed checks: steps[0]: steps entry 'L' has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no onFailure: give onFailure to the Steps of its body instead."
+    );
+}
+
+#[test]
+fn task_failed_needs_on_failure_continue() {
+    for (policy, why) in [("", "has no onFailure"), ("FAIL", "has onFailure: FAIL")] {
+        assert_errs(
+            &producer_consumer(policy, "", "    enableIf: 'Steps.P.TaskFailed'\n"),
+            &[(
+                "steps[1] -> enableIf",
+                &format!(
+                    "'Steps.P.TaskFailed': Step 'P' {why}, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one."
+                ),
+            )],
+        );
+    }
+}
+
+#[test]
+fn task_failed_follows_the_dependency_rule() {
+    let template = tpl(&format!(
+        "  - name: P\n    onFailure: CONTINUE\n{SCRIPT}  - name: C\n    enableIf: 'Steps.P.TaskFailed'\n{SCRIPT}"
+    ));
+    assert_errs(
+        &template,
+        &[(
+            "steps[1] -> enableIf",
+            "'Steps.P.TaskFailed': Step 'P' is not a direct dependency of Step 'C'. Add 'dependsOn: P' to its dependencies to read Steps.P.*.",
+        )],
+    );
+}
+
+#[test]
+fn a_loop_has_no_task_failed() {
+    let template = tpl(&format!(
+        "  - name: L\n    loop:\n      until: 'true'\n      maxIterations: 2\n      steps:\n        - name: W\n          onFailure: CONTINUE\n          script: {{actions: {{onRun: {{command: x}}}}}}\n  - name: C\n    dependencies: [{{dependsOn: L}}]\n    enableIf: 'Steps.L.TaskFailed'\n{SCRIPT}"
+    ));
+    assert_errs(
+        &template,
+        &[(
+            "steps[1] -> enableIf",
+            "'Steps.L.TaskFailed': 'L' is a loop, which has no onFailure, so it has no TaskFailed. Read a loop output, or the TaskFailed of a Step of its body from within the loop, instead.",
+        )],
+    );
+}
+
+#[test]
+fn task_failed_of_a_multi_task_step_is_a_list() {
+    assert_errs(
+        &producer_consumer(
+            "CONTINUE",
+            "    parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: 0-2}]}\n",
+            "    enableIf: 'Steps.P.TaskFailed'\n",
+        ),
+        &[(
+            "steps[1] -> enableIf",
+            "has type list[bool], which does not fit type bool; an expression field converts no type except int to float (Template Schemas §7.6).\n  Steps.P.TaskFailed",
+        )],
+    );
+}
+
+#[test]
+fn task_failed_types_by_shape() {
+    // bool, list[bool], and bool? (an enableIf accepts a bool? value).
+    decode(&producer_consumer(
+        "CONTINUE",
+        "",
+        "    enableIf: 'not Steps.P.TaskFailed'\n",
+    ));
+    decode(&producer_consumer(
+        "CONTINUE",
+        "    parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: 0-2}]}\n",
+        "    enableIf: 'any(Steps.P.TaskFailed)'\n    parameterSpace:\n      taskParameterDefinitions:\n        - name: J\n          type: INT\n          range: '{{[Steps.P.TaskParam.I[i] for i in range(len(Steps.P.TaskFailed)) if Steps.P.TaskFailed[i]]}}'\n",
+    ));
+    decode(&producer_consumer(
+        "CONTINUE",
+        "    enableIf: 'true'\n",
+        "    enableIf: 'Steps.P.TaskFailed'\n",
+    ));
+    // A list[bool] is not an int.
+    assert_errs(
+        &producer_consumer(
+            "CONTINUE",
+            "    parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: 0-2}]}\n",
+            "    let: ['n = Steps.P.TaskFailed + 1']\n",
+        ),
+        &[(
+            "steps[1] -> let[0]",
+            "Invalid expression in let binding 'n': Cannot use '+' operator with list[bool] and int\n  n = Steps.P.TaskFailed + 1\n      ~~~~~~~~~~~~~~~~~~~^~~",
+        )],
+    );
+}
+
+#[test]
+fn a_continue_steps_output_is_optional() {
+    // The Output of a CONTINUE Step is null after a failure, so the
+    // null-discard warning covers it, as it covers a skipped Step's.
+    let template = tpl(&format!(
+        "  - name: P\n    onFailure: CONTINUE\n    outputVariables: [{{name: Count, type: INT}}]\n{SCRIPT}  - name: C\n    dependencies: [{{dependsOn: P}}]\n    script: {{actions: {{onRun: {{command: x, args: ['{{{{Steps.P.Output.Count}}}}']}}}}}}\n"
+    ));
+    let value: serde_json::Value = serde_saphyr::from_str(&template).unwrap();
+    let (_, warnings) =
+        decode_job_template_with_warnings(value, Some(SUPPORTED), &CallerLimits::default())
+            .unwrap_or_else(|e| panic!("{e}\n{template}"));
+    let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        warnings,
+        ["steps[1] -> script -> actions -> onRun -> args[0]: Expression 'Steps.P.Output.Count' can be null and reads Steps.P.Output.Count, which can be null; here a null drops the list item. Handle the null with an 'or' default, such as 'Steps.P.Output.Count or <default>', or a conditional expression whose branches cannot be null."],
+        "\n{template}"
+    );
+}
+
+// ── StepInputs ────────────────────────────────────────────────────
+
+/// A Job with CONTINUE producers `One` (one Task, output `X`), `Many`
+/// (Tasks 0-2, output `X`), and `Zero` (zero Tasks), and `Fail`, whose
+/// onFailure is the default.
+fn producers() -> Fixture {
+    Fixture::new(
+        &tpl(&format!(
+            "  - name: One\n    onFailure: CONTINUE\n    outputVariables: [{{name: X, type: INT}}]\n{SCRIPT}  - name: Many\n    onFailure: CONTINUE\n    parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-2}}]}}\n    outputVariables: [{{name: X, type: INT}}]\n{SCRIPT}  - name: Zero\n    onFailure: CONTINUE\n    parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: '{{{{[]}}}}'}}]}}\n{SCRIPT}  - name: Fail\n    outputVariables: [{{name: X, type: INT}}]\n{SCRIPT}"
+        )),
+        &[],
+    )
+}
+
+#[test]
+fn the_job_step_keeps_on_failure() {
+    let job = producers().job();
+    assert_eq!(step(&job, "Many").on_failure, StepFailurePolicy::Continue);
+    assert_eq!(step(&job, "Fail").on_failure, StepFailurePolicy::Fail);
+    // Serialized only when CONTINUE.
+    let many = serde_json::to_value(step(&job, "Many")).unwrap();
+    assert_eq!(many["onFailure"], "CONTINUE");
+    let fail = serde_json::to_value(step(&job, "Fail")).unwrap();
+    assert!(fail.get("onFailure").is_none(), "{fail}");
+    let back: openjd_model::job::Step = serde_json::from_value(many).unwrap();
+    assert_eq!(back.on_failure, StepFailurePolicy::Continue);
+}
+
+#[test]
+fn succeeded_gives_task_failed_false_for_each_task() {
+    let job = producers().job();
+    let mut inputs = StepInputs::new();
+    succeeded(
+        &mut inputs,
+        &job,
+        "One",
+        &[outputs(&[("X", ExprValue::Int(1))])],
+    );
+    let many: Vec<_> = (0..3)
+        .map(|i| outputs(&[("X", ExprValue::Int(i))]))
+        .collect();
+    succeeded(&mut inputs, &job, "Many", &many);
+    succeeded(&mut inputs, &job, "Zero", &[]);
+    succeeded(
+        &mut inputs,
+        &job,
+        "Fail",
+        &[outputs(&[("X", ExprValue::Int(1))])],
+    );
+    assert_eq!(
+        inputs.get("Steps.One.TaskFailed"),
+        Some(&ExprValue::Bool(false))
+    );
+    assert_eq!(
+        inputs.get("Steps.Many.TaskFailed"),
+        Some(&ExprValue::ListBool(vec![false, false, false]))
+    );
+    assert_eq!(
+        inputs.get("Steps.Zero.TaskFailed"),
+        Some(&ExprValue::ListBool(vec![]))
+    );
+    assert_eq!(inputs.get("Steps.One.Output.X"), Some(&ExprValue::Int(1)));
+    // A Step whose onFailure is FAIL has none.
+    assert_eq!(inputs.get("Steps.Fail.TaskFailed"), None);
+    assert!(!inputs.is_concrete("Steps.Fail.TaskFailed"));
+}
+
+#[test]
+fn succeeded_with_failed_tasks_gives_null_outputs() {
+    let job = producers().job();
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer(
+            step(&job, "Many"),
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: &[false, true, false],
+            },
+        )
+        .unwrap();
+    inputs
+        .add_producer(
+            step(&job, "One"),
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: &[true],
+            },
+        )
+        .unwrap();
+    for sym in [
+        "Steps.Many.Output.X",
+        "Steps.Many.RawOutput.X",
+        "Steps.One.Output.X",
+        "Steps.One.RawOutput.X",
+    ] {
+        assert_eq!(inputs.get(sym), Some(&ExprValue::Null), "{sym}");
+    }
+    assert_eq!(
+        inputs.get("Steps.Many.TaskFailed"),
+        Some(&ExprValue::ListBool(vec![false, true, false]))
+    );
+    assert_eq!(
+        inputs.get("Steps.One.TaskFailed"),
+        Some(&ExprValue::Bool(true))
+    );
+    // Its TaskParam lists are given too, aligned with TaskFailed.
+    assert_eq!(
+        inputs.get("Steps.Many.TaskParam.I"),
+        Some(&ExprValue::ListInt(vec![0, 1, 2]))
+    );
+}
+
+#[test]
+fn succeeded_with_failed_tasks_refuses_a_mismatched_state() {
+    let job = producers().job();
+    let add = |name: &str, task_failed: &[bool]| {
+        StepInputs::new()
+            .add_producer(
+                step(&job, name),
+                ProducerState::SucceededWithFailedTasks { task_failed },
+            )
+            .unwrap_err()
+            .to_string()
+    };
+    let compatibility = |m: &str| ModelError::Compatibility(m.to_string()).to_string();
+    assert_eq!(
+        add("Fail", &[true]),
+        compatibility(
+            "Step 'Fail' does not have onFailure: CONTINUE, so it cannot succeed with failed Tasks."
+        )
+    );
+    assert_eq!(
+        add("Many", &[true]),
+        compatibility("Step 'Many' has 3 Tasks, but failure flags were given for 1.")
+    );
+    assert_eq!(
+        add("Many", &[false, false, false]),
+        compatibility(
+            "Step 'Many': no Task is flagged as failed; give a Step whose Tasks all succeeded as succeeded, with their outputs."
+        )
+    );
+}
+
+#[test]
+fn task_failed_is_not_concrete_before_the_step_completes() {
+    let job = producers().job();
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer(step(&job, "Many"), ProducerState::TasksKnown)
+        .unwrap();
+    assert!(!inputs.is_concrete("Steps.Many.TaskFailed"));
+    // Given outputs say nothing of which Tasks failed.
+    let given: Vec<_> = (0..3)
+        .map(|i| outputs(&[("X", ExprValue::Int(i))]))
+        .collect();
+    inputs
+        .add_producer(
+            step(&job, "Many"),
+            ProducerState::Given {
+                task_outputs: &given,
+            },
+        )
+        .unwrap();
+    assert!(inputs.is_concrete("Steps.Many.Output.X"));
+    assert!(!inputs.is_concrete("Steps.Many.TaskFailed"));
+}
+
+#[test]
+fn a_skipped_steps_task_failed_is_null() {
+    let f = Fixture::new(
+        &tpl(&format!(
+            "  - name: P\n    enableIf: 'false'\n    onFailure: CONTINUE\n{SCRIPT}"
+        )),
+        &[],
+    );
+    let job = f.job();
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer(step(&job, "P"), ProducerState::Skipped)
+        .unwrap();
+    assert_eq!(inputs.get("Steps.P.TaskFailed"), Some(&ExprValue::Null));
+}
+
+// ── binding and job outputs ───────────────────────────────────────
+
+#[test]
+fn a_consumer_binds_its_tasks_from_task_failed() {
+    let f = Fixture::new(
+        &producer_consumer(
+            "CONTINUE",
+            "    parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: 0-3}]}\n",
+            "    parameterSpace:\n      taskParameterDefinitions:\n        - name: J\n          type: INT\n          range: '{{[Steps.P.TaskParam.I[i] for i in range(len(Steps.P.TaskFailed)) if Steps.P.TaskFailed[i]]}}'\n",
+        ),
+        &[],
+    );
+    let mut job = f.job();
+    assert_eq!(
+        step(&job, "C").input_symbols(),
+        // P's TaskParam is concrete at creation; its TaskFailed is not.
+        ["Steps.P.TaskFailed"]
+    );
+    // Not bound while TaskFailed is unknown.
+    let pending = f
+        .advance(
+            &mut job,
+            "C",
+            |job| {
+                let mut inputs = StepInputs::new();
+                tasks_known(&mut inputs, job, "P");
+                inputs
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(pending.tasks_known(), None);
+    let bound = f
+        .advance(
+            &mut job,
+            "C",
+            |job| {
+                let mut inputs = StepInputs::new();
+                inputs
+                    .add_producer(
+                        step(job, "P"),
+                        ProducerState::SucceededWithFailedTasks {
+                            task_failed: &[false, true, false, true],
+                        },
+                    )
+                    .unwrap();
+                inputs
+            },
+            0,
+        )
+        .unwrap();
+    assert!(bound.binding.is_bound());
+    let values: Vec<String> =
+        openjd_model::StepParameterSpaceIterator::new(bound.parameter_space.as_ref().unwrap())
+            .unwrap()
+            .map(|set| set["J"].value.to_display_string())
+            .collect();
+    assert_eq!(values, ["1", "3"]);
+}
+
+#[test]
+fn job_outputs_read_task_failed_and_null_outputs() {
+    let f = Fixture::new(
+        &format!(
+            "{}jobOutputDefinitions:\n  - {{name: Failed, type: 'LIST[BOOL]', value: '{{{{Steps.P.TaskFailed}}}}'}}\n  - {{name: Guarded, type: INT, value: '{{{{sum(Steps.P.Output.X) if not any(Steps.P.TaskFailed) else null}}}}'}}\n  - {{name: Total, type: INT, value: '{{{{sum(Steps.P.Output.X)}}}}'}}\nsteps:\n  - name: P\n    onFailure: CONTINUE\n    parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-1}}]}}\n    outputVariables: [{{name: X, type: INT}}]\n{SCRIPT}",
+            header(CF)
+        ),
+        &[],
+    );
+    let job = f.job();
+    let eval = |inputs: &StepInputs, i: usize| {
+        evaluate_job_output(&f.jt, &f.params, &f.ctx, &job, i, inputs)
+    };
+    let mut caught = StepInputs::new();
+    caught
+        .add_producer(
+            step(&job, "P"),
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: &[true, false],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        eval(&caught, 0).unwrap(),
+        Some(ExprValue::ListBool(vec![true, false]))
+    );
+    assert_eq!(eval(&caught, 1).unwrap(), None);
+    assert_eq!(
+        eval(&caught, 2).unwrap_err().to_string(),
+        expected(&[(
+            "jobOutputDefinitions[2] -> value",
+            "Job output 'Total': Cannot coerce nulltype to list[int] | list[nulltype] | range_expr\n  sum(Steps.P.Output.X)\n      ~~~~~~~~~~~~~~~^",
+        )])
+    );
+    let mut all = StepInputs::new();
+    succeeded(
+        &mut all,
+        &job,
+        "P",
+        &[
+            outputs(&[("X", ExprValue::Int(2))]),
+            outputs(&[("X", ExprValue::Int(3))]),
+        ],
+    );
+    assert_eq!(eval(&all, 1).unwrap(), Some(ExprValue::Int(5)));
+    assert_eq!(eval(&all, 2).unwrap(), Some(ExprValue::Int(5)));
+}

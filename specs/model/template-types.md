@@ -101,6 +101,7 @@ pub struct StepTemplate {
     pub enable_if: Option<ExprField>,                // CONTROL_FLOW, an expression field
     pub let_bindings: Option<Vec<String>>,           // "let" field in YAML
     pub dependencies: Option<Vec<StepDependency>>,
+    pub on_failure: Option<StepFailurePolicy>,       // CONTROL_FLOW `onFailure`; absent = FAIL
     pub step_environments: Option<Vec<Environment>>,
     pub host_requirements: Option<HostRequirements>,
     pub parameter_space: Option<StepParameterSpaceDefinition>,
@@ -114,6 +115,11 @@ pub struct StepTemplate {
     pub node: Option<SimpleAction>,
 }
 ```
+
+`continues_on_failure()` is whether `on_failure` is `Some(StepFailurePolicy::Continue)`
+(RFC 0011 §`<StepTemplate>` *onFailure*): such a Step catches each final failure of its
+Tasks and has a `Steps.<name>.TaskFailed` value (see [validation.md](validation.md) § The
+`Steps.*` Scope and `enableIf`). A `<StepLoop>` has no `onFailure`.
 
 ### SimpleAction (FEATURE_BUNDLE_1)
 
@@ -699,6 +705,18 @@ pub enum OutputCollectMode { #[default] Once, Last, Append }
 Defined in `types` because both the template and the job types use it. Serializes as
 `ONCE`, `LAST`, `APPEND`; matching is case-sensitive.
 
+### StepFailurePolicy
+
+```rust
+pub enum StepFailurePolicy { #[default] Fail, Continue }
+```
+
+RFC 0011 `<StepFailurePolicy>`, a Step's `onFailure` (`CONTROL_FLOW`). Defined in `types`
+because both the template and the job types use it. Serializes as `FAIL` and `CONTINUE`;
+matching is case-sensitive, so another value is a decode error at `steps[i] -> onFailure`:
+``unknown variant `IGNORE`, expected `FAIL` or `CONTINUE` ``. `as_spec_str()` gives the
+spelling and `is_fail()` whether it is the default.
+
 ## CONTROL_FLOW Loop Types (RFC 0013)
 
 RFC 0013 adds multi-Step loops to `CONTROL_FLOW`. `create_job` turns each loop into a
@@ -718,7 +736,10 @@ rather than an untagged-enum error that names neither shape. A loop's error is p
 `loop '<name>': ` (`loop: ` when the entry has no string `name`), except an unknown field of the `<StepLoop>` itself, which names the
 field that decided the shape: `steps entry 'L' has a 'loop' field, so it is a loop
 (CONTROL_FLOW, RFC 0013), which has no such field: unknown field `script`, expected one
-of ...`. That holds with or without `CONTROL_FLOW`. Without the extension a well-formed
+of ...`. An `onFailure` gets its own message, since only a Step catches its Tasks'
+failures (RFC 0011 Design Choice 14): `steps entry 'L' has a 'loop' field, so it is a loop
+(CONTROL_FLOW, RFC 0013), which has no onFailure: give onFailure to the Steps of its body
+instead.` That holds with or without `CONTROL_FLOW`. Without the extension a well-formed
 `loop` entry still parses as a `StepLoop`, and pass 12 reports it at `steps[i] -> loop`. The accessors `name()`,
 `dependencies()` (empty when absent), and `enable_if()` read either shape, and
 `as_step()` and `as_loop()` select one.

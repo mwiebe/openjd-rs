@@ -310,7 +310,9 @@ the simulator and is reported as an internal error.
    `ERROR: Step 'S': <error>` and fails the Task, as a Task that exits non-zero does, so the
    run stops and reports as below (`RunContext::control_flow`). Without `CONTROL_FLOW` the
    run stops with that error, as in the base CLI.
-5. The Step is recorded `Failed` if the run failed while it ran, and `Succeeded` otherwise;
+5. The Step is recorded `Failed` if the run failed while it ran, and `Succeeded` otherwise
+   (a failure that `onFailure: CONTINUE` caught does not fail the run; see
+   [`onFailure: CONTINUE`](#control_flow-on-failure));
    then the simulator settles. The reason is the group that failed, `the run was
    interrupted`, or the first Environment action that failed the run while the Step ran
    (`RunContext::failed_environment`): `its Environment 'E' failed to enter` when one of the
@@ -407,6 +409,65 @@ and as each output is evaluated: one that would take the total over it fails wit
 'X': the Job's job output values would total <n> bytes, over the limit of 100000000 bytes.`
 and fails the run.
 
+<a id="control_flow-on-failure"></a>
+### CONTROL_FLOW: `onFailure: CONTINUE`
+
+A Step whose `onFailure` is `CONTINUE` (RFC 0011 §Continuing after Task failures) catches
+each final failure of its Tasks. `openjd run` has no retries, so a Task's first failure is
+final. `RunContext::catches_failure` decides whether a failure is caught: in a
+`CONTROL_FLOW` run, for such a Step, these are caught:
+
+* a Task whose Action exits non-zero, reaches its `timeout`, or is canceled and failed by
+  the Session for a directive (an undeclared output, a repeated `collect: ONCE` one), or
+  fails for a missing output;
+* a Task whose Action fails to set up, such as a format string that calls `fail(...)` with
+  the Task's values (`ERROR: Step 'S': <error>`, as above);
+* an Environment that fails to enter, for the Job Environments the Session moves to for
+  the Step or its Step Environments: each of the Step's Tasks that has not run fails.
+
+These are not caught, and fail the run as without `onFailure`: an interruption (the Task is
+canceled), an Environment that fails to exit, and a materialization group of the Step that
+fails (a binding failure, which fails the Step before any Task runs).
+
+A caught Task failure prints `Task failed; Step 'S' continues with its other Tasks: its
+onFailure is CONTINUE`; an Environment that fails to enter prints `Step 'S': an
+Environment failed to enter, so each of its Tasks that has not run fails; its onFailure is
+CONTINUE`. A caught failure ends its Session's work as any Task failure ends a Session
+(`RunContext::end_caught_session`): the run exits every Environment it has entered, from
+the most recently entered, and takes the Session out of ending-only mode
+(`Session::clear_ending_only`), so that the Step's next Task enters the Step's Job
+Environments and Step Environments again, as in a new Session. The run keeps one Session
+and its working directory throughout, so `--preserve` keeps one directory. An Environment
+that fails to exit then is not caught. Then the Step runs its other Tasks. Once it has run
+all of them, it is `Succeeded`, and the simulator gives its consumers:
+
+* `ProducerState::Succeeded`, when every Task succeeded, with `TaskFailed` `false` for each
+  Task;
+* `ProducerState::SucceededWithFailedTasks`, when one or more failed: its `Output` and
+  `RawOutput` values are `null`, and `TaskFailed` is `true` for each Task that did not
+  succeed, in per-Task iteration order. The run prints `Step 'S' succeeded with 1 of its 3
+  tasks failed: its onFailure is CONTINUE`.
+
+To know which Tasks succeeded, the simulator places each successful Action's Tasks for such
+a Step even when it declares no output variables (`ran_tasks`: one per `CHUNK[INT]` value
+of a chunk), and a failed Action advances an in-order placement past its Task
+(`Simulator::record_failed_action`). Every Task without a placed success failed: in a
+chunked Step, a chunk that fails fails each of its Tasks (RFC 0012 §Chunked Steps). A
+caught failure is not a failure of the run, so a Job whose only failures were caught ends
+`Session ended successfully` and exits 0, unless a job output fails to evaluate, such as
+a reduction over the `null` outputs, which fails the run as any job output does. A body
+Step instance whose `onFailure` is `CONTINUE` does not fail its loop when a Task fails;
+the loop's boundary and the iteration's other instances read its `TaskFailed`.
+
+`--maximum-tasks` and Tasks given with `--tasks` or `--task-param` leave such a Step
+incomplete as any Step (above); an Environment that fails to enter fails every Task given
+that has not run. `--step-inputs` cannot give a `Steps.P.TaskFailed` value: a key for one
+is refused with `--step-inputs: 'Steps.P.TaskFailed' says which Tasks of Step 'P' failed,
+which --step-inputs cannot simulate; use --run-dependencies.`, and a missing one is listed
+as `whether each Task of Step 'P' failed, known only once it runs; --step-inputs cannot
+give it`. A producer given with `--step-inputs` (`ProducerState::Given`) has no
+`TaskFailed`.
+
 <a id="control_flow-loops"></a>
 ### CONTROL_FLOW: loops
 
@@ -499,7 +560,8 @@ So the run's memory does not grow with iterations, or loops, times the size of w
 hold.
 
 **Failure.** A failed body Task fails its instance and the loop, as a failed Task fails a
-Step: `Loop 'L' failed: its body Step instance 'L[1].Work' failed`. The CLI has no
+Step, unless the body Step's `onFailure` is `CONTINUE`, which catches it (see
+[`onFailure: CONTINUE`](#control_flow-on-failure)): `Loop 'L' failed: its body Step instance 'L[1].Work' failed`. The CLI has no
 retries, so every loop failure is final. An instance group that fails, a boundary error,
 reaching `maxIterations`, and a `minLength` violation print the model's error on stderr
 and its first line on stdout (`Loop 'Refine' failed at the boundary of iteration 1, in
@@ -965,7 +1027,9 @@ output matches the Python CLI's):
   `outputs_in_run_order: true` says so; the same holds for such a Step that failed, which
   keeps the outputs of the given Tasks that succeeded. A producer whose outputs
   `--step-inputs` gave has `inputs_supplied: true` and stays `READY`, since it did not
-  run.
+  run. A Step whose `onFailure` is `CONTINUE` that ran all of its Tasks has `task_failed`,
+  its `Steps.<S>.TaskFailed`: a `bool` without a `parameterSpace`, otherwise a list with one
+  per Task; its `outputs` then has one entry per Task, `null` for a Task that failed.
 
   A loop has its own entry, `{name, kind: "loop", state, max_iterations, iterations,
   outputs, iteration_values}`: `state` may also be `RUNNING`; `max_iterations` once known;

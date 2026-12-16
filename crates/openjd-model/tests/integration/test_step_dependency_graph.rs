@@ -53,6 +53,7 @@ fn make_job(steps: Vec<(&str, Vec<&str>)>) -> Job {
                 discarded_host_requirements: Vec::new(),
                 output_variables: None,
                 binding: Default::default(),
+                on_failure: Default::default(),
                 path_inputs: Vec::new(),
             })
             .collect(),

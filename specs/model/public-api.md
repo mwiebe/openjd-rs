@@ -815,9 +815,34 @@ impl JobParameterDefinition {
 pub struct template::StepTemplate {
     // ...existing fields...
     pub enable_if: Option<ExprField>,            // an expression field
+    pub on_failure: Option<StepFailurePolicy>,   // `onFailure`; None is FAIL
     pub output_variables: Option<Vec<OutputVariableDefinition>>,
 }
+
+impl template::StepTemplate {
+    /// Whether `on_failure` is `CONTINUE`: the Step catches each final
+    /// failure of its Tasks and has a `Steps.<name>.TaskFailed` value
+    /// (RFC 0011 §Continuing after Task failures).
+    pub fn continues_on_failure(&self) -> bool;
+}
+
+/// RFC 0011 `<StepFailurePolicy>` (CONTROL_FLOW), in `types` and re-exported
+/// at the crate root. Case-sensitive: `FAIL` and `CONTINUE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StepFailurePolicy {
+    #[default] Fail, Continue,
+}
+
+impl StepFailurePolicy {
+    pub fn as_spec_str(&self) -> &'static str;   // "FAIL", "CONTINUE"
+    pub fn is_fail(&self) -> bool;               // the default, which a job::Step omits
+}
+impl Display for StepFailurePolicy;              // as_spec_str
 ```
+
+A `<StepLoop>` has no `onFailure`: one is a decode error (see
+[template-types.md](template-types.md) § StepEntry).
 
 and two types. An Environment's `enableIf` is `ENV_PARAMS`'s `Option<ExprField>` (above),
 and a Step's and a loop's `enableIf` and a loop's `while` and `until` use the same
@@ -1260,6 +1285,11 @@ pub struct job::Step {
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
     /// CONTROL_FLOW: the Step's output declarations, or `None`.
     pub output_variables: Option<Vec<OutputVariable>>,
+    /// CONTROL_FLOW: the template's `onFailure` (`FAIL` when absent): with
+    /// `CONTINUE` a final Task failure is caught, and a scheduler gives the
+    /// Step's consumers `ProducerState::SucceededWithFailedTasks` when a
+    /// Task failed. Serde: `onFailure`, skipped when `FAIL`.
+    pub on_failure: StepFailurePolicy,
     /// CONTROL_FLOW: the binding state. A pending or skipped Step keeps
     /// `parameter_space`, `host_requirements`, and `resolved_symtab` `None`,
     /// and, until its `enableIf` is `true`, `environment_parameters` and
@@ -1742,10 +1772,17 @@ impl std::error::Error for job::BindingError;
 pub enum job::ProducerState<'a> {
     /// Tasks known, not finished: TaskParam and TaskRawParam only.
     TasksKnown,
-    /// Each Task's outputs, in iteration order (chunking disabled).
+    /// Each Task's outputs, in iteration order (chunking disabled). A
+    /// producer whose onFailure is CONTINUE gets a TaskFailed of all false.
     Succeeded { task_outputs: &'a [outputs::TaskOutputs] },
+    /// A producer whose onFailure is CONTINUE succeeded after one or more
+    /// of its Tasks failed finally: its Output and RawOutput values are
+    /// null, and its TaskFailed is `task_failed` (one flag per Task, in
+    /// iteration order, at least one true).
+    SucceededWithFailedTasks { task_failed: &'a [bool] },
     /// As Succeeded, but a declared output no Task's map holds stays
-    /// unknown (for a caller simulating the producer with some outputs).
+    /// unknown (for a caller simulating the producer with some outputs),
+    /// and so does a CONTINUE producer's TaskFailed.
     Given { task_outputs: &'a [outputs::TaskOutputs] },
     /// Every symbol of the producer is null.
     Skipped,
@@ -1800,7 +1837,8 @@ impl job::StepInputs {
     /// ModelError::Compatibility.
     pub fn add_loop_producer(&mut self, producer: &Loop, state: LoopProducerState<'_>)
         -> Result<(), ModelError>;
-    /// The concrete value of `Steps.<Step>.<Member>.<Name>`; `null` for any
+    /// The concrete value of `Steps.<Step>.<Member>.<Name>` (or
+    /// `Steps.<Step>.TaskFailed`); `null` for any
     /// symbol of a skipped producer; `None` when not concrete and for a
     /// path-typed Output or TaskParam (derived on the worker host).
     pub fn get(&self, symbol: &str) -> Option<&ExprValue>;
@@ -3088,7 +3126,8 @@ entity kind, data direction) whose sets of variants are not expected
 to change.
 
 The `CONTROL_FLOW` enums are closed too, while the extension is a draft:
-`OutputCollectMode` (RFC 0012's three modes), `job::StepBinding` (RFC 0011's three
+`OutputCollectMode` (RFC 0012's three modes), `StepFailurePolicy` (RFC 0011's two
+`onFailure` values), `job::StepBinding` (RFC 0011's three
 binding states), `job::OutputAllowedValues` / `job::OutputBound` (the
 value kinds the constraint properties take), and `outputs::OutputDirective`
 (RFC 0012's two directive forms), `job::GroupState` and `job::GroupReport`
