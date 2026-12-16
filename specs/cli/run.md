@@ -494,8 +494,9 @@ exceed: the second one read is refused.
 * A Step with output variables places each Task's outputs as any Step does (unchunked in
   order, Tasks given by their parameter values), except that a chunked `CONTINUE` Step run
   from its parameter space places them at the indices the iterator gives
-  (`Placement::ByOutcomes`). Over the limit, such a Step's outputs are placed only once every
-  Task succeeded, so a failed chunk of many Tasks is never walked past.
+  (`Placement::ByOutcomes`), within the limit and over it alike, so a Task's outputs are never
+  placed by its values, which another parameter may repeat. The placement holds only the
+  outputs that arrived, and a failed chunk places nothing.
 * When the Step finishes, its `TaskOutcomes` is dropped, so a run of many Steps holds the
   record of one at a time. The flags are given to a consumer exactly when the `StepInputs` it
   is added to builds them (`StepInputs::task_failed_fits_within`, the charge
@@ -515,8 +516,13 @@ exceed: the second one read is refused.
 * The flags kept for the `--output json|yaml` result are charged to the run's one history
   budget (`max_loop_value_bytes`, shared with the loop history, **Limits** below) at
   `TASK_FAILED_FLAG_BYTES` a flag, for top-level Steps and loop
-  body instances alike, once each when the Step finishes. Past the budget, or over the
-  limit above, the Step's entry has `task_failed_omitted: true` in place of `task_failed`. A
+  body instances alike, once each when the Step finishes. The result keeps the flags the run
+  built: for a Step that any consumer or job output reads (any of its `Steps.*` symbols, even
+  in a branch never evaluated), only when its consumers get them
+  (`StepInputs::task_failed_fits_within` on the `StepInputs` it is added to, which counts the
+  lists other Steps' consumers already hold); for any other Step, when they fit alone
+  (`job::task_failed_fits`). Past the budget, or when the flags are not built, the Step's
+  entry has `task_failed_omitted: true` in place of `task_failed`. A
 caught failure is not a failure of the run, so a Job whose only failures were caught ends
 `Session ended successfully` and exits 0, unless a job output fails to evaluate, such as
 a reduction over the `null` outputs, which fails the run as any job output does. A body
@@ -1123,8 +1129,9 @@ output matches the Python CLI's):
   `--step-inputs` gave has `inputs_supplied: true` and stays `READY`, since it did not
   run. A Step whose `onFailure` is `CONTINUE` that ran all of its Tasks has `task_failed`,
   its `Steps.<S>.TaskFailed`: a `bool` without a `parameterSpace`, otherwise a list with one
-  per Task, or `task_failed_omitted: true` in its place when the flags are over the CLI's
-  expression memory limit (`job::task_failed_fits`) or past the history budget, which every
+  per Task, or `task_failed_omitted: true` in its place when the run did not build the flags
+  (over the CLI's expression memory limit as **`onFailure: CONTINUE`** states it: for a Step
+  something reads, with the lists already held) or they are past the history budget, which every
   Step's and body Step instance's flags share with the loop history (see
   [`onFailure: CONTINUE`](#control_flow-on-failure)). The key follows the result's other
   `*_omitted` keys, such as `outputs_omitted` and `values_omitted`, in snake case. Its `outputs`, when one of its Tasks failed, lists them
