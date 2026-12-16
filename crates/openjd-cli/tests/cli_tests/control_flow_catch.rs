@@ -603,6 +603,17 @@ fn a_task_failed_list_too_large_to_read_is_not_built() {
 /// Linux only, where both tools are.
 #[cfg(target_os = "linux")]
 fn run_bounded(template: &str, extra: &[&str]) -> (i32, String, String) {
+    run_bounded_by(template, extra, 4 << 30, &[])
+}
+
+/// [`run_bounded`] under `prlimit --as=<address_space>`, with `envs` set.
+#[cfg(target_os = "linux")]
+fn run_bounded_by(
+    template: &str,
+    extra: &[&str],
+    address_space: u64,
+    envs: &[(&str, &str)],
+) -> (i32, String, String) {
     let job = write(template);
     let mut args = vec!["run", job.path().to_str().unwrap()];
     args.extend_from_slice(extra);
@@ -610,7 +621,7 @@ fn run_bounded(template: &str, extra: &[&str]) -> (i32, String, String) {
     let mut cmd = std::process::Command::new("timeout");
     cmd.args(["-k", "10", "120"])
         .arg("prlimit")
-        .arg(format!("--as={}", 4u64 << 30))
+        .arg(format!("--as={address_space}"))
         .arg(inner.get_program())
         .args(inner.get_args());
     for (key, value) in inner.get_envs() {
@@ -618,6 +629,9 @@ fn run_bounded(template: &str, extra: &[&str]) -> (i32, String, String) {
             Some(v) => cmd.env(key, v),
             None => cmd.env_remove(key),
         };
+    }
+    for (key, value) in envs {
+        cmd.env(key, value);
     }
     let output = cmd.output().expect("timeout and prlimit run");
     (
@@ -801,12 +815,15 @@ fn recording_which_tasks_failed_is_bounded_by_the_work_done() {
     // job output fails with the refusal.
     let mut rows = rows;
     let refusal = "Step 'P' has 192308 Tasks, so its Steps.P.TaskFailed list needs 98461760 bytes, and with the 1538528 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 100000000 bytes";
-    for (tasks, other, outputs) in [
-        (192_000u64, false, false),
-        (192_307, false, false),
-        (189_393, true, false),
-        (192_307, false, true),
-        (192_308, false, false),
+    // Each row's Task count, whether J is beside F and whether the Step
+    // declares an output, and the sizes of its first and last chunks, as
+    // CONTIGUOUS chunking balances them.
+    for (tasks, other, outputs, first_size, last_size) in [
+        (192_000u64, false, false, 24_000, 24_000),
+        (192_307, false, false, 24_039, 24_038),
+        (189_393, true, false, 23_675, 23_674),
+        (192_307, false, true, 24_039, 24_038),
+        (192_308, false, false, 24_039, 24_038),
     ] {
         let over = tasks == 192_308;
         let last = tasks - 1;
@@ -822,10 +839,24 @@ fn recording_which_tasks_failed_is_bounded_by_the_work_done() {
         } else {
             ""
         };
-        for (which, failing, ends) in [
-            ("first", ".startswith('0-')".to_string(), "[true, false]"),
-            ("last", format!(".endswith('-{last}')"), "[false, true]"),
+        for (which, failing, ends, failed) in [
+            (
+                "first",
+                ".startswith('0-')".to_string(),
+                "[true, false]",
+                first_size,
+            ),
+            (
+                "last",
+                format!(".endswith('-{last}')"),
+                "[false, true]",
+                last_size,
+            ),
         ] {
+            let line: &'static str = Box::leak(
+                format!("Step 'P' succeeded with {failed} of its {tasks} tasks failed: its onFailure is CONTINUE")
+                    .into_boxed_str(),
+            );
             let report = if outputs {
                 "; [print('openjd_output_var: X[%d]=1' % f) for f in range(int(r.split('-')[0]), int(r.split('-')[1]) + 1)]"
             } else {
@@ -848,16 +879,10 @@ fn recording_which_tasks_failed_is_bounded_by_the_work_done() {
                 extra: &["--output", "json"],
                 code: if over { 1 } else { 0 },
                 lines: if over {
-                    vec![
-                        "of its 192308 tasks failed: its onFailure is CONTINUE",
-                        refusal,
-                    ]
+                    vec![line, refusal]
                 } else {
                     vec![
-                        Box::leak(
-                            format!("of its {tasks} tasks failed: its onFailure is CONTINUE")
-                                .into_boxed_str(),
-                        ),
+                        line,
                         Box::leak(format!("Job output Ends = {ends}").into_boxed_str()),
                         Box::leak(format!("N:{tasks}").into_boxed_str()),
                     ]
@@ -1277,4 +1302,333 @@ fn a_chunked_step_with_outputs_whose_tasks_all_succeed_gives_every_output() {
         step_entry(&stdout, "P")["task_failed"],
         serde_json::json!(vec![false; 12])
     );
+}
+
+/// Python that exits 3 the first time it runs with `dir`, and 0 after: so
+/// the first Action of a Step fails, whatever its Task parameter values.
+fn fail_first(dir: &std::path::Path) -> String {
+    let marker = serde_json::to_string(&dir.join("ran").to_string_lossy()).unwrap();
+    format!(
+        "import os, sys\nm = {marker}\nfirst = not os.path.exists(m)\nopen(m, 'w').close()\nsys.exit(3 if first else 0)\n"
+    )
+}
+
+/// `task_failed` of Step P in a run of `template`, with the run's exit
+/// code and its stdout.
+fn task_failed_of(template: &str, extra: &[&str]) -> (i32, serde_json::Value, String) {
+    let mut args = vec!["--output", "json"];
+    args.extend_from_slice(extra);
+    let (code, stdout, stderr) = run(template, &args);
+    if !stdout.contains("\n{") {
+        return (
+            code,
+            serde_json::Value::Null,
+            format!("{stdout}\nstderr: {stderr}"),
+        );
+    }
+    (
+        code,
+        step_entry(&stdout, "P")["task_failed"].clone(),
+        stdout,
+    )
+}
+
+#[test]
+fn a_failed_task_is_found_by_its_position_not_its_values() {
+    // The first Action fails. Tasks with equal values are still distinct
+    // Tasks: the one the failed Action ran fails, the others do not (RFC
+    // 0011's TaskFailed has one element per Task, aligned with TaskParam;
+    // RFC 0012 §Chunked Steps: a failed chunk fails each of its Tasks). A
+    // NONCONTIGUOUS chunk is a window of the list's consecutive values,
+    // whose value shows a repeated one once.
+    const T: bool = true;
+    const F: bool = false;
+    let chunked = |range: &str, chunks: &str| {
+        format!("    - {{name: F, type: 'CHUNK[INT]', range: {range}, chunks: {{{chunks}}}}}\n")
+    };
+    let rows: Vec<(&str, String, Vec<bool>, &str)> = vec![
+        (
+            "unchunked [1, 1, 2]",
+            "    - {name: I, type: INT, range: [1, 1, 2]}\n".to_string(),
+            vec![T, F, F],
+            "1 of its 3",
+        ),
+        (
+            "NONCONTIGUOUS [1, 2, 1, 2] in chunks of 2",
+            chunked(
+                "[1, 2, 1, 2]",
+                "defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS",
+            ),
+            vec![T, T, F, F],
+            "2 of its 4",
+        ),
+        (
+            "NONCONTIGUOUS [1, 1, 2, 2] in chunks of 2 (the chunk '1' covers two Tasks)",
+            chunked(
+                "[1, 1, 2, 2]",
+                "defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS",
+            ),
+            vec![T, T, F, F],
+            "2 of its 4",
+        ),
+        (
+            "NONCONTIGUOUS [1, 1, 2, 2] in chunks of 1",
+            chunked(
+                "[1, 1, 2, 2]",
+                "defaultTaskCount: 1, rangeConstraint: NONCONTIGUOUS",
+            ),
+            vec![T, F, F, F],
+            "1 of its 4",
+        ),
+        (
+            "CONTIGUOUS [1, 1, 2, 2] in chunks of 1",
+            chunked(
+                "[1, 1, 2, 2]",
+                "defaultTaskCount: 1, rangeConstraint: CONTIGUOUS",
+            ),
+            vec![T, F, F, F],
+            "1 of its 4",
+        ),
+        (
+            "CONTIGUOUS [1, 2, 1, 2] in chunks of 2",
+            chunked(
+                "[1, 2, 1, 2]",
+                "defaultTaskCount: 2, rangeConstraint: CONTIGUOUS",
+            ),
+            vec![T, T, F, F],
+            "2 of its 4",
+        ),
+        (
+            "adaptive NONCONTIGUOUS [1, 1, 2, 2, 3, 3] from chunks of 2",
+            chunked(
+                "[1, 1, 2, 2, 3, 3]",
+                "defaultTaskCount: 2, targetRuntimeSeconds: 1, rangeConstraint: NONCONTIGUOUS",
+            ),
+            vec![T, T, F, F, F, F],
+            "2 of its 6",
+        ),
+        (
+            // Per-Task order is F's values, then J: the failed chunk ran
+            // F's first two Tasks with J = 0.
+            "NONCONTIGUOUS [1, 1, 2, 2] in chunks of 2 beside J",
+            chunked(
+                "[1, 1, 2, 2]",
+                "defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS",
+            ) + "    - {name: J, type: INT, range: '0-1'}\n",
+            vec![T, F, T, F, F, F, F, F],
+            "2 of its 8",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, defs, want, count) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let template = format!(
+            "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  parameterSpace:\n    taskParameterDefinitions:\n{defs}{}",
+            python(&fail_first(dir.path()))
+        );
+        let (code, got, stdout) = task_failed_of(&template, &[]);
+        let line =
+            format!("Step 'P' succeeded with {count} tasks failed: its onFailure is CONTINUE");
+        if code != 0 || got != serde_json::json!(want) || !lines(&stdout).contains(&line.as_str()) {
+            failures.push(format!(
+                "row '{name}': exit {code}, task_failed {got} (want {want:?}, '{line}')"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn tasks_given_that_are_every_task_flag_only_those_that_failed() {
+    // With output variables, and every Task given with --tasks in any
+    // order, the Tasks that succeeded are not flagged.
+    let unchunked = format!(
+        "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  outputVariables: [{{name: X, type: INT}}]\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-2}}]}}\n{}",
+        python("import sys; i = {{Task.Param.I}}; print('openjd_output_var: X=%d' % i); sys.exit(3 if i == 1 else 0)")
+    );
+    let mut chunk_code = String::from(CHUNK_VALUES);
+    chunk_code.push_str("[print('openjd_output_var: X[%d]=%d' % (v, v)) for v in vals]\nsys.exit(3 if 3 in vals else 0)\n");
+    let chunked = format!(
+        "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  outputVariables: [{{name: X, type: INT}}]\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: F, type: 'CHUNK[INT]', range: '1-4', chunks: {{defaultTaskCount: 2, rangeConstraint: CONTIGUOUS}}}}\n{}",
+        python(&chunk_code)
+    );
+    for (template, tasks, want, count) in [
+        (
+            &unchunked,
+            r#"[{"I": "0"}, {"I": "1"}, {"I": "2"}]"#,
+            serde_json::json!([false, true, false]),
+            "1 of its 3",
+        ),
+        (
+            &unchunked,
+            r#"[{"I": "2"}, {"I": "1"}, {"I": "0"}]"#,
+            serde_json::json!([false, true, false]),
+            "1 of its 3",
+        ),
+        (
+            &chunked,
+            r#"[{"F": "3-4"}, {"F": "1-2"}]"#,
+            serde_json::json!([false, false, true, true]),
+            "2 of its 4",
+        ),
+    ] {
+        let (code, got, stdout) = task_failed_of(template, &["--step", "P", "--tasks", tasks]);
+        assert_eq!(code, 0, "{tasks}: {stdout}");
+        assert_eq!(got, want, "{tasks}: {stdout}");
+        assert_lines_in_order(
+            &stdout,
+            &[&format!(
+                "Step 'P' succeeded with {count} tasks failed: its onFailure is CONTINUE"
+            )],
+        );
+    }
+}
+
+/// `[0, 0, 1, 1, ..., 511, 511]`: a `CHUNK[INT]` list of 1,024 values, each
+/// twice.
+fn doubled_values() -> String {
+    (0..1024)
+        .map(|v| (v / 2).to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn over_the_limit_a_repeated_chunk_list_counts_each_task() {
+    // 1,024 values in one chunk, beside J with 200 values: 204,800 Tasks,
+    // over the TaskFailed limit, so they are counted, not recorded. The
+    // chunk covers 1,024 Tasks, though its value shows 512.
+    let template = |failing: &str| {
+        format!(
+            "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: F, type: 'CHUNK[INT]', range: [{}], chunks: {{defaultTaskCount: 1024, rangeConstraint: NONCONTIGUOUS}}}}\n    - {{name: J, type: INT, range: '0-199'}}\n{}",
+            doubled_values(),
+            python(&format!("import sys; sys.exit(3 if {failing} else 0)"))
+        )
+    };
+    let (code, stdout, stderr) =
+        run_bounded(&template("{{Task.Param.J}} == 0"), &["--output", "json"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &["Step 'P' succeeded with 1024 of its 204800 tasks failed: its onFailure is CONTINUE"],
+    );
+    assert_eq!(step_entry(&stdout, "P")["task_failed_omitted"], true);
+    // Every Task succeeded: none is counted failed.
+    let (code, stdout, stderr) = run_bounded(&template("False"), &["--output", "json"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(!stdout.contains("tasks failed"), "{stdout}");
+    let p = step_entry(&stdout, "P");
+    assert_eq!(p["state"], "SUCCEEDED", "{p}");
+    assert_eq!(p["task_failed_omitted"], true, "{p}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_environment_that_fails_to_enter_fails_every_task_over_the_limit() {
+    // 10^6 Tasks, over the TaskFailed limit, none of which runs: each is
+    // counted failed.
+    let template = format!(
+        "{HEADER}jobEnvironments:\n- name: J\n  script:\n    actions:\n      onEnter: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\nsteps:\n- name: P\n  onFailure: CONTINUE\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-999999}}]}}\n{}",
+        python("print('P_RAN')")
+    );
+    let (code, stdout, stderr) = run_bounded(&template, &["--output", "json"]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &["Step 'P' succeeded with 1000000 of its 1000000 tasks failed: its onFailure is CONTINUE"],
+    );
+    assert!(!stdout.contains("P_RAN"), "{stdout}");
+    assert_eq!(step_entry(&stdout, "P")["task_failed_omitted"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn task_failed_is_given_when_other_steps_lists_refuse_the_steps_own() {
+    // A holds a TaskParam list of 5,000,000 INTs (40 MB). B's own TaskParam
+    // lists, of 50,000 Tasks of two STRINGs about 750 characters long, are
+    // about 77.6 MB, so with A's they are over the 100,000,000-byte limit
+    // and not built; B's TaskFailed, 25.6 MB, fits with A's list, so C
+    // reads both. Every Task of B fails when its Step Environment fails to
+    // enter.
+    let strings = |prefix: &str, n: usize| {
+        (0..n)
+            .map(|i| format!("{prefix}{i:04}{}", "x".repeat(740)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let template = format!(
+        "{HEADER}steps:\n- name: A\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: 'CHUNK[INT]', range: '1-5000000', chunks: {{defaultTaskCount: 5000000, rangeConstraint: CONTIGUOUS}}}}]}}\n{}- name: B\n  dependencies: [{{dependsOn: A}}]\n  onFailure: CONTINUE\n  stepEnvironments:\n  - name: E\n    script:\n      actions:\n        onEnter: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\n  parameterSpace: {{taskParameterDefinitions: [{{name: S, type: STRING, range: [{}]}}, {{name: U, type: STRING, range: [{}]}}]}}\n{}- name: C\n  dependencies: [{{dependsOn: A}}, {{dependsOn: B}}]\n{}",
+        python("print(1)"),
+        strings("s", 50),
+        strings("u", 1000),
+        python("print(1)"),
+        python("print('C {{len(Steps.A.TaskParam.I)}} {{any(Steps.B.TaskFailed)}}')")
+    );
+    let (code, stdout, stderr) = run_bounded(&template, &[]);
+    assert_eq!(
+        code,
+        0,
+        "stdout: {}\nstderr: {stderr}",
+        &stdout[stdout.len().saturating_sub(2000)..]
+    );
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Step 'B' succeeded with 50000 of its 50000 tasks failed: its onFailure is CONTINUE",
+            "C 5000000 true",
+        ],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_steps_record_of_its_tasks_is_dropped_when_it_finishes() {
+    // 40 Steps of 190,000 Tasks each, within the TaskFailed limit, one
+    // Action each: each Step's record of which of its Tasks succeeded is
+    // dropped when it finishes, so the run fits 256 MiB of address space
+    // (with two worker threads), where keeping them all would need about
+    // 400 MB.
+    let mut template = format!("{HEADER}steps:\n");
+    for i in 0..40 {
+        template.push_str(&format!(
+            "- name: S{i}\n  onFailure: CONTINUE\n  parameterSpace: {{taskParameterDefinitions: [{{name: F, type: 'CHUNK[INT]', range: '1-190000', chunks: {{defaultTaskCount: 190000, rangeConstraint: CONTIGUOUS}}}}]}}\n  script: {{actions: {{onRun: {{command: python, args: ['-c', 'print(1)']}}}}}}\n"
+        ));
+    }
+    let (code, stdout, stderr) =
+        run_bounded_by(&template, &[], 256 << 20, &[("TOKIO_WORKER_THREADS", "2")]);
+    assert_eq!(
+        code,
+        0,
+        "stdout: {}\nstderr: {stderr}",
+        &stdout[stdout.len().saturating_sub(2000)..]
+    );
+    assert_lines_in_order(&stdout, &["Session ended successfully"]);
+}
+
+#[test]
+fn each_copy_of_task_failed_a_step_environment_keeps_is_charged() {
+    // P has N Tasks. C's Step Environment keeps its own copy of C's inputs,
+    // so C holds two copies of Steps.P.TaskFailed, each charged 64 bytes and
+    // TASK_FAILED_FLAG_BYTES (512) a flag: within the 100,000,000-byte limit
+    // for 97,656 Tasks, over it for more.
+    let template = |n: u64| {
+        format!(
+            "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: F, type: 'CHUNK[INT]', range: '0-{}', chunks: {{defaultTaskCount: 50000, rangeConstraint: CONTIGUOUS}}}}\n{}- name: C\n  dependencies: [{{dependsOn: P}}]\n  stepEnvironments:\n  - name: E\n    script: {{actions: {{onEnter: {{command: python, args: ['-c', {}]}}}}}}\n{}",
+            n - 1,
+            python("import sys; sys.exit(3 if '{{Task.Param.F}}'.startswith('0-') else 0)"),
+            serde_json::to_string("print('E:' + str({{len(Steps.P.TaskFailed)}}))").unwrap(),
+            python("print('N:' + str({{len(Steps.P.TaskFailed)}}))")
+        )
+    };
+    let (code, stdout, stderr) = run(&template(97_656), &[]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(&stdout, &["E:97656", "N:97656"]);
+    let (code, stdout, stderr) = run(&template(97_657), &[]);
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stderr.contains("'Steps.P.TaskFailed' cannot be read: Step 'C' has 1 Step Environment, which keeps its own copy of the Step's inputs, so its 2 copies of Steps.P.TaskFailed, a list of 97657 flags, need 100000896 bytes, more than the expression memory limit of 100000000 bytes; it is not built, and no expression can read it."),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("N:"), "{stdout}");
 }

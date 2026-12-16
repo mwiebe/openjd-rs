@@ -725,8 +725,12 @@ Added for spec `dc3e8d10` (RFC 0011 §Continuing after Task failures, Design Cho
   of all `false`.
 * `openjd run` catches a failed Task, and an Environment that fails to enter, for such a Step; ends the Session's
   work (it exits every entered Environment and clears ending-only mode); enters the Step's Environments again for its
-  next Task; and gives the Step's consumers the flags of the Tasks that did not succeed, recording successful Tasks
-  only within that limit and keeping flags for the result within the history budget. See `specs/cli/run.md`
+  next Task; and gives the Step's consumers the flags of the Tasks that did not succeed, recording which Tasks
+  succeeded by their per-Task position only within that limit (`StepParameterSpaceIterator::last_chunk_task_count`
+  gives a chunk's window of a list that repeats a value), dropping the record when the Step finishes, giving the
+  flags exactly when `StepInputs::task_failed_fits_within` says the model builds them, charging a consumer's Step
+  Environments' copies of a `TaskFailed` list against the same limit, and keeping flags for the result within the
+  history budget. See `specs/cli/run.md`
   § CONTROL_FLOW: `onFailure: CONTINUE`.
 
 ### Model specs to update
