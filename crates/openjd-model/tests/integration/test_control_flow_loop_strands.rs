@@ -1374,3 +1374,155 @@ fn a_consumer_waits_for_a_loops_strands() {
     assert_eq!(step(&job, "C").tasks_known(), None);
     assert_eq!(step(&job, "C").input_producers(), ["L"]);
 }
+
+/// `add_loop_producer` takes a loop with a parameterSpace's outputs only as
+/// lists with one value per strand, under `Succeeded` and `Given` alike,
+/// and never `null`, as `add_producer` takes a Step's only one per Task.
+#[test]
+fn a_strand_loops_outputs_are_one_value_per_strand() {
+    let fx = Fixture::new(
+        &template(
+            "",
+            &strand_loop(
+                &t_space("[1, 2, 3]"),
+                UNTIL,
+                "",
+                "  outputVariables: [{name: O, type: INT, collect: LAST, value: \"{{Loop.Iteration}}\"}]\n",
+            ),
+        ),
+        &[],
+    );
+    let job = fx.job();
+    let l = &job.loops[0];
+    let given = |v: ExprValue| -> IndexMap<String, ExprValue> {
+        [("O".to_string(), v)].into_iter().collect()
+    };
+    let refused = |state: LoopProducerState<'_>| {
+        StepInputs::new()
+            .add_loop_producer(l, state)
+            .unwrap_err()
+            .to_string()
+    };
+    for o in [given(ints(&[5])), given(ints(&[1, 2, 3, 4]))] {
+        let n = o["O"].list_len().unwrap();
+        let message = format!(
+            "Compatibility error: loop 'L' has 3 strands, but output 'O' was given {n} values."
+        );
+        assert_eq!(
+            refused(LoopProducerState::Succeeded { outputs: &o }),
+            message
+        );
+        assert_eq!(refused(LoopProducerState::Given { outputs: &o }), message);
+    }
+    let null = given(ExprValue::Null);
+    let message = "Compatibility error: loop 'L': output 'O' is null; a loop with a parameterSpace has a list over its strands for each output.";
+    assert_eq!(
+        refused(LoopProducerState::Succeeded { outputs: &null }),
+        message
+    );
+    assert_eq!(
+        refused(LoopProducerState::Given { outputs: &null }),
+        message
+    );
+    let ok = given(ints(&[7, 8, 9]));
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_loop_producer(l, LoopProducerState::Given { outputs: &ok })
+        .unwrap();
+    assert_eq!(inputs.get("Steps.L.Output.O"), Some(&ints(&[7, 8, 9])));
+}
+
+/// A loop's parameterSpace may read `Step.Name`, the loop's name, as its
+/// `enableIf` may (RFC 0013 §`<StepLoop>` item 5).
+#[test]
+fn a_loop_parameter_space_reads_its_step_name() {
+    let fx = Fixture::new(
+        &template(
+            "",
+            &strand_loop(
+                "{taskParameterDefinitions: [{name: S, type: STRING, range: \"{{[Step.Name, Step.Name + 'x']}}\"}]}",
+                "    until: \"true\"\n    maxIterations: 2\n",
+                "",
+                "",
+            ),
+        ),
+        &[],
+    );
+    let job = fx.job();
+    let LoopBinding::Bound(b) = &job.loops[0].binding else {
+        panic!("{:?}", job.loops[0].binding);
+    };
+    assert_eq!(
+        (0..2)
+            .map(|s| openjd_model::job::strand_label(&b.strand_parameters(s).unwrap()))
+            .collect::<Vec<_>>(),
+        ["S=L", "S=Lx"]
+    );
+}
+
+/// In a loop without a parameterSpace, `Loop.Param.*` in an `initial` says
+/// the loop has no parameterSpace (design note §1.3).
+#[test]
+fn an_initial_of_a_loop_without_a_parameter_space_reads_no_loop_parameter() {
+    assert_errs(
+        &template(
+            "",
+            &format!(
+                "- name: L
+  loop:
+    variables: [{{name: V, type: INT, initial: \"{{{{Loop.Param.T}}}}\", next: \"1\"}}]
+    until: \"true\"
+    maxIterations: 2
+    steps:
+      - name: W
+        {SCRIPT}
+"
+            ),
+        ),
+        &[(
+            "steps[0] -> loop -> variables[0] -> initial",
+            "'Loop.Param.T': loop 'L' has no parameterSpace, so it has no loop parameters to read as Loop.Param.* or RawLoop.Param.*.",
+        )],
+    );
+}
+
+/// `end_strand` refuses a result whose outputs are not exactly the loop's,
+/// by name as well as by number, and counts the strands that ended.
+#[test]
+fn end_strand_refuses_outputs_that_are_not_the_loops() {
+    let fx = Fixture::new(
+        &template(
+            "",
+            &strand_loop(
+                &t_space("[1, 2]"),
+                UNTIL,
+                "",
+                "  outputVariables: [{name: Last, type: INT, collect: LAST, value: \"{{Loop.Iteration}}\"}]\n",
+            ),
+        ),
+        &[],
+    );
+    let job = fx.job();
+    let result = |pairs: &[(&str, i64)]| LoopResult {
+        iterations: 1,
+        ended_by: LoopEnd::Until,
+        outputs: pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), ExprValue::Int(*v)))
+            .collect(),
+    };
+    let mut results = loop_strand_results(&job, 0).unwrap();
+    let message = "Compatibility error: the result of strand 0 of loop 'L' does not have exactly the loop's outputs.";
+    for wrong in [
+        result(&[("Other", 1)]),
+        result(&[("Last", 1), ("Other", 2)]),
+    ] {
+        let e = end_strand(&fx.ctx, &job, 0, &mut results, 0, wrong).unwrap_err();
+        assert_eq!(e.errors[0].to_string(), message);
+    }
+    assert_eq!(results.ended(), 0);
+    end_strand(&fx.ctx, &job, 0, &mut results, 0, result(&[("Last", 1)])).unwrap();
+    assert_eq!(results.ended(), 1);
+    end_strand(&fx.ctx, &job, 0, &mut results, 1, result(&[("Last", 2)])).unwrap();
+    assert_eq!(results.ended(), 2);
+}

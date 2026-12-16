@@ -992,6 +992,22 @@ fn loop_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
     let root = parts[0];
     let is_param = parts.get(1) == Some(&"Param");
     let Some(readable) = readable_loop(ctx.jt, ctx.reader) else {
+        // An `initial` reads the loop parameters of a loop with a
+        // parameterSpace; this loop has none (design note §1.3).
+        if let StepsReader::Loop {
+            entry,
+            field: LoopField::Initial,
+        } = ctx.reader
+        {
+            if let Some(l) = ctx.jt.steps.get(entry).and_then(StepEntry::as_loop) {
+                if is_param && l.parameter_space.is_none() {
+                    return Some(format!(
+                        "'{sym}': loop '{}' has no parameterSpace, so it has no loop parameters to read as Loop.Param.* or RawLoop.Param.*.",
+                        l.name
+                    ));
+                }
+            }
+        }
         return Some(match ctx.reader {
             StepsReader::Loop {
                 field: LoopField::MaxIterations,

@@ -942,13 +942,13 @@ TEMPLATE-scope field a path-typed `Loop.V` or `Loop.Param.N` is not seeded, only
 | Case | Message |
 |---|---|
 | Outside any loop's body and conditions | `'<sym>': Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values, and Loop.Param.* and RawLoop.Param.* also in the initials of a loop with a parameterSpace.` |
-| `L`'s `enableIf`, or an `initial` of a loop without a `parameterSpace` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's <field>, which is evaluated before the loop's first iteration.` |
+| `L`'s `enableIf`, or an `initial` of a loop without a `parameterSpace` (other than a `Loop.Param.*` or `RawLoop.Param.*` there, below) | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's <field>, which is evaluated before the loop's first iteration.` |
 | `L`'s `parameterSpace` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's parameterSpace, which is evaluated before the loop's strands exist.` |
 | An `initial` of a loop with a `parameterSpace` reads anything but a loop parameter | `'<sym>': in a loop with a parameterSpace, an initial may read only the strand's Loop.Param.* and RawLoop.Param.* of the Loop.* and RawLoop.* symbols: it is evaluated before the loop's first iteration.` |
 | `L`'s `maxIterations` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's maxIterations, which is known at Job creation: it may read only Param.*, RawParam.*, Job.Name, and Job.EnvNames.` |
 | `Loop` or `RawLoop` alone | `'<sym>' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, Loop.Iteration, Loop.Param.<ParamName>, or RawLoop.Param.<ParamName>.` |
 | `Loop.Param` or `RawLoop.Param` alone | `'<sym>' is not a complete reference; expected Loop.Param.<ParamName>.` (`RawLoop.Param.<ParamName>` for `RawLoop.Param`) |
-| `Loop.Param.N` or `RawLoop.Param.N` in a loop without a `parameterSpace` | `'<sym>': loop 'L' has no parameterSpace, so it has no loop parameters to read as Loop.Param.* or RawLoop.Param.*.` |
+| `Loop.Param.N` or `RawLoop.Param.N` in a loop without a `parameterSpace`, where `Loop.*` is available or in an `initial` | `'<sym>': loop 'L' has no parameterSpace, so it has no loop parameters to read as Loop.Param.* or RawLoop.Param.*.` |
 | `N` is not a parameter of `L`'s `parameterSpace` | `'<sym>': loop 'L' has no loop parameter 'N' in its parameterSpace.` |
 | A `PATH` `Loop.Param.N` in a TEMPLATE-scope field | `'Loop.Param.N' has a path type, so it is available only in fields resolved on the worker host. Use RawLoop.Param.N here.` |
 | `RawLoop.Iteration` | `'<sym>': Loop.Iteration has no RawLoop form; use Loop.Iteration.` |
@@ -961,7 +961,7 @@ TEMPLATE-scope field a path-typed `Loop.V` or `Loop.Param.N` is not seeded, only
 | Field | Path | Also reads | Target type |
 |---|---|---|---|
 | `enableIf` | `steps[i] -> enableIf` | `Step.Name` (the loop's name), the loop's dependencies | `bool`, an expression field, as a Step's `enableIf` |
-| `parameterSpace` ranges and `chunks` | `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` | `Step.Name`, the loop's dependencies | as a Step's (`validate_parameter_space`) |
+| `parameterSpace` ranges | `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` | `Step.Name`, the loop's dependencies | as a Step's (`validate_parameter_space`) |
 | `maxIterations` (a format string) | `steps[i] -> loop -> maxIterations` | nothing | `int`, 1 to 1,000 when static (`maxIterations must be from 1 to 1000.`) |
 | each `initial` | `steps[i] -> loop -> variables[k] -> initial` | the loop's dependencies; with a `parameterSpace`, `Loop.Param.*` and `RawLoop.Param.*` | the variable's type |
 | `while` | `steps[i] -> loop -> while` | the loop's dependencies, `Loop.*` | `bool`, an expression field |
