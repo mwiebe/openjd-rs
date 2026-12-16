@@ -168,10 +168,12 @@ pub enum ProducerState<'a> {
         /// Whether each Task failed, in the order of
         /// [`ProducerState::Succeeded`]'s `task_outputs`, with at least one
         /// `true`. `None` when the caller did not build them because the
-        /// list is over the expression memory limit
-        /// ([`task_failed_fits`] is `false`): only
-        /// [`StepInputs::add_producer_within`] accepts that, and it then
-        /// refuses `TaskFailed`. A Step whose Sessions could not enter an
+        /// list is over the expression memory limit. Only
+        /// [`StepInputs::add_producer_within`] accepts that, and only when
+        /// it refuses `TaskFailed`: when the value alone is over the limit
+        /// ([`task_failed_fits`] is `false`), or with the producer's own
+        /// `TaskParam` lists and the lists already held. Where the value
+        /// fits with those, `None` is a caller error. A Step whose Sessions could not enter an
         /// Environment has a failed flag for every Task, including the ones
         /// that never ran, so the Task count alone sets the list's size.
         task_failed: Option<&'a [bool]>,
@@ -858,7 +860,7 @@ impl StepInputs {
             ));
         };
         let held = self.held_bytes_except(producer);
-        if held + needed > limit {
+        if !fits_with(needed, held, limit) {
             Bound::Refused(format!(
                 "Step '{p}' has {tasks} Tasks, so its Steps.{p}.TaskParam lists need {needed} bytes together, and with the {held} bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of {limit} bytes; they are not built, and no expression can read them."
             ))
@@ -1075,8 +1077,9 @@ fn task_failed_bytes(producer: &Step) -> u128 {
 }
 
 /// Whether `needed` more bytes fit `limit` with `held` already held: the
-/// one rule [`StepInputs::add_producer_within`] and [`task_failed_fits`]
-/// apply to a `TaskFailed` value.
+/// one rule [`StepInputs::add_producer_within`] applies to `TaskParam`
+/// lists and `TaskFailed` values alike, and [`task_failed_fits`] with
+/// nothing held.
 fn fits_with(needed: u128, held: u128, limit: u128) -> bool {
     held + needed <= limit
 }

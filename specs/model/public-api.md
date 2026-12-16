@@ -1799,11 +1799,13 @@ pub enum job::ProducerState<'a> {
     /// of its Tasks failed finally: its Output and RawOutput values are
     /// null, and its TaskFailed is `task_failed` (one flag per Task, in
     /// iteration order, at least one true). `None`: the caller did not
-    /// build the flags because they are over the limit (task_failed_fits
-    /// is false); only add_producer_within takes it, and only then, and
-    /// refuses TaskFailed. A caller error: a producer not bound or not
-    /// CONTINUE, flags not one per Task or none true, or `None` where the
-    /// flags fit.
+    /// build the flags because they are over the limit; only
+    /// add_producer_within takes it, and only when it refuses TaskFailed:
+    /// the value alone is over the limit (task_failed_fits is false), or
+    /// it is with the producer's own TaskParam lists and the lists already
+    /// held. A caller error: a producer not bound or not CONTINUE, flags
+    /// not one per Task or none true, or `None` where the value fits with
+    /// what is held.
     SucceededWithFailedTasks { task_failed: Option<&'a [bool]> },
     /// As Succeeded, but a declared output no Task's map holds stays
     /// unknown (for a caller simulating the producer with some outputs),
