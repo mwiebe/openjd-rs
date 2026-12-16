@@ -465,11 +465,14 @@ impl RunContext {
             self.session_failed = true;
             return false;
         }
-        if self.session.state() == openjd_sessions::session::SessionState::ReadyEnding
-            && self.session.clear_ending_only().is_err()
-        {
-            self.session_failed = true;
-            return false;
+        if self.session.state() == openjd_sessions::session::SessionState::ReadyEnding {
+            if let Err(e) = self.session.clear_ending_only() {
+                // Only the session-wide cancellation refuses, and the run
+                // treats that as an interruption.
+                eprintln!("ERROR: the Session cannot run more Tasks: {e}");
+                self.session_failed = true;
+                return false;
+            }
         }
         true
     }

@@ -1772,17 +1772,20 @@ impl std::error::Error for job::BindingError;
 pub enum job::ProducerState<'a> {
     /// Tasks known, not finished: TaskParam and TaskRawParam only.
     TasksKnown,
-    /// Each Task's outputs, in iteration order (chunking disabled). A
-    /// producer whose onFailure is CONTINUE gets a TaskFailed of all false.
+    /// Each Task's outputs, in iteration order (chunking disabled), or none
+    /// for a producer that declares no output variables. A producer whose
+    /// onFailure is CONTINUE gets a TaskFailed of all false.
     Succeeded { task_outputs: &'a [outputs::TaskOutputs] },
     /// A producer whose onFailure is CONTINUE succeeded after one or more
     /// of its Tasks failed finally: its Output and RawOutput values are
-    /// null, and its TaskFailed is false for each Task of `succeeded` (the
-    /// per-Task indices of the Tasks that succeeded, increasing, fewer than
-    /// the Task count) and true for every other. A caller error: a
-    /// producer not bound or not CONTINUE, or a `succeeded` that is not
-    /// increasing, names a Task past the last, or names every Task.
-    SucceededWithFailedTasks { succeeded: &'a [u64] },
+    /// null, and its TaskFailed is `task_failed` (one flag per Task, in
+    /// iteration order, at least one true). `None`: the caller did not
+    /// build the flags because they are over the limit (task_failed_fits
+    /// is false); only add_producer_within takes it, and only then, and
+    /// refuses TaskFailed. A caller error: a producer not bound or not
+    /// CONTINUE, flags not one per Task or none true, or `None` where the
+    /// flags fit.
+    SucceededWithFailedTasks { task_failed: Option<&'a [bool]> },
     /// As Succeeded, but a declared output no Task's map holds stays
     /// unknown (for a caller simulating the producer with some outputs),
     /// and so does a CONTINUE producer's TaskFailed.
@@ -1791,10 +1794,12 @@ pub enum job::ProducerState<'a> {
     Skipped,
 }
 
-/// The bytes EXPR counts for a Steps.<Step>.TaskFailed list of `tasks`
-/// flags (64 and one per flag): the bound add_producer_within applies, for
-/// a caller that keeps its own copy of the flags.
-pub fn job::task_failed_list_bytes(tasks: u64) -> u128;
+/// Whether `producer`'s Steps.<Step>.TaskFailed value (a list[bool] of one
+/// flag per Task, 64 bytes and one per flag as EXPR counts it, or the bool
+/// of a Step without a parameterSpace, 64) fits the expression memory limit
+/// on its own: the rule add_producer_within applies with nothing held. A
+/// caller that would build the flags first builds them only when it is true.
+pub fn job::task_failed_fits(producer: &Step, max_eval_memory_bytes: Option<usize>) -> bool;
 
 #[derive(Debug, Clone, Default)]
 pub struct job::StepInputs { /* private */ }
@@ -1808,8 +1813,8 @@ impl job::StepInputs {
     /// Windows submitter's path, whose path operations then parse it as
     /// POSIX; see job-creation.md). TasksKnown on a skipped producer is
     /// Skipped. A caller error is a ModelError::Compatibility. The
-    /// TaskParam lists are built whatever their size (add_producer_within
-    /// bounds them).
+    /// TaskParam and TaskFailed lists are built whatever their size
+    /// (add_producer_within bounds them).
     pub fn add_producer(&mut self, producer: &Step, state: ProducerState<'_>)
         -> Result<(), ModelError>;
     /// add_producer(producer, TasksKnown), unless the producer's TaskParam
@@ -1829,9 +1834,9 @@ impl job::StepInputs {
     /// TaskRawParam lists are not built (refusal() names why) when they
     /// would pass the limit as add_tasks_known_within judges it, and a
     /// CONTINUE producer's TaskFailed list (Succeeded and
-    /// SucceededWithFailedTasks) is not built when, counted with
-    /// task_failed_list_bytes after its own TaskParam lists and with every
-    /// list held, it would pass the limit; the outputs of Succeeded,
+    /// SucceededWithFailedTasks) is not built when, counted as
+    /// task_failed_fits counts it, after its own TaskParam lists and with
+    /// every list held, it would pass the limit; the outputs of Succeeded,
     /// SucceededWithFailedTasks and Given are added either way.
     /// add_tasks_known_within is this with TasksKnown.
     pub fn add_producer_within(&mut self, producer: &Step,
@@ -1854,7 +1859,8 @@ impl job::StepInputs {
     /// symbol of a skipped producer; `None` when not concrete and for a
     /// path-typed Output or TaskParam (derived on the worker host).
     pub fn get(&self, symbol: &str) -> Option<&ExprValue>;
-    /// Concrete, including a path-typed Output or TaskParam whose Raw twin is.
+    /// Concrete, including a path-typed Output or TaskParam whose Raw twin
+    /// is, and a symbol whose value was refused (refusal() names why).
     pub fn is_concrete(&self, symbol: &str) -> bool;
     /// The producers added, sorted.
     pub fn producers(&self) -> impl Iterator<Item = &str>;

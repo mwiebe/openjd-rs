@@ -1953,7 +1953,7 @@ fn the_task_param_bound_is_a_total_over_producers() {
     assert_eq!(
         inputs.refusal("Steps.Q.TaskParam.B"),
         Some(
-            "Step 'Q' has 5 Tasks, so its Steps.Q.TaskParam lists need 104 bytes together, and with the 864 bytes of other Steps' TaskParam lists already built that is more than the expression memory limit of 900 bytes; they are not built, and no expression can read them."
+            "Step 'Q' has 5 Tasks, so its Steps.Q.TaskParam lists need 104 bytes together, and with the 864 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 900 bytes; they are not built, and no expression can read them."
         )
     );
     // In a fresh StepInputs Q fits.
@@ -2037,7 +2037,7 @@ fn the_task_param_bound_holds_for_succeeded_and_given_producers() {
     assert_eq!(
         inputs.refusal("Steps.Q.TaskParam.B"),
         Some(
-            "Step 'Q' has 5 Tasks, so its Steps.Q.TaskParam lists need 104 bytes together, and with the 864 bytes of other Steps' TaskParam lists already built that is more than the expression memory limit of 900 bytes; they are not built, and no expression can read them."
+            "Step 'Q' has 5 Tasks, so its Steps.Q.TaskParam lists need 104 bytes together, and with the 864 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 900 bytes; they are not built, and no expression can read them."
         )
     );
     assert_eq!(inputs.refusal("Steps.Q.Output.W"), None);

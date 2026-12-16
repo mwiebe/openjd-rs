@@ -5652,7 +5652,7 @@ fn start_iteration_counts_the_task_param_lists_it_is_given() {
     assert_eq!(e.step, "L[0].B2");
     assert!(
         e.to_string().contains(
-            "'Steps.B1.TaskParam.G' cannot be read: Step 'B1' has 100 Tasks, so its Steps.B1.TaskParam lists need 864 bytes together, and with the 864 bytes of other Steps' TaskParam lists already built that is more than the expression memory limit of 1700 bytes; they are not built, and no expression can read them."
+            "'Steps.B1.TaskParam.G' cannot be read: Step 'B1' has 100 Tasks, so its Steps.B1.TaskParam lists need 864 bytes together, and with the 864 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 1700 bytes; they are not built, and no expression can read them."
         ),
         "{e}"
     );

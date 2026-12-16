@@ -328,13 +328,17 @@ fn succeeded_with_failed_tasks_gives_null_outputs() {
     inputs
         .add_producer(
             step(&job, "Many"),
-            ProducerState::SucceededWithFailedTasks { succeeded: &[0, 2] },
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: Some(&[false, true, false]),
+            },
         )
         .unwrap();
     inputs
         .add_producer(
             step(&job, "One"),
-            ProducerState::SucceededWithFailedTasks { succeeded: &[] },
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: Some(&[true]),
+            },
         )
         .unwrap();
     for sym in [
@@ -371,52 +375,62 @@ fn succeeded_with_failed_tasks_refuses_a_mismatched_state() {
     let pending = f.job();
     let mut job = producers().job();
     job.steps.extend(pending.steps);
-    let add = |name: &str, succeeded: &[u64]| {
+    let add = |name: &str, task_failed: Option<&[bool]>| {
         StepInputs::new()
             .add_producer(
                 step(&job, name),
-                ProducerState::SucceededWithFailedTasks { succeeded },
+                ProducerState::SucceededWithFailedTasks { task_failed },
             )
             .unwrap_err()
             .to_string()
     };
     let compatibility = |m: &str| ModelError::Compatibility(m.to_string()).to_string();
     assert_eq!(
-        add("Fail", &[]),
+        add("Fail", Some(&[true])),
         compatibility(
             "Step 'Fail' does not have onFailure: CONTINUE, so it cannot succeed with failed Tasks."
         )
     );
     assert_eq!(
-        add("Pending", &[]),
+        add("Pending", Some(&[true])),
         compatibility("Step 'Pending' is not bound, so it cannot have succeeded.")
     );
     assert_eq!(
-        add("Many", &[2, 0]),
+        add("Many", Some(&[true])),
+        compatibility("Step 'Many' has 3 Tasks, but failure flags were given for 1.")
+    );
+    assert_eq!(
+        add("Many", Some(&[false, false, false])),
         compatibility(
-            "Step 'Many': the succeeded Tasks must be given in increasing order, but 2 is followed by 0."
+            "Step 'Many': no Task is flagged as failed; give a Step whose Tasks all succeeded as succeeded, with their outputs."
         )
     );
     assert_eq!(
-        add("Many", &[1, 1]),
+        add("Zero", Some(&[])),
         compatibility(
-            "Step 'Many': the succeeded Tasks must be given in increasing order, but 1 is followed by 1."
+            "Step 'Zero': no Task is flagged as failed; give a Step whose Tasks all succeeded as succeeded, with their outputs."
         )
     );
+    // add_producer builds the list whatever its size, so it needs the flags.
     assert_eq!(
-        add("Many", &[0, 3]),
-        compatibility("Step 'Many' has 3 Tasks, so it has no Task 3.")
-    );
-    assert_eq!(
-        add("Many", &[0, 1, 2]),
+        add("Many", None),
         compatibility(
-            "Step 'Many': every Task is given as succeeded; give a Step whose Tasks all succeeded as succeeded, with their outputs."
+            "Step 'Many': its failure flags were not given, but its TaskFailed fits the expression memory limit, so they must be."
         )
     );
+    // So does add_producer_within when the list fits.
+    let err = StepInputs::new()
+        .add_producer_within(
+            step(&job, "Many"),
+            ProducerState::SucceededWithFailedTasks { task_failed: None },
+            Some(1000),
+        )
+        .unwrap_err()
+        .to_string();
     assert_eq!(
-        add("Zero", &[]),
+        err,
         compatibility(
-            "Step 'Zero': every Task is given as succeeded; give a Step whose Tasks all succeeded as succeeded, with their outputs."
+            "Step 'Many': its failure flags were not given, but its TaskFailed fits the expression memory limit, so they must be."
         )
     );
 }
@@ -424,7 +438,7 @@ fn succeeded_with_failed_tasks_refuses_a_mismatched_state() {
 #[test]
 fn a_task_failed_list_over_the_memory_limit_is_refused() {
     // Many has 3 Tasks: its TaskParam list needs 64 + 3 * 8 = 88 bytes and
-    // its TaskFailed list 64 + 3 = 67.
+    // its TaskFailed list 64 + 3 = 67, as EXPR counts a list[bool].
     let job = producers().job();
     let many = step(&job, "Many");
     let within = |limit: usize, state: ProducerState<'_>| {
@@ -434,8 +448,14 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
             .unwrap();
         inputs
     };
-    let caught = ProducerState::SucceededWithFailedTasks { succeeded: &[1] };
-    // Both fit.
+    let caught = ProducerState::SucceededWithFailedTasks {
+        task_failed: Some(&[true, false, true]),
+    };
+    assert_eq!(
+        ExprValue::ListBool(vec![true, false, true]).memory_size(),
+        67
+    );
+    // Both fit, at exactly the limit.
     let inputs = within(155, caught);
     assert_eq!(
         inputs.get("Steps.Many.TaskFailed"),
@@ -455,6 +475,13 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     );
     // The outputs are null either way.
     assert_eq!(inputs.get("Steps.Many.Output.X"), Some(&ExprValue::Null));
+    // Over the limit, the caller need not build the flags.
+    let inputs = within(
+        154,
+        ProducerState::SucceededWithFailedTasks { task_failed: None },
+    );
+    assert_eq!(inputs.get("Steps.Many.Output.X"), Some(&ExprValue::Null));
+    assert!(inputs.refusal("Steps.Many.TaskFailed").is_some());
     // A Succeeded producer's all-false list is bounded too.
     let all: Vec<_> = (0..3)
         .map(|i| outputs(&[("X", ExprValue::Int(i))]))
@@ -468,27 +495,49 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
             "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 67 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 100 bytes; it is not built, and no expression can read it."
         )
     );
-    // Over the limit alone: One has one Task, so 65 bytes.
+    // A Step without a parameterSpace has a bool, 64 bytes as EXPR counts
+    // it.
+    assert_eq!(ExprValue::Bool(true).memory_size(), 64);
+    let one = step(&job, "One");
     let mut inputs = StepInputs::new();
     inputs
         .add_producer_within(
-            step(&job, "One"),
-            ProducerState::SucceededWithFailedTasks { succeeded: &[] },
+            one,
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: Some(&[true]),
+            },
             Some(64),
+        )
+        .unwrap();
+    assert_eq!(
+        inputs.get("Steps.One.TaskFailed"),
+        Some(&ExprValue::Bool(true))
+    );
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer_within(
+            one,
+            ProducerState::SucceededWithFailedTasks { task_failed: None },
+            Some(63),
         )
         .unwrap();
     assert_eq!(
         inputs.refusal("Steps.One.TaskFailed"),
         Some(
-            "Step 'One' has 1 Tasks, so its Steps.One.TaskFailed list needs 65 bytes, more than the expression memory limit of 64 bytes; it is not built, and no expression can read it."
+            "Step 'One' has one Task, so its Steps.One.TaskFailed value needs 64 bytes, more than the expression memory limit of 63 bytes; it is not built, and no expression can read it."
         )
     );
+    // task_failed_fits is the same rule, alone: at the limit it fits.
+    assert!(openjd_model::job::task_failed_fits(many, Some(67)));
+    assert!(!openjd_model::job::task_failed_fits(many, Some(66)));
+    assert!(openjd_model::job::task_failed_fits(one, Some(64)));
+    assert!(!openjd_model::job::task_failed_fits(one, Some(63)));
     // Lists held from another producer count toward the total: One's
-    // TaskFailed is 64 + 1 = 65 bytes, and with Many's TaskParam that is 153.
+    // TaskFailed is 64 bytes, and with Many's TaskParam that is 152.
     let mut inputs = StepInputs::new();
     inputs
         .add_producer_within(
-            step(&job, "One"),
+            one,
             ProducerState::Succeeded {
                 task_outputs: &[outputs(&[("X", ExprValue::Int(1))])],
             },
@@ -503,10 +552,99 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 67 bytes, and with the 153 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 200 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 67 bytes, and with the 152 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 200 bytes; it is not built, and no expression can read it."
         )
     );
-    assert_eq!(openjd_model::job::task_failed_list_bytes(3), 67);
+    // And a TaskParam list after them names both kinds.
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer_within(
+            one,
+            ProducerState::Succeeded {
+                task_outputs: &[outputs(&[("X", ExprValue::Int(1))])],
+            },
+            Some(150),
+        )
+        .unwrap();
+    inputs
+        .add_producer_within(many, ProducerState::TasksKnown, Some(150))
+        .unwrap();
+    assert_eq!(
+        inputs.refusal("Steps.Many.TaskParam.I"),
+        Some(
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskParam lists need 88 bytes together, and with the 64 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 150 bytes; they are not built, and no expression can read them."
+        )
+    );
+}
+
+#[test]
+fn a_step_whose_on_failure_is_fail_has_no_task_failed_to_charge() {
+    // Fail's three Tasks would take 67 bytes as a TaskFailed list: it has
+    // none, so nothing is refused or charged.
+    let job = producers().job();
+    let mut inputs = StepInputs::new();
+    let all: Vec<_> = (0..1)
+        .map(|i| outputs(&[("X", ExprValue::Int(i))]))
+        .collect();
+    inputs
+        .add_producer_within(
+            step(&job, "Fail"),
+            ProducerState::Succeeded { task_outputs: &all },
+            Some(10),
+        )
+        .unwrap();
+    assert_eq!(inputs.refusal("Steps.Fail.TaskFailed"), None);
+    assert!(!inputs.is_concrete("Steps.Fail.TaskFailed"));
+    // Many's TaskParam (88) and TaskFailed (67) then fit 155 exactly.
+    inputs
+        .add_producer_within(
+            step(&job, "Many"),
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: Some(&[true, true, true]),
+            },
+            Some(155),
+        )
+        .unwrap();
+    assert_eq!(inputs.refusal("Steps.Many.TaskFailed"), None);
+    assert_eq!(inputs.refusal("Steps.Many.TaskParam.I"), None);
+}
+
+#[test]
+fn a_succeeded_step_without_output_variables_needs_no_maps() {
+    let f = Fixture::new(
+        &tpl(&format!(
+            "  - name: P\n    onFailure: CONTINUE\n    parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-2}}]}}\n{SCRIPT}"
+        )),
+        &[],
+    );
+    let job = f.job();
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer(
+            step(&job, "P"),
+            ProducerState::Succeeded { task_outputs: &[] },
+        )
+        .unwrap();
+    assert_eq!(
+        inputs.get("Steps.P.TaskFailed"),
+        Some(&ExprValue::ListBool(vec![false, false, false]))
+    );
+    // A Step that declares outputs still needs one map per Task.
+    let job = producers().job();
+    let err = StepInputs::new()
+        .add_producer(
+            step(&job, "Many"),
+            ProducerState::Succeeded { task_outputs: &[] },
+        )
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        ModelError::Compatibility(
+            "Step 'Many' has 3 Tasks, but outputs were given for 0.".to_string()
+        )
+        .to_string()
+    );
 }
 
 #[test]
@@ -590,7 +728,9 @@ fn a_consumer_binds_its_tasks_from_task_failed() {
                 inputs
                     .add_producer(
                         step(job, "P"),
-                        ProducerState::SucceededWithFailedTasks { succeeded: &[0, 2] },
+                        ProducerState::SucceededWithFailedTasks {
+                            task_failed: Some(&[false, true, false, true]),
+                        },
                     )
                     .unwrap();
                 inputs
@@ -624,7 +764,9 @@ fn job_outputs_read_task_failed_and_null_outputs() {
     caught
         .add_producer(
             step(&job, "P"),
-            ProducerState::SucceededWithFailedTasks { succeeded: &[1] },
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: Some(&[true, false]),
+            },
         )
         .unwrap();
     assert_eq!(
