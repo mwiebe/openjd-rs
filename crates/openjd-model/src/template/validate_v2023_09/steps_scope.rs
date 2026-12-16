@@ -822,7 +822,7 @@ fn steps_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
                 Some(_) => "has onFailure: FAIL",
             };
             return Some(format!(
-                "'{sym}': Step '{p}' {why}, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one."
+                "'{sym}': Step '{p}' {why}, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one. Add 'onFailure: CONTINUE' to Step '{p}' to read Steps.{p}.TaskFailed."
             ));
         }
         ("Output" | "RawOutput", _) => {

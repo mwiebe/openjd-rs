@@ -2000,17 +2000,21 @@ producer. `add_producer(producer, state)` fills them, typed as RFC 0011 §The
   `CONTINUE`, `TaskFailed` too, `false` for every Task: `false` itself
   without a `parameterSpace`, otherwise a `list[bool]` with one element per
   Task (`[]` for zero Tasks). Plus its `TaskParam`s.
-* `ProducerState::SucceededWithFailedTasks { task_failed }` (a bound producer
+* `ProducerState::SucceededWithFailedTasks { succeeded }` (a bound producer
   whose `onFailure` is `CONTINUE`, one or more of whose Tasks failed finally;
   RFC 0011 §Continuing after Task failures items 3 to 5): `Output.<V>` and
   `RawOutput.<V>` are `null` for each declared output, in both forms, as for a
-  skipped producer, whatever their type; and `TaskFailed` is `task_failed`,
-  one flag per Task in the order of `Succeeded`'s `task_outputs`, shaped as
-  under `Succeeded`. Plus its `TaskParam`s. The succeeded Tasks' values are not
-  given, because no other Step and no job output reads them. It refuses a
-  producer whose `onFailure` is not `CONTINUE`, a `task_failed` without one
-  flag per Task, and one with no `true` flag (a producer whose Tasks all
-  succeeded is added as `Succeeded`, with its outputs).
+  skipped producer, whatever their type; and `TaskFailed` is `false` for each
+  Task of `succeeded`, the per-Task indices (in the order of `Succeeded`'s
+  `task_outputs`) of the Tasks that succeeded, and `true` for every other,
+  shaped as under `Succeeded`. Plus its `TaskParam`s. The succeeded Tasks'
+  values are not given, because no other Step and no job output reads them.
+  The caller names what succeeded rather than giving a flag per Task, so it
+  holds no more than the Tasks that ran: a Step whose Sessions could not enter
+  an Environment has failed Tasks that never ran. It refuses a producer whose
+  `onFailure` is not `CONTINUE` or that is not bound, and a `succeeded` that is
+  not increasing, names a Task past the last, or names every Task (a producer
+  whose Tasks all succeeded is added as `Succeeded`, with its outputs).
 * `ProducerState::TasksKnown` (bound, or pending with `tasks: Known`):
   `TaskParam.<N>` and `TaskRawParam.<N>` for each Task parameter, a list
   with one element per Task from `StepParameterSpaceIterator::
@@ -2078,9 +2082,16 @@ without building anything, and the walk stops once the count passes the limit, s
 more than building the lists would. A producer added for several consumers is counted
 once (`add_tasks_known_cached` reuses the count). Counting their sum, not each list, bounds what is built
 whatever the number of parameters and the length of their values; the lists are built in one
-walk of the space, an `INT` or `CHUNK[INT]` column as its `i64`s. A `CONTINUE` producer's `TaskFailed` list is built whatever its length, as its
-`Output` lists are: it is added only once the producer has completed, with one `bool` per
-Task that has run, and is not counted with the `TaskParam` lists. One `StepInputs` also holds at most that limit of such lists in all:
+walk of the space, an `INT` or `CHUNK[INT]` column as its `i64`s. A `CONTINUE` producer's `TaskFailed` list has one `bool` per Task, including the Tasks that
+never ran because an Environment failed to enter, so its Task count alone sets its size.
+`add_producer_within` bounds it as the `TaskParam` lists are bounded, counted as EXPR
+counts it (`job::task_failed_list_bytes`: 64 bytes and one per Task), after the producer's
+own `TaskParam` lists and with every list the `StepInputs` holds: over the limit it is not
+built, and `Steps.P.TaskFailed` is concrete and refused (`StepInputs::refusal`), with
+`Step 'P' has N Tasks, so its Steps.P.TaskFailed list needs B bytes, more than the
+expression memory limit of L bytes; it is not built, and no expression can read it.` (or,
+with lists already held, `... needs B bytes, and with the H bytes of TaskParam and TaskFailed
+lists already built that is more than ...`). One `StepInputs` also holds at most that limit of such lists in all:
 a producer whose lists fit alone but would take the lists the `StepInputs` already holds from
 other producers over the limit is refused too. The bound applies to every way a producer's
 lists are added: `add_tasks_known_within` (`TasksKnown`), and `add_producer_within` for any

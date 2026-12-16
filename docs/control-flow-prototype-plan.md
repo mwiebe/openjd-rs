@@ -717,8 +717,9 @@ Added for spec `dc3e8d10` (RFC 0011 §Continuing after Task failures, Design Cho
 * `Steps.<S>.TaskFailed` is the one `Steps.*` symbol with no `<Name>`. Pass 8 seeds it for a Step whose `onFailure` is
   `CONTINUE`, shaped as a `TaskParam` of `bool`, and types that Step's `Output` and `RawOutput` as optional.
   `binding::steps_key` and `StepInputs` read the three-part form.
-* `ProducerState::SucceededWithFailedTasks { task_failed }` gives a Step whose Tasks did not all succeed: `null`
-  outputs and the flags. `Succeeded` gives a `CONTINUE` producer a `TaskFailed` of all `false`.
+* `ProducerState::SucceededWithFailedTasks { succeeded }` gives a Step whose Tasks did not all succeed: `null`
+  outputs and a `TaskFailed` that is `true` for every Task not in `succeeded`, bounded by the expression memory limit
+  as `TaskParam` lists are. `Succeeded` gives a `CONTINUE` producer a `TaskFailed` of all `false`.
 * `openjd run` catches a failed Task, and an Environment that fails to enter, for such a Step; ends the Session's
   work (it exits every entered Environment and clears ending-only mode); enters the Step's Environments again for its
   next Task; and gives the Step's consumers the flags of the Tasks that did not succeed. See `specs/cli/run.md`

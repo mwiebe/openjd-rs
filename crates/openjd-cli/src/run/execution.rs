@@ -550,7 +550,8 @@ async fn run_bound_step(
         if ctx.catches_failure(step) {
             println!("{}\tRunning step '{name}'", ctx.timestamp());
             if fail_every_task(ctx, name).await {
-                sim.finish_step(slot, false, true)?;
+                let ran_all = runs_every_task(ctx, args, step, explicit)?;
+                sim.finish_step(slot, false, ran_all)?;
                 return Ok(true);
             }
         }
@@ -562,6 +563,62 @@ async fn run_bound_step(
     ctx.record_failure_reason(sim, slot);
     sim.finish_step(slot, ctx.session_failed, ran_all)?;
     Ok(true)
+}
+
+/// Whether this run would have run every Task of `step`, none of which has
+/// run: an Environment failed to enter before its first Task, so each Task
+/// the run was to run has failed, and the Step is complete only if those
+/// are all of its Tasks. As for a run whose Tasks run, that is not so after
+/// `--maximum-tasks` leaves some, or for Tasks given with `--tasks` or
+/// `--task-param` that are not known to be every Task
+/// ([`explicit_tasks_complete`]). The given Tasks are checked as when they
+/// run.
+fn runs_every_task(
+    ctx: &RunContext,
+    args: &RunArgs,
+    step: &Step,
+    explicit: Option<&[HashMap<String, String>]>,
+) -> Result<bool, RunError> {
+    let Some(space) = &step.parameter_space else {
+        if explicit.is_some() {
+            return Err(no_parameter_space(&step.name, given_tasks_option(args)).into());
+        }
+        return Ok(true);
+    };
+    let mut iter = openjd_model::StepParameterSpaceIterator::new(space)?;
+    if let Some(sets) = explicit {
+        let typed = typed_task_sets(sets, space, &iter)?;
+        return Ok(explicit_tasks_complete(ctx, step, space, &iter, &typed));
+    }
+    let maximum_tasks = args.maximum_tasks.unwrap_or(-1);
+    Ok(covers_the_rest(maximum_tasks, maximum_tasks, &mut iter))
+}
+
+/// Whether the Actions of `iter` that a run with `--maximum-tasks`
+/// `maximum_tasks` (`-1`, or any value not above 0, for all) still had
+/// `budget` of are all of them. Walks at most `budget` Actions, without
+/// running them, so the cost is what the run would have taken to reach
+/// them; with no maximum nothing is walked.
+fn covers_the_rest(
+    maximum_tasks: i64,
+    budget: i64,
+    iter: &mut openjd_model::StepParameterSpaceIterator,
+) -> bool {
+    if maximum_tasks <= 0 {
+        return true;
+    }
+    let budget = usize::try_from(budget.max(0)).unwrap_or(usize::MAX);
+    iter.by_ref().take(budget).for_each(drop);
+    iter.next().is_none()
+}
+
+/// The option that gives this run's Tasks: `--task-param` or `--tasks`.
+fn given_tasks_option(args: &RunArgs) -> &'static str {
+    if args.task_params.is_empty() {
+        "--tasks"
+    } else {
+        "--task-param"
+    }
 }
 
 /// Say that the Session failed to enter an Environment for Step `name`,
@@ -812,7 +869,11 @@ async fn execute_step(
     let result = if ctx.session_failed {
         // A Step Environment failed to enter: each Task fails, which
         // onFailure: CONTINUE catches.
-        Ok(ctx.catches_failure(step) && fail_every_task(ctx, name).await)
+        if ctx.catches_failure(step) && fail_every_task(ctx, name).await {
+            runs_every_task(ctx, args, step, explicit)
+        } else {
+            Ok(false)
+        }
     } else {
         execute_step_tasks(ctx, args, step, name, slot, explicit, sim, job_targets).await
     };
@@ -838,17 +899,12 @@ async fn execute_step_tasks(
 ) -> Result<bool, RunError> {
     let Some(parameter_space) = &step.parameter_space else {
         if explicit.is_some() {
-            let option = if args.task_params.is_empty() {
-                "--tasks"
-            } else {
-                "--task-param"
-            };
-            return Err(no_parameter_space(&step.name, option).into());
+            return Err(no_parameter_space(&step.name, given_tasks_option(args)).into());
         }
         ctx.print_banner("Running Task");
         let run = ctx.run_task(step, None).await?;
         if run.succeeded {
-            sim.record_action(slot, None, run.outputs);
+            sim.record_action(slot, None, run.outputs)?;
         } else {
             // Its only Task: nothing to enter again for.
             return Ok(catch_task_failure(ctx, step, name).await.is_some());
@@ -910,13 +966,7 @@ async fn execute_explicit_tasks(
     sim: &mut Simulator,
     job_targets: &[JobEnvironmentTarget<'_>],
 ) -> Result<bool, RunError> {
-    let mut typed_sets = Vec::with_capacity(task_param_sets.len());
-    for (index, params) in task_param_sets.iter().enumerate() {
-        let values = coerce_task_params(params, parameter_space)?;
-        iter.validate_containment(&values)
-            .map_err(|e| format!("Task parameter set {index}: {e}"))?;
-        typed_sets.push(values);
-    }
+    let typed_sets = typed_task_sets(task_param_sets, parameter_space, iter)?;
 
     let mut ran = 0;
     let mut resume = false;
@@ -942,7 +992,7 @@ async fn execute_explicit_tasks(
         }
         let run = ctx.run_task(step, Some(values)).await?;
         if run.succeeded {
-            sim.record_action(slot, Some(values), run.outputs);
+            sim.record_action(slot, Some(values), run.outputs)?;
         } else {
             sim.record_failed_action(slot);
             if catch_task_failure(ctx, step, name).await.is_some() {
@@ -958,8 +1008,44 @@ async fn execute_explicit_tasks(
     if !sim.control_flow() || ctx.session_failed {
         return Ok(false);
     }
-    match given_tasks_complete(parameter_space, iter, &typed_sets[..ran]) {
-        Some(complete) => Ok(complete),
+    Ok(explicit_tasks_complete(
+        ctx,
+        step,
+        parameter_space,
+        iter,
+        &typed_sets[..ran],
+    ))
+}
+
+/// The Task parameter sets given with `--tasks` or `--task-param`, each
+/// coerced to the space's types and checked to be one of its Tasks.
+fn typed_task_sets(
+    task_param_sets: &[HashMap<String, String>],
+    parameter_space: &openjd_model::job::StepParameterSpace,
+    iter: &openjd_model::StepParameterSpaceIterator,
+) -> Result<Vec<TaskParameterSet>, RunError> {
+    let mut typed_sets = Vec::with_capacity(task_param_sets.len());
+    for (index, params) in task_param_sets.iter().enumerate() {
+        let values = coerce_task_params(params, parameter_space)?;
+        iter.validate_containment(&values)
+            .map_err(|e| format!("Task parameter set {index}: {e}"))?;
+        typed_sets.push(values);
+    }
+    Ok(typed_sets)
+}
+
+/// Whether the given Tasks `ran`, which ran or failed, are every Task of
+/// `step` ([`given_tasks_complete`]); when that is not decided, say so and
+/// take the Step as not having run all of its Tasks.
+fn explicit_tasks_complete(
+    ctx: &RunContext,
+    step: &Step,
+    parameter_space: &openjd_model::job::StepParameterSpace,
+    iter: &openjd_model::StepParameterSpaceIterator,
+    ran: &[TaskParameterSet],
+) -> bool {
+    match given_tasks_complete(parameter_space, iter, ran) {
+        Some(complete) => complete,
         None => {
             println!(
                 "{}\tStep '{}' is not known to have run all of its Tasks: openjd run does not \
@@ -968,7 +1054,7 @@ async fn execute_explicit_tasks(
                 ctx.timestamp(),
                 step.name
             );
-            Ok(false)
+            false
         }
     }
 }
@@ -1078,10 +1164,7 @@ async fn execute_parameter_space_tasks(
                 // included: the Step ran all of its Tasks unless
                 // --maximum-tasks leaves some it would not have run.
                 Resume::RestFailed => {
-                    let to_run = usize::try_from(remaining_tasks - 1).unwrap_or(usize::MAX);
-                    // Walked without running: they failed with the rest.
-                    iter.by_ref().take(to_run).for_each(drop);
-                    return Ok(iter.next().is_none());
+                    return Ok(covers_the_rest(maximum_tasks, remaining_tasks - 1, iter));
                 }
                 Resume::Stopped => return Ok(false),
             }
@@ -1103,7 +1186,7 @@ async fn execute_parameter_space_tasks(
             .collect();
         let run = ctx.run_task(step, Some(&task_values)).await?;
         if run.succeeded {
-            sim.record_action(slot, Some(&task_values), run.outputs);
+            sim.record_action(slot, Some(&task_values), run.outputs)?;
         } else {
             sim.record_failed_action(slot);
             if catch_task_failure(ctx, step, name).await.is_some() {

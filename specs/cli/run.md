@@ -437,16 +437,23 @@ CONTINUE`. A caught failure ends its Session's work as any Task failure ends a S
 the most recently entered, and takes the Session out of ending-only mode
 (`Session::clear_ending_only`), so that the Step's next Task enters the Step's Job
 Environments and Step Environments again, as in a new Session. The run keeps one Session
-and its working directory throughout, so `--preserve` keeps one directory. An Environment
-that fails to exit then is not caught. Then the Step runs its other Tasks. Once it has run
-all of them, it is `Succeeded`, and the simulator gives its consumers:
+and its working directory throughout, so `--preserve` keeps one directory. The caught
+failure is then no longer the run's: an Environment that fails to exit while the Session's
+work ends is not caught, fails the Step and the run, and is the Step's reason
+(`Environment 'E' failed to exit`). Otherwise the Step runs its other Tasks. Once it has
+run all of them, it is `Succeeded`, and the simulator gives its consumers:
 
 * `ProducerState::Succeeded`, when every Task succeeded, with `TaskFailed` `false` for each
   Task;
-* `ProducerState::SucceededWithFailedTasks`, when one or more failed: its `Output` and
-  `RawOutput` values are `null`, and `TaskFailed` is `true` for each Task that did not
-  succeed, in per-Task iteration order. The run prints `Step 'S' succeeded with 1 of its 3
-  tasks failed: its onFailure is CONTINUE`.
+* `ProducerState::SucceededWithFailedTasks`, when one or more failed, with the per-Task
+  indices of the Tasks that succeeded: its `Output` and `RawOutput` values are `null`, and
+  `TaskFailed` is `true` for each Task that did not succeed, in per-Task iteration order.
+  The run prints `Step 'S' succeeded with 1 of its 3 tasks failed: its onFailure is
+  CONTINUE`. The model bounds the `TaskFailed` list at the CLI's `max_eval_memory_bytes`
+  as it bounds `TaskParam` lists, so a Step of very many Tasks whose Sessions failed to
+  enter an Environment, each of whose Tasks failed, has a refused `TaskFailed`: an
+  expression that reads it fails with the model's message, and the run builds no list of
+  that size (`job::task_failed_list_bytes`).
 
 To know which Tasks succeeded, the simulator places each successful Action's Tasks for such
 a Step even when it declares no output variables (`ran_tasks`: one per `CHUNK[INT]` value
@@ -460,13 +467,21 @@ Step instance whose `onFailure` is `CONTINUE` does not fail its loop when a Task
 the loop's boundary and the iteration's other instances read its `TaskFailed`.
 
 `--maximum-tasks` and Tasks given with `--tasks` or `--task-param` leave such a Step
-incomplete as any Step (above); an Environment that fails to enter fails every Task given
-that has not run. `--step-inputs` cannot give a `Steps.P.TaskFailed` value: a key for one
+incomplete as any Step (above). An Environment that fails to enter fails every Task this run
+was still to run, and the Step is complete only if those are all of its Tasks, whether it
+fails before the Step's first Task or after a caught failure (`runs_every_task`,
+`covers_the_rest`): with `--maximum-tasks`, the Tasks past the maximum leave it incomplete
+(the run walks at most the maximum's Actions to tell, without running them, and walks none
+without a maximum); with `--tasks` or `--task-param`, every given Task fails, and the Step
+is complete only when they are known to be all of its Tasks (`given_tasks_complete`). `--step-inputs` cannot give a `Steps.P.TaskFailed` value: a key for one
 is refused with `--step-inputs: 'Steps.P.TaskFailed' says which Tasks of Step 'P' failed,
 which --step-inputs cannot simulate; use --run-dependencies.`, and a missing one is listed
 as `whether each Task of Step 'P' failed, known only once it runs; --step-inputs cannot
 give it`. A producer given with `--step-inputs` (`ProducerState::Given`) has no
-`TaskFailed`.
+`TaskFailed`, and is simulated as a producer whose Tasks all succeeded: its `Output` must
+have one value per Task, so `--step-inputs` cannot give the `null` that a `CONTINUE`
+producer's `Output` has after a failure. To run a consumer's branch for that `null`, run
+it with `--run-dependencies`.
 
 <a id="control_flow-loops"></a>
 ### CONTROL_FLOW: loops
@@ -560,9 +575,10 @@ So the run's memory does not grow with iterations, or loops, times the size of w
 hold.
 
 **Failure.** A failed body Task fails its instance and the loop, as a failed Task fails a
-Step, unless the body Step's `onFailure` is `CONTINUE`, which catches it (see
-[`onFailure: CONTINUE`](#control_flow-on-failure)): `Loop 'L' failed: its body Step instance 'L[1].Work' failed`. The CLI has no
-retries, so every loop failure is final. An instance group that fails, a boundary error,
+Step: `Loop 'L' failed: its body Step instance 'L[1].Work' failed`. A body Step whose `onFailure` is
+`CONTINUE` catches the failure instead (see [`onFailure: CONTINUE`](#control_flow-on-failure)),
+so neither its instance nor the loop fails. The CLI has no retries, so every loop failure is
+final. An instance group that fails, a boundary error,
 reaching `maxIterations`, and a `minLength` violation print the model's error on stderr
 and its first line on stdout (`Loop 'Refine' failed at the boundary of iteration 1, in
 maxIterations`), and fail the loop. A loop's own group that fails at binding prints its `BindingError` on stderr and
@@ -1029,7 +1045,11 @@ output matches the Python CLI's):
   `--step-inputs` gave has `inputs_supplied: true` and stays `READY`, since it did not
   run. A Step whose `onFailure` is `CONTINUE` that ran all of its Tasks has `task_failed`,
   its `Steps.<S>.TaskFailed`: a `bool` without a `parameterSpace`, otherwise a list with one
-  per Task; its `outputs` then has one entry per Task, `null` for a Task that failed.
+  per Task, or `task_failed_omitted: true` in its place when the list is over the CLI's
+  expression memory limit (`job::task_failed_list_bytes`) or, for an ended iteration's
+  instance, past the history budget. Its `outputs`, when one of its Tasks failed, lists them
+  as for an incomplete Step: up to the last Task that succeeded, `null` for one before it
+  that failed.
 
   A loop has its own entry, `{name, kind: "loop", state, max_iterations, iterations,
   outputs, iteration_values}`: `state` may also be `RUNNING`; `max_iterations` once known;

@@ -452,20 +452,25 @@ impl RunContext {
     /// runs the Step's other Tasks, and later Steps, as a new Session would,
     /// entering their Environments again. Returns `false`, with the run
     /// failed, when an Environment fails to exit, which no `onFailure`
-    /// catches, or when the run is interrupted.
+    /// catches and which is then the reason the Step failed, or when the run
+    /// is interrupted.
     async fn end_caught_session(&mut self) -> bool {
+        // The caught failure is no longer the run's: an Environment that
+        // fails to exit now fails the run, and is its reason.
+        self.session_failed = false;
+        self.failures = SessionFailures::default();
+        self.failed_environment = None;
         self.exit_environments_down_to(0).await;
-        if self.failures.exit || self.interrupted.load(Ordering::SeqCst) {
+        if self.session_failed || self.interrupted.load(Ordering::SeqCst) {
+            self.session_failed = true;
             return false;
         }
         if self.session.state() == openjd_sessions::session::SessionState::ReadyEnding
             && self.session.clear_ending_only().is_err()
         {
+            self.session_failed = true;
             return false;
         }
-        self.session_failed = false;
-        self.failures = SessionFailures::default();
-        self.failed_environment = None;
         true
     }
 
