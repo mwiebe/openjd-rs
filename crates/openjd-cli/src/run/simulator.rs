@@ -117,8 +117,8 @@ enum Placement {
     /// never walks it.
     Explicit(Vec<(TaskParameterSet, Option<i64>, TaskOutputs)>),
     /// A chunked Step whose `onFailure` is `CONTINUE`, run from its
-    /// parameter space within the `TaskFailed` limit: each Task's outputs
-    /// are placed at the per-Task index the iterator gives it
+    /// parameter space, within the `TaskFailed` limit or over it: each
+    /// Task's outputs are placed at the per-Task index the iterator gives it
     /// (`StepParameterSpaceIterator::last_tasks`).
     ByOutcomes,
 }
@@ -983,7 +983,9 @@ fn finish_record(
     };
     // Tasks given explicitly are placed only when they are known to be every
     // Task of the Step (`ran_all`), so the walk is bounded by the Tasks that
-    // ran. Then the space has no repeated value, so each Task has one place,
+    // ran. Only Tasks given with `--tasks` or `--task-param` are placed so,
+    // and they are known to be every Task only when the space has no
+    // repeated value (`given_tasks_complete`), so each Task has one place,
     // and the latest run is placed first: a Task given more than once has
     // its last run's outputs, as a successful re-run's replace the earlier
     // ones (RFC 0012 §Retries and re-runs, rule 1). Under onFailure:
@@ -3927,12 +3929,12 @@ fn prepare_bound(
     let placement = match &step.parameter_space {
         _ if step.output_variables.is_none() => None,
         Some(_) if explicit_tasks => Some(Placement::Explicit(Vec::new())),
-        // Within the limit, a chunked CONTINUE Step's Tasks are placed at
-        // the indices its TaskOutcomes takes for every Action, failed or
-        // not. Over it, they are placed only once every Task succeeded (see
-        // finish_record), so a failed chunk is never walked past.
-        Some(_) if continues && chunked && fits => Some(Placement::ByOutcomes),
-        Some(_) if continues && chunked => Some(Placement::Explicit(Vec::new())),
+        // A chunked CONTINUE Step run from its parameter space places each
+        // Task's outputs at the index the iterator gives it, over the
+        // TaskFailed limit as within it: never by value, since another
+        // parameter may repeat a value. It holds only the outputs that
+        // arrived, as an Indexed placement does, and walks no failed chunk.
+        Some(_) if continues && chunked => Some(Placement::ByOutcomes),
         Some(space) if chunked => Some(Placement::Indexed(Box::new(ChunkTaskIndex::new(space)?))),
         _ => Some(Placement::Sequential(0)),
     };

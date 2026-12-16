@@ -1789,3 +1789,118 @@ fn recording_which_tasks_succeeded_does_not_grow_with_parameter_values() {
         Some(191_488)
     );
 }
+
+/// Python, after [`CHUNK_VALUES`], that reports `X[f]` for each value `f`
+/// of the chunk as `occurrence * 1,000,000 + f`, where `occurrence` counts
+/// the Actions that have covered `f` so far (state kept in `state`, a list
+/// of `n` counts). Under J `[8, 8]` the Task at J's position `p` is the
+/// `(p + 1)`th to cover its value, so a correct placement gives it
+/// `(p + 1) * 1,000,000 + f`, however the chunks fall.
+fn occurrence_outputs(state: &std::path::Path, n: u64) -> String {
+    let state = serde_json::to_string(&state.to_string_lossy()).unwrap();
+    format!(
+        "import json, os\nst = {state}\ncounts = json.load(open(st)) if os.path.exists(st) else [0] * {n}\nlines = []\nfor v in vals:\n    counts[v] += 1\n    lines.append('openjd_output_var: X[%d]=%d' % (v, counts[v] * 1000000 + v))\njson.dump(counts, open(st, 'w'))\nprint('\\n'.join(lines))\n"
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_chunked_continue_steps_outputs_are_placed_by_position_over_and_under_the_limit() {
+    // F 0-(n-1) beside J [8, 8]: 2n Tasks, whose J values repeat, so two
+    // Tasks share each F value. Every Task succeeds. At n = 98,000 the
+    // Step's 196,000 Tasks are over the TaskFailed limit (195,312); at
+    // n = 500 they are within it. Each Task's X says which of the two
+    // Tasks with its F value it is (`occurrence_outputs`), and the job
+    // output reads X at the first and last Tasks of each J position.
+    struct Row {
+        name: &'static str,
+        j_first: bool,
+        combination: &'static str,
+        chunks: &'static str,
+    }
+    let rows = [
+        Row {
+            name: "J then F, one chunk",
+            j_first: true,
+            combination: "",
+            chunks: "{defaultTaskCount: 98000, rangeConstraint: CONTIGUOUS}",
+        },
+        Row {
+            name: "J then F, NONCONTIGUOUS halves",
+            j_first: true,
+            combination: "",
+            chunks: "{defaultTaskCount: 49000, rangeConstraint: NONCONTIGUOUS}",
+        },
+        Row {
+            name: "F then J",
+            j_first: false,
+            combination: "",
+            chunks: "{defaultTaskCount: 49000, rangeConstraint: CONTIGUOUS}",
+        },
+        Row {
+            name: "J * F",
+            j_first: true,
+            combination: "    combination: 'J * F'\n",
+            chunks: "{defaultTaskCount: 49000, rangeConstraint: NONCONTIGUOUS}",
+        },
+        Row {
+            name: "adaptive",
+            j_first: true,
+            combination: "",
+            chunks:
+                "{defaultTaskCount: 20000, targetRuntimeSeconds: 1, rangeConstraint: CONTIGUOUS}",
+        },
+    ];
+    let mut failures = Vec::new();
+    for n in [98_000u64, 500] {
+        for row in &rows {
+            let dir = tempfile::tempdir().unwrap();
+            let mut code = String::from(CHUNK_VALUES);
+            code.push_str(&occurrence_outputs(&dir.path().join("counts.json"), n));
+            // The per-Task index of the Task with J at position p and F = f.
+            let at = |p: u64, f: u64| if row.j_first { p * n + f } else { f * 2 + p };
+            let samples = [(0, 0), (0, n - 1), (1, 0), (1, n - 1)];
+            let reads: Vec<String> = samples
+                .iter()
+                .map(|&(p, f)| format!("Steps.P.Output.X[{}]", at(p, f)))
+                .collect();
+            let want: Vec<String> = samples
+                .iter()
+                .map(|&(p, f)| ((p + 1) * 1_000_000 + f).to_string())
+                .collect();
+            let (first, second) = (
+                format!(
+                    "    - {{name: F, type: 'CHUNK[INT]', range: '0-{}', chunks: {}}}\n",
+                    n - 1,
+                    row.chunks
+                ),
+                "    - {name: J, type: INT, range: [8, 8]}\n".to_string(),
+            );
+            let defs = if row.j_first {
+                second.clone() + &first
+            } else {
+                first + &second
+            };
+            let template = format!(
+                "{HEADER}jobOutputDefinitions:\n- {{name: Ends, type: 'LIST[INT]', value: '{{{{[{}]}}}}'}}\nsteps:\n- name: P\n  onFailure: CONTINUE\n  outputVariables: [{{name: X, type: INT}}]\n  parameterSpace:\n    taskParameterDefinitions:\n{defs}{}{}",
+                reads.join(", "),
+                row.combination,
+                python(&code)
+            );
+            let (code, stdout, stderr) = run_bounded(&template, &[]);
+            let line = format!("Job output Ends = [{}]", want.join(", "));
+            if code != 0 || !lines(&stdout).contains(&line.as_str()) {
+                let got: Vec<&str> = lines(&stdout)
+                    .into_iter()
+                    .filter(|l| l.starts_with("Job output"))
+                    .collect();
+                failures.push(format!(
+                    "n {n}, row '{}': exit {code}, want '{line}', got {got:?}\nstderr: {}",
+                    row.name,
+                    stderr.lines().take(3).collect::<Vec<_>>().join("\n")
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

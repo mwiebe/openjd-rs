@@ -308,20 +308,23 @@ impl StepInputs {
         producer: &Step,
         state: ProducerState<'_>,
     ) -> Result<(), ModelError> {
-        let entry = Self::build_entry(producer, state, true, true)?;
+        let entry = Self::build_entry(producer, state, true, true, false)?;
         self.producers.insert(producer.name.clone(), entry);
         Ok(())
     }
 
     /// The entry [`add_producer`](Self::add_producer) adds for `producer`,
     /// with its `TaskParam` lists only when `task_params`, and its
-    /// `TaskFailed` only when `task_failed`. The state is checked either
-    /// way.
+    /// `TaskFailed` only when `task_failed`. `bounded` is whether the
+    /// lists are bounded by the expression memory limit
+    /// ([`add_producer_within`](Self::add_producer_within)), which a caller
+    /// error names. The state is checked either way.
     fn build_entry(
         producer: &Step,
         state: ProducerState<'_>,
         task_params: bool,
         task_failed: bool,
+        bounded: bool,
     ) -> Result<ProducerInputs, ModelError> {
         let p = &producer.name;
         let mut entry = ProducerInputs::default();
@@ -470,9 +473,14 @@ impl StepInputs {
                             "Step '{p}': no Task is flagged as failed; give a Step whose Tasks all succeeded as succeeded, with their outputs."
                         )));
                     }
-                    None if task_failed => {
+                    None if task_failed && bounded => {
                         return Err(misuse(format!(
                             "Step '{p}': its failure flags were not given, but its TaskFailed fits the expression memory limit, so they must be."
+                        )));
+                    }
+                    None if task_failed => {
+                        return Err(misuse(format!(
+                            "Step '{p}': its failure flags were not given, but add_producer builds its TaskFailed whatever its size, so they must be; add_producer_within refuses a TaskFailed over the expression memory limit without them."
                         )));
                     }
                     _ => {}
@@ -754,6 +762,7 @@ impl StepInputs {
             state,
             matches!(bound, Bound::Fits(_)),
             matches!(task_failed_bound, Bound::Fits(_)),
+            true,
         )?;
         match bound {
             Bound::Fits(needed) => entry.list_bytes = needed,

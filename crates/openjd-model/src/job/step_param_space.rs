@@ -1665,7 +1665,8 @@ enum PerTask {
     Own,
     /// In this tree, the space chunked one value a chunk.
     Tree(Box<dyn Node>),
-    /// Nowhere: the space's per-Task count does not fit a `u64`.
+    /// Nowhere: the space with chunking disabled could not be built, as
+    /// when its per-Task count does not fit a `u64`.
     Unavailable,
 }
 
@@ -1820,8 +1821,9 @@ impl StepParameterSpaceIterator {
         // are found ([`last_tasks`](Self::last_tasks)); a space without a
         // CHUNK[INT] parameter, or one already chunked one value a chunk,
         // is in that order already.
-        // A space whose per-Task count does not fit a u64 (its chunks
-        // may) has no per-Task indices.
+        // A space whose per-Task tree cannot be built, as when its per-Task
+        // count does not fit a u64 (its chunks may), has no per-Task
+        // indices.
         let per_task = match (&chunks_param_name, chunk_override) {
             (Some(_), override_count) if override_count != Some(1) => {
                 match Self::new_inner(space, Some(1)) {
@@ -1936,8 +1938,11 @@ impl StepParameterSpaceIterator {
         }
     }
 
-    /// How many Tasks [`last_tasks`](Self::last_tasks) gives, without
-    /// walking them; `None` before the first `next` and after a `reset`.
+    /// How many Tasks the set [`next`](Iterator::next) last returned
+    /// covers, without walking them: what [`last_tasks`](Self::last_tasks)
+    /// gives, except for a space without per-Task indices, where
+    /// `last_tasks` is empty and this is still the count. `None` before the
+    /// first `next` and after a `reset`.
     pub fn last_task_count(&self) -> Option<u64> {
         self.last.map(|last| last.count)
     }
