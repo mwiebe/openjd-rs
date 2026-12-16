@@ -1801,9 +1801,9 @@ pub enum job::ProducerState<'a> {
     /// iteration order, at least one true). `None`: the caller did not
     /// build the flags because they are over the limit; only
     /// add_producer_within takes it, and only when it refuses TaskFailed:
-    /// the value alone is over the limit (task_failed_fits is false), or
-    /// it is with the producer's own TaskParam lists and the lists already
-    /// held. A caller error: a producer not bound or not CONTINUE, flags
+    /// the value is over the limit with the producer's own TaskParam lists,
+    /// if those are built (task_failed_fits is false), or with those and
+    /// the lists already held. A caller error: a producer not bound or not CONTINUE, flags
     /// not one per Task or none true, or `None` where the value fits with
     /// what is held.
     SucceededWithFailedTasks { task_failed: Option<&'a [bool]> },
@@ -1815,11 +1815,21 @@ pub enum job::ProducerState<'a> {
     Skipped,
 }
 
+/// What one TaskFailed flag is charged against the expression memory
+/// limit, 512 bytes: its worst measured cost on the paths a flag travels
+/// (a consumer Action's resolved_symtab peaks at about 290 bytes a flag),
+/// rounded up, not the one byte EXPR counts. At the default limit a Step
+/// with one INT or CHUNK[INT] parameter has a TaskFailed of at most
+/// 192,307 Tasks (job-creation.md).
+pub const job::TASK_FAILED_FLAG_BYTES: u128 = 512;
+
 /// Whether `producer`'s Steps.<Step>.TaskFailed value (a list[bool] of one
-/// flag per Task, 64 bytes and one per flag as EXPR counts it, or the bool
-/// of a Step without a parameterSpace, 64) fits the expression memory limit
-/// on its own: the rule add_producer_within applies with nothing held. A
-/// caller that would build the flags first builds them only when it is true.
+/// flag per Task, charged 64 bytes and TASK_FAILED_FLAG_BYTES a flag, or
+/// the bool of a Step without a parameterSpace, one flag) fits the
+/// expression memory limit with the producer's own TaskParam lists, when
+/// those fit: the rule add_producer_within applies with no other
+/// producer's lists held. A caller that would build the flags first builds
+/// them only when it is true.
 pub fn job::task_failed_fits(producer: &Step, max_eval_memory_bytes: Option<usize>) -> bool;
 
 #[derive(Debug, Clone, Default)]
@@ -1855,9 +1865,9 @@ impl job::StepInputs {
     /// TaskRawParam lists are not built (refusal() names why) when they
     /// would pass the limit as add_tasks_known_within judges it, and a
     /// CONTINUE producer's TaskFailed list (Succeeded and
-    /// SucceededWithFailedTasks) is not built when, counted as
-    /// task_failed_fits counts it, after its own TaskParam lists and with
-    /// every list held, it would pass the limit; the outputs of Succeeded,
+    /// SucceededWithFailedTasks) is not built when, charged as
+    /// task_failed_fits charges it, after its own TaskParam lists when
+    /// those are built and with every list held, it would pass the limit; the outputs of Succeeded,
     /// SucceededWithFailedTasks and Given are added either way.
     /// add_tasks_known_within is this with TasksKnown.
     pub fn add_producer_within(&mut self, producer: &Step,

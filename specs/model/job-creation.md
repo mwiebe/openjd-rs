@@ -2017,10 +2017,10 @@ producer. `add_producer(producer, state)` fills them, typed as RFC 0011 §The
   Sessions could not enter an Environment has a failed flag for every Task,
   including the ones that never ran, so the Task count alone sets their size.
   Only `add_producer_within` takes `None`, and only when it refuses
-  `TaskFailed` (below): when the value alone is over the limit
-  (`task_failed_fits` is `false`), or with the producer's own `TaskParam`
-  lists and the lists already held; where it fits with those, `None` is a
-  caller error. It refuses a producer whose `onFailure` is not
+  `TaskFailed` (below): when the value is over the limit with the
+  producer's own `TaskParam` lists, if those are built (`task_failed_fits`
+  is `false`), or with those and the lists already held; where it fits with
+  what is held, `None` is a caller error. It refuses a producer whose `onFailure` is not
   `CONTINUE` or that is not bound, flags not one per Task, and flags none of
   which is `true` (a producer whose Tasks all succeeded is added as
   `Succeeded`, with its outputs).
@@ -2094,18 +2094,34 @@ once (`add_tasks_known_cached` reuses the count). Counting their sum, not each l
 whatever the number of parameters and the length of their values; the lists are built in one
 walk of the space, an `INT` or `CHUNK[INT]` column as its `i64`s. A `CONTINUE` producer's `TaskFailed` list has one `bool` per Task, including the Tasks that
 never ran because an Environment failed to enter, so its Task count alone sets its size.
-`add_producer_within` bounds it as the `TaskParam` lists are bounded, counted as EXPR
-counts it (a `list[bool]` is 64 bytes and one per Task; the `bool` of a Step without a
-`parameterSpace` is 64), after the producer's own `TaskParam` lists and with every list the
-`StepInputs` holds: over the limit it is not built, and `Steps.P.TaskFailed` is concrete and
+`add_producer_within` bounds it as the `TaskParam` lists are bounded, but each flag is
+charged `job::TASK_FAILED_FLAG_BYTES`, 512 bytes, not the one byte EXPR counts (a
+`list[bool]` is charged 64 bytes and 512 a Task; the `bool` of a Step without a
+`parameterSpace` 512), after the producer's own `TaskParam` lists when those are built, and
+with every list the `StepInputs` holds: over the limit it is not built, and
+`Steps.P.TaskFailed` is concrete and
 refused (`StepInputs::refusal`), with `Step 'P' has N Tasks, so its Steps.P.TaskFailed list
 needs B bytes, more than the expression memory limit of L bytes; it is not built, and no
-expression can read it.` (`Step 'P' has one Task, so its Steps.P.TaskFailed value needs 64
+expression can read it.` (`Step 'P' has one Task, so its Steps.P.TaskFailed value needs 512
 bytes, ...` without a `parameterSpace`; and, with lists already held, `... needs B bytes,
 and with the H bytes of TaskParam and TaskFailed lists already built that is more than
 ...`). `job::task_failed_fits(producer, max_eval_memory_bytes)` is the same rule with
-nothing held, for a caller that would build the flags first: it builds them only when it is
-`true`. The `TaskParam` refusal's held bytes count `TaskFailed` lists too, and its message
+only the producer's own `TaskParam` lists held, when they fit, for a caller that would build
+the flags first: it builds them only when it is `true`.
+
+Each flag is charged its worst measured cost on the paths it travels, rounded up, because
+EXPR's one byte a flag is far below what holding the list costs elsewhere. A consumer whose
+Action reads `TaskFailed` gets the whole list in its `resolved_symtab`, a JSON value, which
+peaks at up to about 290 bytes a flag while the Session decodes it (measured as peak RSS of
+`openjd run` at 50,000 to 367,000 flags, with and without a second Task parameter). `openjd
+run` holds about 80 bytes a Task while it places a `CONTINUE` Step's successful Tasks, and
+its `--output json` result about 25 a flag. So at the default limit of 100,000,000 bytes
+`TaskFailed` is refused for a Step of more than 192,307 Tasks with one `INT` or `CHUNK[INT]`
+parameter (`(100,000,000 - 128) / 520`), or 189,393 with two; the limit is lower with
+`STRING`, `PATH` or `FLOAT` parameters, whose `TaskParam` lists cost more, and with other
+producers' lists already held. A Step without a `parameterSpace` always has its `TaskFailed`.
+Charging the one byte EXPR counts would admit a list of about 10^8 flags, which a consumer
+that reads it would need tens of gigabytes to receive. The `TaskParam` refusal's held bytes count `TaskFailed` lists too, and its message
 says `other Steps' TaskParam and TaskFailed lists`. One `StepInputs` also holds at most that limit of such lists in all:
 a producer whose lists fit alone but would take the lists the `StepInputs` already holds from
 other producers over the limit is refused too. The bound applies to every way a producer's
