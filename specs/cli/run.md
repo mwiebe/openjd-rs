@@ -456,31 +456,44 @@ never by the Task count alone, since a Step whose Sessions could not enter an En
 has failed Tasks that never ran. The model charges each `TaskFailed` flag
 `job::TASK_FAILED_FLAG_BYTES`, 512 bytes, its worst measured cost on a path a flag travels,
 rounded up (`specs/model/job-creation.md` has the measurements). So at the default limit of
-100,000,000 bytes, with no other Step's lists held, a Step has a `TaskFailed` only up to
-192,307 Tasks with one `INT` or `CHUNK[INT]` parameter, or 189,393 with two. Above that the
-run builds no flags, and the model refuses `TaskFailed`.
+100,000,000 bytes, with no other Step's lists held, a Step's consumers get its `TaskFailed`
+only up to 192,307 Tasks with one `INT` or `CHUNK[INT]` parameter, or 189,393 with two
+(its own `TaskParam` lists count first). Above that the model refuses `TaskFailed`. A Step
+no consumer reads is decided by its flags alone (`job::task_failed_fits`), so the `--output
+json|yaml` result keeps its flags up to 195,312 Tasks (`(100,000,000 - 64) / 512`), within
+the history budget below.
+
+The run keeps one `StepInputs` for the top-level Steps (and one for each loop iteration's
+body Step instances), which holds every list it built for the rest of the run: so the
+`TaskParam` and `TaskFailed` lists that consumers read, summed over every producer they read,
+are at most the limit together, and a producer whose list does not fit with those already
+held is refused with the bytes held (`... and with the H bytes of other Steps' TaskParam and
+TaskFailed lists already built ...`). At the default limit that is about 192,000 `TaskFailed`
+flags in all for producers of one `INT` parameter, which two producers of 150,000 Tasks each
+exceed: the second one read is refused.
 
 * A Step whose `onFailure` is `CONTINUE` records its Actions in a `TaskOutcomes`. Within
   the limit for the flags alone (`job::task_failed_fits`), it keeps one byte a Task for
-  whether the Task succeeded, and finds each Action's Tasks by their position in per-Task
-  order, never by their values alone, since a list range may repeat a value and Tasks with
-  equal values are still distinct Tasks. Every Action, failed or not, takes its Tasks' per-Task
-  indices in the order it runs: the next index for an unchunked Step, and the next unused
-  indices with its values from a `ChunkTaskIndex` for a chunked one, so a Task whose values
-  repeat an earlier one's gets its own index. A NONCONTIGUOUS chunk of a list that repeats a
-  value is a window of the list's consecutive values, whose `RangeExpr` holds the value once;
-  the chunker reports the window's size (`StepParameterSpaceIterator::last_chunk_task_count`),
-  and the chunk covers the window's values in order. Tasks given with `--tasks` or
-  `--task-param` are found by their values, each assigned its index the first time it runs, so
-  a Task given more than once counts once and succeeded if any of its runs did. A failed chunk
-  fails each of its Tasks (RFC 0012 §Chunked Steps). Every Task no successful Action ran
-  failed, including any that never ran because an Environment failed to enter.
+  whether the Task succeeded. For Tasks run from the parameter space, the parameter space's
+  iterator gives each Action's Tasks by their per-Task index
+  (`StepParameterSpaceIterator::last_tasks`), from where the Action is in each Task
+  parameter's range, never from its values, since a list range may repeat a value and Tasks
+  with equal values are still distinct Tasks. A chunk is a window of its range's
+  consecutive values, so a NONCONTIGUOUS chunk of a list that repeats a value covers it once
+  for each time it occurs in the window, though the chunk's `RangeExpr` holds it once. Tasks
+  given with `--tasks` or `--task-param` are named by their values: each successful Action
+  records its Tasks' other parameters' values (interned) and `CHUNK[INT]` values, bounded by
+  the Tasks given, and when the Step finishes one walk of the per-Task order flags each Task
+  no successful Action ran; a Task given more than once counts once and succeeded if any of
+  its runs did. A failed chunk fails each of its Tasks (RFC 0012 §Chunked Steps). Every
+  Task no successful Action ran failed, including any that never ran because an Environment
+  failed to enter.
 * Over that limit nothing is recorded per Task: the run counts the Tasks each successful
-  Action ran, the chunker's count for a chunk (so a repeated value counts each time it
-  occurs), once each for Tasks given with `--tasks`, and the rest failed.
+  Action ran, the iterator's count for a chunk (`last_task_count`, so a repeated value counts
+  each time it occurs), once each for Tasks given with `--tasks`, and the rest failed.
 * A Step with output variables places each Task's outputs as any Step does (unchunked in
   order, Tasks given by their parameter values), except that a chunked `CONTINUE` Step run
-  from its parameter space places them at the indices its `TaskOutcomes` takes
+  from its parameter space places them at the indices the iterator gives
   (`Placement::ByOutcomes`). Over the limit, such a Step's outputs are placed only once every
   Task succeeded, so a failed chunk of many Tasks is never walked past.
 * When the Step finishes, its `TaskOutcomes` is dropped, so a run of many Steps holds the

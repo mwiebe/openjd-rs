@@ -26,9 +26,9 @@
 //! into a list held in memory is converted to `usize`, and it is below the
 //! list's length.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use openjd_expr::{ExprValue, RangeExpr, MAX_RANGE_EXPR_CHUNKS};
 
@@ -323,6 +323,21 @@ impl IntervalGroup {
         }
     }
 
+    /// The offset in the group of chunk `j`'s first value (below its chunk
+    /// count), and its number of values.
+    fn chunk_bounds(&self, j: u64, default_task_count: u64) -> (u64, u64) {
+        match *self {
+            Self::Interval { .. } => {
+                let (cc, small, lo) = interval_chunking(self.value_count(), default_task_count);
+                let offset = j * small + larger_chunks_before(j, lo, cc);
+                let size =
+                    small + (larger_chunks_before(j + 1, lo, cc) - larger_chunks_before(j, lo, cc));
+                (offset, size)
+            }
+            Self::Singles { .. } => (j, 1),
+        }
+    }
+
     /// The group's chunk `j` (below its chunk count).
     fn chunk(&self, j: u64, default_task_count: u64) -> RangeExpr {
         match *self {
@@ -525,6 +540,36 @@ trait Node: Send + Sync {
     fn validate_containment(&self, params: &TaskParameterSet) -> Result<(), String>;
     /// Create an iterator over this node's elements.
     fn iter(&self) -> Box<dyn NodeIterator>;
+    /// Record in `at` where element `index` is in each leaf: the index of
+    /// each leaf's value, and for a chunk node the window of its range's
+    /// value positions the chunk covers. Not used for an adaptive node,
+    /// which has no random access.
+    fn locate(&self, index: u64, at: &mut Location);
+    /// The index, in this node's order, of the element whose leaves are
+    /// at `at` (the inverse of [`locate`](Node::locate) for a node with no
+    /// chunk node, or one chunked one value a chunk).
+    fn compose(&self, at: &Location) -> u64;
+    /// For a product whose last child is an adaptive chunk node: record in
+    /// `at` where combination `index` of its other children is. Nothing
+    /// for any other node.
+    fn locate_except_last(&self, _index: u64, _at: &mut Location) {}
+}
+
+/// Where an element of a parameter space is in each leaf of its tree (see
+/// [`Node::locate`]).
+#[derive(Debug, Default)]
+struct Location {
+    /// Each leaf parameter's value index, by name.
+    leaves: HashMap<String, u64>,
+    /// The chunk node's window: the position of its first value in its
+    /// range, and how many values it covers.
+    window: Option<(u64, u64)>,
+}
+
+impl Location {
+    fn leaf(&self, name: &str) -> u64 {
+        self.leaves.get(name).copied().unwrap_or(0)
+    }
 }
 
 /// Iterator trait for node-level iteration (supports adaptive chunking).
@@ -619,8 +664,6 @@ struct StaticChunkIterator {
     range: job::TaskParamRange<i64>,
     layout: StaticLayout,
     index: u64,
-    /// See [`ChunkCells::last_chunk_len`].
-    last_chunk_len: Arc<AtomicU64>,
 }
 
 impl NodeIterator for StaticChunkIterator {
@@ -628,8 +671,6 @@ impl NodeIterator for StaticChunkIterator {
         if self.index >= self.layout.num_chunks {
             return false;
         }
-        self.last_chunk_len
-            .store(self.layout.bounds(self.index).1, Ordering::Relaxed);
         result.insert(
             self.name.clone(),
             TaskParameterValue {
@@ -669,6 +710,9 @@ struct ContiguousChunkNode {
     default_task_count: u64,
     /// Entry `g` is the number of chunks in groups `0..=g`.
     cumulative_chunks: Vec<u64>,
+    /// Entry `g` is the position, in the range, of group `g`'s first value:
+    /// the groups follow range order.
+    value_starts: Vec<u64>,
     /// Whether the groups are in increasing order of value, so a value's
     /// group can be found by binary search: true for a range expression.
     /// A list's groups follow list order, which may be unsorted.
@@ -679,6 +723,15 @@ impl ContiguousChunkNode {
     fn new(name: String, range: &job::TaskParamRange<i64>, default_task_count: u64) -> Self {
         let dtc = default_task_count.max(1);
         let groups: Arc<[IntervalGroup]> = interval_groups(range).into();
+        let mut values = 0u64;
+        let value_starts = groups
+            .iter()
+            .map(|g| {
+                let start = values;
+                values += g.value_count();
+                start
+            })
+            .collect();
         let mut total = 0u64;
         let cumulative_chunks = groups
             .iter()
@@ -695,8 +748,22 @@ impl ContiguousChunkNode {
             groups,
             default_task_count: dtc,
             cumulative_chunks,
+            value_starts,
             sorted: matches!(range, job::TaskParamRange::RangeExpr(_)),
         }
+    }
+
+    /// The window of chunk `index`: the position in the range of its first
+    /// value, and its number of values. O(log G).
+    fn window_at(&self, index: u64) -> Option<(u64, u64)> {
+        let g = self.cumulative_chunks.partition_point(|&c| c <= index);
+        let group = self.groups.get(g)?;
+        let before = match g {
+            0 => 0,
+            g => self.cumulative_chunks[g - 1],
+        };
+        let (offset, size) = group.chunk_bounds(index - before, self.default_task_count);
+        Some((self.value_starts[g] + offset, size))
     }
 
     /// The chunk at `index`, in O(log G) for `G` groups.
@@ -769,6 +836,14 @@ impl Node for ContiguousChunkNode {
                 v.value.to_display_string()
             )),
         }
+    }
+    fn locate(&self, index: u64, at: &mut Location) {
+        at.window = self.window_at(index);
+        at.leaves
+            .insert(self.name.clone(), at.window.map_or(0, |(start, _)| start));
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        at.leaf(&self.name)
     }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(ContiguousChunkNodeIterator {
@@ -864,6 +939,10 @@ impl Node for ZeroDimSpaceNode {
         1
     }
     fn get(&self, _index: u64, _result: &mut TaskParameterSet) {}
+    fn locate(&self, _index: u64, _at: &mut Location) {}
+    fn compose(&self, _at: &Location) -> u64 {
+        0
+    }
     fn validate_containment(&self, _params: &TaskParameterSet) -> Result<(), String> {
         Ok(())
     }
@@ -933,6 +1012,12 @@ impl Node for RangeListNode {
             Ok(())
         }
     }
+    fn locate(&self, index: u64, at: &mut Location) {
+        at.leaves.insert(self.name.clone(), index);
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        at.leaf(&self.name)
+    }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(RangeListIterator {
             name: self.name.clone(),
@@ -991,6 +1076,12 @@ impl Node for RangeExprNode {
             )),
         }
     }
+    fn locate(&self, index: u64, at: &mut Location) {
+        at.leaves.insert(self.name.clone(), index);
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        at.leaf(&self.name)
+    }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(RangeExprIterator {
             name: self.name.clone(),
@@ -1006,8 +1097,6 @@ struct StaticChunkNode {
     name: String,
     range: job::TaskParamRange<i64>,
     layout: StaticLayout,
-    /// See [`ChunkCells::last_chunk_len`].
-    last_chunk_len: Arc<AtomicU64>,
 }
 
 impl StaticChunkNode {
@@ -1034,8 +1123,6 @@ impl Node for StaticChunkNode {
         self.layout.num_chunks
     }
     fn get(&self, index: u64, result: &mut TaskParameterSet) {
-        self.last_chunk_len
-            .store(self.layout.bounds(index).1, Ordering::Relaxed);
         result.insert(
             self.name.clone(),
             TaskParameterValue {
@@ -1072,13 +1159,20 @@ impl Node for StaticChunkNode {
             )),
         }
     }
+    fn locate(&self, index: u64, at: &mut Location) {
+        let (offset, size) = self.layout.bounds(index);
+        at.window = Some((offset, size));
+        at.leaves.insert(self.name.clone(), offset);
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        at.leaf(&self.name)
+    }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(StaticChunkIterator {
             name: self.name.clone(),
             range: self.range.clone(),
             layout: self.layout,
             index: 0,
-            last_chunk_len: self.last_chunk_len.clone(),
         })
     }
 }
@@ -1105,6 +1199,29 @@ impl Node for ProductNode {
             child.validate_containment(params)?;
         }
         Ok(())
+    }
+    fn locate(&self, mut index: u64, at: &mut Location) {
+        for child in self.children.iter().rev() {
+            let child_len = child.len();
+            child.locate(index % child_len, at);
+            index /= child_len;
+        }
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        // The rightmost child varies fastest, as in `get`.
+        self.children
+            .iter()
+            .fold(0, |index, child| index * child.len() + child.compose(at))
+    }
+    fn locate_except_last(&self, mut index: u64, at: &mut Location) {
+        let Some((_, others)) = self.children.split_last() else {
+            return;
+        };
+        for child in others.iter().rev() {
+            let child_len = child.len();
+            child.locate(index % child_len, at);
+            index /= child_len;
+        }
     }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(ProductIterator::new(&self.children))
@@ -1254,6 +1371,15 @@ impl Node for AssociationNode {
             values.join(", ")
         ))
     }
+    fn locate(&self, index: u64, at: &mut Location) {
+        for child in &self.children {
+            child.locate(index, at);
+        }
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        // Every child is at the same index.
+        self.children.first().map_or(0, |child| child.compose(at))
+    }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(AssociationIterator::new(&self.children))
     }
@@ -1308,8 +1434,9 @@ struct AdaptiveChunkNode {
     /// The interval groups, for CONTIGUOUS chunking only.
     groups: Option<Arc<[IntervalGroup]>>,
     default_task_count: Arc<AtomicU64>,
-    /// See [`ChunkCells::last_chunk_len`].
-    last_chunk_len: Arc<AtomicU64>,
+    /// The window of the chunk its iterator last built (see
+    /// [`ChunkCells::window`]).
+    window: Arc<Mutex<(u64, u64)>>,
 }
 
 impl Node for AdaptiveChunkNode {
@@ -1356,6 +1483,12 @@ impl Node for AdaptiveChunkNode {
             )),
         }
     }
+    fn locate(&self, _index: u64, _at: &mut Location) {
+        // No random access: the iterator records its chunk's window.
+    }
+    fn compose(&self, at: &Location) -> u64 {
+        at.leaf(&self.name)
+    }
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(AdaptiveChunkIterator {
             name: self.name.clone(),
@@ -1363,7 +1496,8 @@ impl Node for AdaptiveChunkNode {
             total_len: self.total_len,
             groups: self.groups.clone(),
             default_task_count: self.default_task_count.clone(),
-            last_chunk_len: self.last_chunk_len.clone(),
+            window: self.window.clone(),
+            values_before: 0,
             cursor: 0,
             group: 0,
         })
@@ -1377,8 +1511,10 @@ struct AdaptiveChunkIterator {
     total_len: u64,
     groups: Option<Arc<[IntervalGroup]>>,
     default_task_count: Arc<AtomicU64>,
-    /// See [`ChunkCells::last_chunk_len`]; written for NONCONTIGUOUS only.
-    last_chunk_len: Arc<AtomicU64>,
+    /// See [`ChunkCells::window`].
+    window: Arc<Mutex<(u64, u64)>>,
+    /// CONTIGUOUS: the number of values in the groups before `group`.
+    values_before: u64,
     /// NONCONTIGUOUS: the index of the next value. CONTIGUOUS: the offset of
     /// the next value within group `group`.
     cursor: u64,
@@ -1386,6 +1522,15 @@ struct AdaptiveChunkIterator {
 }
 
 impl AdaptiveChunkIterator {
+    /// Record the window of the chunk just built: the position in the
+    /// range of its first value, and its number of values.
+    fn set_window(&self, start: u64, len: u64) {
+        *self
+            .window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (start, len);
+    }
+
     /// The next NONCONTIGUOUS chunk: the next `chunk_size` values, or all
     /// that remain.
     fn next_noncontiguous(&mut self, chunk_size: u64) -> Option<RangeExpr> {
@@ -1417,8 +1562,7 @@ impl AdaptiveChunkIterator {
                 chunk
             }
         };
-        self.last_chunk_len
-            .store(self.cursor - start, Ordering::Relaxed);
+        self.set_window(start, self.cursor - start);
         Some(chunk)
     }
 
@@ -1428,6 +1572,7 @@ impl AdaptiveChunkIterator {
         loop {
             let group = groups.get(self.group)?;
             if self.cursor < group.value_count() {
+                let start = self.values_before + self.cursor;
                 let chunk = match *group {
                     IntervalGroup::Interval { first, .. } => {
                         let take = chunk_size.min(group.value_count() - self.cursor);
@@ -1444,8 +1589,10 @@ impl AdaptiveChunkIterator {
                         chunk
                     }
                 };
+                self.set_window(start, self.values_before + self.cursor - start);
                 return Some(chunk);
             }
+            self.values_before += group.value_count();
             self.group += 1;
             self.cursor = 0;
         }
@@ -1474,6 +1621,7 @@ impl NodeIterator for AdaptiveChunkIterator {
     fn reset(&mut self) {
         self.cursor = 0;
         self.group = 0;
+        self.values_before = 0;
     }
 }
 
@@ -1496,12 +1644,48 @@ pub struct StepParameterSpaceIterator {
     chunk_size: Option<u64>,
     /// True when iteration must be sequential (adaptive or contiguous chunking).
     sequential: bool,
-    /// For a chunked space, where a NONCONTIGUOUS chunk node records how
-    /// many of its range's values the chunk it last built covers (see
-    /// [`ChunkCells::last_chunk_len`]).
-    last_chunk_len: Option<Arc<AtomicU64>>,
-    /// What [`last_chunk_task_count`](Self::last_chunk_task_count) reports.
-    last_chunk_tasks: Option<u64>,
+    /// The tree of the space's per-Task order.
+    per_task: PerTask,
+    /// The `CHUNK[INT]` parameter's range, whose values the chunks are.
+    chunk_range: Option<job::TaskParamRange<i64>>,
+    /// For adaptive chunking: the window of the chunk last built (see
+    /// [`ChunkCells::window`]).
+    window: Option<Arc<Mutex<(u64, u64)>>>,
+    /// For adaptive chunking: the combination of the other parameters'
+    /// values the chunks are with, counted from 0 in iteration order.
+    adaptive_prefix: u64,
+    /// The Tasks the set `next` last returned covers.
+    last: Option<LastTasks>,
+}
+
+/// Where a [`StepParameterSpaceIterator`] finds its space's per-Task order.
+enum PerTask {
+    /// In its own tree: the space has no `CHUNK[INT]` parameter, or is
+    /// chunked one value a chunk.
+    Own,
+    /// In this tree, the space chunked one value a chunk.
+    Tree(Box<dyn Node>),
+    /// Nowhere: the space's per-Task count does not fit a `u64`.
+    Unavailable,
+}
+
+/// The Tasks of the set [`StepParameterSpaceIterator::next`] last returned,
+/// in per-Task order: `count` Tasks at the per-Task indices `first`,
+/// `first + stride`, and so on, whose `CHUNK[INT]` values are the chunk
+/// parameter's range values at positions `start`, `start + 1`, and so on.
+/// A chunk is a window of its range's consecutive values, so a value a list
+/// repeats is a Task each time it occurs. The chunk parameter is a factor of
+/// a product (it cannot be in an association), so its Tasks' indices are
+/// evenly spaced.
+/// `indexed` is `false` when the space has no per-Task indices
+/// ([`PerTask::Unavailable`]); `count` is still right.
+#[derive(Clone, Copy, Debug)]
+struct LastTasks {
+    first: u64,
+    stride: u64,
+    start: u64,
+    count: u64,
+    indexed: bool,
 }
 
 impl StepParameterSpaceIterator {
@@ -1563,8 +1747,11 @@ impl StepParameterSpaceIterator {
                 chunks_param_name: None,
                 chunk_size: None,
                 sequential: false,
-                last_chunk_len: None,
-                last_chunk_tasks: None,
+                per_task: PerTask::Own,
+                chunk_range: None,
+                window: None,
+                adaptive_prefix: 0,
+                last: None,
             });
         }
 
@@ -1588,7 +1775,7 @@ impl StepParameterSpaceIterator {
         }
         let adaptive_info = ChunkCells {
             adaptive,
-            last_chunk_len: Arc::new(AtomicU64::new(NO_CHUNK_LEN)),
+            window: Arc::new(Mutex::new((0, 0))),
         };
 
         let root = if expr.trim() == "*" {
@@ -1627,10 +1814,30 @@ impl StepParameterSpaceIterator {
         };
 
         let adaptive = adaptive_info.adaptive.is_some();
-        let last_chunk_len = chunks_param_name
-            .is_some()
-            .then(|| adaptive_info.last_chunk_len.clone());
+        let window = adaptive.then(|| adaptive_info.window.clone());
         let adaptive_chunk_size = adaptive_info.adaptive.map(|(_, rc)| rc);
+        // The per-Task order, chunking disabled, in which a chunk's Tasks
+        // are found ([`last_tasks`](Self::last_tasks)); a space without a
+        // CHUNK[INT] parameter, or one already chunked one value a chunk,
+        // is in that order already.
+        // A space whose per-Task count does not fit a u64 (its chunks
+        // may) has no per-Task indices.
+        let per_task = match (&chunks_param_name, chunk_override) {
+            (Some(_), override_count) if override_count != Some(1) => {
+                match Self::new_inner(space, Some(1)) {
+                    Ok(per_task) => PerTask::Tree(per_task.root),
+                    Err(_) => PerTask::Unavailable,
+                }
+            }
+            _ => PerTask::Own,
+        };
+        let chunk_range =
+            chunked.and_then(
+                |(name, _)| match space.task_parameter_definitions.get(name) {
+                    Some(job::TaskParameter::ChunkInt { range, .. }) => Some(range.clone()),
+                    _ => None,
+                },
+            );
 
         // Which path `Iterator::next` takes. Contiguous chunking stays sequential here
         // even though it supports random access: `get` locates a chunk by binary search
@@ -1656,8 +1863,11 @@ impl StepParameterSpaceIterator {
             chunks_param_name,
             chunk_size,
             sequential: needs_sequential,
-            last_chunk_len,
-            last_chunk_tasks: None,
+            per_task,
+            chunk_range,
+            window,
+            adaptive_prefix: 0,
+            last: None,
         })
     }
 
@@ -1699,32 +1909,97 @@ impl StepParameterSpaceIterator {
         }
     }
 
-    /// How many Tasks the set [`next`](Iterator::next) last returned
-    /// covers: the values of the `CHUNK[INT]` parameter's range in its
-    /// chunk, counting a value a list range repeats each time it occurs in
-    /// the chunk's window (a NONCONTIGUOUS chunk is a window of consecutive
-    /// values, and its `RangeExpr` holds each once; a CONTIGUOUS chunk's
-    /// values are distinct). `None` for a space without a `CHUNK[INT]`
-    /// parameter, and before the first `next` (or after a
-    /// [`reset`](Self::reset)). With chunking disabled
-    /// (`new_with_chunk_override(.., Some(1))`) it is 1.
-    pub fn last_chunk_task_count(&self) -> Option<u64> {
-        self.last_chunk_tasks
+    /// The Tasks the set [`next`](Iterator::next) last returned covers,
+    /// each with its `CHUNK[INT]` value (`None` for a space without a
+    /// `CHUNK[INT]` parameter) and its index in the space's per-Task order
+    /// (`new_with_chunk_override(.., Some(1))`, the order of a producer's
+    /// `Steps.*` lists). A chunk is a window of its range's consecutive
+    /// values, so a value a list range repeats is a Task each time it
+    /// occurs in the window, though the chunk's `RangeExpr` holds it once;
+    /// and Tasks whose values repeat other Tasks' are still found at their
+    /// own indices. Empty before the first `next`, after a
+    /// [`reset`](Self::reset), and for a space whose per-Task count does not
+    /// fit a `u64` (whose Tasks have no index). O(1) to start and O(1) a
+    /// Task.
+    pub fn last_tasks(&self) -> Box<dyn Iterator<Item = (Option<i64>, u64)> + '_> {
+        let Some(last) = self.last.filter(|last| last.indexed) else {
+            return Box::new(std::iter::empty());
+        };
+        match &self.chunk_range {
+            Some(range) => Box::new((0..last.count).map(move |k| {
+                (
+                    Some(range_value_at(range, last.start + k)),
+                    last.first + k * last.stride,
+                )
+            })),
+            None => Box::new(std::iter::once((None, last.first))),
+        }
     }
 
-    /// [`last_chunk_task_count`](Self::last_chunk_task_count) for `item`,
-    /// just built.
-    fn chunk_task_count_of(&self, item: &TaskParameterSet) -> Option<u64> {
-        let name = self.chunks_param_name.as_ref()?;
-        let recorded = self
-            .last_chunk_len
-            .as_ref()
-            .map(|cell| cell.load(Ordering::Relaxed))
-            .filter(|&n| n != NO_CHUNK_LEN);
-        recorded.or_else(|| match item.get(name).map(|v| &v.value) {
-            Some(ExprValue::RangeExpr(r)) => Some(r.len()),
-            _ => None,
-        })
+    /// How many Tasks [`last_tasks`](Self::last_tasks) gives, without
+    /// walking them; `None` before the first `next` and after a `reset`.
+    pub fn last_task_count(&self) -> Option<u64> {
+        self.last.map(|last| last.count)
+    }
+
+    /// Where the set `next` just returned (the element at `current_index -
+    /// 1`) is in per-Task order.
+    fn locate_last(&mut self) -> LastTasks {
+        let index = self.current_index - 1;
+        let Some(name) = self.chunks_param_name.clone() else {
+            return LastTasks {
+                first: index,
+                stride: 1,
+                start: 0,
+                count: 1,
+                indexed: true,
+            };
+        };
+        let mut at = Location::default();
+        match &self.window {
+            Some(window) => {
+                let (start, len) = *window
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // The adaptive chunks start over at their range's first
+                // value for each combination of the other parameters.
+                if start == 0 && index > 0 {
+                    self.adaptive_prefix += 1;
+                }
+                self.root.locate_except_last(self.adaptive_prefix, &mut at);
+                at.window = Some((start, len));
+            }
+            None => self.root.locate(index, &mut at),
+        }
+        let (start, count) = at.window.unwrap_or((0, 1));
+        let tree = match &self.per_task {
+            PerTask::Own => &*self.root,
+            PerTask::Tree(tree) => &**tree,
+            PerTask::Unavailable => {
+                return LastTasks {
+                    first: 0,
+                    stride: 0,
+                    start,
+                    count,
+                    indexed: false,
+                };
+            }
+        };
+        at.leaves.insert(name.clone(), start);
+        let first = tree.compose(&at);
+        let stride = if count > 1 {
+            at.leaves.insert(name, start + 1);
+            tree.compose(&at) - first
+        } else {
+            0
+        };
+        LastTasks {
+            first,
+            stride,
+            start,
+            count,
+            indexed: true,
+        }
     }
 
     /// Random access to a specific task parameter set by index.
@@ -1818,7 +2093,8 @@ impl StepParameterSpaceIterator {
     /// `set_chunks_default_task_count`.
     pub fn reset(&mut self) {
         self.current_index = 0;
-        self.last_chunk_tasks = None;
+        self.adaptive_prefix = 0;
+        self.last = None;
         if let Some(iter) = self.node_iter.as_mut() {
             iter.reset();
         }
@@ -1863,7 +2139,7 @@ impl Iterator for StepParameterSpaceIterator {
         };
         // Counted so `size_hint` stays exact on the sequential path too.
         self.current_index += 1;
-        self.last_chunk_tasks = self.chunk_task_count_of(&item);
+        self.last = Some(self.locate_last());
         Some(item)
     }
 
@@ -1898,22 +2174,26 @@ fn size_hint_in<T: TryFrom<u64> + Copy>(remaining: u64, max: T) -> (T, Option<T>
 
 // ── Node construction from combination expression ──
 
-/// [`ChunkCells::last_chunk_len`] before a NONCONTIGUOUS chunk node has
-/// built a chunk, and for other nodes.
-const NO_CHUNK_LEN: u64 = u64::MAX;
-
-/// State the chunk node of a space shares with its
-/// [`StepParameterSpaceIterator`].
+/// What a space's chunk node shares with its [`StepParameterSpaceIterator`].
 struct ChunkCells {
     /// The adaptive `CHUNK[INT]` parameter's name and its mutable chunk
     /// size, for a space with adaptive chunking.
     adaptive: Option<(String, Arc<AtomicU64>)>,
-    /// How many of the `CHUNK[INT]` range's values the chunk a NONCONTIGUOUS
-    /// chunk node last built covers, counting a value a list repeats each
-    /// time: such a chunk is a window of consecutive values, and its
-    /// `RangeExpr` holds each value once. A chunk is built once for all the
-    /// sets of a product that share it, so this is read, never cleared.
-    last_chunk_len: Arc<AtomicU64>,
+    /// The window of the chunk an adaptive chunk node's iterator last built:
+    /// the position in its range of the chunk's first value, and its number
+    /// of values. (A static chunk node is located by index instead.)
+    window: Arc<Mutex<(u64, u64)>>,
+}
+
+/// The value at `position` of a `CHUNK[INT]` range, below its length.
+fn range_value_at(range: &job::TaskParamRange<i64>, position: u64) -> i64 {
+    match range {
+        job::TaskParamRange::List(values) => values[list_index(position)],
+        // A range expression has at most i64::MAX values.
+        job::TaskParamRange::RangeExpr(r) => r
+            .get(position as i64)
+            .expect("a position below the range's length"),
+    }
 }
 
 fn parse_node_expr(
@@ -2117,7 +2397,7 @@ fn make_chunk_node(
                 total_len: range_len(range),
                 groups,
                 default_task_count: rc.clone(),
-                last_chunk_len: adaptive_info.last_chunk_len.clone(),
+                window: adaptive_info.window.clone(),
             }));
         }
     }
@@ -2150,7 +2430,6 @@ fn make_chunk_node(
         name: name.to_string(),
         range: range.clone(),
         layout,
-        last_chunk_len: adaptive_info.last_chunk_len.clone(),
     }))
 }
 
@@ -3139,7 +3418,7 @@ mod tests {
             };
             let cells = ChunkCells {
                 adaptive: None,
-                last_chunk_len: Arc::new(AtomicU64::new(NO_CHUNK_LEN)),
+                window: Arc::new(Mutex::new((0, 0))),
             };
             let node = make_chunk_node("F", &range, &chunks, &cells, None).unwrap();
             // `TaskParameterValue` has no `PartialEq`; compare the chunks' text.
@@ -3360,150 +3639,453 @@ mod tests {
         }
     }
 
-    /// A space of the `CHUNK[INT]` list `values`, chunked by `chunks`, and,
-    /// with `j`, an `INT` parameter `J` of those values beside it.
-    fn chunk_space(
-        values: Vec<i64>,
-        chunks: job::ResolvedChunks,
-        j: Option<Vec<i64>>,
-    ) -> job::StepParameterSpace {
-        let mut defs = indexmap::IndexMap::new();
-        defs.insert(
-            "F".to_string(),
-            job::TaskParameter::ChunkInt {
-                range: job::TaskParamRange::List(values),
-                chunks,
-            },
-        );
-        if let Some(j) = j {
-            defs.insert(
-                "J".to_string(),
-                job::TaskParameter::Int {
-                    range: job::TaskParamRange::List(j),
+    // ── last_tasks ──
+
+    /// A list leaf of `name`.
+    fn int_list(values: &[i64]) -> job::TaskParameter {
+        job::TaskParameter::Int {
+            range: job::TaskParamRange::List(values.to_vec()),
+        }
+    }
+
+    fn chunk_param(
+        range: job::TaskParamRange<i64>,
+        size: u64,
+        contiguous: bool,
+        adaptive: bool,
+    ) -> job::TaskParameter {
+        job::TaskParameter::ChunkInt {
+            range,
+            chunks: job::ResolvedChunks {
+                default_task_count: size,
+                target_runtime_seconds: adaptive.then_some(1),
+                range_constraint: if contiguous {
+                    RangeConstraint::Contiguous
+                } else {
+                    RangeConstraint::Noncontiguous
                 },
-            );
+            },
         }
+    }
+
+    fn space_of(
+        defs: Vec<(&str, job::TaskParameter)>,
+        combination: Option<&str>,
+    ) -> job::StepParameterSpace {
         job::StepParameterSpace {
-            task_parameter_definitions: defs,
-            combination: None,
+            task_parameter_definitions: defs.into_iter().map(|(n, p)| (n.to_string(), p)).collect(),
+            combination: combination.map(String::from),
         }
     }
 
-    fn chunks(count: u64, constraint: RangeConstraint, adaptive: bool) -> job::ResolvedChunks {
-        job::ResolvedChunks {
-            default_task_count: count,
-            target_runtime_seconds: adaptive.then_some(1),
-            range_constraint: constraint,
-        }
-    }
-
-    /// Each chunk's display form and `last_chunk_task_count`, in order.
-    fn chunk_counts(
-        space: &job::StepParameterSpace,
-        chunk_override: Option<u64>,
-    ) -> Vec<(String, Option<u64>)> {
-        let mut iter =
-            StepParameterSpaceIterator::new_with_chunk_override(space, chunk_override).unwrap();
+    /// Each Action's `last_tasks`, walking `space` with the chunk size set
+    /// to `sizes[k]` after Action `k` (adaptive only).
+    fn actions_of(space: &job::StepParameterSpace, sizes: &[u64]) -> Vec<Vec<(Option<i64>, u64)>> {
+        let mut iter = StepParameterSpaceIterator::new(space).unwrap();
         let mut got = Vec::new();
-        while let Some(set) = iter.next() {
-            let mut label = set["F"].value.to_display_string();
-            if let Some(j) = set.get("J") {
-                label = format!("{label}/{}", j.value.to_display_string());
+        while iter.next().is_some() {
+            let tasks: Vec<_> = iter.last_tasks().collect();
+            assert_eq!(iter.last_task_count(), Some(tasks.len() as u64));
+            got.push(tasks);
+            if let Some(&size) = sizes.get(got.len() - 1) {
+                iter.set_chunks_default_task_count(size);
             }
-            got.push((label, iter.last_chunk_task_count()));
         }
         got
     }
 
-    #[test]
-    fn last_chunk_task_count_counts_a_repeated_value_each_time() {
-        let pairs = |v: &[(&str, u64)]| -> Vec<(String, Option<u64>)> {
-            v.iter().map(|(l, n)| (l.to_string(), Some(*n))).collect()
-        };
-        let repeated = vec![1, 1, 2, 2, 3, 3];
-        // Static NONCONTIGUOUS: each window of two values holds one value
-        // twice, and of three, a value twice and another once.
-        let space = chunk_space(
-            repeated.clone(),
-            chunks(2, RangeConstraint::Noncontiguous, false),
-            None,
-        );
-        assert_eq!(
-            chunk_counts(&space, None),
-            pairs(&[("1", 2), ("2", 2), ("3", 2)])
-        );
-        let space = chunk_space(
-            repeated.clone(),
-            chunks(3, RangeConstraint::Noncontiguous, false),
-            None,
-        );
-        assert_eq!(chunk_counts(&space, None), pairs(&[("1,2", 3), ("2,3", 3)]));
-        // Adaptive NONCONTIGUOUS: a window of the current chunk size.
-        let space = chunk_space(
-            repeated.clone(),
-            chunks(2, RangeConstraint::Noncontiguous, true),
-            None,
-        );
-        let mut iter = StepParameterSpaceIterator::new(&space).unwrap();
-        assert_eq!(iter.last_chunk_task_count(), None);
-        iter.next().unwrap();
-        assert_eq!(iter.last_chunk_task_count(), Some(2));
-        iter.set_chunks_default_task_count(4);
-        assert_eq!(iter.next().unwrap()["F"].value.to_display_string(), "2,3");
-        assert_eq!(iter.last_chunk_task_count(), Some(4));
-        // CONTIGUOUS: a chunk's values are distinct, so it is their count.
-        let space = chunk_space(
-            repeated.clone(),
-            chunks(2, RangeConstraint::Contiguous, false),
-            None,
-        );
-        assert_eq!(
-            chunk_counts(&space, None),
-            pairs(&[("1-1", 1), ("1-2", 2), ("2-3", 2), ("3-3", 1)])
-        );
-        // Beside another parameter, every set of a chunk reports it, on the
-        // random-access path (static) and the sequential one (adaptive).
-        let space = chunk_space(
-            vec![1, 1, 2],
-            chunks(2, RangeConstraint::Noncontiguous, false),
-            Some(vec![5, 6]),
-        );
-        assert_eq!(
-            chunk_counts(&space, None),
-            pairs(&[("1/5", 2), ("1/6", 2), ("2/5", 1), ("2/6", 1)])
-        );
-        let space = chunk_space(
-            vec![1, 1, 2],
-            chunks(2, RangeConstraint::Noncontiguous, true),
-            Some(vec![5, 6]),
-        );
-        assert_eq!(
-            chunk_counts(&space, None),
-            pairs(&[("1/5", 2), ("2/5", 1), ("1/6", 2), ("2/6", 1)])
-        );
-        // With chunking disabled, each Task is one.
-        let space = chunk_space(
-            repeated,
-            chunks(2, RangeConstraint::Noncontiguous, false),
-            None,
-        );
-        assert!(chunk_counts(&space, Some(1))
+    /// `space` with every list value made unique by its position, keeping
+    /// each list's length and, for a NONCONTIGUOUS CHUNK[INT] list, its
+    /// windows: so in the twin a Task's values name it alone.
+    fn twin(space: &job::StepParameterSpace) -> job::StepParameterSpace {
+        let defs = space
+            .task_parameter_definitions
             .iter()
-            .all(|(_, n)| *n == Some(1)));
-        // No CHUNK[INT] parameter: none.
-        let mut defs = indexmap::IndexMap::new();
-        defs.insert(
-            "I".to_string(),
-            job::TaskParameter::Int {
-                range: job::TaskParamRange::List(vec![1, 1]),
-            },
-        );
-        let space = job::StepParameterSpace {
+            .map(|(name, p)| {
+                let p = match p {
+                    job::TaskParameter::Int {
+                        range: job::TaskParamRange::List(v),
+                    } => int_list(&(0..v.len() as i64).map(|i| 1000 + i).collect::<Vec<_>>()),
+                    job::TaskParameter::ChunkInt {
+                        range: job::TaskParamRange::List(v),
+                        chunks,
+                    } if chunks.range_constraint == RangeConstraint::Noncontiguous => {
+                        job::TaskParameter::ChunkInt {
+                            range: job::TaskParamRange::List(
+                                (0..v.len() as i64).map(|i| 1 + 2 * i).collect(),
+                            ),
+                            chunks: chunks.clone(),
+                        }
+                    }
+                    other => other.clone(),
+                };
+                (name.clone(), p)
+            })
+            .collect();
+        job::StepParameterSpace {
             task_parameter_definitions: defs,
-            combination: None,
+            combination: space.combination.clone(),
+        }
+    }
+
+    /// Check `last_tasks` against `space`'s twin, where values name Tasks:
+    /// each Action of `space` covers exactly the per-Task indices its
+    /// twin's values name, with the CHUNK[INT] values at those indices, and
+    /// the Actions cover every Task once.
+    fn check_against_twin(space: &job::StepParameterSpace, sizes: &[u64]) {
+        let twin = twin(space);
+        let per_task: Vec<TaskParameterSet> =
+            StepParameterSpaceIterator::new_with_chunk_override(space, Some(1))
+                .unwrap()
+                .collect();
+        let twin_index: HashMap<String, u64> =
+            StepParameterSpaceIterator::new_with_chunk_override(&twin, Some(1))
+                .unwrap()
+                .enumerate()
+                .map(|(i, set)| (key(&set), i as u64))
+                .collect();
+        assert_eq!(
+            twin_index.len(),
+            per_task.len(),
+            "the twin's Tasks are distinct"
+        );
+        let got = actions_of(space, sizes);
+        let mut twin_iter = StepParameterSpaceIterator::new(&twin).unwrap();
+        let mut covered = vec![0u32; per_task.len()];
+        for (k, tasks) in got.iter().enumerate() {
+            let action = twin_iter.next().expect("the twin has as many Actions");
+            let mut want: Vec<u64> = match action.get("F").map(|v| &v.value) {
+                Some(ExprValue::RangeExpr(r)) => r
+                    .iter()
+                    .map(|v| {
+                        let mut set = action.clone();
+                        set.insert(
+                            "F".into(),
+                            TaskParameterValue {
+                                param_type: TaskParameterType::ChunkInt,
+                                value: ExprValue::RangeExpr(
+                                    RangeExpr::from_values(vec![v]).unwrap(),
+                                ),
+                            },
+                        );
+                        twin_index[&key(&set)]
+                    })
+                    .collect(),
+                _ => vec![twin_index[&key(&action)]],
+            };
+            let mut indices: Vec<u64> = tasks.iter().map(|(_, i)| *i).collect();
+            want.sort_unstable();
+            indices.sort_unstable();
+            assert_eq!(indices, want, "Action {k}: {action:?}");
+            for &(value, i) in tasks {
+                covered[i as usize] += 1;
+                let chunk = per_task[i as usize].get("F").map(|v| match &v.value {
+                    ExprValue::RangeExpr(r) => r.iter().collect::<Vec<_>>(),
+                    other => panic!("a chunk is a range: {other:?}"),
+                });
+                assert_eq!(value.map(|v| vec![v]), chunk, "Action {k} Task {i}");
+            }
+            if let Some(&size) = sizes.get(k) {
+                twin_iter.set_chunks_default_task_count(size);
+            }
+        }
+        assert!(twin_iter.next().is_none());
+        assert!(
+            covered.iter().all(|&c| c == 1),
+            "each Task once: {covered:?}"
+        );
+    }
+
+    /// A set's values, as `name=value` sorted: unique Tasks in a twin.
+    fn key(set: &TaskParameterSet) -> String {
+        let mut parts: Vec<String> = set
+            .iter()
+            .map(|(n, v)| match &v.value {
+                ExprValue::RangeExpr(r) => format!("{n}={:?}", r.iter().collect::<Vec<_>>()),
+                other => format!("{n}={}", other.to_display_string()),
+            })
+            .collect();
+        parts.sort();
+        parts.join(";")
+    }
+
+    #[test]
+    fn last_tasks_finds_each_task_by_its_position() {
+        let list = |v: &[i64]| job::TaskParamRange::List(v.to_vec());
+        let cases: Vec<(&str, job::StepParameterSpace, Vec<u64>)> = vec![
+            // A repeated value in the other parameter (audit round 6).
+            (
+                "[1,1,2] by 2 beside J [8,8]",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2]), 2, false, false)),
+                        ("J", int_list(&[8, 8])),
+                    ],
+                    None,
+                ),
+                vec![],
+            ),
+            (
+                "[1,1,2,2,3,3] by 2 beside J [8,7,8]",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2, 2, 3, 3]), 2, false, false)),
+                        ("J", int_list(&[8, 7, 8])),
+                    ],
+                    None,
+                ),
+                vec![],
+            ),
+            (
+                "[1,1,2,2,3,3] by 3 beside J [8,7,8]",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2, 2, 3, 3]), 3, false, false)),
+                        ("J", int_list(&[8, 7, 8])),
+                    ],
+                    None,
+                ),
+                vec![],
+            ),
+            (
+                "J * F, J [5,5]",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[3, 1, 1, 3]), 3, false, false)),
+                        ("J", int_list(&[5, 5])),
+                    ],
+                    Some("J * F"),
+                ),
+                vec![],
+            ),
+            (
+                "F * J, J first in the template",
+                space_of(
+                    vec![
+                        ("J", int_list(&[5, 5, 6])),
+                        ("F", chunk_param(list(&[2, 1, 2]), 2, false, false)),
+                    ],
+                    Some("F * J"),
+                ),
+                vec![],
+            ),
+            (
+                "(J, K) * F",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2]), 2, false, false)),
+                        ("J", int_list(&[4, 4])),
+                        ("K", int_list(&[9, 9])),
+                    ],
+                    Some("(J, K) * F"),
+                ),
+                vec![],
+            ),
+            (
+                "F * (J, K)",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2]), 2, false, false)),
+                        ("J", int_list(&[4, 4])),
+                        ("K", int_list(&[9, 9])),
+                    ],
+                    Some("F * (J, K)"),
+                ),
+                vec![],
+            ),
+            (
+                "adaptive [1,1,2,2,3,3] beside J [8,7,8]",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2, 2, 3, 3]), 2, false, true)),
+                        ("J", int_list(&[8, 7, 8])),
+                    ],
+                    None,
+                ),
+                vec![1, 3, 2, 1, 4, 1, 2, 3, 1, 1, 2, 2],
+            ),
+            (
+                "adaptive J * F",
+                space_of(
+                    vec![
+                        ("F", chunk_param(list(&[1, 1, 2]), 2, false, true)),
+                        ("J", int_list(&[5, 5])),
+                    ],
+                    Some("J * F"),
+                ),
+                vec![1, 2, 1, 2],
+            ),
+            (
+                "a range expression",
+                space_of(
+                    vec![
+                        (
+                            "F",
+                            chunk_param(
+                                job::TaskParamRange::RangeExpr("1-10:3,20-25".parse().unwrap()),
+                                3,
+                                false,
+                                false,
+                            ),
+                        ),
+                        ("J", int_list(&[8, 8])),
+                    ],
+                    None,
+                ),
+                vec![],
+            ),
+            (
+                "CONTIGUOUS range",
+                space_of(
+                    vec![
+                        (
+                            "F",
+                            chunk_param(
+                                job::TaskParamRange::RangeExpr("1-10,20-25:2".parse().unwrap()),
+                                3,
+                                true,
+                                false,
+                            ),
+                        ),
+                        ("J", int_list(&[8, 8])),
+                    ],
+                    None,
+                ),
+                vec![],
+            ),
+            (
+                "adaptive CONTIGUOUS range",
+                space_of(
+                    vec![
+                        (
+                            "F",
+                            chunk_param(
+                                job::TaskParamRange::RangeExpr("1-10,20-25:2".parse().unwrap()),
+                                3,
+                                true,
+                                true,
+                            ),
+                        ),
+                        ("J", int_list(&[8, 8])),
+                    ],
+                    None,
+                ),
+                vec![2, 5, 1, 1, 3, 2, 2, 1, 1, 1],
+            ),
+            (
+                "no CHUNK[INT]",
+                space_of(
+                    vec![("I", int_list(&[1, 1, 2])), ("J", int_list(&[8, 8]))],
+                    None,
+                ),
+                vec![],
+            ),
+        ];
+        for (name, space, sizes) in &cases {
+            let result = std::panic::catch_unwind(|| check_against_twin(space, sizes));
+            assert!(result.is_ok(), "case {name}");
+        }
+    }
+
+    #[test]
+    fn last_tasks_of_a_contiguous_list_with_repeats() {
+        // CONTIGUOUS groups depend on the values, so no twin: the chunks of
+        // [1, 2, 1, 2] in twos are 1-2 and 1-2, at positions 0-1 and 2-3.
+        // Beside J [8, 8], per-Task order is F's positions, then J.
+        let list = |v: &[i64]| job::TaskParamRange::List(v.to_vec());
+        let space = space_of(
+            vec![
+                ("F", chunk_param(list(&[1, 2, 1, 2]), 2, true, false)),
+                ("J", int_list(&[8, 8])),
+            ],
+            None,
+        );
+        assert_eq!(
+            actions_of(&space, &[]),
+            vec![
+                vec![(Some(1), 0), (Some(2), 2)],
+                vec![(Some(1), 1), (Some(2), 3)],
+                vec![(Some(1), 4), (Some(2), 6)],
+                vec![(Some(1), 5), (Some(2), 7)],
+            ]
+        );
+        // [1, 1, 2, 2] in twos: 1-1, 1-2, 2-2.
+        let space = space_of(
+            vec![("F", chunk_param(list(&[1, 1, 2, 2]), 2, true, false))],
+            None,
+        );
+        assert_eq!(
+            actions_of(&space, &[]),
+            vec![
+                vec![(Some(1), 0)],
+                vec![(Some(1), 1), (Some(2), 2)],
+                vec![(Some(2), 3)]
+            ]
+        );
+        // Adaptive, the same list: windows follow the size set after each.
+        let space = space_of(
+            vec![("F", chunk_param(list(&[1, 1, 2, 2]), 1, true, true))],
+            None,
+        );
+        assert_eq!(
+            actions_of(&space, &[2, 2]),
+            vec![
+                vec![(Some(1), 0)],
+                vec![(Some(1), 1), (Some(2), 2)],
+                vec![(Some(2), 3)]
+            ]
+        );
+        // A NONCONTIGUOUS window of a repeated value covers it twice.
+        let space = space_of(
+            vec![("F", chunk_param(list(&[1, 1, 2]), 2, false, false))],
+            None,
+        );
+        assert_eq!(
+            actions_of(&space, &[]),
+            vec![vec![(Some(1), 0), (Some(1), 1)], vec![(Some(2), 2)]]
+        );
+        // Without a CHUNK[INT] parameter, each set is the next Task.
+        let space = space_of(vec![("I", int_list(&[1, 1]))], None);
+        assert_eq!(
+            actions_of(&space, &[]),
+            vec![vec![(None, 0)], vec![(None, 1)]]
+        );
+        // A space of more Tasks than a u64 counts (2^62 values beside three)
+        // has no per-Task indices, but its count is known.
+        let huge = space_of(
+            vec![
+                (
+                    "F",
+                    chunk_param(
+                        job::TaskParamRange::RangeExpr(
+                            "-4611686018427387903-4611686018427387903".parse().unwrap(),
+                        ),
+                        4611686018427387903,
+                        true,
+                        false,
+                    ),
+                ),
+                ("G", int_list(&[1, 2, 3])),
+            ],
+            None,
+        );
+        let mut iter = StepParameterSpaceIterator::new(&huge).unwrap();
+        let first = iter.next().unwrap();
+        let ExprValue::RangeExpr(chunk) = &first["F"].value else {
+            panic!("a chunk is a range");
         };
+        assert_eq!(iter.last_tasks().count(), 0);
+        assert_eq!(iter.last_task_count(), Some(chunk.len()));
+        // Before next, and after reset: nothing.
         let mut iter = StepParameterSpaceIterator::new(&space).unwrap();
-        iter.next().unwrap();
-        assert_eq!(iter.last_chunk_task_count(), None);
+        assert_eq!(iter.last_tasks().count(), 0);
+        assert_eq!(iter.last_task_count(), None);
+        iter.next();
+        iter.reset();
+        assert_eq!(iter.last_task_count(), None);
+        assert_eq!(
+            iter.next().map(|_| iter.last_tasks().collect::<Vec<_>>()),
+            Some(vec![(None, 0)])
+        );
     }
 }

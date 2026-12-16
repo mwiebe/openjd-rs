@@ -170,11 +170,10 @@ pub enum ProducerState<'a> {
         /// `true`. `None` when the caller did not build them because the
         /// list is over the expression memory limit. Only
         /// [`StepInputs::add_producer_within`] accepts that, and only when
-        /// it refuses `TaskFailed`: when the value is over the limit with
-        /// the producer's own `TaskParam` lists, if those are built
-        /// ([`task_failed_fits`] is `false`), or with those and the lists
-        /// already held. Where the value fits with what is held, `None` is
-        /// a caller error. A Step whose Sessions could not enter an
+        /// it refuses `TaskFailed`, which is exactly when
+        /// [`StepInputs::task_failed_fits_within`] is `false` for that
+        /// `StepInputs` (it is whenever [`task_failed_fits`] is `false`).
+        /// Where the value fits, `None` is a caller error. A Step whose Sessions could not enter an
         /// Environment has a failed flag for every Task, including the ones
         /// that never ran, so the Task count alone sets the list's size.
         task_failed: Option<&'a [bool]>,
@@ -844,8 +843,8 @@ impl StepInputs {
         };
         let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
         let needed = task_failed_bytes(producer);
-        let held = self.held_bytes_except(producer) + list_bytes;
-        if fits_with(needed, held, limit) {
+        let others = self.held_bytes_except(producer);
+        if fits_with(needed, others + list_bytes, limit) {
             return Bound::Fits(needed);
         }
         let p = &producer.name;
@@ -856,15 +855,21 @@ impl StepInputs {
                 "Step '{p}' has one Task, so its Steps.{p}.TaskFailed value needs {needed} bytes"
             )
         };
-        Bound::Refused(if held == 0 {
-            format!(
-                "{what}, more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it."
-            )
-        } else {
-            format!(
-                "{what}, and with the {held} bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it."
-            )
-        })
+        // Name what is held: the producer's own TaskParam lists, and other
+        // Steps' lists.
+        let own = format!("its own TaskParam lists of {list_bytes} bytes");
+        let other = format!(
+            "the {others} bytes of other Steps' TaskParam and TaskFailed lists already built"
+        );
+        let with = match (list_bytes, others) {
+            (0, 0) => ",".to_string(),
+            (_, 0) => format!(", and with {own} that is"),
+            (0, _) => format!(", and with {other} that is"),
+            _ => format!(", and with {own} and {other} that is"),
+        };
+        Bound::Refused(format!(
+            "{what}{with} more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it."
+        ))
     }
 
     /// The bytes of the `TaskParam` and `TaskFailed` lists this
