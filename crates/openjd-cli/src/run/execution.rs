@@ -580,8 +580,14 @@ fn runs_every_task(
     explicit: Option<&[HashMap<String, String>]>,
 ) -> Result<bool, RunError> {
     let Some(space) = &step.parameter_space else {
+        // Preflight refuses Tasks given for a Step without a parameterSpace
+        // (prepare_selection), so none reach here.
         if explicit.is_some() {
-            return Err(no_parameter_space(&step.name, given_tasks_option(args)).into());
+            return Err(format!(
+                "internal error: Tasks were given for Step '{}', which has no parameterSpace",
+                step.name
+            )
+            .into());
         }
         return Ok(true);
     };
