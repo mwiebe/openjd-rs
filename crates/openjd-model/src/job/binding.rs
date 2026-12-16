@@ -652,6 +652,13 @@ impl StepInputs {
                         "loop '{p}' has a value for '{name}', which is not an output of the loop."
                     )));
                 }
+                // The number of strands of a loop with a parameterSpace.
+                let strand_count = match producer.strands_known() {
+                    Some(Some(space)) => {
+                        Some(crate::step_param_space::StepParameterSpaceIterator::new(space)?.len())
+                    }
+                    _ => None,
+                };
                 for ov in &producer.output_variables {
                     let ty = producer.output_expr_type(ov);
                     let Some(v) = outputs.get(&ov.name) else {
@@ -675,15 +682,22 @@ impl StepInputs {
                         JobParameterType::Path | JobParameterType::ListPath
                     );
                     if matches!(v, ExprValue::Null) {
-                        // RFC 0013 §`Steps.*` in and around a loop: an
-                        // `until` loop that succeeded ran at least one
+                        // RFC 0013 §`Steps.*` in and around a loop: each
+                        // output of a loop with a parameterSpace that is not
+                        // skipped is a list over its strands.
+                        if producer.has_parameter_space {
+                            return Err(misuse(format!(
+                                "loop '{p}': output '{}' is null; a loop with a parameterSpace has a list over its strands for each output.",
+                                ov.name
+                            )));
+                        }
+                        // An `until` loop that succeeded ran at least one
                         // iteration, so its LAST outputs have values. A
-                        // caller simulating it (`Given`) may still give
-                        // `null` for the type `T?` an `enableIf` gives it.
-                        if !given
-                            && (producer.condition == super::LoopCondition::Until
-                                || producer.has_parameter_space)
-                        {
+                        // caller simulating a loop (`Given`) may still give
+                        // `null` for the type `T?` a `while` loop or an
+                        // `enableIf` gives a LAST output; that caller checks
+                        // which (the CLI's `--step-inputs` does).
+                        if !given && producer.condition == super::LoopCondition::Until {
                             return Err(misuse(format!(
                                 "loop '{p}': LAST output '{}' is null; an until loop that succeeded ran at least one iteration, so it has a value.",
                                 ov.name
@@ -721,6 +735,17 @@ impl StepInputs {
                             ov.name
                         ))
                     })?;
+                    // One value per strand, as a Step has one per Task. The
+                    // CLI's `--step-inputs` (`supplied_loop_outputs`) refuses
+                    // a list of another length first, with its own message.
+                    if let (Some(n), Some(len)) = (strand_count, value.list_len()) {
+                        if u64::try_from(len).ok() != Some(n) {
+                            return Err(misuse(format!(
+                                "loop '{p}' has {n} strands, but output '{}' was given {len} values.",
+                                ov.name
+                            )));
+                        }
+                    }
                     insert(&mut entry, "Output", "RawOutput", &ov.name, value, is_path);
                 }
                 add_strand_params(&mut entry)?;

@@ -147,16 +147,16 @@ fn json_output_names_each_instances_strand() {
             "name": "L", "kind": "loop", "state": "SUCCEEDED", "max_iterations": 5,
             "strands": 2, "iterations": 3, "outputs": {"H": [[10], [20, 21]]},
             "iteration_values": [
-                {"strand": "T=1", "iteration": 0, "variables": {}, "outputs": {"H": 10}},
-                {"strand": "T=2", "iteration": 0, "variables": {}, "outputs": {"H": 20}},
-                {"strand": "T=2", "iteration": 1, "variables": {}, "outputs": {"H": 21}},
+                {"strand": "T=1", "strand_index": 0, "iteration": 0, "variables": {}, "outputs": {"H": 10}},
+                {"strand": "T=2", "strand_index": 1, "iteration": 0, "variables": {}, "outputs": {"H": 20}},
+                {"strand": "T=2", "strand_index": 1, "iteration": 1, "variables": {}, "outputs": {"H": 21}},
             ],
         })
     );
     assert_eq!(
         steps[3],
         serde_json::json!({
-            "name": "L[T=2][1].W", "loop": "L", "strand": "T=2", "iteration": 1,
+            "name": "L[T=2][1].W", "loop": "L", "strand": "T=2", "strand_index": 1, "iteration": 1,
             "state": "SUCCEEDED", "task_count": 1, "outputs": [{"X": 21}],
         })
     );
@@ -201,7 +201,7 @@ fn a_failed_strand_stops_the_run() {
 #[test]
 fn a_blocked_strand_lets_the_later_strands_run() {
     let template = strands(
-        "[1, 2]",
+        "[2, 1, 3]",
         "      parameterSpace:\n        taskParameterDefinitions:\n        - {name: K, type: INT, range: \"{{range(Loop.Param.T)}}\"}\n",
     )
     .replace(
@@ -221,13 +221,17 @@ fn a_blocked_strand_lets_the_later_strands_run() {
     let (code, stdout, stderr) =
         run_cli(&["run", job.path().to_str().unwrap(), "--maximum-tasks", "1"]);
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    // Strands T=2 and T=3 block; T=1, between them, runs; the loop is
+    // blocked for the first blocked strand's reason.
     assert_lines_in_order(
         &stdout,
         &[
-            "Running step 'L[T=1][0].W'",
-            "Loop 'L' strand [T=1] ended after 1 iteration (while is false)",
             "Running step 'L[T=2][0].W'",
             "Loop 'L' strand [T=2] is blocked: its body Step instance 'L[T=2][0].W' did not run all of its Tasks, so iteration 0 never completes",
+            "Running step 'L[T=1][0].W'",
+            "Loop 'L' strand [T=1] ended after 1 iteration (while is false)",
+            "Running step 'L[T=3][0].W'",
+            "Loop 'L' strand [T=3] is blocked: its body Step instance 'L[T=3][0].W' did not run all of its Tasks, so iteration 0 never completes",
             "Loop 'L' is blocked: its body Step instance 'L[T=2][0].W' did not run all of its Tasks, so iteration 0 never completes",
         ],
     );
@@ -488,4 +492,29 @@ steps:
         );
         assert!(has(&stdout, "Loop 'L' is ready"), "{stdout}");
     }
+}
+
+/// The `--step-inputs` example for a loop with a parameterSpace is a list
+/// over its strands, which the run then accepts.
+#[test]
+fn the_step_inputs_example_for_a_strand_loop_is_a_list_over_its_strands() {
+    let job = write(&strands("[1, 2]", ""));
+    let path = job.path().to_str().unwrap();
+    let (code, _, stderr) = run_cli(&["run", path, "--step", "C"]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains(
+            "Steps.L.Output.H (a list over the loop's strands, the whole LIST[INT] list per strand, 2 strands)"
+        ),
+        "{stderr}"
+    );
+    let example = stderr
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("--step-inputs '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .unwrap_or_else(|| panic!("no example in:\n{stderr}"));
+    assert_eq!(example, r#"{"Steps.L.Output.H": [[], []]}"#);
+    let (code, stdout, stderr) = run_cli(&["run", path, "--step", "C", "--step-inputs", example]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(&stdout, &["C_[1, 2]_[[], []]"]);
 }
