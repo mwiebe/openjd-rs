@@ -530,10 +530,13 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
             "Step 'One' has one Task, so its Steps.One.TaskFailed value needs 512 bytes, more than the expression memory limit of 511 bytes; it is not built, and no expression can read it."
         )
     );
-    // task_failed_fits is the same rule, with only the producer's own
-    // TaskParam lists held: at the limit it fits.
-    assert!(openjd_model::job::task_failed_fits(many, Some(1688)));
-    assert!(!openjd_model::job::task_failed_fits(many, Some(1687)));
+    // task_failed_fits is the same charge for the flags alone, with
+    // nothing held: at the limit it fits. task_failed_fits_within adds the
+    // producer's own TaskParam lists, as add_producer_within does.
+    assert!(openjd_model::job::task_failed_fits(many, Some(1600)));
+    assert!(!openjd_model::job::task_failed_fits(many, Some(1599)));
+    assert!(StepInputs::new().task_failed_fits_within(many, Some(1688)));
+    assert!(!StepInputs::new().task_failed_fits_within(many, Some(1687)));
     assert!(openjd_model::job::task_failed_fits(one, Some(512)));
     assert!(!openjd_model::job::task_failed_fits(one, Some(511)));
     // Lists held from another producer count toward the total: One's
@@ -799,4 +802,77 @@ fn job_outputs_read_task_failed_and_null_outputs() {
     );
     assert_eq!(eval(&all, 1).unwrap(), Some(ExprValue::Int(5)));
     assert_eq!(eval(&all, 2).unwrap(), Some(ExprValue::Int(5)));
+}
+
+#[test]
+fn task_failed_fits_within_is_the_charge_add_producer_within_makes() {
+    // Long holds a TaskParam list of 125 INTs (64 + 125 * 8 = 1064 bytes).
+    // Wide's own TaskParam lists, of three 600-character STRINGs, need more
+    // than its TaskFailed list (64 + 3 * 512 = 1600 bytes). At a limit of
+    // 2700, Long's list refuses Wide's TaskParam lists, so they are not
+    // counted, and Wide's TaskFailed fits with Long's list alone.
+    let long_value = "v".repeat(600);
+    let f = Fixture::new(
+        &tpl(&format!(
+            "  - name: Long\n    parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-124}}]}}\n{SCRIPT}  - name: Wide\n    onFailure: CONTINUE\n    parameterSpace: {{taskParameterDefinitions: [{{name: S, type: STRING, range: [a{long_value}, b{long_value}, c{long_value}]}}]}}\n{SCRIPT}"
+        )),
+        &[],
+    );
+    let job = f.job();
+    let (long, wide) = (step(&job, "Long"), step(&job, "Wide"));
+    let limit = Some(2700);
+    let mut inputs = StepInputs::new();
+    inputs.add_tasks_known_within(long, limit).unwrap();
+    // The flags alone fit, so a caller records them...
+    assert!(openjd_model::job::task_failed_fits(wide, limit));
+    // ...and with Long's list held they still do, so it must give them.
+    assert!(inputs.task_failed_fits_within(wide, limit));
+    let err = inputs
+        .clone()
+        .add_producer_within(
+            wide,
+            ProducerState::SucceededWithFailedTasks { task_failed: None },
+            limit,
+        )
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        ModelError::Compatibility(
+            "Step 'Wide': its failure flags were not given, but its TaskFailed fits the expression memory limit, so they must be.".to_string()
+        )
+        .to_string()
+    );
+    inputs
+        .add_producer_within(
+            wide,
+            ProducerState::SucceededWithFailedTasks {
+                task_failed: Some(&[true, false, false]),
+            },
+            limit,
+        )
+        .unwrap();
+    assert_eq!(
+        inputs.get("Steps.Wide.TaskFailed"),
+        Some(&ExprValue::ListBool(vec![true, false, false]))
+    );
+    assert!(inputs.refusal("Steps.Wide.TaskParam.S").is_some());
+    // With nothing held, Wide's own lists are built and counted, and its
+    // TaskFailed does not fit after them: within says so, and None is
+    // accepted.
+    let empty = StepInputs::new();
+    assert!(!empty.task_failed_fits_within(wide, limit));
+    let mut alone = StepInputs::new();
+    alone
+        .add_producer_within(
+            wide,
+            ProducerState::SucceededWithFailedTasks { task_failed: None },
+            limit,
+        )
+        .unwrap();
+    assert!(alone.refusal("Steps.Wide.TaskFailed").is_some());
+    assert_eq!(alone.refusal("Steps.Wide.TaskParam.S"), None);
+    // Over the flags' own size nothing admits them.
+    assert!(!openjd_model::job::task_failed_fits(wide, Some(1599)));
+    assert!(!empty.task_failed_fits_within(wide, Some(1599)));
 }

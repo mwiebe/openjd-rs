@@ -125,6 +125,7 @@
 # --- CONTROL_FLOW (draft) ----------------------------------------------------
 "openjd_model::StepFailurePolicy::as_spec_str" = "CONTROL_FLOW onFailure spelling; no fuzz target generates CONTROL_FLOW templates yet; covered by tests/integration/test_control_flow_on_failure.rs"
 "openjd_model::StepFailurePolicy::is_fail" = "CONTROL_FLOW onFailure default check, read when a job::Step is serialized; no fuzz target generates CONTROL_FLOW templates yet; covered by tests/integration/test_control_flow_on_failure.rs"
+"openjd_model::job::StepInputs::task_failed_fits_within" = "CONTROL_FLOW TaskFailed bound, reached only for an onFailure: CONTINUE producer; no fuzz target generates CONTROL_FLOW templates yet; covered by tests/integration/test_control_flow_on_failure.rs"
 "openjd_model::job::task_failed_fits" = "CONTROL_FLOW TaskFailed bound, reached only for an onFailure: CONTINUE producer; no fuzz target generates CONTROL_FLOW templates yet; covered by tests/integration/test_control_flow_on_failure.rs"
 "openjd_model::StepFailurePolicy::<Display>::fmt" = "CONTROL_FLOW onFailure spelling; no fuzz target generates CONTROL_FLOW templates yet; covered by tests/integration/test_control_flow_on_failure.rs"
 # --- unreachable through the public API ------------------------------------

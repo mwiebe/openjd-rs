@@ -1066,6 +1066,10 @@ fn check_param_space(step: &Step) -> Vec<TaskParameterSet> {
         if let Ok(mut it2) = StepParameterSpaceIterator::new(space) {
             let mut n = 0;
             while it2.next().is_some() && n < 2000 {
+                // A chunk covers at least one Task, and at most the new
+                // size or the value count.
+                let covered = it2.last_chunk_task_count();
+                assert!(covered.is_none_or(|c| c >= 1), "a chunk of {covered:?} Tasks");
                 it2.set_chunks_default_task_count(1 + n % 7);
                 n += 1;
             }

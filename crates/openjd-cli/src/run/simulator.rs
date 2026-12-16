@@ -100,9 +100,7 @@ impl SimStepState {
 }
 
 /// How the Tasks of a running Step's Actions are placed in its per-Task
-/// iteration order (only for a Step that declares output variables), or,
-/// for a Step without them whose `onFailure` is `CONTINUE`, which of its
-/// Actions succeeded, from which its `TaskFailed` is built.
+/// iteration order, for a Step that declares output variables.
 #[derive(Debug)]
 enum Placement {
     /// An unchunked parameter space iterated in order: the next Action is the
@@ -118,32 +116,285 @@ enum Placement {
     /// [`Simulator::finish_step`]), so a run of a few Tasks of a large space
     /// never walks it.
     Explicit(Vec<(TaskParameterSet, Option<i64>, TaskOutputs)>),
-    /// A Step without output variables whose `onFailure` is `CONTINUE`:
-    /// which Tasks its successful Actions ran, by their parameter values
-    /// (within the `TaskFailed` limit), and how many.
-    Successes(SuccessfulActions),
+    /// A chunked Step whose `onFailure` is `CONTINUE`, run from its
+    /// parameter space within the `TaskFailed` limit: each Task's outputs
+    /// are placed at the per-Task index its [`TaskOutcomes`] gives it.
+    ByOutcomes,
 }
 
-/// What a Step without output variables whose `onFailure` is `CONTINUE`
-/// records of its successful Actions ([`Placement::Successes`]).
-#[derive(Debug, Default)]
-struct SuccessfulActions {
-    /// The key (`task_key`) of every Task a successful Action ran, from
-    /// which `TaskFailed` is built: one entry per Task, so `None` when the
-    /// Step's `TaskFailed` is over its limit (`job::task_failed_fits`) and
-    /// is not built.
-    succeeded: Option<HashSet<(Vec<String>, Option<i64>)>>,
-    /// The keys (`set_key`) of the Actions that succeeded, for Tasks given
-    /// with `--tasks` or `--task-param`, which can give a Task more than
-    /// once; `None` when the Actions come from the parameter space, which
-    /// gives each once.
-    keys: Option<HashSet<Vec<String>>>,
-    /// The Tasks the successful Actions ran, counted from their
-    /// `CHUNK[INT]` values.
-    tasks: u64,
-    /// Whether an Action failed, or Tasks failed without running because an
-    /// Environment failed to enter.
-    any_failed: bool,
+/// What a Step whose `onFailure` is `CONTINUE` records of its Actions, from
+/// which its failed Tasks are known when it finishes: every Task that no
+/// successful Action ran (RFC 0011 §Continuing after Task failures item 3;
+/// a failed chunk fails each of its Tasks, RFC 0012 §Chunked Steps). It is
+/// dropped when the Step finishes.
+#[derive(Debug)]
+struct TaskOutcomes {
+    /// Within the `TaskFailed` limit (`job::task_failed_fits`): the per-Task
+    /// index of each Task an Action ran, and which of them succeeded.
+    /// `None` over the limit, where the Tasks are only counted.
+    positions: Option<Positions>,
+    /// How many Tasks a successful Action ran, each counted once.
+    succeeded_tasks: u64,
+    /// Over the limit, for Tasks given with `--tasks` or `--task-param`:
+    /// the key (`set_key`) of each Action that succeeded, so a Task given
+    /// more than once counts once.
+    given_succeeded: Option<HashSet<Vec<String>>>,
+}
+
+/// A [`TaskOutcomes`]' per-Task record, within the `TaskFailed` limit.
+#[derive(Debug)]
+struct Positions {
+    /// Whether each Task succeeded, by per-Task index (the order of
+    /// `ProducerState::Succeeded`): one byte a Task.
+    succeeded: Vec<bool>,
+    /// Where each Action's Tasks are in that order.
+    order: TaskOrder,
+}
+
+/// How a [`Positions`] finds the per-Task indices of an Action's Tasks: by
+/// position in the order the Actions run, never by parameter values alone,
+/// since a list range may repeat a value.
+#[derive(Debug)]
+enum TaskOrder {
+    /// An unchunked Step run from its parameter space, or one without a
+    /// `parameterSpace`: the next Action is the next Task.
+    Sequential(usize),
+    /// A chunked Step run from its parameter space. Every Action, failed
+    /// or not, takes its Tasks from `index` in the order it runs, so a Task
+    /// whose parameters repeat an earlier one's gets the next index with
+    /// those values, never one an earlier Action ran.
+    Chunked {
+        /// Hands out the per-Task indices.
+        index: Box<ChunkTaskIndex>,
+        /// For a NONCONTIGUOUS `CHUNK[INT]` list that repeats a value,
+        /// which of its values each chunk covers.
+        repeats: Option<ChunkRepeats>,
+    },
+    /// Tasks given with `--tasks` or `--task-param`: each Task's index is
+    /// assigned the first time it runs, and found again if it is given
+    /// again.
+    Given {
+        /// Hands out the per-Task indices.
+        index: Box<ChunkTaskIndex>,
+        /// The index of each Task that ran: its other parameters' values
+        /// (`other_key`) and its `CHUNK[INT]` value.
+        assigned: HashMap<(Vec<String>, Option<i64>), usize>,
+    },
+}
+
+/// The values of a NONCONTIGUOUS `CHUNK[INT]` list that repeats a value.
+/// A chunk is a window of the list's consecutive values, whose `RangeExpr`
+/// holds a repeated value once; the chunker reports the window's size
+/// (`StepParameterSpaceIterator::last_chunk_task_count`), and the windows
+/// of the chunks run with the same other parameters follow each other.
+#[derive(Debug)]
+struct ChunkRepeats {
+    /// The list.
+    values: Vec<i64>,
+    /// For each combination of the other parameters' values
+    /// (`other_key`), the start of the next chunk's window.
+    next: HashMap<Vec<String>, usize>,
+}
+
+impl TaskOutcomes {
+    /// What `step`, whose `onFailure` is `CONTINUE`, records: per Task when
+    /// `fits` (its `TaskFailed` fits the limit alone, `job::task_failed_fits`),
+    /// otherwise counts. `given` when its Tasks are given with `--tasks` or
+    /// `--task-param`.
+    fn new(step: &Step, given: bool, fits: bool) -> Result<Self, RunError> {
+        let positions = if fits {
+            let tasks = usize::try_from(step.tasks_known().unwrap_or(0))
+                .map_err(|_| internal(format!("Step '{}' has too many Tasks", step.name)))?;
+            let order = match &step.parameter_space {
+                Some(space) if given => TaskOrder::Given {
+                    index: Box::new(ChunkTaskIndex::new(space)?),
+                    assigned: HashMap::new(),
+                },
+                Some(space) if chunk_parameter(step).is_some() => TaskOrder::Chunked {
+                    index: Box::new(ChunkTaskIndex::new(space)?),
+                    repeats: chunk_repeats(space),
+                },
+                _ => TaskOrder::Sequential(0),
+            };
+            Some(Positions {
+                succeeded: vec![false; tasks],
+                order,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            positions,
+            succeeded_tasks: 0,
+            given_succeeded: (given && !fits).then(HashSet::new),
+        })
+    }
+
+    /// Record an Action of `step` with Task parameter values `action`
+    /// (`None` without a `parameterSpace`), which ran `tasks` Tasks (the
+    /// chunker's count, `None` when it is the chunk's values), and
+    /// `succeeded` or not. Returns the `CHUNK[INT]` value (`None` when
+    /// unchunked) and per-Task index of each Task it ran, within the limit.
+    fn record(
+        &mut self,
+        step: &Step,
+        action: Option<&TaskParameterSet>,
+        tasks: Option<u64>,
+        succeeded: bool,
+    ) -> Result<Vec<(Option<i64>, usize)>, RunError> {
+        let Some(positions) = self.positions.as_mut() else {
+            if succeeded {
+                if let (Some(keys), Some(action)) = (self.given_succeeded.as_mut(), action) {
+                    if !keys.insert(set_key(action)) {
+                        return Ok(Vec::new());
+                    }
+                }
+                let ran = match tasks {
+                    Some(n) => n,
+                    None => action_task_count(step, action)?,
+                };
+                self.succeeded_tasks = self.succeeded_tasks.saturating_add(ran);
+            }
+            return Ok(Vec::new());
+        };
+        let covered = positions.order.covered(step, action, tasks)?;
+        if succeeded {
+            for &(_, i) in &covered {
+                match positions.succeeded.get_mut(i) {
+                    Some(flag) if !*flag => {
+                        *flag = true;
+                        self.succeeded_tasks += 1;
+                    }
+                    Some(_) => {}
+                    None => {
+                        return Err(internal(format!(
+                            "Step '{}': a Task's index {i} is past its {} Tasks",
+                            step.name,
+                            positions.succeeded.len()
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(covered)
+    }
+}
+
+impl TaskOrder {
+    /// The `CHUNK[INT]` value and per-Task index of each Task of an Action
+    /// of `step` with Task parameter values `action`, which ran `tasks`
+    /// Tasks.
+    fn covered(
+        &mut self,
+        step: &Step,
+        action: Option<&TaskParameterSet>,
+        tasks: Option<u64>,
+    ) -> Result<Vec<(Option<i64>, usize)>, RunError> {
+        let missing = || {
+            internal(format!(
+                "Step '{}': an Action has no Task parameters",
+                step.name
+            ))
+        };
+        match self {
+            TaskOrder::Sequential(next) => {
+                *next += 1;
+                Ok(vec![(None, *next - 1)])
+            }
+            TaskOrder::Chunked { index, repeats } => {
+                let action = action.ok_or_else(missing)?;
+                let chunk = index
+                    .chunk_parameter_name()
+                    .ok_or_else(missing)?
+                    .to_string();
+                let range = chunk_range(step, action, &chunk)?;
+                let values: Vec<i64> = match repeats {
+                    Some(rep) => {
+                        let ran =
+                            usize::try_from(tasks.unwrap_or(range.len())).unwrap_or(usize::MAX);
+                        let key = other_key(action, Some(&chunk));
+                        let start = rep.next.get(&key).copied().unwrap_or(0);
+                        let end = start.saturating_add(ran).min(rep.values.len());
+                        rep.next.insert(key, end);
+                        rep.values[start..end].to_vec()
+                    }
+                    None => range.iter().collect(),
+                };
+                Ok(values
+                    .into_iter()
+                    .filter_map(|v| index.take(action, Some(v)).map(|i| (Some(v), i)))
+                    .collect())
+            }
+            TaskOrder::Given { index, assigned } => {
+                let action = action.ok_or_else(missing)?;
+                let chunk = index.chunk_parameter_name().map(str::to_string);
+                let values: Vec<Option<i64>> = match &chunk {
+                    Some(name) => chunk_range(step, action, name)?.iter().map(Some).collect(),
+                    None => vec![None],
+                };
+                let others = other_key(action, chunk.as_deref());
+                let mut covered = Vec::with_capacity(values.len());
+                for value in values {
+                    let key = (others.clone(), value);
+                    let i = match assigned.get(&key) {
+                        Some(&i) => Some(i),
+                        None => {
+                            let i = index.take(action, value);
+                            if let Some(i) = i {
+                                assigned.insert(key, i);
+                            }
+                            i
+                        }
+                    };
+                    if let Some(i) = i {
+                        covered.push((value, i));
+                    }
+                }
+                Ok(covered)
+            }
+        }
+    }
+}
+
+/// The `CHUNK[INT]` value `chunk` of an Action of `step` with Task
+/// parameter values `action`: always a range expression.
+fn chunk_range<'a>(
+    step: &Step,
+    action: &'a TaskParameterSet,
+    chunk: &str,
+) -> Result<&'a openjd_expr::RangeExpr, RunError> {
+    match action.get(chunk).map(|v| &v.value) {
+        Some(ExprValue::RangeExpr(r)) => Ok(r),
+        other => Err(internal(format!(
+            "Step '{}': the CHUNK[INT] parameter '{chunk}' of an Action is {other:?}, not a range expression",
+            step.name
+        ))),
+    }
+}
+
+/// The [`ChunkRepeats`] of `space`: for a NONCONTIGUOUS `CHUNK[INT]` list
+/// that repeats a value. A CONTIGUOUS chunk's values are distinct, and a
+/// range expression's are too, so each of their chunks covers each of its
+/// values once.
+fn chunk_repeats(space: &openjd_model::job::StepParameterSpace) -> Option<ChunkRepeats> {
+    space
+        .task_parameter_definitions
+        .values()
+        .find_map(|p| match p {
+            openjd_model::job::TaskParameter::ChunkInt {
+                range: openjd_model::job::TaskParamRange::List(values),
+                chunks,
+            } if chunks.range_constraint
+                == openjd_model::template::RangeConstraint::Noncontiguous =>
+            {
+                let distinct: HashSet<&i64> = values.iter().collect();
+                (distinct.len() < values.len()).then(|| ChunkRepeats {
+                    values: values.clone(),
+                    next: HashMap::new(),
+                })
+            }
+            _ => None,
+        })
 }
 
 /// What the simulator knows of one Step or body Step instance.
@@ -154,10 +405,12 @@ pub(super) struct StepRecord {
     /// Step that declares output variables. Kept sparse, so a run that
     /// stops early in a large space holds only what ran.
     pub(super) task_outputs: BTreeMap<usize, TaskOutputs>,
-    /// Places each Action's Tasks, or records its successful Actions; `None`
-    /// while the Step has not started, or when it neither declares output
-    /// variables nor has `onFailure: CONTINUE`.
+    /// Places each Action's Tasks' outputs; `None` while the Step has not
+    /// started, or when it declares no output variables.
     placement: Option<Placement>,
+    /// For a Step whose `onFailure` is `CONTINUE`, what it records of its
+    /// Actions while it runs; dropped when it finishes.
+    outcomes: Option<Box<TaskOutcomes>>,
     /// Whether every one of its Tasks ran and succeeded, or, for a Step
     /// whose `onFailure` is `CONTINUE`, whether every one of its Tasks ran
     /// (each succeeded or failed finally).
@@ -208,6 +461,7 @@ impl StepRecord {
             state: SimStepState::of_step(step),
             task_outputs: BTreeMap::new(),
             placement: None,
+            outcomes: None,
             all_tasks_ran: false,
             task_failed: None,
             unplaced: Vec::new(),
@@ -635,42 +889,6 @@ fn action_task_count(step: &Step, action: Option<&TaskParameterSet>) -> Result<u
     }
 }
 
-/// Record that an Action of `step` with Task parameter values `action`
-/// succeeded, in `successes`: once, however often it ran. Each Task it ran
-/// is keyed by its other parameters' values and its `CHUNK[INT]` value
-/// (`task_key`), so a Task of a chunk is found by its values, wherever the
-/// chunker put it.
-fn record_success(
-    step: &Step,
-    successes: &mut SuccessfulActions,
-    action: Option<&TaskParameterSet>,
-) -> Result<(), RunError> {
-    if let (Some(keys), Some(action)) = (successes.keys.as_mut(), action) {
-        if !keys.insert(set_key(action)) {
-            return Ok(());
-        }
-    }
-    let tasks = action_task_count(step, action)?;
-    successes.tasks = successes.tasks.saturating_add(tasks);
-    if let Some(set) = successes.succeeded.as_mut() {
-        let chunk = chunk_parameter(step);
-        let empty = TaskParameterSet::new();
-        let action = action.unwrap_or(&empty);
-        let key = other_key(action, chunk);
-        match chunk.and_then(|c| action.get(c)).map(|v| &v.value) {
-            Some(ExprValue::RangeExpr(r)) => {
-                for v in r.iter() {
-                    set.insert((key.clone(), Some(v)));
-                }
-            }
-            _ => {
-                set.insert((key, None));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// `set_key` of `set` without its `CHUNK[INT]` parameter `chunk`.
 fn other_key(set: &TaskParameterSet, chunk: Option<&str>) -> Vec<String> {
     let mut rest = set.clone();
@@ -678,36 +896,6 @@ fn other_key(set: &TaskParameterSet, chunk: Option<&str>) -> Vec<String> {
         rest.shift_remove(name);
     }
     set_key(&rest)
-}
-
-/// Whether each of `step`'s `task_count` Tasks failed, in per-Task order:
-/// every Task whose key (`record_success`) no successful Action ran. Tasks
-/// whose `CHUNK[INT]` value repeats in a list (allowed only in a Step
-/// without output variables, RFC 0012 §Chunked Steps) have identical
-/// parameters, so they share a key: they succeed when a successful chunk
-/// ran that value. One walk of the per-Task order, so the caller calls it
-/// only within the `TaskFailed` limit.
-fn failure_flags(
-    step: &Step,
-    succeeded: &HashSet<(Vec<String>, Option<i64>)>,
-    task_count: usize,
-) -> Result<Vec<bool>, RunError> {
-    let Some(space) = step.parameter_space.as_ref() else {
-        return Ok(vec![succeeded.is_empty(); task_count]);
-    };
-    let chunk = chunk_parameter(step);
-    let walk = openjd_model::StepParameterSpaceIterator::new_with_chunk_override(space, Some(1))?;
-    Ok(walk
-        .take(task_count)
-        .map(|set| {
-            let value = chunk.and_then(|c| set.get(c)).and_then(|v| match &v.value {
-                ExprValue::RangeExpr(r) => r.iter().next(),
-                ExprValue::Int(i) => Some(*i),
-                _ => None,
-            });
-            !succeeded.contains(&(other_key(&set, chunk), value))
-        })
-        .collect())
 }
 
 /// Charge `bytes` to the history budget `budget`, of which `used` is used:
@@ -821,18 +1009,19 @@ enum Finished {
 
 /// Record that `step` finished in `record`: failed, or succeeded (see
 /// [`Simulator::finish_step`]). Returns what it gives its consumers when it
-/// succeeded with all of its Tasks. `max_eval_memory_bytes` is the limit
-/// within which the `TaskFailed` flags of a Step whose `onFailure` is
-/// `CONTINUE` are built (`job::task_failed_fits`), so a Step none of whose
-/// Tasks ran, because an Environment failed to enter, costs nothing per
-/// Task over it.
+/// succeeded with all of its Tasks. `fits` is whether the `TaskFailed`
+/// flags of a Step whose `onFailure` is `CONTINUE` are built for them
+/// (`StepInputs::task_failed_fits_within`), which implies the Step recorded
+/// its Tasks' outcomes per Task (`job::task_failed_fits`). What the Step
+/// recorded of its Actions is dropped here, whatever the outcome.
 fn finish_record(
     step: &Step,
     record: &mut StepRecord,
     failed: bool,
     ran_all: bool,
-    max_eval_memory_bytes: Option<usize>,
+    fits: bool,
 ) -> Result<Option<Finished>, RunError> {
+    let outcomes = record.outcomes.take();
     let task_count = step.tasks_known().unwrap_or(0) as usize;
     let declares_outputs = step.output_variables.is_some();
     let continues = step.on_failure == StepFailurePolicy::Continue;
@@ -852,23 +1041,26 @@ fn finish_record(
         return Ok(None);
     }
     record.state = SimStepState::Succeeded;
+    // Under onFailure: CONTINUE, every Task that no successful Action ran
+    // failed (RFC 0011 §Continuing after Task failures item 3), including
+    // any that never ran because an Environment failed to enter.
+    let tasks = step.tasks_known().unwrap_or(0);
+    let failed_tasks = match &outcomes {
+        Some(o) if continues => tasks.saturating_sub(o.succeeded_tasks),
+        _ => 0,
+    };
     // Tasks given explicitly are placed only when they are known to be every
     // Task of the Step (`ran_all`), so the walk is bounded by the Tasks that
     // ran. Then the space has no repeated value, so each Task has one place,
     // and the latest run is placed first: a Task given more than once has
     // its last run's outputs, as a successful re-run's replace the earlier
-    // ones (RFC 0012 §Retries and re-runs, rule 1).
-    // The Tasks of an Explicit placement that succeeded with outputs, when
-    // they are not placed.
-    let mut unplaced_successes = 0u64;
+    // ones (RFC 0012 §Retries and re-runs, rule 1). Under onFailure:
+    // CONTINUE, a Step one of whose Tasks failed gives no outputs, so its
+    // Tasks are placed only when none failed: their outputs, which the run
+    // holds, then bound the walk.
     if let Some(Placement::Explicit(ran)) = &mut record.placement {
         let ran = std::mem::take(ran);
-        // Under onFailure: CONTINUE, a failed Task's outputs are not placed
-        // and nothing reads the others, so the Tasks are placed only when
-        // every one of them succeeded: their outputs, which the run holds,
-        // bound the walk.
-        let all_succeeded = !continues || ran.len() >= task_count;
-        if ran_all && all_succeeded {
+        if ran_all && failed_tasks == 0 {
             if let Some(space) = step.parameter_space.as_ref() {
                 let mut index = ChunkTaskIndex::new(space)?;
                 for (action, value, outputs) in ran.into_iter().rev() {
@@ -878,13 +1070,12 @@ fn finish_record(
                 }
             }
         } else {
-            unplaced_successes = ran.len() as u64;
             record.unplaced = ran.into_iter().map(|(_, _, outputs)| outputs).collect();
         }
     }
     // With output variables, count the Tasks whose outputs arrived. With
     // onFailure: CONTINUE, every Task that ran counts, and each that did not
-    // succeed failed (RFC 0011 §Continuing after Task failures item 3).
+    // succeed failed.
     record.all_tasks_ran = if continues {
         ran_all
     } else if declares_outputs {
@@ -895,45 +1086,22 @@ fn finish_record(
     if !record.complete() {
         return Ok(None);
     }
-    if continues {
-        let tasks = step.tasks_known().unwrap_or(0);
-        let fits = openjd_model::job::task_failed_fits(step, max_eval_memory_bytes);
-        let (failed, flags) = match &record.placement {
-            Some(Placement::Successes(successes)) => match &successes.succeeded {
-                Some(set) => {
-                    let flags = failure_flags(step, set, task_count)?;
-                    (flags.iter().filter(|f| **f).count() as u64, Some(flags))
-                }
-                // Over the limit: the Tasks are counted, not walked. The
-                // count reads a chunk's distinct values, so with a repeated
-                // list value it may count fewer, never more, Tasks; at
-                // least one failed when anything failed.
-                None if successes.any_failed => {
-                    (tasks.saturating_sub(successes.tasks).max(1), None)
-                }
-                None => (0, None),
-            },
-            _ => {
-                let succeeded = (record.task_outputs.len() as u64).max(unplaced_successes);
-                let failed = tasks.saturating_sub(succeeded);
-                let flags = (failed > 0 && fits).then(|| {
-                    (0..task_count)
-                        .map(|i| !record.task_outputs.contains_key(&i))
-                        .collect()
-                });
-                (failed, flags)
+    if failed_tasks > 0 {
+        let flags = match outcomes.and_then(|o| o.positions) {
+            Some(positions) if fits => Some(positions.succeeded.into_iter().map(|s| !s).collect()),
+            None if fits => {
+                return Err(internal(format!(
+                    "Step '{}': its TaskFailed fits, but its Tasks' outcomes were not recorded",
+                    step.name
+                )));
             }
+            _ => None,
         };
-        if failed > 0 {
-            // The Tasks that did not succeed failed, including any that
-            // never ran because an Environment failed to enter, so the
-            // flags are built only within the limit.
-            return Ok(Some(Finished::SucceededWithFailedTasks {
-                flags,
-                failed,
-                tasks,
-            }));
-        }
+        return Ok(Some(Finished::SucceededWithFailedTasks {
+            flags,
+            failed: failed_tasks,
+            tasks,
+        }));
     }
     // A Step with no output variables gives its consumers only its
     // TaskParam lists (see finish_step), and, if its onFailure is CONTINUE,
@@ -2320,13 +2488,14 @@ impl Simulator {
                     self.vctx.caller_limits.max_eval_memory_bytes,
                 );
                 match prepared {
-                    Ok((step, placement)) => {
+                    Ok((step, placement, outcomes)) => {
                         let record = &mut self.records[idx];
                         record.task_outputs.clear();
                         record.unplaced.clear();
                         record.all_tasks_ran = false;
                         record.task_failed = None;
                         record.placement = placement;
+                        record.outcomes = outcomes;
                         Ok(Begin::Run(Box::new(step)))
                     }
                     Err(e) => {
@@ -2361,25 +2530,36 @@ impl Simulator {
     }
 
     /// Record a successful Action of `slot` whose Task parameter values were
-    /// `action` (`None` for a Step without a `parameterSpace`): each Task's
-    /// `outputs`, placed at its per-Task index. Prints each output value with
-    /// its unit (plan C1 item 4).
+    /// `action` (`None` for a Step without a `parameterSpace`), which ran
+    /// `tasks` Tasks (`StepParameterSpaceIterator::last_chunk_task_count`;
+    /// `None` when that is its chunk's values or one): each Task's
+    /// `outputs`, placed at its per-Task index. Prints each output value
+    /// with its unit (plan C1 item 4).
     pub(super) fn record_action(
         &mut self,
         slot: Slot,
         action: Option<&TaskParameterSet>,
+        tasks: Option<u64>,
         outputs: Option<ActionOutputs>,
     ) -> Result<(), RunError> {
         let (step, record) = self.slot_mut(slot);
-        // A Step without output variables whose onFailure is CONTINUE
-        // records its successful Actions, so that its TaskFailed names the
-        // others.
-        if let Some(Placement::Successes(successes)) = record.placement.as_mut() {
-            return record_success(step, successes, action);
+        let covered = match record.outcomes.as_mut() {
+            Some(outcomes) => outcomes.record(step, action, tasks, true)?,
+            None => Vec::new(),
+        };
+        let Some(outputs) = outputs else {
+            return Ok(());
+        };
+        if matches!(record.placement, Some(Placement::ByOutcomes)) {
+            print_outputs(step, &outputs);
+            for (value, task_outputs) in outputs {
+                if let Some(&(_, i)) = covered.iter().find(|(v, _)| *v == value) {
+                    record.task_outputs.insert(i, task_outputs);
+                }
+            }
+            return Ok(());
         }
-        if let Some(outputs) = outputs {
-            record_outputs(step, record, action, outputs);
-        }
+        record_outputs(step, record, action, outputs);
         Ok(())
     }
 
@@ -2438,19 +2618,31 @@ impl Simulator {
         )
     }
 
-    /// Record that an Action of `slot` failed, or that its remaining Tasks
-    /// failed without running: the Tasks have no outputs, so under
-    /// `onFailure: CONTINUE` they are the Step's failed Tasks. A placement
-    /// in iteration order needs it to keep the next Action's Tasks at their
-    /// own indices, and [`Placement::Successes`] to know that a Task failed
-    /// when its `TaskFailed` is over the limit and only counted.
-    pub(super) fn record_failed_action(&mut self, slot: Slot) {
-        let (_, record) = self.slot_mut(slot);
-        match record.placement.as_mut() {
-            Some(Placement::Sequential(next)) => *next += 1,
-            Some(Placement::Successes(successes)) => successes.any_failed = true,
-            _ => {}
+    /// Record that an Action of `slot` with Task parameter values `action`,
+    /// which ran `tasks` Tasks (see [`record_action`](Self::record_action)),
+    /// failed: its Tasks have no outputs, so under `onFailure: CONTINUE`
+    /// they are among the Step's failed Tasks. It takes their per-Task
+    /// indices, so the next Action's Tasks get their own: a placement in
+    /// iteration order, and a Step's [`TaskOutcomes`], need it. `action` is
+    /// `None` when no Action ran (an Environment failed to enter, failing
+    /// every Task left), and then nothing is taken: no later Action runs.
+    pub(super) fn record_failed_action(
+        &mut self,
+        slot: Slot,
+        action: Option<&TaskParameterSet>,
+        tasks: Option<u64>,
+    ) -> Result<(), RunError> {
+        let (step, record) = self.slot_mut(slot);
+        let Some(action) = action else {
+            return Ok(());
+        };
+        if let Some(outcomes) = record.outcomes.as_mut() {
+            outcomes.record(step, Some(action), tasks, false)?;
         }
+        if let Some(Placement::Sequential(next)) = record.placement.as_mut() {
+            *next += 1;
+        }
+        Ok(())
     }
 
     /// The names of Step `name`'s Step Environments that its `enableIf`
@@ -2494,8 +2686,9 @@ impl Simulator {
         ran_all: bool,
     ) -> Result<(), RunError> {
         let limit = self.vctx.caller_limits.max_eval_memory_bytes;
+        let fits = self.task_failed_fits_for(slot, limit);
         let (step, record) = self.slot_mut(slot);
-        let Some(finished) = finish_record(step, record, failed, ran_all, limit)? else {
+        let Some(finished) = finish_record(step, record, failed, ran_all, fits)? else {
             if failed {
                 if let Slot::Body(j) = slot {
                     let li = self.running.expect("a loop is running");
@@ -2564,6 +2757,38 @@ impl Simulator {
         // The model has copied what it reads; the flags move to the record.
         self.record_task_failed(slot, finished);
         Ok(())
+    }
+
+    /// Whether `slot`'s `TaskFailed` flags are built when it finishes: when
+    /// a consumer reads the Step, exactly when the `StepInputs` it is added
+    /// to builds them (`task_failed_fits_within`, the charge
+    /// `add_producer_within` makes), so the flags are given exactly when
+    /// they are needed; otherwise, for the result alone, when they fit the
+    /// limit alone (`job::task_failed_fits`).
+    fn task_failed_fits_for(&self, slot: Slot, limit: Option<usize>) -> bool {
+        match slot {
+            Slot::Top(idx) => {
+                let step = &self.job.steps[idx];
+                if self.read.contains(&step.name) {
+                    self.inputs.task_failed_fits_within(step, limit)
+                } else {
+                    openjd_model::job::task_failed_fits(step, limit)
+                }
+            }
+            Slot::Body(j) => {
+                let li = self.running.expect("a loop is running");
+                let it = self.loop_records[li]
+                    .iterations
+                    .last()
+                    .expect("an iteration is in progress");
+                let step = &it.iteration.steps[j];
+                if self.iteration_read.contains(&step.name) {
+                    self.iteration_inputs.task_failed_fits_within(step, limit)
+                } else {
+                    openjd_model::job::task_failed_fits(step, limit)
+                }
+            }
+        }
     }
 
     /// Record that loop `li` failed, for `reason`, and print its first line
@@ -3236,7 +3461,7 @@ impl Simulator {
                     false,
                     self.vctx.caller_limits.max_eval_memory_bytes,
                 ) {
-                    Ok((step, placement)) => {
+                    Ok((step, placement, outcomes)) => {
                         let it = self.loop_records[li]
                             .iterations
                             .last_mut()
@@ -3246,6 +3471,7 @@ impl Simulator {
                         record.all_tasks_ran = false;
                         record.task_failed = None;
                         record.placement = placement;
+                        record.outcomes = outcomes;
                         Ok(Begin::Run(Box::new(step)))
                     }
                     Err(e) => {
@@ -3657,20 +3883,103 @@ fn incomplete(p: &str) -> String {
     format!("inputs from Step '{p}' are incomplete because not all of its Tasks ran")
 }
 
-/// Bound `step` with its `Steps.*` inputs from `inputs` attached, and how
-/// to place its Actions' outputs.
+/// `step`, its `Steps.*` inputs attached, with the `Steps.<P>.TaskFailed`
+/// lists its table holds refused when its copies of them do not fit the
+/// expression memory limit `max_eval_memory_bytes` together. The Session
+/// keeps a copy of a Step's table for each Step Environment it enters, as
+/// well as the Step's own, so each list is charged once per copy, at
+/// `TASK_FAILED_FLAG_BYTES` a flag and 64 for the list, as the model
+/// charges the one it builds (`job::task_failed_fits`). The lists are
+/// charged in name order; a list whose copies do not fit with those before
+/// it is refused, so an expression that reads it fails with why, and one
+/// that only mentions it in a branch it does not take does not. A Step
+/// without Step Environments holds one copy, which the model already
+/// charged, so it is returned unchanged.
+fn refuse_copied_task_failed(
+    step: Step,
+    max_eval_memory_bytes: Option<usize>,
+) -> Result<Step, RunError> {
+    let environments = step.step_environments.as_ref().map_or(0, Vec::len);
+    let Some(table) = step.resolved_symtab.as_ref().filter(|_| environments > 0) else {
+        return Ok(step);
+    };
+    let copies = environments as u128 + 1;
+    let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
+    let mut lists: Vec<(String, u128)> = table
+        .entries()
+        .map_err(|e| internal(e.to_string()))?
+        // A refused symbol's entry has no type, and is not a list.
+        .filter_map(Result::ok)
+        .filter(|e| e.name.starts_with("Steps.") && e.name.ends_with(".TaskFailed"))
+        .filter_map(|e| {
+            e.value
+                .as_array()
+                .map(|a| (e.name.to_string(), a.len() as u128))
+        })
+        .collect();
+    lists.sort();
+    let mut held = 0u128;
+    let mut refused = Vec::new();
+    for (name, flags) in lists {
+        let needed = copies * (64 + flags * openjd_model::job::TASK_FAILED_FLAG_BYTES);
+        if held + needed <= limit {
+            held += needed;
+            continue;
+        }
+        let environments_keep = if environments == 1 {
+            "1 Step Environment, which keeps".to_string()
+        } else {
+            format!("{environments} Step Environments, each of which keeps")
+        };
+        let what = format!(
+            "Step '{}' has {environments_keep} its own copy of the Step's inputs, so its {copies} copies of {name}, a list of {flags} flags, need {needed} bytes",
+            step.name
+        );
+        refused.push((
+            name,
+            if held == 0 {
+                format!("{what}, more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it.")
+            } else {
+                format!("{what}, and with the {held} bytes of the copies of its other TaskFailed lists that is more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it.")
+            },
+        ));
+    }
+    if refused.is_empty() {
+        return Ok(step);
+    }
+    let mut symtab = table
+        .to_symtab(openjd_expr::path_mapping::PathFormat::Posix)
+        .map_err(internal)?;
+    for (name, reason) in refused {
+        symtab
+            .set_refused(&name, reason)
+            .map_err(|e| internal(e.to_string()))?;
+    }
+    let mut step = step;
+    step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&symtab));
+    Ok(step)
+}
+
+/// What [`prepare_bound`] gives: the bound Step, its [`Placement`], and its
+/// [`TaskOutcomes`].
+type PreparedStep = (Step, Option<Placement>, Option<Box<TaskOutcomes>>);
+
+/// Bound `step` with its `Steps.*` inputs from `inputs` attached, how to
+/// place its Actions' outputs, and, for a Step whose `onFailure` is
+/// `CONTINUE`, what it records of its Actions.
 fn prepare_bound(
     step: &Step,
     inputs: &StepInputs,
     explicit_tasks: bool,
     max_eval_memory_bytes: Option<usize>,
-) -> Result<(Step, Option<Placement>), RunError> {
+) -> Result<PreparedStep, RunError> {
     let step = if step.input_producers().is_empty() {
         step.clone()
     } else {
         // A value no expression could read (add_tasks_known_within) is
         // attached as a refused symbol: the action that reads it fails.
-        openjd_model::attach_step_inputs(step, inputs).map_err(internal)?
+        let attached = openjd_model::attach_step_inputs(step, inputs).map_err(internal)?;
+        refuse_copied_task_failed(attached, max_eval_memory_bytes)?
     };
     let chunked = step.parameter_space.as_ref().is_some_and(|space| {
         space
@@ -3680,26 +3989,24 @@ fn prepare_bound(
     });
     let continues = step.on_failure == StepFailurePolicy::Continue;
     let fits = openjd_model::job::task_failed_fits(&step, max_eval_memory_bytes);
+    let outcomes = if continues {
+        Some(Box::new(TaskOutcomes::new(&step, explicit_tasks, fits)?))
+    } else {
+        None
+    };
     let placement = match &step.parameter_space {
-        _ if continues && step.output_variables.is_none() => {
-            Some(Placement::Successes(SuccessfulActions {
-                succeeded: fits.then(HashSet::new),
-                keys: explicit_tasks.then(HashSet::new),
-                ..SuccessfulActions::default()
-            }))
-        }
-        // A chunked CONTINUE Step over the TaskFailed limit is placed only
-        // once every Task succeeded (see finish_record), so a failed chunk
-        // is never walked past.
-        Some(_) if continues && chunked && !fits && step.output_variables.is_some() => {
-            Some(Placement::Explicit(Vec::new()))
-        }
         _ if step.output_variables.is_none() => None,
         Some(_) if explicit_tasks => Some(Placement::Explicit(Vec::new())),
+        // Within the limit, a chunked CONTINUE Step's Tasks are placed at
+        // the indices its TaskOutcomes takes for every Action, failed or
+        // not. Over it, they are placed only once every Task succeeded (see
+        // finish_record), so a failed chunk is never walked past.
+        Some(_) if continues && chunked && fits => Some(Placement::ByOutcomes),
+        Some(_) if continues && chunked => Some(Placement::Explicit(Vec::new())),
         Some(space) if chunked => Some(Placement::Indexed(Box::new(ChunkTaskIndex::new(space)?))),
         _ => Some(Placement::Sequential(0)),
     };
-    Ok((step, placement))
+    Ok((step, placement, outcomes))
 }
 
 /// The result of advancing a pending Step or loop.
@@ -4106,6 +4413,7 @@ steps:
         sim.record_action(
             Slot::Top(0),
             None,
+            None,
             Some(outputs(&[("N", openjd_expr::ExprValue::Int(3))])),
         )
         .unwrap();
@@ -4290,6 +4598,7 @@ steps:
         sim.record_action(
             Slot::Top(0),
             Some(&first),
+            None,
             Some(outputs(&[("N", openjd_expr::ExprValue::Int(1))])),
         )
         .unwrap();
@@ -4390,6 +4699,7 @@ steps:
         };
         sim.record_action(
             Slot::Top(0),
+            None,
             None,
             Some(outputs(&[("N", openjd_expr::ExprValue::Int(0))])),
         )
@@ -4702,6 +5012,7 @@ steps:
                 sim.record_action(
                     Slot::Body(0),
                     Some(&set),
+                    None,
                     Some([(None, outputs)].into_iter().collect()),
                 )
                 .unwrap();
@@ -4869,6 +5180,7 @@ steps:
         sim.record_action(
             Slot::Top(0),
             None,
+            None,
             Some([(None, outputs)].into_iter().collect()),
         )
         .unwrap();
@@ -4981,6 +5293,7 @@ steps:
                 sim.record_action(
                     Slot::Body(0),
                     Some(&set),
+                    None,
                     Some([(None, outputs)].into_iter().collect()),
                 )
                 .unwrap();

@@ -781,11 +781,8 @@ impl StepInputs {
 
     /// Whether `producer`'s `TaskFailed` value, which `state` gives a
     /// producer whose `onFailure` is `CONTINUE` once it has succeeded, fits
-    /// the limit with the `list_bytes` of its own `TaskParam` lists (0 when
-    /// they are not built) and the
-    /// lists this `StepInputs` holds from other producers (the rule of
-    /// [`task_failed_fits`], with what is held). `Fits(0)` when `state`
-    /// gives no `TaskFailed`.
+    /// ([`task_failed_charge`](Self::task_failed_charge)). `Fits(0)` when
+    /// `state` gives no `TaskFailed`.
     fn task_failed_bound(
         &self,
         producer: &Step,
@@ -799,7 +796,50 @@ impl StepInputs {
                 state,
                 ProducerState::Succeeded { .. } | ProducerState::SucceededWithFailedTasks { .. }
             );
-        let Some(tasks) = gives.then(|| producer.tasks_known()).flatten() else {
+        if !gives {
+            return Bound::Fits(0);
+        }
+        self.task_failed_charge(producer, list_bytes, max_eval_memory_bytes)
+    }
+
+    /// Whether [`add_producer_within`](Self::add_producer_within) would
+    /// build `producer`'s `TaskFailed` value if it were added to this
+    /// `StepInputs` now as `Succeeded` or `SucceededWithFailedTasks`: the
+    /// same charge (`task_failed_charge`, private) with
+    /// the producer's own `TaskParam` lists counted only when they would be
+    /// built, and every list held from other producers. A caller that
+    /// builds the flags first (a CLI that records which Tasks failed) asks
+    /// this just before adding the producer, and gives
+    /// [`ProducerState::SucceededWithFailedTasks`] its flags exactly when
+    /// it is `true`.
+    #[must_use]
+    pub fn task_failed_fits_within(
+        &self,
+        producer: &Step,
+        max_eval_memory_bytes: Option<usize>,
+    ) -> bool {
+        let list_bytes = match self.task_param_bound(producer, max_eval_memory_bytes) {
+            Bound::Fits(needed) => needed,
+            Bound::Refused(_) => 0,
+        };
+        matches!(
+            self.task_failed_charge(producer, list_bytes, max_eval_memory_bytes),
+            Bound::Fits(_)
+        )
+    }
+
+    /// The one charge for a `TaskFailed` value: `producer`'s, charged
+    /// [`task_failed_bytes`], fits the limit with `list_bytes` (the bytes
+    /// of its own `TaskParam` lists that are built, 0 when they are not)
+    /// and the lists this `StepInputs` holds from other producers.
+    /// `Fits(0)` for a producer whose Tasks are not known.
+    fn task_failed_charge(
+        &self,
+        producer: &Step,
+        list_bytes: u128,
+        max_eval_memory_bytes: Option<usize>,
+    ) -> Bound {
+        let Some(tasks) = producer.tasks_known() else {
             return Bound::Fits(0);
         };
         let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
@@ -1068,19 +1108,20 @@ fn split_symbol(symbol: &str) -> Option<(&str, &str)> {
 const TASK_FAILED: &str = "TaskFailed";
 
 /// What one `Steps.<Step>.TaskFailed` flag is charged against the
-/// expression memory limit: its worst cost on any path a flag travels,
-/// rounded up, not the one byte EXPR counts for it. The worst path is a
-/// consumer whose Action reads the value: `attach_step_inputs` gives it the
-/// whole list in its `resolved_symtab`, a JSON value, which peaks at up to
-/// about 290 bytes a flag while the Session decodes it. A CLI that records
-/// which Tasks failed holds about 80 bytes a Task while it places them, and
-/// its `--output json` result about 25. The value is charged after the
-/// producer's own `TaskParam` lists (64 bytes and 8 a Task for an `INT` or
-/// `CHUNK[INT]` parameter), so at the default limit of 100,000,000 bytes a
-/// Step with one such parameter has a `TaskFailed` of at most 192,307
-/// Tasks (`(100,000,000 - 128) / 520`), one with two at most 189,393, and
-/// one without a `parameterSpace` always has one; a Step with more Tasks
-/// has its `TaskFailed` refused.
+/// expression memory limit: its worst measured cost on a path a flag
+/// travels, rounded up, not the one byte EXPR counts for it. The worst path
+/// is a consumer whose Action reads the value: `attach_step_inputs` gives it
+/// the whole list in its `resolved_symtab`, a JSON value, which peaks at up
+/// to about 290 bytes a flag while the Session decodes it (see
+/// `specs/model/job-creation.md` for the measurements). The value is
+/// charged after the producer's own `TaskParam` lists when they are built
+/// (64 bytes and 8 a Task for an `INT` or `CHUNK[INT]` parameter), so at
+/// the default limit of 100,000,000 bytes, with no other producer's lists
+/// held, a Step with one such parameter has a `TaskFailed` of at most
+/// 192,307 Tasks (`(100,000,000 - 128) / 520`) and one with two at most
+/// 189,393. Lists other producers hold lower that count; when they refuse
+/// the Step's own `TaskParam` lists, those are not counted, and the count
+/// is at most 195,312 (`(100,000,000 - 64) / 512`).
 pub const TASK_FAILED_FLAG_BYTES: u128 = 512;
 
 /// The bytes `producer`'s `Steps.<Step>.TaskFailed` value is charged:
@@ -1106,21 +1147,21 @@ fn fits_with(needed: u128, held: u128, limit: u128) -> bool {
 /// Whether `producer`'s `Steps.<Step>.TaskFailed` value, one flag per Task
 /// (RFC 0011 §Continuing after Task failures) charged at
 /// [`TASK_FAILED_FLAG_BYTES`], fits the expression memory limit
-/// `max_eval_memory_bytes` (`None` is EXPR's default) with the producer's
-/// own `TaskParam` lists, when those fit, and nothing else held: the rule
-/// [`StepInputs::add_producer_within`] applies to a `StepInputs` that holds
-/// no other producer's lists. A caller that would build the flags first (a
-/// CLI that records which Tasks failed) builds them only when this is
-/// `true`, and otherwise gives [`ProducerState::SucceededWithFailedTasks`]
-/// no flags.
+/// `max_eval_memory_bytes` (`None` is EXPR's default) alone, with nothing
+/// else held: [`StepInputs::task_failed_fits_within`] on an empty
+/// `StepInputs` with no `TaskParam` lists counted, the same charge. Adding
+/// what is held never makes a value fit, so when this is `false` no
+/// `StepInputs` builds the value; when it is `true`, one that holds other
+/// lists may still refuse it. A caller that records which Tasks failed
+/// records them only when this is `true`, and decides whether to give the
+/// flags with `task_failed_fits_within` on the `StepInputs` it adds the
+/// producer to.
 #[must_use]
 pub fn task_failed_fits(producer: &Step, max_eval_memory_bytes: Option<usize>) -> bool {
-    let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
-    let own = match task_param_needs(producer, limit) {
-        Some((_, Some(needed))) if needed <= limit => needed,
-        _ => 0,
-    };
-    fits_with(task_failed_bytes(producer), own, limit)
+    matches!(
+        StepInputs::new().task_failed_charge(producer, 0, max_eval_memory_bytes),
+        Bound::Fits(_)
+    )
 }
 
 /// Add `TaskFailed` for `producer`, which has `task_count` Tasks: the

@@ -453,34 +453,51 @@ run all of them, it is `Succeeded`, and the simulator gives its consumers:
 What the run records of which Tasks failed is bounded by the CLI's `max_eval_memory_bytes`,
 never by the Task count alone, since a Step whose Sessions could not enter an Environment
 has failed Tasks that never ran. The model charges each `TaskFailed` flag
-`job::TASK_FAILED_FLAG_BYTES`, 512 bytes, its worst measured cost on the paths a flag
-travels (a consumer whose Action reads it receives the list in its `resolved_symtab`, about
-290 bytes a flag at its peak; the placement below about 80 bytes a Task; the `--output json`
-result about 25 a flag), rounded up. So at the default limit of 100,000,000 bytes a Step has
-a `TaskFailed` only up to 192,307 Tasks with one `INT` or `CHUNK[INT]` parameter, 189,393
-with two, and fewer with `STRING`, `PATH` or `FLOAT` parameters, whose `TaskParam` lists
-count first (`specs/model/job-creation.md`). Above that the run builds no flags, and the
-model refuses `TaskFailed`.
+`job::TASK_FAILED_FLAG_BYTES`, 512 bytes, its worst measured cost on a path a flag travels,
+rounded up (`specs/model/job-creation.md` has the measurements). So at the default limit of
+100,000,000 bytes, with no other Step's lists held, a Step has a `TaskFailed` only up to
+192,307 Tasks with one `INT` or `CHUNK[INT]` parameter, or 189,393 with two. Above that the
+run builds no flags, and the model refuses `TaskFailed`.
 
+* A Step whose `onFailure` is `CONTINUE` records its Actions in a `TaskOutcomes`. Within
+  the limit for the flags alone (`job::task_failed_fits`), it keeps one byte a Task for
+  whether the Task succeeded, and finds each Action's Tasks by their position in per-Task
+  order, never by their values alone, since a list range may repeat a value and Tasks with
+  equal values are still distinct Tasks. Every Action, failed or not, takes its Tasks' per-Task
+  indices in the order it runs: the next index for an unchunked Step, and the next unused
+  indices with its values from a `ChunkTaskIndex` for a chunked one, so a Task whose values
+  repeat an earlier one's gets its own index. A NONCONTIGUOUS chunk of a list that repeats a
+  value is a window of the list's consecutive values, whose `RangeExpr` holds the value once;
+  the chunker reports the window's size (`StepParameterSpaceIterator::last_chunk_task_count`),
+  and the chunk covers the window's values in order. Tasks given with `--tasks` or
+  `--task-param` are found by their values, each assigned its index the first time it runs, so
+  a Task given more than once counts once and succeeded if any of its runs did. A failed chunk
+  fails each of its Tasks (RFC 0012 §Chunked Steps). Every Task no successful Action ran
+  failed, including any that never ran because an Environment failed to enter.
+* Over that limit nothing is recorded per Task: the run counts the Tasks each successful
+  Action ran, the chunker's count for a chunk (so a repeated value counts each time it
+  occurs), once each for Tasks given with `--tasks`, and the rest failed.
 * A Step with output variables places each Task's outputs as any Step does (unchunked in
-  order, chunked through `ChunkTaskIndex`, given Tasks by their parameter values); a failed
-  Action advances an in-order placement past its Task (`Simulator::record_failed_action`).
-  Its flags are the Tasks with no placed outputs. A chunked one run from its parameter
-  space whose `TaskFailed` is over the limit is placed only once every Task succeeded, so
-  a failed chunk of many Tasks is never walked past; the Tasks that did not succeed are
-  counted instead.
-* A Step without output variables records, within the limit, the Tasks of each successful
-  Action (`Placement::Successes`), each keyed by its other parameters' values and its
-  `CHUNK[INT]` value, wherever the chunker put it: a chunk covers the Tasks of each value of
-  its `CHUNK[INT]`, and a failed chunk fails each of them (RFC 0012 §Chunked Steps). A list
-  that repeats a value (allowed only without output variables) gives each repeated value
-  once in a chunk, and that chunk covers every Task with the value. A Task given more than
-  once with `--tasks` counts once. When the Step finishes, its per-Task iteration is walked
-  once, and every Task no successful Action ran failed. Over the limit nothing is recorded
-  per Task: the run counts the successful Actions' Tasks and knows that one failed.
-* Over the limit, the Step's consumers get `SucceededWithFailedTasks { task_failed: None }`,
-  and an expression that reads `TaskFailed` fails with the model's message. The model also
-  bounds the list it builds with the lists it holds.
+  order, Tasks given by their parameter values), except that a chunked `CONTINUE` Step run
+  from its parameter space places them at the indices its `TaskOutcomes` takes
+  (`Placement::ByOutcomes`). Over the limit, such a Step's outputs are placed only once every
+  Task succeeded, so a failed chunk of many Tasks is never walked past.
+* When the Step finishes, its `TaskOutcomes` is dropped, so a run of many Steps holds the
+  record of one at a time. The flags are given to a consumer exactly when the `StepInputs` it
+  is added to builds them (`StepInputs::task_failed_fits_within`, the charge
+  `add_producer_within` makes), so the run never gives `None` where the model would build
+  the list; otherwise its consumers get `SucceededWithFailedTasks { task_failed: None }`,
+  and an expression that reads `TaskFailed` fails with the model's message.
+* A consumer's Step Environments each keep their own copy of the consumer's table, which
+  holds the `TaskFailed` lists it reads, so the run charges each list once per copy (the
+  consumer's own and one for each Step Environment), at 64 bytes and `TASK_FAILED_FLAG_BYTES`
+  a flag, against the same limit, in name order. A list whose copies do not fit is refused in
+  the consumer's table: an expression that reads it fails with `Step 'C' has 1 Step
+  Environment, which keeps its own copy of the Step's inputs, so its 2 copies of
+  Steps.P.TaskFailed, a list of 97657 flags, need 100000896 bytes, more than the expression
+  memory limit of 100000000 bytes; it is not built, and no expression can read it.` So a
+  consumer with `E` Step Environments reads a `TaskFailed` of at most
+  `(100,000,000 / (E + 1) - 64) / 512` Tasks at the default limit: 97,656 with one.
 * The flags kept for the `--output json|yaml` result are charged to the run's one history
   budget (`max_loop_value_bytes`, shared with the loop history, **Limits** below) at
   `TASK_FAILED_FLAG_BYTES` a flag, for top-level Steps and loop

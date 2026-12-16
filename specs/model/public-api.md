@@ -1797,20 +1797,20 @@ pub enum job::ProducerState<'a> {
 }
 
 /// What one TaskFailed flag is charged against the expression memory
-/// limit, 512 bytes: its worst measured cost on the paths a flag travels
-/// (a consumer Action's resolved_symtab peaks at about 290 bytes a flag),
-/// rounded up, not the one byte EXPR counts. At the default limit a Step
+/// limit, 512 bytes, in place of the one byte EXPR counts: its worst cost
+/// on a path a flag travels, rounded up (job-creation.md has the
+/// measurements). At the default limit, with nothing else held, a Step
 /// with one INT or CHUNK[INT] parameter has a TaskFailed of at most
-/// 192,307 Tasks (job-creation.md).
+/// 192,307 Tasks.
 pub const job::TASK_FAILED_FLAG_BYTES: u128 = 512;
 
 /// Whether `producer`'s Steps.<Step>.TaskFailed value (a list[bool] of one
 /// flag per Task, charged 64 bytes and TASK_FAILED_FLAG_BYTES a flag, or
 /// the bool of a Step without a parameterSpace, one flag) fits the
-/// expression memory limit with the producer's own TaskParam lists, when
-/// those fit: the rule add_producer_within applies with no other
-/// producer's lists held. A caller that would build the flags first builds
-/// them only when it is true.
+/// expression memory limit alone, with nothing held: the charge
+/// StepInputs::task_failed_fits_within makes, which no StepInputs exceeds.
+/// A caller that records which Tasks failed records them only when it is
+/// true.
 pub fn job::task_failed_fits(producer: &Step, max_eval_memory_bytes: Option<usize>) -> bool;
 
 #[derive(Debug, Clone, Default)]
@@ -1846,14 +1846,23 @@ impl job::StepInputs {
     /// TaskRawParam lists are not built (refusal() names why) when they
     /// would pass the limit as add_tasks_known_within judges it, and a
     /// CONTINUE producer's TaskFailed list (Succeeded and
-    /// SucceededWithFailedTasks) is not built when, charged as
-    /// task_failed_fits charges it, after its own TaskParam lists when
-    /// those are built and with every list held, it would pass the limit; the outputs of Succeeded,
+    /// SucceededWithFailedTasks) is not built when, charged
+    /// TASK_FAILED_FLAG_BYTES a flag after its own TaskParam lists when
+    /// those are built and with every list held, it would pass the limit
+    /// (task_failed_fits_within); the outputs of Succeeded,
     /// SucceededWithFailedTasks and Given are added either way.
     /// add_tasks_known_within is this with TasksKnown.
     pub fn add_producer_within(&mut self, producer: &Step,
         state: ProducerState<'_>, max_eval_memory_bytes: Option<usize>)
         -> Result<(), ModelError>;
+    /// Whether add_producer_within would build `producer`'s TaskFailed if
+    /// it were added to this StepInputs now as Succeeded or
+    /// SucceededWithFailedTasks: the same charge, made by the same
+    /// function. A caller that builds the flags first asks it just before
+    /// adding the producer and gives the flags exactly when it is true, so
+    /// it never gives None where they fit. Implies task_failed_fits.
+    pub fn task_failed_fits_within(&self, producer: &Step,
+        max_eval_memory_bytes: Option<usize>) -> bool;
     /// Why a concrete TaskParam, TaskRawParam or TaskFailed symbol has no
     /// value: its producer was added with add_producer_within (or
     /// add_tasks_known_within) over the limit.
@@ -2935,6 +2944,16 @@ impl StepParameterSpaceIterator {
     /// form would have more than 50,000 runs: it is shortened to 50,000
     /// values.
     pub fn set_chunks_default_task_count(&mut self, value: u64);
+
+    /// How many Tasks the set `next` last returned covers: its CHUNK[INT]
+    /// range values, counting a value a list repeats each time it occurs in
+    /// a NONCONTIGUOUS chunk's window of consecutive values (the chunk's
+    /// RangeExpr holds it once; a CONTIGUOUS chunk's values are distinct).
+    /// `None` for a space without a CHUNK[INT] parameter, and before the
+    /// first `next` or after `reset`. A caller that maps a chunk's Tasks to
+    /// their per-Task positions reads it, since the chunk's value alone
+    /// does not say how many Tasks a repeated value stands for.
+    pub fn last_chunk_task_count(&self) -> Option<u64>;
 
     /// Rewind the iterator so a fresh `Iterator::next` walk yields the
     /// same elements again. Preserves the adaptive chunk size set via
