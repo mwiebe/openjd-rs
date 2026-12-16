@@ -423,7 +423,7 @@ fn succeeded_with_failed_tasks_refuses_a_mismatched_state() {
         .add_producer_within(
             step(&job, "Many"),
             ProducerState::SucceededWithFailedTasks { task_failed: None },
-            Some(1000),
+            Some(2000),
         )
         .unwrap_err()
         .to_string();
@@ -437,8 +437,10 @@ fn succeeded_with_failed_tasks_refuses_a_mismatched_state() {
 
 #[test]
 fn a_task_failed_list_over_the_memory_limit_is_refused() {
-    // Many has 3 Tasks: its TaskParam list needs 64 + 3 * 8 = 88 bytes and
-    // its TaskFailed list 64 + 3 = 67, as EXPR counts a list[bool].
+    // Many has 3 Tasks: its TaskParam list needs 64 + 3 * 8 = 88 bytes, and
+    // its TaskFailed list is charged 64 + 3 * 512 = 1600, at
+    // TASK_FAILED_FLAG_BYTES a flag, though EXPR counts the list[bool] at
+    // 67.
     let job = producers().job();
     let many = step(&job, "Many");
     let within = |limit: usize, state: ProducerState<'_>| {
@@ -455,29 +457,30 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
         ExprValue::ListBool(vec![true, false, true]).memory_size(),
         67
     );
+    assert_eq!(openjd_model::job::TASK_FAILED_FLAG_BYTES, 512);
     // Both fit, at exactly the limit.
-    let inputs = within(155, caught);
+    let inputs = within(1688, caught);
     assert_eq!(
         inputs.get("Steps.Many.TaskFailed"),
         Some(&ExprValue::ListBool(vec![true, false, true]))
     );
     assert_eq!(inputs.refusal("Steps.Many.TaskFailed"), None);
     // TaskParam fits, TaskFailed does not after it.
-    let inputs = within(154, caught);
+    let inputs = within(1687, caught);
     assert!(inputs.get("Steps.Many.TaskParam.I").is_some());
     assert_eq!(inputs.get("Steps.Many.TaskFailed"), None);
     assert!(inputs.is_concrete("Steps.Many.TaskFailed"));
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 67 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 154 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 1687 bytes; it is not built, and no expression can read it."
         )
     );
     // The outputs are null either way.
     assert_eq!(inputs.get("Steps.Many.Output.X"), Some(&ExprValue::Null));
     // Over the limit, the caller need not build the flags.
     let inputs = within(
-        154,
+        1687,
         ProducerState::SucceededWithFailedTasks { task_failed: None },
     );
     assert_eq!(inputs.get("Steps.Many.Output.X"), Some(&ExprValue::Null));
@@ -492,11 +495,11 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 67 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 100 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with the 88 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 100 bytes; it is not built, and no expression can read it."
         )
     );
-    // A Step without a parameterSpace has a bool, 64 bytes as EXPR counts
-    // it.
+    // A Step without a parameterSpace has a bool, charged one flag, 512
+    // bytes, though EXPR counts it at 64.
     assert_eq!(ExprValue::Bool(true).memory_size(), 64);
     let one = step(&job, "One");
     let mut inputs = StepInputs::new();
@@ -506,7 +509,7 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
             ProducerState::SucceededWithFailedTasks {
                 task_failed: Some(&[true]),
             },
-            Some(64),
+            Some(512),
         )
         .unwrap();
     assert_eq!(
@@ -518,22 +521,23 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
         .add_producer_within(
             one,
             ProducerState::SucceededWithFailedTasks { task_failed: None },
-            Some(63),
+            Some(511),
         )
         .unwrap();
     assert_eq!(
         inputs.refusal("Steps.One.TaskFailed"),
         Some(
-            "Step 'One' has one Task, so its Steps.One.TaskFailed value needs 64 bytes, more than the expression memory limit of 63 bytes; it is not built, and no expression can read it."
+            "Step 'One' has one Task, so its Steps.One.TaskFailed value needs 512 bytes, more than the expression memory limit of 511 bytes; it is not built, and no expression can read it."
         )
     );
-    // task_failed_fits is the same rule, alone: at the limit it fits.
-    assert!(openjd_model::job::task_failed_fits(many, Some(67)));
-    assert!(!openjd_model::job::task_failed_fits(many, Some(66)));
-    assert!(openjd_model::job::task_failed_fits(one, Some(64)));
-    assert!(!openjd_model::job::task_failed_fits(one, Some(63)));
+    // task_failed_fits is the same rule, with only the producer's own
+    // TaskParam lists held: at the limit it fits.
+    assert!(openjd_model::job::task_failed_fits(many, Some(1688)));
+    assert!(!openjd_model::job::task_failed_fits(many, Some(1687)));
+    assert!(openjd_model::job::task_failed_fits(one, Some(512)));
+    assert!(!openjd_model::job::task_failed_fits(one, Some(511)));
     // Lists held from another producer count toward the total: One's
-    // TaskFailed is 64 bytes, and with Many's TaskParam that is 152.
+    // TaskFailed is 512 bytes, and with Many's TaskParam that is 600.
     let mut inputs = StepInputs::new();
     inputs
         .add_producer_within(
@@ -541,18 +545,20 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
             ProducerState::Succeeded {
                 task_outputs: &[outputs(&[("X", ExprValue::Int(1))])],
             },
-            Some(200),
+            Some(2000),
         )
         .unwrap();
     assert_eq!(
         inputs.get("Steps.One.TaskFailed"),
         Some(&ExprValue::Bool(false))
     );
-    inputs.add_producer_within(many, caught, Some(200)).unwrap();
+    inputs
+        .add_producer_within(many, caught, Some(2000))
+        .unwrap();
     assert_eq!(
         inputs.refusal("Steps.Many.TaskFailed"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 67 bytes, and with the 152 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 200 bytes; it is not built, and no expression can read it."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskFailed list needs 1600 bytes, and with the 600 bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of 2000 bytes; it is not built, and no expression can read it."
         )
     );
     // And a TaskParam list after them names both kinds.
@@ -563,24 +569,24 @@ fn a_task_failed_list_over_the_memory_limit_is_refused() {
             ProducerState::Succeeded {
                 task_outputs: &[outputs(&[("X", ExprValue::Int(1))])],
             },
-            Some(150),
+            Some(550),
         )
         .unwrap();
     inputs
-        .add_producer_within(many, ProducerState::TasksKnown, Some(150))
+        .add_producer_within(many, ProducerState::TasksKnown, Some(550))
         .unwrap();
     assert_eq!(
         inputs.refusal("Steps.Many.TaskParam.I"),
         Some(
-            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskParam lists need 88 bytes together, and with the 64 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 150 bytes; they are not built, and no expression can read them."
+            "Step 'Many' has 3 Tasks, so its Steps.Many.TaskParam lists need 88 bytes together, and with the 512 bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of 550 bytes; they are not built, and no expression can read them."
         )
     );
 }
 
 #[test]
 fn a_step_whose_on_failure_is_fail_has_no_task_failed_to_charge() {
-    // Fail's three Tasks would take 67 bytes as a TaskFailed list: it has
-    // none, so nothing is refused or charged.
+    // Fail's three Tasks would be charged 1600 bytes as a TaskFailed list:
+    // it has none, so nothing is refused or charged.
     let job = producers().job();
     let mut inputs = StepInputs::new();
     let all: Vec<_> = (0..1)
@@ -595,14 +601,14 @@ fn a_step_whose_on_failure_is_fail_has_no_task_failed_to_charge() {
         .unwrap();
     assert_eq!(inputs.refusal("Steps.Fail.TaskFailed"), None);
     assert!(!inputs.is_concrete("Steps.Fail.TaskFailed"));
-    // Many's TaskParam (88) and TaskFailed (67) then fit 155 exactly.
+    // Many's TaskParam (88) and TaskFailed (1600) then fit 1688 exactly.
     inputs
         .add_producer_within(
             step(&job, "Many"),
             ProducerState::SucceededWithFailedTasks {
                 task_failed: Some(&[true, true, true]),
             },
-            Some(155),
+            Some(1688),
         )
         .unwrap();
     assert_eq!(inputs.refusal("Steps.Many.TaskFailed"), None);
