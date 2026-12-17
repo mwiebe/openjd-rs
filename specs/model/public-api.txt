@@ -537,6 +537,13 @@ pub fn openjd_model::job::JobOutputValue::hash<__H: core::hash::Hasher>(&self, &
 impl core::marker::StructuralPartialEq for openjd_model::job::JobOutputValue
 impl serde_core::ser::Serialize for openjd_model::job::JobOutputValue
 pub fn openjd_model::job::JobOutputValue::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+pub enum openjd_model::job::KnownBeforeFailure
+pub openjd_model::job::KnownBeforeFailure::Loop(alloc::boxed::Box<openjd_model::job::Loop>)
+pub openjd_model::job::KnownBeforeFailure::Step(alloc::boxed::Box<openjd_model::job::Step>)
+impl core::clone::Clone for openjd_model::job::KnownBeforeFailure
+pub fn openjd_model::job::KnownBeforeFailure::clone(&self) -> openjd_model::job::KnownBeforeFailure
+impl core::fmt::Debug for openjd_model::job::KnownBeforeFailure
+pub fn openjd_model::job::KnownBeforeFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum openjd_model::job::LoopBinding
 pub openjd_model::job::LoopBinding::Bound(openjd_model::job::BoundLoop)
 pub openjd_model::job::LoopBinding::PendingInputs(openjd_model::job::PendingLoopBinding)
@@ -822,6 +829,7 @@ pub fn openjd_model::job::AttributeRequirement::deserialize<__D>(__D) -> core::r
 pub struct openjd_model::job::BindingError
 pub openjd_model::job::BindingError::errors: alloc::vec::Vec<openjd_model::error::ModelError>
 pub openjd_model::job::BindingError::group: openjd_model::job::MaterializationGroup
+pub openjd_model::job::BindingError::known_before_failure: core::option::Option<openjd_model::job::KnownBeforeFailure>
 pub openjd_model::job::BindingError::step: alloc::string::String
 pub openjd_model::job::BindingError::subject: openjd_model::job::BindingSubject
 impl openjd_model::job::BindingError

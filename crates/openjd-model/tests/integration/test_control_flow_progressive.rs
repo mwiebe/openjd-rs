@@ -9,8 +9,8 @@
 
 use openjd_expr::ExprValue;
 use openjd_model::job::{
-    BindingReport, GroupReport, GroupState, HostRequirements, MaterializationGroup, PendingBinding,
-    ProducerState, StepBinding, StepInputs,
+    BindingReport, GroupReport, GroupState, HostRequirements, KnownBeforeFailure,
+    MaterializationGroup, PendingBinding, ProducerState, StepBinding, StepInputs,
 };
 
 use super::control_flow_binding_support::*;
@@ -337,7 +337,8 @@ fn an_enable_if_that_resolves_to_null_fails_the_step() {
                 "resolved to null, which does not fit type bool (Template Schemas §7.6).\n  Steps.R.Output.Go",
             )])
         )
-    );
+    ); // Its Tasks were never known.
+    assert!(err.known_before_failure.is_none(), "{err:?}");
 }
 
 #[test]
@@ -452,6 +453,9 @@ fn a_task_count_limit_fails_the_step_when_its_tasks_become_known() {
             )])
         )
     );
+    // A failure of the Task enumeration group itself leaves the Tasks
+    // unknown.
+    assert!(err.known_before_failure.is_none(), "{err:?}");
     // 2 + 8 is within the limit.
     let mut job = f.job();
     let c = f.advance(&mut job, "C", |j| n_is(j, 8), 2).unwrap();
@@ -2188,4 +2192,79 @@ fn the_task_param_bound_counts_each_values_size() {
         "    - {name: A, type: PATH, range: [/a/b]}\n    - {name: B, type: INT, range: '1-100'}\n",
         64 + 2800 + 864,
     );
+}
+
+/// RFC 0011 §How a Step is bound, item 3: a group that fails after the
+/// Step's Tasks are known keeps them known. Here P and Q arrive together, so
+/// the Task enumeration group evaluates and then the host selection group
+/// fails, in one call: the error carries the Step with its Tasks known and
+/// its host selection and remaining groups waiting.
+#[test]
+fn a_host_selection_failure_in_the_same_call_keeps_the_tasks_known() {
+    let template = p_q_c("").replace(
+        "min: '{{Steps.Q.Output.Gpu}}'",
+        "min: \"{{fail('no gpu') if Steps.Q.Output.Gpu < 0 else Steps.Q.Output.Gpu}}\"",
+    );
+    let f = Fixture::new(&template, &[]);
+    let mut job = f.job();
+    let err = f
+        .advance(&mut job, "C", |j| both(j, 3, -1), 0)
+        .expect_err("the host requirement fails");
+    assert_eq!(err.group, MaterializationGroup::HostSelection);
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Step 'C' failed in its host selection group:\n{}",
+            expected(&[(
+                "steps[2] -> hostRequirements -> amounts[0] -> min",
+                "hostRequirements amount min: no gpu\n  fail('no gpu') if Steps.Q.Output.Gpu < 0 else Steps.Q.Output.Gpu\n  ^~~~~~~~~~~~~~",
+            )])
+        )
+    );
+    let Some(KnownBeforeFailure::Step(c)) = err.known_before_failure else {
+        panic!("no Step with known Tasks: {:?}", err.known_before_failure);
+    };
+    assert_eq!(c.name, "C");
+    assert_eq!(c.tasks_known(), Some(3));
+    let StepBinding::PendingInputs(p) = &c.binding else {
+        panic!("{:?}", c.binding);
+    };
+    assert!(p.enablement.is_known());
+    assert!(matches!(p.tasks, GroupState::Known(Some(_))));
+    assert_eq!(p.host_requirements, waiting(&[]));
+    assert_eq!(p.remaining, GroupState::Known(()));
+    // Swapped in, its Task parameters are concrete to a consumer.
+    let mut inputs = StepInputs::new();
+    inputs.add_producer(&c, ProducerState::TasksKnown).unwrap();
+    assert!(inputs.is_concrete("Steps.C.TaskParam.X"));
+}
+
+/// A remaining group that fails after an earlier call made the Tasks known
+/// keeps them, and the host requirements evaluated before it.
+#[test]
+fn a_remaining_group_failure_keeps_the_tasks_and_host_requirements() {
+    let template = p_q_c_script(
+        "    let: ['bad = fail(\"boom\") if Param.Ok else 1']\n",
+        "{actions: {onRun: {command: echo, args: ['{{bad}}'], timeout: '{{Steps.Q.Output.Gpu + 1}}'}}}",
+    )
+    .replace(
+        "    hostRequirements:\n      amounts: [{name: amount.worker.gpu, min: '{{Steps.Q.Output.Gpu}}'}]\n",
+        "    hostRequirements:\n      amounts: [{name: amount.worker.gpu, min: 1}]\n",
+    );
+    let f = Fixture::new(&template, &[]);
+    let mut job = f.job();
+    f.advance(&mut job, "C", |j| n_is(j, 2), 0).unwrap();
+    let err = f
+        .advance(&mut job, "C", |j| both(j, 2, 1), 0)
+        .expect_err("the remaining group evaluates `bad`");
+    assert_eq!(err.group, MaterializationGroup::Remaining);
+    let Some(KnownBeforeFailure::Step(c)) = err.known_before_failure else {
+        panic!("no Step with known Tasks: {:?}", err.known_before_failure);
+    };
+    assert_eq!(c.tasks_known(), Some(2));
+    let StepBinding::PendingInputs(p) = &c.binding else {
+        panic!("{:?}", c.binding);
+    };
+    assert_eq!(p.host_requirements, GroupState::Known(Some(gpu_hr(1.0))));
+    assert_eq!(p.remaining, waiting(&[]));
 }

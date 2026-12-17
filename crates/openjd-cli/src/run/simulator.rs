@@ -32,9 +32,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use indexmap::IndexMap;
 use openjd_expr::ExprValue;
 use openjd_model::job::{
-    BoundaryOutcome, GroupReport, GroupState, Job, JobOutputValue, Loop, LoopBinding, LoopEnd,
-    LoopExpression, LoopIteration, LoopProducerState, LoopProgress, LoopResult, LoopStrandResults,
-    ProducerState, Step, StepBinding, StepInputs,
+    BoundaryOutcome, GroupReport, GroupState, Job, JobOutputValue, KnownBeforeFailure, Loop,
+    LoopBinding, LoopEnd, LoopExpression, LoopIteration, LoopProducerState, LoopProgress,
+    LoopResult, LoopStrandResults, ProducerState, Step, StepBinding, StepInputs,
 };
 use openjd_model::outputs::TaskOutputs;
 use openjd_model::step_dependency_graph::StepNodeKind;
@@ -732,6 +732,29 @@ fn report_step_advance(name: &str, before: &Step, after: &Step) -> StepAdvance {
         skipped: false,
         tasks_known,
     }
+}
+
+/// Print the facts loop `name` gained from `before` to `after`, a pending
+/// or bound loop: its enablement, its `maxIterations`, and its strands.
+/// Returns whether its strands became known, which makes its `TaskParam`
+/// symbols concrete.
+fn report_loop_advance(name: &str, before: &Loop, after: &Loop) -> bool {
+    if !loop_enablement_known(before) && loop_enablement_known(after) {
+        say(&format!("Loop '{name}': enabled (enableIf is true)"));
+    }
+    if let (None, Some(n)) = (max_iterations(before), max_iterations(after)) {
+        say(&format!("Loop '{name}': maxIterations {n}"));
+    }
+    let strands_known = |l: &Loop| matches!(l.strands_known(), Some(Some(_)));
+    let became_known = strands_known(after) && !strands_known(before);
+    if became_known {
+        let n = crate::common::strand_count(after).unwrap_or(0);
+        say(&format!(
+            "Loop '{name}': strands known ({n} strand{})",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
+    became_known
 }
 
 /// A loop's `maxIterations`, once it is known.
@@ -2177,7 +2200,20 @@ impl Simulator {
         ) {
             Ok(step) => step,
             Err(e) if e.is_caller_error() => return Err(internal(e)),
-            Err(e) => {
+            Err(mut e) => {
+                // The facts it gained before the failure remain (RFC 0011
+                // §How a Step is bound, item 3): Tasks known stay known, so
+                // a job output that reads only its TaskParam is evaluated.
+                if let Some(KnownBeforeFailure::Step(step)) = e.known_before_failure.take() {
+                    let fact = report_step_advance(&name, &self.job.steps[idx], &step);
+                    if fact.tasks_known {
+                        if self.read.contains(&name) {
+                            self.task_params_pending.insert(name.clone());
+                        }
+                        self.mark_changed(&name);
+                    }
+                    self.job.steps[idx] = *step;
+                }
                 eprintln!("ERROR: {e}");
                 let record = &mut self.records[idx];
                 record.state = SimStepState::Failed;
@@ -2233,7 +2269,20 @@ impl Simulator {
         ) {
             Ok(l) => l,
             Err(e) if e.is_caller_error() => return Err(internal(e)),
-            Err(e) => {
+            Err(mut e) => {
+                // Strands known stay known (RFC 0013 §Loop binding), as a
+                // Step's Tasks do in `advance`.
+                if let Some(KnownBeforeFailure::Loop(job_loop)) = e.known_before_failure.take() {
+                    // Strands that became known in this call have no
+                    // TaskParam lists built yet; they are built when read.
+                    if report_loop_advance(&name, &self.job.loops[li], &job_loop) {
+                        if self.read.contains(&name) {
+                            self.task_params_pending.insert(name.clone());
+                        }
+                        self.mark_changed(&name);
+                    }
+                    self.job.loops[li] = *job_loop;
+                }
                 eprintln!("ERROR: {e}");
                 say(&format!("Loop '{name}' failed in its {} group", e.group));
                 let record = &mut self.loop_records[li];
@@ -2255,20 +2304,8 @@ impl Simulator {
             self.mark_changed(&name);
             opened = true;
         } else {
-            if !loop_enablement_known(before) && loop_enablement_known(&job_loop) {
-                say(&format!("Loop '{name}': enabled (enableIf is true)"));
-            }
-            if let (None, Some(n)) = (max_iterations(before), max_iterations(&job_loop)) {
-                say(&format!("Loop '{name}': maxIterations {n}"));
-            }
+            report_loop_advance(&name, before, &job_loop);
             let strands_known = matches!(job_loop.strands_known(), Some(Some(_)));
-            if strands_known && !matches!(before.strands_known(), Some(Some(_))) {
-                let n = crate::common::strand_count(&job_loop).unwrap_or(0);
-                say(&format!(
-                    "Loop '{name}': strands known ({n} strand{})",
-                    if n == 1 { "" } else { "s" }
-                ));
-            }
             if let LoopBinding::Bound(bound) = &job_loop.binding {
                 let zero = bound
                     .strands()

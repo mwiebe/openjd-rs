@@ -6192,6 +6192,63 @@ steps:
         assert_eq!(result["steps"][0]["state"], "FAILED");
     }
 
+    /// RFC 0011 §How a Step is bound, item 3: a Step whose Tasks became
+    /// known before a later group failed keeps them, so a job output that
+    /// reads only its TaskParam is evaluated, even when the failing group
+    /// is evaluated right after the Task enumeration group, once P succeeds.
+    #[test]
+    fn a_step_that_fails_after_its_tasks_are_known_keeps_its_task_param() {
+        let job = write(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Kept
+jobOutputDefinitions:
+- {name: Items, type: "LIST[INT]", value: "{{Steps.C.TaskParam.I}}"}
+- {name: Sum, type: INT, value: "{{sum(Steps.C.Output.V)}}"}
+steps:
+- name: P
+  outputVariables: [{name: R, type: "LIST[INT]"}]
+  script: {actions: {onRun: {command: echo, args: ["openjd_output_var: R=[4, 5]"]}}}
+- name: C
+  dependencies: [{dependsOn: P}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: I, type: INT, range: "{{Steps.P.Output.R}}"}
+  outputVariables: [{name: V, type: INT}]
+  stepEnvironments:
+  - name: E
+    enableIf: "fail('no env') if len(Steps.P.Output.R) > 0 else true"
+    script: {actions: {onEnter: {command: "true"}}}
+  script: {actions: {onRun: {command: "true"}}}
+"#,
+        );
+        let (code, stdout, stderr) =
+            run_cli(&["run", job.path().to_str().unwrap(), "--output", "json"]);
+        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(
+            stderr.trim_end(),
+            "ERROR: Step 'C' failed in its remaining group:\n\
+             Model validation error: 1 validation error for JobTemplate\n\
+             steps[1] -> stepEnvironments[0] -> enableIf:\n\
+             \tcould not be evaluated: no env\n  \
+             fail('no env') if len(Steps.P.Output.R) > 0 else true\n  \
+             ^~~~~~~~~~~~~~"
+        );
+        assert!(
+            at(&stdout, "Step 'C': Tasks known (2 tasks)")
+                < at(&stdout, "Job output Items = [4, 5]")
+        );
+        let json_start = stdout.find("{\n").expect("JSON result");
+        let result: serde_json::Value = serde_json::from_str(&stdout[json_start..]).unwrap();
+        assert_eq!(result["job_outputs"], serde_json::json!({"Items": [4, 5]}));
+        assert_eq!(
+            result["job_outputs_not_evaluated"],
+            serde_json::json!([{"name": "Sum", "waits_on": ["Step 'C', which failed"]}])
+        );
+        assert_eq!(result["steps"][1]["state"], "FAILED");
+        assert_eq!(result["steps"][1]["task_count"], 2);
+    }
+
     /// RFC 0011 §Job outputs item 3: a job output that fails fails the run
     /// at once, so no further Tasks run.
     #[test]

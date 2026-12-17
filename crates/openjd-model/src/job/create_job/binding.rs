@@ -24,8 +24,8 @@ use super::instantiate::{self, step_path};
 use super::{ranges, EvalBudgets};
 use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
 use crate::job::{
-    self, binding::steps_key, BindingError, BindingSubject, GroupState, MaterializationGroup,
-    PendingBinding, StepBinding, StepInputs,
+    self, binding::steps_key, BindingError, BindingSubject, GroupState, KnownBeforeFailure,
+    MaterializationGroup, PendingBinding, StepBinding, StepInputs,
 };
 use crate::template::expr_field::{self, ExprFieldEval};
 use crate::template::validate_v2023_09::steps_scope::{
@@ -113,6 +113,9 @@ pub(super) struct GroupFailure {
     /// evaluating it, and `true` for every other failure. Job creation reads
     /// it only for a [`Failure::Collected`] of the remaining group.
     pub(super) evaluated: bool,
+    /// The Step or loop as bound before the failure, when its Tasks or
+    /// strands were known ([`BindingError::known_before_failure`]).
+    pub(super) known: Option<KnownBeforeFailure>,
 }
 
 impl GroupFailure {
@@ -121,6 +124,7 @@ impl GroupFailure {
             group,
             failure: Failure::Abort(e),
             evaluated: true,
+            known: None,
         }
     }
 
@@ -129,6 +133,15 @@ impl GroupFailure {
             group,
             failure: Failure::Collected(errors),
             evaluated: true,
+            known: None,
+        }
+    }
+
+    /// This failure, keeping `known`, the Step or loop as bound before it.
+    pub(super) fn keeping(self, known: KnownBeforeFailure) -> Self {
+        Self {
+            known: Some(known),
+            ..self
         }
     }
 
@@ -156,6 +169,7 @@ impl GroupFailure {
             subject,
             group: self.group,
             errors: vec![error],
+            known_before_failure: self.known,
         }
     }
 }
@@ -639,6 +653,7 @@ pub(super) fn bind_step(
                 group: Enablement,
                 failure: Failure::Selection(selection_error(&selection)),
                 evaluated: true,
+                known: None,
             });
         }
         step.environment_statuses = Some(selection.environment_statuses.unwrap_or_default());
@@ -667,6 +682,48 @@ pub(super) fn bind_step(
         }
     };
 
+    // A group that fails once the Step's Tasks are known keeps them known
+    // (RFC 0011 §How a Step is bound, item 3): `keep_tasks!(failure,
+    // host_requirements)` gives the failure the Step as bound so far, with
+    // its Task enumeration group `tasks` (or the one given after `tasks:`),
+    // its host selection group in the given state, and its remaining group
+    // known if an earlier call evaluated it and waiting otherwise.
+    macro_rules! keep_tasks {
+        ($failure:expr, $host_requirements:expr) => {
+            keep_tasks!($failure, $host_requirements, tasks: &tasks)
+        };
+        ($failure:expr, $host_requirements:expr, tasks: $tasks:expr) => {{
+            let failure: GroupFailure = $failure;
+            let tasks: &GroupState<Option<job::StepParameterSpace>> = $tasks;
+            match tasks {
+                GroupState::Known(space) => {
+                    let mut known = step.clone();
+                    known.binding = StepBinding::PendingInputs(PendingBinding {
+                        enablement: GroupState::Known(()),
+                        tasks: GroupState::Known(space.clone()),
+                        host_requirements: $host_requirements,
+                        remaining: if prior_pending.is_some_and(|p| p.remaining.is_known()) {
+                            GroupState::Known(())
+                        } else {
+                            GroupState::Waiting {
+                                on: missing(&groups.remaining, inputs),
+                            }
+                        },
+                        environment_selection: None,
+                        environment_host_requirements: environment_host_requirements.clone(),
+                        wrap_layers: wrap_layers.clone(),
+                        producers: groups.producers(),
+                    });
+                    failure.keeping(KnownBeforeFailure::Step(Box::new(known)))
+                }
+                GroupState::Waiting { .. } => failure,
+            }
+        }};
+    }
+    let host_failed = || GroupState::Waiting {
+        on: missing(&groups.host, inputs),
+    };
+
     // ── Host selection ──
     let host_requirements = match prior_pending.map(|p| &p.host_requirements) {
         Some(GroupState::Known(hr)) => GroupState::Known(hr.clone()),
@@ -674,7 +731,9 @@ pub(super) fn bind_step(
             let waiting = missing(&groups.host, inputs);
             if waiting.is_empty() {
                 lets.evaluate(&groups.host_lets, &mut step_symtab)
-                    .map_err(|e| GroupFailure::collected(HostSelection, e))?;
+                    .map_err(|e| {
+                        keep_tasks!(GroupFailure::collected(HostSelection, e), host_failed())
+                    })?;
                 let own = st
                     .host_requirements
                     .as_ref()
@@ -696,7 +755,7 @@ pub(super) fn bind_step(
                             e @ ModelError::ModelValidation(_) => e,
                             e => located(&path_field(path, "hostRequirements"), &e),
                         };
-                        GroupFailure::abort(HostSelection, e)
+                        keep_tasks!(GroupFailure::abort(HostSelection, e), host_failed())
                     })?
                     .and_then(|r| {
                         // The Step's own come first (§3.3).
@@ -717,12 +776,15 @@ pub(super) fn bind_step(
                     &mut conflicts,
                 );
                 if !conflicts.is_empty() {
-                    return Err(GroupFailure::abort(
-                        HostSelection,
-                        match conflicts.into_result("JobTemplate") {
-                            Err(e) => e,
-                            Ok(()) => unreachable!("a conflict was added"),
-                        },
+                    return Err(keep_tasks!(
+                        GroupFailure::abort(
+                            HostSelection,
+                            match conflicts.into_result("JobTemplate") {
+                                Err(e) => e,
+                                Ok(()) => unreachable!("a conflict was added"),
+                            },
+                        ),
+                        host_failed()
                     ));
                 }
                 environment_host_requirements.clear();
@@ -746,18 +808,26 @@ pub(super) fn bind_step(
                 {
                     let mut errors = ValidationErrors::default();
                     errors.add(path, message);
-                    return Err(GroupFailure {
-                        evaluated: false,
-                        ..GroupFailure::collected(Remaining, errors)
-                    });
+                    return Err(keep_tasks!(
+                        GroupFailure {
+                            evaluated: false,
+                            ..GroupFailure::collected(Remaining, errors)
+                        },
+                        host_requirements.clone()
+                    ));
                 }
             }
             if waiting.is_empty() {
-                lets.evaluate_all(&mut step_symtab)
-                    .map_err(|e| GroupFailure::collected(Remaining, e))?;
+                lets.evaluate_all(&mut step_symtab).map_err(|e| {
+                    keep_tasks!(
+                        GroupFailure::collected(Remaining, e),
+                        host_requirements.clone()
+                    )
+                })?;
                 let (mut errors, enable_if_failed) =
-                    evaluate_remaining(cx, site, &step_symtab, &mut step)
-                        .map_err(|e| GroupFailure::abort(Remaining, e))?;
+                    evaluate_remaining(cx, site, &step_symtab, &mut step).map_err(|e| {
+                        keep_tasks!(GroupFailure::abort(Remaining, e), host_requirements.clone())
+                    })?;
                 // RFC 0011 `<Environment>` item 6: the single-layer rule,
                 // now that the Step Environments are decided. A Step
                 // Environment whose `enableIf` failed is not decided, and
@@ -771,7 +841,10 @@ pub(super) fn bind_step(
                     }
                 }
                 if !errors.is_empty() {
-                    return Err(GroupFailure::collected(Remaining, errors));
+                    return Err(keep_tasks!(
+                        GroupFailure::collected(Remaining, errors),
+                        host_requirements.clone()
+                    ));
                 }
                 GroupState::Known(())
             } else {
@@ -780,20 +853,31 @@ pub(super) fn bind_step(
         }
     };
 
+    if tasks.is_known() && host_requirements.is_known() && remaining.is_known() {
+        // Every binding has evaluated successfully in this call or an
+        // earlier one; one not evaluated in this call gives the same value
+        // again.
+        lets.evaluate_all(&mut step_symtab).map_err(|e| {
+            keep_tasks!(
+                GroupFailure::collected(Remaining, e),
+                host_requirements.clone()
+            )
+        })?;
+    }
     match (tasks, host_requirements, remaining) {
         (GroupState::Known(space), GroupState::Known(hr), GroupState::Known(())) => {
-            // Every binding has evaluated successfully in this call or an
-            // earlier one; one not evaluated in this call gives the same
-            // value again.
-            lets.evaluate_all(&mut step_symtab)
-                .map_err(|e| GroupFailure::collected(Remaining, e))?;
             step.parameter_space = space;
             step.host_requirements = hr;
             step.resolved_symtab = Some(instantiate::resolved_step_symtab(&step, st, &step_symtab));
             if let Some(layer) = &site.loop_layer {
-                layer
-                    .store_path_values(&mut step, st)
-                    .map_err(|e| GroupFailure::abort(Remaining, e))?;
+                if let Err(e) = layer.store_path_values(&mut step, st) {
+                    // Its Tasks are known, as for any later failure.
+                    return Err(keep_tasks!(
+                        GroupFailure::abort(Remaining, e),
+                        GroupState::Known(step.host_requirements.clone()),
+                        tasks: &GroupState::Known(step.parameter_space.clone())
+                    ));
+                }
             }
             step.binding = StepBinding::Bound;
             Ok(step)
@@ -1553,6 +1637,7 @@ pub fn advance_step_binding(
         subject: BindingSubject::Step,
         group: MaterializationGroup::Enablement,
         errors: vec![ModelError::Compatibility(message)],
+        known_before_failure: None,
     };
     let Some(step) = job.steps.get(step_index) else {
         return Err(misuse(
@@ -1584,6 +1669,7 @@ pub fn advance_step_binding(
         subject: BindingSubject::Step,
         group: MaterializationGroup::Enablement,
         errors: vec![e],
+        known_before_failure: None,
     };
     let (symtab, has_expr) =
         job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(to_err)?;

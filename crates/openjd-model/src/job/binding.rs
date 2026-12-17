@@ -99,6 +99,32 @@ pub struct BindingError {
     /// caller error, which does not fail the Step (see
     /// [`advance_step_binding`](crate::create_job::advance_step_binding)).
     pub errors: Vec<ModelError>,
+    /// The Step or loop as far as it was bound before [`group`](Self::group)
+    /// failed, when its Tasks or strands were known by then: what it gained
+    /// before the failure remains (RFC 0011 §How a Step is bound, item 3;
+    /// RFC 0013 §Loop binding). `None` when they were not known, which is
+    /// always the case for a failure of the Task or strand enumeration group
+    /// itself or of a group before it, and for a caller error.
+    pub known_before_failure: Option<KnownBeforeFailure>,
+}
+
+/// A Step or loop whose group failed after its Tasks or strands became known
+/// ([`BindingError::known_before_failure`]), with a `PendingInputs` binding:
+/// its enablement group and its Task or strand enumeration group are
+/// `Known`, as is each other group that evaluated before the failure, and the
+/// failed group and the groups after it are `Waiting`. The failure is final,
+/// so nothing binds it further. A caller swaps it into its Job in place of the
+/// Step or loop it passed, so that the `TaskParam` and `TaskRawParam`
+/// symbols of its known Tasks or strands stay concrete
+/// ([`StepInputs::add_tasks_known_within`],
+/// [`LoopProducerState::StrandsKnown`]) and a job output that reads only them
+/// is still evaluated (RFC 0011 §Job outputs, item 4).
+#[derive(Debug, Clone)]
+pub enum KnownBeforeFailure {
+    /// A Step, or a loop's body Step instance, whose Tasks are known.
+    Step(Box<Step>),
+    /// A loop with a `parameterSpace` whose strands are known.
+    Loop(Box<Loop>),
 }
 
 impl BindingError {
