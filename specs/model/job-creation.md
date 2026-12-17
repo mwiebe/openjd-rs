@@ -1996,9 +1996,12 @@ inputs it still lacked, none unless it failed before they were all
 concrete). The caller swaps it in, so `tasks_known()` and the Step's
 `TaskParam` lists (`ProducerState::TasksKnown`) stay available and a job
 output that reads only them is evaluated ([job-outputs.md](job-outputs.md)).
-Otherwise it is `None`: for a failure of the enablement or Task enumeration
-group, and for a caller error. A body Step instance's `BindingError` carries
-it too, by the same rule. Its `Display` is `Step '<name>' failed in its
+It is `None` when the Tasks were not known by then, which includes every
+failure of the enablement or Task enumeration group, and for a caller error.
+`advance_body_step_binding` sets it by the same rule, for the caller to swap
+into `iteration.steps`, except for the loop memory limit and an internal
+error; `start_iteration` never sets it, since the iteration it fails is not
+created. Its `Display` is `Step '<name>' failed in its
 <group> group:` followed by each error. A caller error says nothing about the
 Step and does not fail it: its error is a `ModelError::Compatibility`,
 `BindingError::is_caller_error()` is `true`, and its `Display` begins

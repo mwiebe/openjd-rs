@@ -1502,8 +1502,10 @@ fn body_site<'a>(
 /// An error from an instance's group fails the instance, and so the loop,
 /// finally (RFC 0013 §Failure), as does the memory limit, in the instance's
 /// remaining group. Its `BindingError::step` is the instance's
-/// name, `<Loop>[<N>].<Step>`. Caller errors are a `BindingError` whose error
-/// is a [`ModelError::Compatibility`]: a loop that is not bound or has zero
+/// name, `<Loop>[<N>].<Step>`, and its `known_before_failure` is `None`: the
+/// iteration is not created, so there is no instance to keep. Caller errors
+/// are a `BindingError` whose error is a [`ModelError::Compatibility`]: a
+/// loop that is not bound or has zero
 /// iterations, an iteration at or past `maxIterations`, a `progress` whose
 /// variables or outputs are not the loop's or not of their declared types,
 /// and the errors of [`advance_loop_binding`].
@@ -1571,11 +1573,15 @@ pub fn start_iteration(
         .map_err(|e| instance_misuse(&instance, e))?;
         let step_inputs = iteration_inputs.as_ref().unwrap_or(inputs);
         let step = binding::bind_step(&cx, &site, None, step_inputs, committed).map_err(|f| {
-            f.into_binding_error(
-                &instance,
-                BindingSubject::Step,
-                binding::has_attachments(job_template, job),
-            )
+            BindingError {
+                // The iteration is not created, so the instance is not kept.
+                known_before_failure: None,
+                ..f.into_binding_error(
+                    &instance,
+                    BindingSubject::Step,
+                    binding::has_attachments(job_template, job),
+                )
+            }
         })?;
         if let Some(tasks) = step.tasks_known() {
             committed += u128::from(tasks);
@@ -1674,7 +1680,11 @@ fn add_body_producers(
 /// An error fails the instance, and so the loop, finally, as does
 /// `CallerLimits::max_loop_memory_bytes` checked with the bound instance's
 /// symbol tables in place of the pending one's; its
-/// `BindingError::step` is `<Loop>[<N>].<Step>`. Caller errors are as for
+/// `BindingError::step` is `<Loop>[<N>].<Step>`. A group that fails after the
+/// instance's Tasks are known keeps them, as for
+/// [`advance_step_binding`](super::advance_step_binding): the caller swaps
+/// `known_before_failure` into `iteration.steps`. It is `None` for the memory
+/// limit. Caller errors are as for
 /// `start_iteration`, and a `body_index` past the body or an `iteration` that
 /// is not `progress.iteration` of this loop, all with
 /// [`BindingSubject::Loop`] and the loop's name; and an instance in

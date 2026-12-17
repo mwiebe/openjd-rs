@@ -232,7 +232,10 @@ the error carries (`BindingError::known_before_failure`), first printing the fac
 gained in that call, such as `Step 'C': Tasks known (2 tasks)` when the Task enumeration
 group evaluated right before the failing one. Its `TaskParam` symbols stay concrete, so a
 job output that reads only them is evaluated, and the `--output` result gives the failed
-Step its `task_count`. The pass still advances the other pending Steps
+Step its `task_count`. A dependent whose Task enumeration group reads them has its Tasks
+known and reported too, though it is blocked and never runs. A body Step instance keeps its Tasks
+the same way (`advance_body_step_binding`), which only the log and the result show,
+since nothing reads an instance of a loop that has failed. The pass still advances the other pending Steps
 and then evaluates the job outputs whose inputs are concrete, as a scheduler evaluates
 each as soon as its inputs are, so what is known does not depend on the order Steps are
 declared in. This is RFC 0011's early failure: a Step whose
@@ -731,10 +734,13 @@ final. An instance group that fails, a boundary error,
 reaching `maxIterations`, and a `minLength` violation print the model's error on stderr
 and its first line on stdout (`Loop 'Refine' failed at the boundary of iteration 1, in
 maxIterations`), and fail the loop. A loop's own group that fails at binding prints its `BindingError` on stderr and
-`Loop 'L' failed in its start group` (or `enablement`, `bound`) on stdout. A failed loop
-stops the run, and its dependents are blocked with `its dependency 'L' failed`; a job
-output that reads its outputs waits on `Loop 'L', which failed`. Its strands stay known,
-so one that reads only its `TaskParam` has been evaluated already (RFC 0013 §Failure,
+`Loop 'L' failed in its start group` (or `enablement`, `bound`, `strand enumeration`) on
+stdout. A failed loop stops the run, and its dependents are blocked with `its dependency
+'L' failed`; a job output that reads its outputs waits on `Loop 'L', which failed`. A
+job output that reads only its `TaskParam` waits on it too when its strands were never
+known (it failed in its enablement, bound, or strand enumeration group). Otherwise, when
+a body Task or the start group failed it, its strands were known before the failure and
+stay known, so such a job output has been evaluated already (RFC 0013 §Failure,
 Recovery).
 
 **Incomplete instances.** An instance that did not run all of its Tasks
