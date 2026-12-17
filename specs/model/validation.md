@@ -1318,7 +1318,7 @@ Consequences of the target types worth naming:
   `format_strings/env_params.rs`, RFC 0011 `<Environment>` item 3 "Before Job creation",
   Template Schemas §4 `CONTROL_FLOW` rule 3). Otherwise it checks it as `ENV_PARAMS` checks it,
   in full only where `defaults_taken` says a Step known to be enabled takes it.
-  - A Step certainly takes it (`job_environment_taken`, `Environment::certainly_entered`)
+  - A Step certainly takes it (`job_environment_taken`, `Environment::step_status(..).certainly_entered()`)
     when it certainly enters the Environment by its `activation` and the Step's
     `environment:` entry for it, with the Environment's `enableIf` absent or known to be
     `true`, and the entry gives no value for the parameter. An `ALWAYS` one counts whatever
@@ -1749,7 +1749,7 @@ with `Loop.*` unknown) if it has one: an `until` loop runs its first iteration. 
 - pass 10: the single-wrap-layer rule;
 - `check_environment_templates`: an entry that names nothing, a missing `required`
   Environment or an ambiguous name, the values, constraint 7, and the `ALWAYS` error;
-- the literal combined host requirements (`host_requirements::check_literal_combined_host_requirements`).
+- the literal combined host requirements (`host_requirements::check_known_combined_host_requirements`).
 
 For any other Step these checks are left to job creation, which makes them when the Step's
 selection is applied (see

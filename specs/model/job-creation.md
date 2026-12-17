@@ -1746,7 +1746,7 @@ creation), and a `StepInputs`:
      `WRAP_ACTIONS` single-wrap-layer rule over the Step's set (RFC 0011
      `<Environment>` item 6): the wrap layers of the Job Environments in its
      Environment selection and those of its enabled Step Environments
-     (`external::step_wrap_layers_error`). Item 6 asks for the check as soon as its
+     (`statuses::step_wrap_layers_error`). Item 6 asks for the check as soon as its
      outcome is determined, so while the remaining group still waits on inputs, each
      call also checks it over what is already certain
      (`binding::early_wrap_layers_error`): the selection's wrap layers and each
@@ -1897,7 +1897,7 @@ reports nothing.
 Each attached Environment's carried-forward resolved-value checks (see [Resolved-value checks
 on carried-forward fields](#resolved-value-checks-on-carried-forward-fields)) are made once,
 at job creation, as without `CONTROL_FLOW` and through the same code
-(`Submission::check_attached_environments_carried_forward`), whichever Steps enter the
+(`Submission::new`), whichever Steps enter the
 Environment and whenever their selections are applied: at creation, at a later binding call,
 for a loop's body Step instances, or never, for a skipped Step. They read only the Job
 Parameters, `Job.Name` and `Job.EnvNames`, so no Step's selection repeats them. A Step's
