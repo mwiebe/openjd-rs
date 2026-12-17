@@ -19,8 +19,9 @@ use indexmap::IndexMap;
 use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::{ExprType, ExprValue};
 use openjd_model::job::{
-    BoundaryOutcome, Job, LoopBinding, LoopEnd, LoopErrorField, LoopProducerState, LoopProgress,
-    LoopResult, LoopStrandResults, MaterializationGroup, ProducerState, StepBinding, StepInputs,
+    BoundaryOutcome, Job, KnownBeforeFailure, LoopBinding, LoopEnd, LoopErrorField,
+    LoopProducerState, LoopProgress, LoopResult, LoopStrandResults, MaterializationGroup,
+    ProducerState, StepBinding, StepInputs,
 };
 use openjd_model::outputs::TaskOutputs;
 use openjd_model::{
@@ -729,6 +730,8 @@ fn a_strand_enumeration_error_fails_the_loop() {
     let e = advance_loop_binding(&fx.jt, &fx.params, &fx.ctx, &job, 0, &inputs).unwrap_err();
     assert_eq!(e.group, MaterializationGroup::StrandEnumeration, "{e}");
     assert_eq!(e.step, "L");
+    // A failure of the strand enumeration group leaves the strands unknown.
+    assert!(e.known_before_failure.is_none(), "{e:?}");
     assert_eq!(
         e.to_string(),
         format!(
@@ -738,6 +741,75 @@ fn a_strand_enumeration_error_fails_the_loop() {
                 "Associative combination: all members must have the same number of values, got 3 and 1",
             )])
         )
+    );
+}
+
+/// RFC 0013 §Loop binding: a start group that fails, for any strand, after
+/// strand enumeration has evaluated in the same call keeps the strands
+/// known. The error carries the loop with its start group waiting, and a job
+/// output that reads only its `TaskParam` is evaluated from it (RFC 0011
+/// §Job outputs, item 4).
+#[test]
+fn a_start_group_failure_keeps_the_strands_known() {
+    let fx = Fixture::new(
+        &template(
+            "jobOutputDefinitions:\n  - {name: Strands, type: \"LIST[INT]\", value: \"{{Steps.L.TaskParam.T}}\"}\n",
+            &format!(
+                "- name: P
+  outputVariables: [{{name: Num, type: INT}}]
+  {SCRIPT}
+{}",
+                strand_loop(
+                    "{taskParameterDefinitions: [{name: T, type: INT, range: \"{{range(Steps.P.Output.Num)}}\"}]}",
+                    "    variables: [{name: V, type: INT, initial: \"{{fail('bad T') if Loop.Param.T == 1 else Loop.Param.T}}\", next: \"{{Loop.V}}\"}]\n    until: \"true\"\n    maxIterations: 5\n",
+                    "",
+                    "  dependencies: [{dependsOn: P}]\n",
+                )
+            ),
+        ),
+        &[],
+    );
+    let mut job = fx.job();
+    assert_eq!(job.outputs.as_ref().unwrap()[0].evaluated, None);
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_producer(
+            step(&job, "P"),
+            ProducerState::Succeeded {
+                task_outputs: &[outputs(&[("Num", ExprValue::Int(3))])],
+            },
+        )
+        .unwrap();
+    let e = advance_loop_binding(&fx.jt, &fx.params, &fx.ctx, &job, 0, &inputs).unwrap_err();
+    assert_eq!(e.group, MaterializationGroup::LoopStart, "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "Loop 'L' failed in its start group:\n{}",
+            expected(&[(
+                "steps[1] -> loop -> variables[0] -> initial",
+                "Loop variable 'V', in strand [T=1]: bad T\n  fail('bad T') if Loop.Param.T == 1 else Loop.Param.T\n  ^~~~~~~~~~~~~",
+            )])
+        )
+    );
+    let Some(KnownBeforeFailure::Loop(l)) = e.known_before_failure else {
+        panic!("no loop with known strands: {:?}", e.known_before_failure);
+    };
+    let LoopBinding::PendingInputs(p) = &l.binding else {
+        panic!("{:?}", l.binding);
+    };
+    assert!(p.strand_enumeration.is_known());
+    assert_eq!(format!("{:?}", p.start), "Waiting { on: [] }");
+    assert!(matches!(l.strands_known(), Some(Some(_))));
+    // Swapped in, the loop's TaskParam lists give the job output its value.
+    job.loops[0] = *l;
+    let mut output_inputs = StepInputs::new();
+    output_inputs
+        .add_loop_producer(&job.loops[0], LoopProducerState::StrandsKnown)
+        .unwrap();
+    assert_eq!(
+        evaluate_job_output(&fx.jt, &fx.params, &fx.ctx, &job, 0, &output_inputs).unwrap(),
+        Some(ints(&[0, 1, 2]))
     );
 }
 

@@ -226,7 +226,13 @@ requirements), `Step 'C' is ready`, or `Step 'C' skipped (enableIf is false)`. A
 loop is advanced the same way, with `advance_loop_binding` (see [Loops](#control_flow-loops)). A group
 that fails prints the `BindingError` (`ERROR: Step 'C' failed in its Task enumeration
 group:` and the located message), marks the Step `Failed`, and stops the run before any
-more Tasks start, as a failed Task does. The pass still advances the other pending Steps
+more Tasks start, as a failed Task does. A Step whose Tasks were known before the group
+failed keeps them (RFC 0011 §How a Step is bound, item 3): the simulator swaps in the Step
+the error carries (`BindingError::known_before_failure`), first printing the facts it
+gained in that call, such as `Step 'C': Tasks known (2 tasks)` when the Task enumeration
+group evaluated right before the failing one. Its `TaskParam` symbols stay concrete, so a
+job output that reads only them is evaluated, and the `--output` result gives the failed
+Step its `task_count`. The pass still advances the other pending Steps
 and then evaluates the job outputs whose inputs are concrete, as a scheduler evaluates
 each as soon as its inputs are, so what is known does not depend on the order Steps are
 declared in. This is RFC 0011's early failure: a Step whose
@@ -587,6 +593,11 @@ false)`. Before the first Step, a pending loop is reported as `Loop 'L' is pendi
 with one line per group (`common::loop_binding_lines`: `Enabled:`, `maxIterations:`,
 `Strands:` for a loop with a `parameterSpace`, and `Start (initial values and first
 while):`). A group that fails prints its `BindingError` and fails the loop, as for a Step.
+A start group that fails after the strands are known keeps them, as a Step keeps its
+Tasks: the simulator prints `Loop 'L': strands known (3 strands)` if strand enumeration
+evaluated in that call, swaps in the loop the error carries, and a job output that reads
+only its `TaskParam` is evaluated, while one that reads its outputs waits on `Loop 'L',
+which failed`; the `--output` result gives the failed loop its `strands`.
 Once a loop's strands are known, at Job creation or as it binds, its `TaskParam` symbols
 count as concrete for a loop that something reads, and its `TaskParam` lists are built, as a
 Step's are, only when something that reads its `TaskParam` or `TaskRawParam` is advanced,
@@ -722,7 +733,9 @@ and its first line on stdout (`Loop 'Refine' failed at the boundary of iteration
 maxIterations`), and fail the loop. A loop's own group that fails at binding prints its `BindingError` on stderr and
 `Loop 'L' failed in its start group` (or `enablement`, `bound`) on stdout. A failed loop
 stops the run, and its dependents are blocked with `its dependency 'L' failed`; a job
-output that reads it waits on `Loop 'L', which failed`.
+output that reads its outputs waits on `Loop 'L', which failed`. Its strands stay known,
+so one that reads only its `TaskParam` has been evaluated already (RFC 0013 §Failure,
+Recovery).
 
 **Incomplete instances.** An instance that did not run all of its Tasks
 (`--maximum-tasks`) is incomplete. The other instances of its iteration follow the rule

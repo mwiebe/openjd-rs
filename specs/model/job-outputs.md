@@ -184,7 +184,12 @@ concrete in its `StepInputs` (`StepInputs::is_concrete`):
   (`Succeeded`, every flag `false`, or `SucceededWithFailedTasks`) or been skipped
   (`null`); `Given` does not give it;
 - a `TaskParam` or `TaskRawParam` symbol once its Step's Tasks are known
-  (`ProducerState::TasksKnown`) or it has been skipped;
+  (`ProducerState::TasksKnown`) or it has been skipped, and of a loop with a
+  `parameterSpace` once its strands are known (`LoopProducerState::StrandsKnown`). They
+  stay concrete when the Step or loop then fails (RFC 0011 §Job outputs, item 4): a
+  `BindingError` from a group that fails after the Tasks or strands became known carries
+  the Step or loop with them known (`BindingError::known_before_failure`,
+  [job-creation.md](job-creation.md#step-input-binding-control_flow)), for the caller to add;
 - a loop's `Output` or `RawOutput` symbol (RFC 0013) once the loop has succeeded
   (`StepInputs::add_loop_producer` with `LoopProducerState::Succeeded` and the
   `LoopResult::outputs`) or been skipped (`LoopProducerState::Skipped`), or for each
@@ -215,8 +220,8 @@ and marking it stale when that fails is the caller's job.
 
 `openjd run` reports an output that fails at creation, as any `create_job` error. It
 prints each output `create_job` evaluated, and evaluates every other one as soon as its
-inputs are concrete in its scheduler simulator: after a Step's Tasks become known, or it
-succeeds or is skipped. One that fails fails the run, and the end of the run lists the
+inputs are concrete in its scheduler simulator: after a Step's Tasks or a loop's strands
+become known, including when a later group of it then fails, or it succeeds or is skipped. One that fails fails the run, and the end of the run lists the
 outputs never evaluated with the Step each waits on ([cli/run.md](../cli/run.md) §
 CONTROL_FLOW). `openjd summary` lists every output with its value or what it waits on
 ([cli/summary.md](../cli/summary.md) § CONTROL_FLOW).

@@ -1981,11 +1981,24 @@ hold each producer in the Step's `input_producers()` whose state is known
 `create_job` used and those of groups already known, because the Step's table
 and its `let` bindings are rebuilt from `inputs`. A known group whose input
 is missing from `inputs` is a caller error. On the first failing group it
-returns `BindingError { step, subject, group, errors }` (`subject` is
-`BindingSubject::Step`): the Step is `FAILED` at once.
+returns `BindingError { step, subject, group, errors, known_before_failure }`
+(`subject` is `BindingSubject::Step`): the Step is `FAILED` at once.
 `errors` holds the group's `ModelError`, a `ModelValidation` error with a
 path per field (see each group above); where evaluating an expression
-failed, the message quotes it with a caret. Its `Display` is `Step '<name>' failed in its
+failed, the message quotes it with a caret. What the Step gained before the
+failure remains (RFC 0011 §How a Step is bound, item 3): when its Tasks were
+known by then, in this call or an earlier one, `known_before_failure` is
+`KnownBeforeFailure::Step`, the Step `PendingInputs` with its enablement and
+Task enumeration groups `Known`, its host selection group `Known` if it
+evaluated before the failure, its remaining group `Known` if an earlier call
+evaluated it, and every other group `Waiting` (the failed group with the
+inputs it still lacked, none unless it failed before they were all
+concrete). The caller swaps it in, so `tasks_known()` and the Step's
+`TaskParam` lists (`ProducerState::TasksKnown`) stay available and a job
+output that reads only them is evaluated ([job-outputs.md](job-outputs.md)).
+Otherwise it is `None`: for a failure of the enablement or Task enumeration
+group, and for a caller error. A body Step instance's `BindingError` carries
+it too, by the same rule. Its `Display` is `Step '<name>' failed in its
 <group> group:` followed by each error. A caller error says nothing about the
 Step and does not fail it: its error is a `ModelError::Compatibility`,
 `BindingError::is_caller_error()` is `true`, and its `Display` begins
@@ -2284,8 +2297,14 @@ of them fails `create_job` (it is reported alone, as an `enableIf` error is). La
 `advance_loop_binding(job_template, job_parameter_values, ctx, job, loop_index, inputs)`
 evaluates the rest as the loop's dependencies (`job::Loop::input_producers()`) become
 known, and returns the loop `PendingInputs` with more known, `Bound`, or `Skipped`, or a
-`BindingError` (step: the loop's name) that fails the loop finally. Called on a bound or
-skipped loop it returns it unchanged. `create_job` evaluates nothing of a body Step,
+`BindingError` (step: the loop's name) that fails the loop finally. A start group that
+fails once the strands are known (strand enumeration having evaluated in this call or an
+earlier one) keeps them known (RFC 0013 §Loop binding): its `known_before_failure` is
+`KnownBeforeFailure::Loop`, the loop `PendingInputs` with its strand enumeration group
+`Known` and its start group `Waiting`, which the caller swaps in so its `TaskParam`
+lists (`LoopProducerState::StrandsKnown`) stay available. It is `None` for a failure
+of an earlier group, for a loop without a `parameterSpace`, and for a caller error.
+Called on a bound or skipped loop it returns it unchanged. `create_job` evaluates nothing of a body Step,
 including the carried-forward checks it runs for every other Step: those are evaluation,
 found when iteration 0 starts (RFC 0013 Open Question 6). A body Step's Tasks are not
 counted in `max_task_count` at creation, and the `minLength` of a loop's `APPEND` outputs
