@@ -137,7 +137,7 @@ fn run_loop(
         outcome: Outcome::LoopFailed("not run".into()),
     };
     match &job_loop.binding {
-        LoopBinding::Bound(b) if !b.strands[0].has_iterations() => {
+        LoopBinding::Bound(b) if !b.strands()[0].has_iterations() => {
             run.outcome = match end_without_iterations(&fx.jt, job, li, 0) {
                 Ok(r) => Outcome::Succeeded(r),
                 Err(e) => Outcome::LoopFailed(e.to_string()),
@@ -429,8 +429,8 @@ fn conformance_while_zero_iterations() {
     let LoopBinding::Bound(bound) = &job.loops[0].binding else {
         panic!("{:?}", job.loops[0].binding)
     };
-    assert!(!bound.strands[0].has_iterations());
-    assert_eq!(bound.strands[0].first_while, Some(false));
+    assert!(!bound.strands()[0].has_iterations());
+    assert_eq!(bound.strands()[0].first_while, Some(false));
     let run = run_loop(&fx, &job, "L", &StepInputs::new(), nothing);
     assert!(run.iterations.is_empty());
     let r = run.result();
@@ -1021,7 +1021,7 @@ fn conformance_max_iterations_from_param() {
     let LoopBinding::Bound(b) = &job.loops[0].binding else {
         panic!()
     };
-    assert_eq!(b.max_iterations, 2);
+    assert_eq!(b.max_iterations(), 2);
     let run = run_loop(&fx, &job, "L", &StepInputs::new(), nothing);
     assert_eq!(iterations(&run), [0, 1]);
     assert_eq!(
@@ -1078,7 +1078,7 @@ fn a_loop_reads_job_env_names() {
     let LoopBinding::Bound(b) = &job.loops[0].binding else {
         panic!("expected L to be bound at Job creation")
     };
-    assert_eq!(b.max_iterations, 5);
+    assert_eq!(b.max_iterations(), 5);
     let mut seen = Vec::new();
     let run = run_loop(&fx, &job, "L", &StepInputs::new(), |call| {
         seen.push(format!(
@@ -1157,7 +1157,7 @@ fn a_pending_loop_and_body_step_read_job_env_names() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!("expected L to be bound, got {:?}", bound.binding)
     };
-    assert_eq!(b.strands[0].initial["Num"], ExprValue::Int(3));
+    assert_eq!(b.strands()[0].initial["Num"], ExprValue::Int(3));
     job.loops[li] = bound;
     let mut seen = Vec::new();
     let run = run_loop(&fx, &job, "L", &deps, |call| {
@@ -1347,10 +1347,10 @@ fn create_job_records_loops_beside_steps_in_template_order() {
     let LoopBinding::Bound(b) = &l.binding else {
         panic!("{:?}", l.binding)
     };
-    assert_eq!(b.max_iterations, 4);
-    assert_eq!(b.strands[0].initial["N"], ExprValue::Int(2));
-    assert_eq!(b.strands[0].first_while, None);
-    assert!(b.strands[0].has_iterations());
+    assert_eq!(b.max_iterations(), 4);
+    assert_eq!(b.strands()[0].initial["N"], ExprValue::Int(2));
+    assert_eq!(b.strands()[0].first_while, None);
+    assert!(b.strands()[0].has_iterations());
     assert_eq!(l.tasks_known(), None);
     assert_eq!(l.binding_report(), None);
     // The graph has the loop as a node, in template order.
@@ -1442,8 +1442,8 @@ fn loop_binding_waits_for_its_inputs_and_advances() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!("{:?}", bound.binding)
     };
-    assert_eq!(b.strands[0].initial["N"], ExprValue::Int(1));
-    assert_eq!(b.strands[0].first_while, Some(true));
+    assert_eq!(b.strands()[0].initial["N"], ExprValue::Int(1));
+    assert_eq!(b.strands()[0].first_while, Some(true));
     // Decided false: skipped.
     let skipped =
         advance_loop_binding(&fx.jt, &fx.params, &fx.ctx, &job, 0, &p_succeeded(&job, 0)).unwrap();
@@ -1481,7 +1481,7 @@ fn loop_bound_and_start_groups_progress_separately() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!()
     };
-    assert!(!b.strands[0].has_iterations());
+    assert!(!b.strands()[0].has_iterations());
 }
 
 fn binding_error(e: BindingError) -> (String, MaterializationGroup, String) {
@@ -3522,7 +3522,7 @@ fn only_the_path_variables_an_instance_reads_are_stored() {
     let LoopBinding::Bound(b) = &job.loops[0].binding else {
         panic!()
     };
-    let types: Vec<String> = b.strands[0]
+    let types: Vec<String> = b.strands()[0]
         .initial
         .values()
         .map(|v| v.expr_type().to_string())
@@ -3629,7 +3629,7 @@ fn max_iterations_accepts_1_and_1000() {
         let LoopBinding::Bound(b) = &fx.job().loops[0].binding else {
             panic!()
         };
-        assert_eq!(b.max_iterations, m);
+        assert_eq!(b.max_iterations(), m);
     }
 }
 
@@ -4407,7 +4407,7 @@ fn advance_loop_binding_keeps_the_known_bound_and_names_failing_groups() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!("{:?}", bound.binding)
     };
-    assert_eq!(b.max_iterations, 3);
+    assert_eq!(b.max_iterations(), 3);
     // A bound group failure later: maxIterations from a parameter read only
     // once enableIf is decided.
     let fx = Fixture::new(
@@ -4888,7 +4888,7 @@ fn a_loop_binds_at_creation_from_producers_known_then() {
     let LoopBinding::Bound(b) = &job.loops[0].binding else {
         panic!("{:?}", job.loops[0].binding)
     };
-    assert_eq!(b.strands[0].initial["Count"], ExprValue::Int(3));
+    assert_eq!(b.strands()[0].initial["Count"], ExprValue::Int(3));
 }
 
 #[test]
@@ -5116,7 +5116,7 @@ fn a_first_while_reading_steps_waits_in_the_start_group() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!()
     };
-    assert_eq!(b.strands[0].first_while, Some(false));
+    assert_eq!(b.strands()[0].first_while, Some(false));
 }
 
 #[test]

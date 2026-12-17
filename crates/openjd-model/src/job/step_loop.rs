@@ -105,39 +105,37 @@ pub enum LoopBinding {
     Skipped,
 }
 
-/// What a bound loop's groups evaluated to.
+/// What a bound loop's groups evaluated to. Read-only: only loop binding
+/// builds one, so its cached view of its strands always matches its
+/// parameter space.
 #[derive(Debug, Clone, PartialEq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoundLoop {
     /// `maxIterations`, from 1 to 1,000. It bounds each strand.
-    pub max_iterations: u32,
+    max_iterations: u32,
     /// The strand enumeration group's result, for a loop with a
     /// `parameterSpace`: one strand per combination, in its iteration order.
     /// `None` for a loop without one, which has one strand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parameter_space: Option<StepParameterSpace>,
+    parameter_space: Option<StepParameterSpace>,
     /// Each strand's start group values, by strand position: one per
     /// combination of `parameter_space`, or exactly one for a loop without a
     /// `parameterSpace`.
-    pub strands: Vec<LoopStart>,
+    strands: Vec<LoopStart>,
     /// The iterator over `parameter_space` that
-    /// [`strand_parameters`](Self::strand_parameters) reads, built the first
-    /// time it is needed and shared by every clone, so a strand's
-    /// parameters cost a random access rather than a rebuild of the space
-    /// (which copies every value list).
+    /// [`strand_parameters`](Self::strand_parameters) reads, built once with
+    /// the loop and shared by every clone, so a strand's parameters cost a
+    /// random access rather than a rebuild of the space (which copies every
+    /// value list).
     #[serde(skip)]
-    pub(crate) strand_index: StrandIndex,
+    strand_index: StrandIndex,
 }
 
-/// The cached iterator of a [`BoundLoop`]'s parameter space. It is derived
-/// from the space, so it takes no part in equality or hashing, and it is
-/// not serialized.
+/// The iterator of a [`BoundLoop`]'s parameter space. It is derived from
+/// the space, so it takes no part in equality or hashing, and it is not
+/// serialized.
 #[derive(Clone, Default)]
-pub(crate) struct StrandIndex(
-    std::sync::Arc<
-        std::sync::OnceLock<Option<crate::step_param_space::StepParameterSpaceIterator>>,
-    >,
-);
+struct StrandIndex(Option<std::sync::Arc<crate::step_param_space::StepParameterSpaceIterator>>);
 
 impl fmt::Debug for StrandIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -156,6 +154,50 @@ impl Hash for StrandIndex {
 }
 
 impl BoundLoop {
+    /// A bound loop with these groups' values. Fails when `parameter_space`
+    /// does not make an iterator, or has another number of combinations
+    /// than `strands` has elements, or, without one, `strands` is not one.
+    pub(crate) fn new(
+        max_iterations: u32,
+        parameter_space: Option<StepParameterSpace>,
+        strands: Vec<LoopStart>,
+    ) -> Result<Self, ModelError> {
+        let iter = parameter_space
+            .as_ref()
+            .map(crate::step_param_space::StepParameterSpaceIterator::new)
+            .transpose()?;
+        let expected = iter.as_ref().map_or(1, |it| it.len());
+        if u64::try_from(strands.len()).ok() != Some(expected) {
+            return Err(ModelError::Compatibility(format!(
+                "a bound loop has {expected} strands, but {} start values were given.",
+                strands.len()
+            )));
+        }
+        Ok(Self {
+            max_iterations,
+            parameter_space,
+            strands,
+            strand_index: StrandIndex(iter.map(std::sync::Arc::new)),
+        })
+    }
+
+    /// `maxIterations`, from 1 to 1,000. It bounds each strand.
+    pub fn max_iterations(&self) -> u32 {
+        self.max_iterations
+    }
+
+    /// The strand enumeration group's result, for a loop with a
+    /// `parameterSpace`: one strand per combination, in its iteration order.
+    /// `None` for a loop without one, which has one strand.
+    pub fn parameter_space(&self) -> Option<&StepParameterSpace> {
+        self.parameter_space.as_ref()
+    }
+
+    /// Each strand's start group values, by strand position.
+    pub fn strands(&self) -> &[LoopStart] {
+        &self.strands
+    }
+
     /// The number of strands: 1 for a loop without a `parameterSpace`, and
     /// possibly 0 for one with an empty space.
     pub fn strand_count(&self) -> usize {
@@ -170,24 +212,15 @@ impl BoundLoop {
         if strand >= self.strands.len() {
             return None;
         }
-        match &self.parameter_space {
-            None => Some(TaskParameterSet::new()),
-            Some(space) => {
-                let iter = self
-                    .strand_index
-                    .0
-                    .get_or_init(|| {
-                        crate::step_param_space::StepParameterSpaceIterator::new(space).ok()
-                    })
-                    .as_ref()?;
-                let mut set = iter.get(u64::try_from(strand).ok()?)?;
-                // The iterator gives the combination's order; a strand is
-                // shown with its parameters as they are declared.
-                let order: Vec<&String> = space.task_parameter_definitions.keys().collect();
-                set.sort_by_key(|name, _| order.iter().position(|o| *o == name));
-                Some(set)
-            }
-        }
+        let (Some(space), Some(iter)) = (&self.parameter_space, &self.strand_index.0) else {
+            return Some(TaskParameterSet::new());
+        };
+        let mut set = iter.get(u64::try_from(strand).ok()?)?;
+        // The iterator gives the combination's order; a strand is shown
+        // with its parameters as they are declared.
+        let order: Vec<&String> = space.task_parameter_definitions.keys().collect();
+        set.sort_by_key(|name, _| order.iter().position(|o| *o == name));
+        Some(set)
     }
 }
 
@@ -293,7 +326,7 @@ impl Loop {
     /// skipped loop, which has none).
     pub fn strands_known(&self) -> Option<Option<&StepParameterSpace>> {
         match &self.binding {
-            LoopBinding::Bound(b) => Some(b.parameter_space.as_ref()),
+            LoopBinding::Bound(b) => Some(b.parameter_space()),
             LoopBinding::PendingInputs(p) => match &p.strand_enumeration {
                 GroupState::Known(space) => Some(space.as_ref()),
                 GroupState::Waiting { .. } => None,
@@ -541,14 +574,42 @@ pub(crate) fn instance_name(
     }
 }
 
+/// The most characters of one value a [`strand_label`] shows.
+pub const STRAND_LABEL_VALUE_CHARS: usize = 64;
+
+/// The most characters a [`strand_label`] has.
+pub const STRAND_LABEL_CHARS: usize = 256;
+
 /// A strand's loop parameter values as `<Name>=<value>, ...`, in declaration
-/// order, each value as it displays (a string or path without quotes).
+/// order, each value as it displays (a string or path without quotes), for
+/// display: a log line, an instance name, a message. A value longer than
+/// [`STRAND_LABEL_VALUE_CHARS`] characters is cut there and ends with `...`,
+/// and so is a label longer than [`STRAND_LABEL_CHARS`], so a label's size
+/// does not grow with its values. Two strands may have the same label; a
+/// strand is identified by its position.
 pub fn strand_label(parameters: &TaskParameterSet) -> String {
-    parameters
+    let label = parameters
         .iter()
-        .map(|(name, v)| format!("{name}={}", v.value.to_display_string()))
+        .map(|(name, v)| {
+            format!(
+                "{name}={}",
+                cut(&v.value.to_display_string(), STRAND_LABEL_VALUE_CHARS)
+            )
+        })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    cut(&label, STRAND_LABEL_CHARS)
+}
+
+/// `text`, or its first `max - 3` characters and `...` when it has more
+/// than `max`.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
 }
 
 /// What an iteration boundary decides (RFC 0013 §The iteration boundary).
@@ -762,11 +823,12 @@ mod tests {
         h.finish()
     }
 
-    /// `strand_parameters` builds the space's iterator once and shares it
-    /// with every clone, so a strand's parameters cost a random access, not
-    /// a rebuild of the space; the cache takes no part in equality.
+    /// A bound loop builds its space's iterator once, with the loop, and a
+    /// clone shares it, so a strand's parameters cost a random access, not a
+    /// rebuild of the space; the iterator takes no part in equality. The
+    /// strand count must match the space.
     #[test]
-    fn strand_parameters_build_the_iterator_once() {
+    fn strand_parameters_read_the_iterator_built_with_the_loop() {
         let space = StepParameterSpace {
             task_parameter_definitions: [(
                 "S".to_string(),
@@ -778,33 +840,67 @@ mod tests {
             .collect(),
             combination: None,
         };
-        let bound = BoundLoop {
-            max_iterations: 1,
-            parameter_space: Some(space),
-            strands: vec![
-                LoopStart {
-                    initial: IndexMap::new(),
-                    first_while: None,
-                };
-                2
-            ],
-            strand_index: StrandIndex::default(),
+        let start = LoopStart {
+            initial: IndexMap::new(),
+            first_while: None,
         };
+        let bound = BoundLoop::new(1, Some(space.clone()), vec![start.clone(); 2]).unwrap();
         let copy = bound.clone();
-        assert!(bound.strand_index.0.get().is_none());
+        let (Some(a), Some(b)) = (&bound.strand_index.0, &copy.strand_index.0) else {
+            panic!("no iterator");
+        };
+        assert!(std::sync::Arc::ptr_eq(a, b), "a clone shares the iterator");
         let label = |b: &BoundLoop, s| strand_label(&b.strand_parameters(s).unwrap());
         assert_eq!(label(&bound, 1), "S=b");
-        assert!(
-            copy.strand_index.0.get().is_some(),
-            "a clone shares the cache"
-        );
         assert_eq!(label(&copy, 0), "S=a");
         assert!(bound.strand_parameters(2).is_none());
-        let fresh = BoundLoop {
-            strand_index: StrandIndex::default(),
-            ..bound.clone()
+        assert_eq!(copy, bound);
+        assert_eq!(
+            BoundLoop::new(1, Some(space), vec![start.clone(); 3])
+                .unwrap_err()
+                .to_string(),
+            "Compatibility error: a bound loop has 2 strands, but 3 start values were given."
+        );
+        let one = BoundLoop::new(2, None, vec![start]).unwrap();
+        assert!(one.strand_parameters(0).is_some_and(|p| p.is_empty()));
+        assert_eq!((one.max_iterations(), one.strand_count()), (2, 1));
+    }
+
+    /// A strand label cuts each long value, and a long label, so its size
+    /// does not grow with the values.
+    #[test]
+    fn strand_labels_are_bounded() {
+        let set = |pairs: &[(&str, &str)]| -> TaskParameterSet {
+            pairs
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string(),
+                        crate::types::TaskParameterValue {
+                            param_type: crate::types::TaskParameterType::String,
+                            value: ExprValue::String(v.to_string()),
+                        },
+                    )
+                })
+                .collect()
         };
-        assert_eq!(fresh, bound);
+        assert_eq!(strand_label(&set(&[("A", "x"), ("B", "é")])), "A=x, B=é");
+        let long = "é".repeat(100);
+        assert_eq!(
+            strand_label(&set(&[("A", &long)])),
+            format!("A={}...", "é".repeat(61))
+        );
+        let at = "é".repeat(64);
+        assert_eq!(strand_label(&set(&[("A", &at)])), format!("A={at}"));
+        let many: Vec<(String, String)> =
+            (0..16).map(|k| (format!("P{k}"), long.clone())).collect();
+        let many: Vec<(&str, &str)> = many.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let label = strand_label(&set(&many));
+        assert_eq!(label.chars().count(), STRAND_LABEL_CHARS);
+        assert!(
+            label.starts_with("P0=é") && label.ends_with("..."),
+            "{label}"
+        );
     }
 
     /// A loop's start values take part in its hash: the `initial` values,

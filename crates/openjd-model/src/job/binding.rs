@@ -741,8 +741,10 @@ impl StepInputs {
                     if let (Some(n), Some(len)) = (strand_count, value.list_len()) {
                         if u64::try_from(len).ok() != Some(n) {
                             return Err(misuse(format!(
-                                "loop '{p}' has {n} strands, but output '{}' was given {len} values.",
-                                ov.name
+                                "loop '{p}' has {n} strand{}, but output '{}' was given {len} value{}.",
+                                if n == 1 { "" } else { "s" },
+                                ov.name,
+                                if len == 1 { "" } else { "s" }
                             )));
                         }
                     }
