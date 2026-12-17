@@ -2000,8 +2000,10 @@ It is `None` when the Tasks were not known by then, which includes every
 failure of the enablement or Task enumeration group, and for a caller error.
 `advance_body_step_binding` sets it by the same rule, for the caller to swap
 into `iteration.steps`, except for the loop memory limit and an internal
-error; `start_iteration` never sets it, since the iteration it fails is not
-created. Its `Display` is `Step '<name>' failed in its
+error: the limit is checked once the instance's groups have all evaluated, so
+there is no partly bound instance to give, and nothing reads an instance of a
+loop that has failed. `start_iteration` never sets it, since the iteration it
+fails is not created. Its `Display` is `Step '<name>' failed in its
 <group> group:` followed by each error. A caller error says nothing about the
 Step and does not fail it: its error is a `ModelError::Compatibility`,
 `BindingError::is_caller_error()` is `true`, and its `Display` begins

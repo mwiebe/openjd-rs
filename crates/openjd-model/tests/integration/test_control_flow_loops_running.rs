@@ -3201,6 +3201,44 @@ fn start0(fx: &Fixture) -> Result<openjd_model::job::LoopIteration, BindingError
     )
 }
 
+/// A body Step instance whose remaining group fails in `start_iteration`,
+/// right after its Task enumeration group, fails the loop with no instance
+/// kept: the iteration is not created, so `known_before_failure` is `None`.
+#[test]
+fn start_iteration_keeps_no_instance_whose_tasks_were_known() {
+    let fx = Fixture::new(
+        &body_loop(
+            "    - name: W
+      parameterSpace:
+        taskParameterDefinitions:
+        - {name: I, type: INT, range: [7, 8]}
+      stepEnvironments:
+      - name: E
+        enableIf: \"fail('no env') if Loop.Iteration == 0 else true\"
+        script: {actions: {onEnter: {command: echo}}}
+      script:
+        actions:
+          onRun:
+            command: echo
+",
+        ),
+        &[],
+    );
+    let e = start0(&fx).unwrap_err();
+    assert!(e.known_before_failure.is_none(), "{e:?}");
+    assert_eq!(
+        binding_error(e),
+        (
+            "L[0].W".to_string(),
+            MaterializationGroup::Remaining,
+            expected(&[(
+                "steps[0] -> loop -> steps[0] -> stepEnvironments[0] -> enableIf",
+                "could not be evaluated: no env\n  fail('no env') if Loop.Iteration == 0 else true\n  ^~~~~~~~~~~~~~"
+            )])
+        )
+    );
+}
+
 const SKIPPED_A: &str = "    - name: A
       enableIf: 'Loop.Iteration < 0'
       outputVariables:

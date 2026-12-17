@@ -232,10 +232,13 @@ the error carries (`BindingError::known_before_failure`), first printing the fac
 gained in that call, such as `Step 'C': Tasks known (2 tasks)` when the Task enumeration
 group evaluated right before the failing one. Its `TaskParam` symbols stay concrete, so a
 job output that reads only them is evaluated, and the `--output` result gives the failed
-Step its `task_count`. A dependent whose Task enumeration group reads them has its Tasks
-known and reported too, though it is blocked and never runs. A body Step instance keeps its Tasks
-the same way (`advance_body_step_binding`), which only the log and the result show,
-since nothing reads an instance of a loop that has failed. The pass still advances the other pending Steps
+Step its `task_count`. A dependent whose groups read them is advanced with them, as
+after any other fact: its Tasks may become known and be reported, though it is blocked
+and never runs, or one of its own groups may fail it. A job output that reads them and
+the outputs of another failed producer names only that producer as what it waits on. A
+body Step instance keeps its Tasks the same way (`advance_body_step_binding`), which only
+the log and the result show, since nothing reads an instance of a loop that has failed;
+one that fails the loop memory limit, or in `start_iteration`, does not. The pass still advances the other pending Steps
 and then evaluates the job outputs whose inputs are concrete, as a scheduler evaluates
 each as soon as its inputs are, so what is known does not depend on the order Steps are
 declared in. This is RFC 0011's early failure: a Step whose
@@ -597,10 +600,11 @@ with one line per group (`common::loop_binding_lines`: `Enabled:`, `maxIteration
 `Strands:` for a loop with a `parameterSpace`, and `Start (initial values and first
 while):`). A group that fails prints its `BindingError` and fails the loop, as for a Step.
 A start group that fails after the strands are known keeps them, as a Step keeps its
-Tasks: the simulator prints `Loop 'L': strands known (3 strands)` if strand enumeration
-evaluated in that call, swaps in the loop the error carries, and a job output that reads
-only its `TaskParam` is evaluated, while one that reads its outputs waits on `Loop 'L',
-which failed`; the `--output` result gives the failed loop its `strands`.
+Tasks: the simulator prints the facts gained in that call (`Loop 'L': enabled (enableIf
+is true)`, `Loop 'L': maxIterations 3`, `Loop 'L': strands known (3 strands)`), swaps in
+the loop the error carries, and a job output that reads only its `TaskParam` is
+evaluated, while one that reads its outputs waits on `Loop 'L', which failed`; the
+`--output` result gives the failed loop its `max_iterations` and `strands`.
 Once a loop's strands are known, at Job creation or as it binds, its `TaskParam` symbols
 count as concrete for a loop that something reads, and its `TaskParam` lists are built, as a
 Step's are, only when something that reads its `TaskParam` or `TaskRawParam` is advanced,
@@ -738,10 +742,10 @@ maxIterations`), and fail the loop. A loop's own group that fails at binding pri
 stdout. A failed loop stops the run, and its dependents are blocked with `its dependency
 'L' failed`; a job output that reads its outputs waits on `Loop 'L', which failed`. A
 job output that reads only its `TaskParam` waits on it too when its strands were never
-known (it failed in its enablement, bound, or strand enumeration group). Otherwise, when
-a body Task or the start group failed it, its strands were known before the failure and
-stay known, so such a job output has been evaluated already (RFC 0013 §Failure,
-Recovery).
+known (it failed in its enablement, bound, or strand enumeration group). Every later
+failure, in its start group, a body Step instance, an iteration boundary, `maxIterations`
+or `minLength`, comes after its strands are known, and they stay known, so such a job
+output is evaluated (RFC 0013 §Failure, Recovery).
 
 **Incomplete instances.** An instance that did not run all of its Tasks
 (`--maximum-tasks`) is incomplete. The other instances of its iteration follow the rule
