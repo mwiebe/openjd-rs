@@ -2424,7 +2424,7 @@ output of a loop without a `parameterSpace`, for the `T?` type a `while` loop or
 `enableIf` gives it, and leaves it to its caller to check which (the CLI's `--step-inputs`
 does). Under either state, for a loop with a `parameterSpace` it refuses a `null` output,
 and, once its strands are known, an output list whose length is not the strand count
-(`loop 'L' has 3 strands, but output 'O' was given 1 values.`), as `add_producer` refuses
+(`loop 'L' has 3 strands, but output 'O' was given 1 value.`), as `add_producer` refuses
 outputs that are not one per Task; the CLI refuses the same shapes first, with its own
 messages.
 `create_job` uses a skipped loop's `null`s, and the `TaskParam` lists of a loop whose
@@ -2690,7 +2690,17 @@ without a `parameterSpace`). `STRAND_VALUE_BYTES` is the worst cost of one value
 over the strands, from the last four rows: (14,499 − 5,424) / 7 = 1,296 bytes for an
 element of an `APPEND` output, and (6,982 − 5,424) / 7 = 222 bytes for a `TaskParam`
 element, rounded up to 2,048. With them the charge covers every row: the 16-parameter,
-32-output loop is charged 106,496 bytes a strand for its 50,743. A consumer's copies of the
+32-output loop is charged 106,496 bytes a strand for its 50,743. The rows' values are `INT`s,
+whose size does not vary; a `STRING` or `PATH` parameter's values are already held by the
+Job's parameter space, which the parameter space limits bound as for a Step (a Step with
+the same space costs the same per Task), and a strand's copies of them are bounded by
+`job::strand_label`'s cut. Measured the same way with 16 `STRING` parameters of 1,024
+characters in an association, 200 / 1,000 strands: `openjd check` 22,504 / 77,816 KB (69 KB a
+combination, the same for a Step and at the base); a Step with that `parameterSpace`, `openjd
+run` 42,108 / 169,316 KB (159 KB a Task); the loop with one iteration and two body Steps,
+plain output, 39,320 / 152,976 KB (142 KB a strand, the same with its body skipped, so
+binding's); nine iterations and two body Steps 41,132 / 164,784 KB plain and 51,376 /
+222,624 KB with `--output json`, whose result is 28,225,730 bytes. A consumer's copies of the
 lists are its own, as for a Step's `TaskParam`, so a Job with many consumers of one large
 loop holds a copy in each.
 

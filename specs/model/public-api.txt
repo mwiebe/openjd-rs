@@ -847,12 +847,12 @@ impl core::hash::Hash for openjd_model::job::BindingReport
 pub fn openjd_model::job::BindingReport::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for openjd_model::job::BindingReport
 pub struct openjd_model::job::BoundLoop
-pub openjd_model::job::BoundLoop::max_iterations: u32
-pub openjd_model::job::BoundLoop::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
-pub openjd_model::job::BoundLoop::strands: alloc::vec::Vec<openjd_model::job::LoopStart>
 impl openjd_model::job::BoundLoop
+pub fn openjd_model::job::BoundLoop::max_iterations(&self) -> u32
+pub fn openjd_model::job::BoundLoop::parameter_space(&self) -> core::option::Option<&openjd_model::job::StepParameterSpace>
 pub fn openjd_model::job::BoundLoop::strand_count(&self) -> usize
 pub fn openjd_model::job::BoundLoop::strand_parameters(&self, usize) -> core::option::Option<openjd_model::types::TaskParameterSet>
+pub fn openjd_model::job::BoundLoop::strands(&self) -> &[openjd_model::job::LoopStart]
 impl core::clone::Clone for openjd_model::job::BoundLoop
 pub fn openjd_model::job::BoundLoop::clone(&self) -> openjd_model::job::BoundLoop
 impl core::cmp::PartialEq for openjd_model::job::BoundLoop
@@ -1596,6 +1596,8 @@ pub fn openjd_model::job::SupersedingEnvironment::serialize<__S>(&self, __S) -> 
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::SupersedingEnvironment
 pub fn openjd_model::job::SupersedingEnvironment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub const openjd_model::job::STRAND_BYTES: u128
+pub const openjd_model::job::STRAND_LABEL_CHARS: usize
+pub const openjd_model::job::STRAND_LABEL_VALUE_CHARS: usize
 pub const openjd_model::job::STRAND_VALUE_BYTES: u128
 pub const openjd_model::job::TASK_FAILED_FLAG_BYTES: u128
 pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>

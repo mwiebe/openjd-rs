@@ -33,8 +33,8 @@ use indexmap::IndexMap;
 use openjd_expr::ExprValue;
 use openjd_model::job::{
     BoundaryOutcome, GroupReport, GroupState, Job, JobOutputValue, Loop, LoopBinding, LoopEnd,
-    LoopExpression, LoopIteration, LoopProducerState, LoopProgress, LoopResult, LoopStart,
-    LoopStrandResults, ProducerState, Step, StepBinding, StepInputs,
+    LoopExpression, LoopIteration, LoopProducerState, LoopProgress, LoopResult, LoopStrandResults,
+    ProducerState, Step, StepBinding, StepInputs,
 };
 use openjd_model::outputs::TaskOutputs;
 use openjd_model::step_dependency_graph::StepNodeKind;
@@ -734,7 +734,7 @@ fn report_step_advance(name: &str, before: &Step, after: &Step) -> StepAdvance {
 /// A loop's `maxIterations`, once it is known.
 fn max_iterations(job_loop: &Loop) -> Option<u32> {
     match &job_loop.binding {
-        LoopBinding::Bound(bound) => Some(bound.max_iterations),
+        LoopBinding::Bound(bound) => Some(bound.max_iterations()),
         LoopBinding::PendingInputs(pending) => match pending.bound {
             GroupState::Known(n) => Some(n),
             GroupState::Waiting { .. } => None,
@@ -1683,6 +1683,21 @@ impl Simulator {
                     ),
                 }
             }
+            (Some(Node::Loop(j)), "TaskParam" | "TaskRawParam") => {
+                let producer = &self.job.loops[j];
+                if !producer.has_parameter_space {
+                    return (
+                        format!("not a value of Loop '{p}', which has no parameterSpace"),
+                        None,
+                    );
+                }
+                (
+                    format!(
+                        "a loop parameter of Loop '{p}', whose strands are known only once its parameterSpace is evaluated"
+                    ),
+                    None,
+                )
+            }
             (Some(Node::Loop(j)), "Output" | "RawOutput") => {
                 let producer = &self.job.loops[j];
                 let Some(ov) = producer.output_variable(name) else {
@@ -1794,9 +1809,19 @@ impl Simulator {
                     )
                     .into());
                 }
+                let declares = |name: &str| {
+                    producer
+                        .strands_known()
+                        .flatten()
+                        .is_some_and(|space| space.task_parameter_definitions.contains_key(name))
+                };
                 if member == "TaskParam" {
                     return Err(if !producer.has_parameter_space {
                         format!("--step-inputs: Loop '{p}' has no Task parameters; remove '{key}'.")
+                    } else if matches!(producer.strands_known(), Some(Some(_))) && !declares(name) {
+                        format!(
+                            "--step-inputs: Loop '{p}' has no loop parameter '{name}'; remove '{key}'."
+                        )
                     } else if matches!(producer.strands_known(), Some(Some(_))) {
                         format!(
                             "--step-inputs: the strands of Loop '{p}' are known at Job creation, so '{key}' comes from its parameterSpace; remove it."
@@ -1884,7 +1909,7 @@ impl Simulator {
             Err(_) => return Ok(Vec::new()),
         };
         let mut symbols: BTreeSet<String> = BTreeSet::new();
-        let mut probe = None;
+        let mut probe: Vec<usize> = Vec::new();
         match &job_loop.binding {
             LoopBinding::PendingInputs(pending) => {
                 for group in [
@@ -1919,39 +1944,53 @@ impl Simulator {
                     let read = job_loop.expression_inputs(&self.jt, e).map_err(internal)?;
                     symbols.extend(read.into_iter().filter(outside));
                 }
-                probe = bound.strands.iter().position(LoopStart::has_iterations);
+                probe = (0..bound.strand_count())
+                    .filter(|&s| bound.strands()[s].has_iterations())
+                    .collect();
             }
         }
-        if let Some(strand) = probe {
+        if !probe.is_empty() {
             // The bound loop takes the Job's place while iteration 0 is
             // probed, rather than the Job being copied: a loop's values can
-            // be large.
+            // be large. Each strand with iterations is probed, since its
+            // body Steps' enableIf may read its own Loop.Param.*.
             let body: BTreeSet<String> = job_loop.body.iter().cloned().collect();
             let outside =
                 |s: &String| crate::common::step_of_symbol(s).is_some_and(|p| !body.contains(p));
-            let progress = LoopProgress::for_strand(&job_loop, strand, None).expect("a bound loop");
+            let progresses: Vec<LoopProgress> = probe
+                .iter()
+                .filter_map(|&strand| LoopProgress::for_strand(&job_loop, strand, None))
+                .collect();
             let prior = std::mem::replace(&mut self.job.loops[li], job_loop);
-            let probed = openjd_model::start_iteration(
-                &self.jt,
-                &self.params,
-                &self.vctx,
-                &self.job,
-                li,
-                &progress,
-                &self.inputs,
-                0,
-            );
-            self.job.loops[li] = prior;
-            match probed {
-                Ok(iteration) => {
-                    for step in &iteration.steps {
-                        symbols.extend(step.input_symbols().into_iter().filter(outside));
+            let mut failure = None;
+            for progress in &progresses {
+                match openjd_model::start_iteration(
+                    &self.jt,
+                    &self.params,
+                    &self.vctx,
+                    &self.job,
+                    li,
+                    progress,
+                    &self.inputs,
+                    0,
+                ) {
+                    Ok(iteration) => {
+                        for step in &iteration.steps {
+                            symbols.extend(step.input_symbols().into_iter().filter(outside));
+                        }
                     }
+                    Err(e) if e.is_caller_error() => {
+                        failure = Some(e);
+                        break;
+                    }
+                    // An instance group that fails fails the loop when the
+                    // run starts that strand's iteration 0.
+                    Err(_) => {}
                 }
-                Err(e) if e.is_caller_error() => return Err(internal(e)),
-                // An instance group that fails fails the loop when the run
-                // starts iteration 0.
-                Err(_) => {}
+            }
+            self.job.loops[li] = prior;
+            if let Some(e) = failure {
+                return Err(internal(e));
             }
         }
         Ok(symbols
@@ -2220,7 +2259,11 @@ impl Simulator {
                 ));
             }
             if let LoopBinding::Bound(bound) = &job_loop.binding {
-                let zero = bound.strands.iter().filter(|s| !s.has_iterations()).count();
+                let zero = bound
+                    .strands()
+                    .iter()
+                    .filter(|s| !s.has_iterations())
+                    .count();
                 if !job_loop.has_parameter_space && zero > 0 {
                     say(&format!(
                         "Loop '{name}': the first while is false, so it has 0 iterations"
@@ -2228,7 +2271,7 @@ impl Simulator {
                 } else if zero > 0 {
                     say(&format!(
                         "Loop '{name}': the first while is false in {zero} of its {} strands, so they have 0 iterations",
-                        bound.strands.len()
+                        bound.strands().len()
                     ));
                 }
                 say(&format!("Loop '{name}' is ready"));
@@ -2894,13 +2937,13 @@ impl Simulator {
                 let LoopBinding::Bound(bound) = &self.job.loops[li].binding else {
                     return Err(internal(format!("Loop '{name}' is ready but not bound")));
                 };
-                let with_iterations: VecDeque<usize> = (0..bound.strands.len())
-                    .filter(|&s| bound.strands[s].has_iterations())
+                let with_iterations: VecDeque<usize> = (0..bound.strands().len())
+                    .filter(|&s| bound.strands()[s].has_iterations())
                     .collect();
-                let zero: Vec<usize> = (0..bound.strands.len())
-                    .filter(|&s| !bound.strands[s].has_iterations())
+                let zero: Vec<usize> = (0..bound.strands().len())
+                    .filter(|&s| !bound.strands()[s].has_iterations())
                     .collect();
-                let strands = bound.strands.len();
+                let strands = bound.strands().len();
                 let mut results =
                     openjd_model::loop_strand_results(&self.job, li).map_err(internal)?;
                 for s in zero {
@@ -3024,6 +3067,13 @@ impl Simulator {
     ) -> Result<IterationEnd, RunError> {
         let name = self.job.loops[li].name.clone();
         let text = e.to_string();
+        // The strand of the iteration, for a loop with a parameterSpace.
+        let strand = self.loop_records[li]
+            .iterations
+            .last()
+            .and_then(|it| it.iteration.strand_label.as_ref())
+            .map(|l| format!(" of strand [{l}]"))
+            .unwrap_or_default();
         // The dependencies whose symbols the error names.
         let named: Vec<String> = self.job.loops[li]
             .dependencies
@@ -3080,7 +3130,7 @@ impl Simulator {
                 .map(|e| format!(" For example:\n{e}"))
                 .unwrap_or_default();
             let message = format!(
-                "Loop '{name}' reads, in iteration {iteration}, Steps.* values that --step-inputs does not give (the first ones it found):\n{lines}\nGive them with --step-inputs too, with any other outputs of these Steps the loop reads.{example}"
+                "Loop '{name}' reads, in iteration {iteration}{strand}, Steps.* values that --step-inputs does not give (the first ones it found):\n{lines}\nGive them with --step-inputs too, with any other outputs of these Steps the loop reads.{example}"
             );
             eprintln!("ERROR: {message}");
             self.fail_loop(li, message);
@@ -3093,7 +3143,7 @@ impl Simulator {
         };
         let producers: Vec<&str> = not_run.iter().map(|(p, _)| p.as_str()).collect();
         let message = format!(
-            "Loop '{name}' reads, in iteration {iteration}, Steps.* values of {}, which this run does not run.\n{hint}",
+            "Loop '{name}' reads, in iteration {iteration}{strand}, Steps.* values of {}, which this run does not run.\n{hint}",
             producers.join(", ")
         );
         eprintln!("ERROR: {message}");
@@ -3156,7 +3206,7 @@ impl Simulator {
         let LoopBinding::Bound(bound) = &self.job.loops[li].binding else {
             return None;
         };
-        bound.parameter_space.as_ref()?;
+        bound.parameter_space()?;
         bound
             .strand_parameters(strand)
             .map(|p| openjd_model::job::strand_label(&p))
@@ -3255,14 +3305,20 @@ impl Simulator {
             .fold(self.ended_tasks, u64::saturating_add);
         // What keeping the instances' entries costs, each with its result
         // entry; past the budget the iteration keeps none of them.
+        // In a loop with a parameterSpace, the strand label is kept in the
+        // iteration's record and written to its `iteration_values` entry,
+        // and each instance's result entry has it in its name and its
+        // `strand` field, so each copy is charged (`job::strand_label` is
+        // bounded, so each copy is too).
         let label_bytes = it.iteration.strand_label.as_ref().map_or(0, String::len);
-        let instances_bytes: usize = it
-            .iteration
-            .steps
-            .iter()
-            .map(|step| instance_bytes(&step.name))
-            .sum::<usize>()
-            .saturating_add(label_bytes);
+        let instances_bytes: usize = (0..it.iteration.steps.len())
+            .map(|j| match &it.iteration.strand_label {
+                Some(_) => instance_bytes(&it.iteration.instance_name(j).unwrap_or_default())
+                    .saturating_add(label_bytes),
+                None => instance_bytes(&it.iteration.steps[j].name),
+            })
+            .fold(0, usize::saturating_add)
+            .saturating_add(label_bytes.saturating_mul(2));
         if instances_bytes > 0 && !fits(instances_bytes) {
             it.instances_omitted = it.iteration.steps.len();
             it.iteration.steps = Vec::new();
@@ -4453,8 +4509,9 @@ fn supplied_loop_outputs(
             ));
         }
         let mut elements = Vec::with_capacity(list.len());
-        for element in list {
-            let mut one = supplied_strand_outputs(producer, false, &[(name.clone(), element)])?;
+        for (k, element) in list.iter().enumerate() {
+            let mut one = supplied_strand_outputs(producer, false, &[(name.clone(), element)])
+                .map_err(|e| format!("{e} (strand {k}, the value at index {k})"))?;
             elements.push(one.swap_remove(name).unwrap_or(ExprValue::Null));
         }
         let list = ExprValue::make_list(elements, decl.param_type.expr_type())
@@ -5673,9 +5730,75 @@ steps:
         assert_eq!(sim.history_bytes, one);
     }
 
-    /// Once one item does not fit the history budget, nothing later is
-    /// kept, even a smaller one that would; and an instance with no outputs
-    /// is never marked `outputs_omitted`.
+    /// The two copies of the rule that a strand loop's output is one value
+    /// per strand, and never `null`, agree: `--step-inputs`
+    /// (`supplied_loop_outputs`) and the model (`add_loop_producer`) refuse
+    /// the same shapes and accept the same one.
+    #[test]
+    fn step_inputs_and_the_model_take_the_same_strand_output_shapes() {
+        const STRANDS: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: J
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: T, type: INT, range: [1, 2]}
+  loop:
+    until: "true"
+    maxIterations: 2
+    steps:
+    - name: B
+      script: {actions: {onRun: {command: x}}}
+  outputVariables:
+  - {name: H, type: "LIST[INT]", collect: APPEND, value: "{{Loop.Iteration}}"}
+"#;
+        let sim = simulator_with(STRANDS, None, Default::default());
+        let l = &sim.job.loops[0];
+        let int_lists = |lists: &[&[i64]]| {
+            ExprValue::make_list(
+                lists
+                    .iter()
+                    .map(|v| {
+                        ExprValue::make_list(
+                            v.iter().map(|i| ExprValue::Int(*i)).collect(),
+                            openjd_expr::ExprType::INT,
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                openjd_expr::ExprType::list(openjd_expr::ExprType::INT).unwrap(),
+            )
+            .unwrap()
+        };
+        let cases: [(serde_json::Value, Option<ExprValue>); 4] = [
+            (serde_json::json!([[1]]), Some(int_lists(&[&[1]]))),
+            (
+                serde_json::json!([[1], [], [2]]),
+                Some(int_lists(&[&[1], &[], &[2]])),
+            ),
+            (serde_json::json!(null), Some(ExprValue::Null)),
+            (serde_json::json!([[1], []]), None),
+        ];
+        for (given, model_value) in cases {
+            let cli = supplied_loop_outputs(l, false, &[("H".to_string(), &given)]);
+            let value = model_value
+                .clone()
+                .unwrap_or_else(|| cli.clone().unwrap()["H"].clone());
+            let outputs: IndexMap<String, ExprValue> =
+                [("H".to_string(), value)].into_iter().collect();
+            let model = StepInputs::new()
+                .add_loop_producer(l, LoopProducerState::Given { outputs: &outputs });
+            assert_eq!(
+                cli.is_ok(),
+                model.is_ok(),
+                "{given}: --step-inputs {cli:?}, model {model:?}"
+            );
+            assert_eq!(cli.is_ok(), model_value.is_none(), "{given}");
+        }
+    }
+
     /// A strand that ends with zero iterations is charged to the history
     /// budget as one that ran is.
     #[test]
@@ -5728,8 +5851,9 @@ steps:
       script: {actions: {onRun: {command: x}}}
 "#;
         let strand = usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap();
-        // An iteration's one instance, `B`, and its strand's label `T=<n>`.
-        let iteration = instance_bytes("B") + "T=1".len();
+        // An iteration's one instance, named `L[T=<n>][<i>].B` with its
+        // strand's label `T=<n>`, and the label twice for the iteration.
+        let iteration = instance_bytes("L[T=1][0].B") + 3 * "T=1".len();
         // Strand 0's two iterations and its strand fit; of strand 1's first
         // iteration only its values (none, 0 bytes) do, and every later
         // iteration keeps nothing.
@@ -5769,6 +5893,9 @@ steps:
         assert_eq!(json[0]["iterations_omitted"], 3);
     }
 
+    /// Once one item does not fit the history budget, nothing later is
+    /// kept, even a smaller one that would; and an instance with no outputs
+    /// is never marked `outputs_omitted`.
     #[test]
     fn nothing_is_kept_after_the_first_item_that_does_not_fit() {
         const SIZES: &str = r#"

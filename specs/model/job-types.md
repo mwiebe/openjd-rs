@@ -850,10 +850,11 @@ pub enum LoopBinding {
     Skipped,
 }
 
-pub struct BoundLoop {
-    pub max_iterations: u32,
-    pub parameter_space: Option<StepParameterSpace>, // the strands; None without a parameterSpace
-    pub strands: Vec<LoopStart>,                     // one per strand, by position
+pub struct BoundLoop {                      // read through accessors; only loop binding builds one
+    max_iterations: u32,
+    parameter_space: Option<StepParameterSpace>, // the strands; None without a parameterSpace
+    strands: Vec<LoopStart>,                     // one per strand, by position
+    strand_index: StrandIndex,                   // the space's iterator, built with the loop
 }
 
 pub struct LoopStart {
@@ -868,8 +869,16 @@ enumeration (the `parameterSpace`; `PendingLoopBinding::strand_enumeration` is
 `Known(None)` for a loop without one), and start (each `initial`, then the first `while`, for
 each strand: `PendingLoopBinding::start` is a `GroupState<Vec<LoopStart>>`). A loop without a
 `parameterSpace` has one strand. A strand whose `first_while` is `Some(false)` has zero
-iterations (`LoopStart::has_iterations`). `BoundLoop::strand_count()` and
-`strand_parameters(s)` give the strands and one's loop parameter values, and
+iterations (`LoopStart::has_iterations`). `BoundLoop`'s fields are private and read with
+`max_iterations()`, `parameter_space()` and `strands()`, so its iterator over the space,
+built once when the loop is bound and shared by its clones, always matches the space; the
+iterator is not serialized and takes no part in equality or hashing. `BoundLoop::strand_count()` and
+`strand_parameters(s)` give the strands and one's loop parameter values (a random access
+into that iterator), and `job::strand_label` a strand's label for display, each value
+cut at 64 characters and the label at 256 (`STRAND_LABEL_VALUE_CHARS`,
+`STRAND_LABEL_CHARS`), so that a label's copies in instance names, messages and the
+CLI's result are bounded; two strands may share a label, and a strand is identified by
+its position. And
 `Loop::strands_known()` the strand enumeration result once known, bound or pending. The body Step templates
 and the loop's format strings stay in the `JobTemplate`, which the loop functions take.
 Each loop output's declaration is an `OutputVariable` whose `collect` is `LAST` or

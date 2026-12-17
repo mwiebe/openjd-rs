@@ -763,12 +763,10 @@ pub(super) fn bind_loop(
     }
     let strands = evaluate_start(cx, l, entry, &job_loop, space.as_ref(), &symtab)
         .map_err(|e| GroupFailure::abort(Start, e))?;
-    job_loop.binding = LoopBinding::Bound(BoundLoop {
-        max_iterations,
-        parameter_space: space,
-        strands,
-        strand_index: Default::default(),
-    });
+    job_loop.binding = LoopBinding::Bound(
+        BoundLoop::new(max_iterations, space, strands)
+            .map_err(|e| GroupFailure::abort(Start, e))?,
+    );
     Ok(job_loop)
 }
 
@@ -1185,10 +1183,12 @@ fn running_loop<'a>(
             strand_noun(job_loop, progress.strand)
         )));
     }
-    if progress.iteration >= bound.max_iterations {
+    if progress.iteration >= bound.max_iterations() {
         return Err(ModelError::Compatibility(format!(
             "loop '{}' has maxIterations {}, so it has no iteration {}.",
-            job_loop.name, bound.max_iterations, progress.iteration
+            job_loop.name,
+            bound.max_iterations(),
+            progress.iteration
         )));
     }
     check_progress(job_loop, progress)?;
@@ -1198,10 +1198,7 @@ fn running_loop<'a>(
             job_loop.name, progress.strand
         ))
     })?;
-    let label = bound
-        .parameter_space
-        .as_ref()
-        .map(|_| job::strand_label(&params));
+    let label = bound.parameter_space().map(|_| job::strand_label(&params));
     Ok(RunningStrand {
         job_loop,
         l,
@@ -1226,8 +1223,8 @@ fn bound_strand<'a>(
             job_loop.name
         )));
     };
-    let Some(start) = bound.strands.get(strand) else {
-        let n = bound.strands.len();
+    let Some(start) = bound.strands().get(strand) else {
+        let n = bound.strands().len();
         return Err(ModelError::Compatibility(format!(
             "loop '{}' has {n} strand{}, so it has no strand {strand}.",
             job_loop.name,
@@ -2081,14 +2078,14 @@ pub fn evaluate_iteration_boundary(
     }
 
     // 5. The bound.
-    if n + 1 >= bound.max_iterations {
+    if n + 1 >= bound.max_iterations() {
         let whose = match &strand_label {
             Some(label) => format!("Loop '{}' strand [{label}]", l.name),
             None => format!("Loop '{}'", l.name),
         };
         let mut message = format!(
             "{whose} has run maxIterations ({}) iterations without ending, so it fails.",
-            bound.max_iterations
+            bound.max_iterations()
         );
         if let IntOrFormatString::FormatString(fs) = &l.loop_definition.max_iterations {
             message = with_expression(message, fs);
@@ -2177,7 +2174,7 @@ pub fn end_without_iterations(
         )));
     };
     let bound = match &job_loop.binding {
-        LoopBinding::Bound(b) if b.strands.get(strand).is_some_and(|s| !s.has_iterations()) => b,
+        LoopBinding::Bound(b) if b.strands().get(strand).is_some_and(|s| !s.has_iterations()) => b,
         _ => {
             return Err(misuse(if job_loop.has_parameter_space {
                 format!(
@@ -2193,8 +2190,7 @@ pub fn end_without_iterations(
         }
     };
     let label = bound
-        .parameter_space
-        .as_ref()
+        .parameter_space()
         .and_then(|_| bound.strand_parameters(strand))
         .map(|p| job::strand_label(&p));
     let outputs = job::step_loop_empty_outputs(job_loop);
@@ -2240,12 +2236,12 @@ pub fn loop_strand_results(
         )));
     };
     let held_bytes = bound
-        .strands
+        .strands()
         .iter()
         .map(|s| LoopMemory::values_len(&s.initial))
         .fold(0, usize::saturating_add);
     Ok(LoopStrandResults {
-        outputs: vec![None; bound.strands.len()],
+        outputs: vec![None; bound.strands().len()],
         held_bytes,
         ended: 0,
     })
@@ -2288,11 +2284,11 @@ pub fn end_strand(
     let LoopBinding::Bound(bound) = &job_loop.binding else {
         return Err(misuse(format!("loop '{name}' is not bound.")));
     };
-    if results.outputs.len() != bound.strands.len() {
+    if results.outputs.len() != bound.strands().len() {
         return Err(misuse(format!(
             "the strand results are for {} strands, but loop '{name}' has {}.",
             results.outputs.len(),
-            bound.strands.len()
+            bound.strands().len()
         )));
     }
     match results.outputs.get(strand) {
@@ -2321,8 +2317,7 @@ pub fn end_strand(
             .held_bytes
             .saturating_add(LoopMemory::values_len(&result.outputs));
         let label = bound
-            .parameter_space
-            .as_ref()
+            .parameter_space()
             .and_then(|_| bound.strand_parameters(strand))
             .map(|p| job::strand_label(&p));
         memory
@@ -2375,11 +2370,11 @@ pub fn collect_loop_outputs(
     let LoopBinding::Bound(bound) = &job_loop.binding else {
         return Err(misuse(format!("loop '{name}' is not bound.")));
     };
-    if results.outputs.len() != bound.strands.len() {
+    if results.outputs.len() != bound.strands().len() {
         return Err(misuse(format!(
             "the strand results are for {} strands, but loop '{name}' has {}.",
             results.outputs.len(),
-            bound.strands.len()
+            bound.strands().len()
         )));
     }
     if let Some(strand) = results.outputs.iter().position(Option::is_none) {

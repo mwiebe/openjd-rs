@@ -57,7 +57,7 @@ pub use step_loop::{
     strand_charge, strand_label, BoundLoop, BoundaryOutcome, Loop, LoopBinding, LoopBindingReport,
     LoopCondition, LoopEnd, LoopError, LoopErrorField, LoopExpression, LoopIteration,
     LoopProducerState, LoopProgress, LoopResult, LoopStart, LoopStrandResults, PendingLoopBinding,
-    STRAND_BYTES, STRAND_VALUE_BYTES,
+    STRAND_BYTES, STRAND_LABEL_CHARS, STRAND_LABEL_VALUE_CHARS, STRAND_VALUE_BYTES,
 };
 
 use std::collections::HashMap;
