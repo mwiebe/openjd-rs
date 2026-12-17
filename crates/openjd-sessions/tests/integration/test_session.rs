@@ -55,11 +55,18 @@ fn env_with_enter(name: &str, cmd: &str, args: Vec<&str>) -> Environment {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -71,6 +78,9 @@ fn env_with_vars(name: &str, vars: HashMap<String, FormatString>) -> Environment
         script: None,
         variables: Some(vars),
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -693,11 +703,18 @@ async fn test_enter_environment_with_env_vars() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars),
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -798,11 +815,18 @@ async fn test_enter_no_action() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     assert!(s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -858,11 +882,18 @@ async fn test_enter_environment_with_resolved_variables() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars),
         resolved_symtab: crate::symbol_tables::job_parameter_symbol_table(s.job_parameter_values()),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -930,11 +961,18 @@ async fn test_exit_environment_basic() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo exited"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -966,11 +1004,18 @@ async fn test_exit_environment_with_env_vars() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo EXIT_VAR=$EXIT_VAR"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars.clone()),
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     // Enter first to set vars
     let id = s
@@ -1027,11 +1072,18 @@ async fn test_exit_environment_fail_run() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "exit 1"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -1174,11 +1226,18 @@ async fn test_def_via_stdout_overrides_direct() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars),
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     s.enter_environment(&env, &env.resolved_symtab, None, None)
         .await
@@ -1498,11 +1557,18 @@ async fn test_def_via_redacted_env_with_variables() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars),
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     s.enter_environment(&env, &env.resolved_symtab, None, None)
         .await
@@ -2134,11 +2200,18 @@ async fn test_exit_environment_with_per_action_os_env_vars() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo EXIT_VAR=$EXIT_VAR"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -2646,11 +2719,18 @@ async fn test_enter_environment_action_timeout_enforced() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let start = std::time::Instant::now();
     let result = s
@@ -2695,11 +2775,18 @@ async fn test_exit_environment_action_timeout_enforced() {
                     vec!["-c", "echo exiting; sleep 30"],
                     "1",
                 )),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -2817,6 +2904,9 @@ async fn test_callback_enter_env_no_script_no_vars() {
         script: None,
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     s.enter_environment(&env, &env.resolved_symtab, None, None)
         .await
@@ -2850,11 +2940,18 @@ async fn test_callback_exit_env_with_script() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo bye"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     s.enter_environment(&env, &env.resolved_symtab, Some("eid"), None)
         .await
@@ -2884,6 +2981,9 @@ async fn test_callback_exit_env_no_script() {
         script: None,
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     s.enter_environment(&env, &env.resolved_symtab, Some("eid"), None)
         .await
@@ -3101,11 +3201,18 @@ async fn test_exit_environment_failure_still_pops_for_lifo() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "exit 1"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id2 = s
         .enter_environment(&env2, &env2.resolved_symtab, None, None)
@@ -3956,11 +4063,18 @@ async fn test_redacted_env_sets_var_with_extension() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo SECRET=${SECRET:-unset}"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -4004,11 +4118,18 @@ async fn test_redacted_env_does_not_set_var_without_extension() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo SECRET=${SECRET:-unset}"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -4046,11 +4167,18 @@ async fn test_redactions_disabled_with_no_profile() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: Some(action("sh", vec!["-c", "echo SECRET=${SECRET:-unset}"])),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -4503,11 +4631,18 @@ mod cancel_escalation {
                     on_wrap_service_health_check: None,
                     on_wrap_service_exit: None,
                     on_exit,
+                    on_daemon_run: None,
+                    on_daemon_health_check: None,
+                    on_wrap_daemon_run: None,
+                    on_wrap_daemon_health_check: None,
                 },
                 embedded_files: None,
             }),
             variables: None,
             resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+            ports: None,
+            health_check: None,
+            restart_policy: None,
         }
     }
 
@@ -5219,11 +5354,18 @@ async fn test_cancel_handle_reusable_across_actions() {
                 on_wrap_service_run: None,
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id1 = s
         .enter_environment(&e1, &e1.resolved_symtab, None, None)
@@ -5325,11 +5467,18 @@ async fn test_wrap_seed_failure_reports_failed_action() {
                 on_wrap_service_run: None,
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     s.enter_environment(&wrap_env, &wrap_env.resolved_symtab, None, None)
         .await
@@ -5358,11 +5507,18 @@ async fn test_wrap_seed_failure_reports_failed_action() {
                 on_wrap_service_run: None,
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
 
     let result = s

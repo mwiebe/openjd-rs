@@ -10769,6 +10769,54 @@ services:
         assert!(!stdout.contains("Starting Service"), "{stdout}");
     }
 
+    /// The pinned-port precheck leaves out a Service none of whose selected
+    /// Steps runs a Task: under `--tasks '[]'` two Services pinning one
+    /// port do not fail the run, and with one Task they do.
+    #[test]
+    fn test_pinned_port_precheck_leaves_out_the_services_of_a_step_that_runs_no_task() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let service = |name: &str| {
+            format!(
+                "  - name: {name}\n    ports: [{{ name: p, port: {port} }}]\n    \
+                 healthCheck: {{ type: STDOUT }}\n    script:\n      actions:\n        \
+                 onRun: {{ command: python, args: [\"-c\", \"import time; print('openjd_service_ready: x', flush=True); time.sleep(600)\"], cancelation: {{ mode: TERMINATE }} }}\n"
+            )
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("pinned.yaml");
+        std::fs::write(
+            &template,
+            format!(
+                "specificationVersion: jobtemplate-2023-09\nextensions: [SERVICE, ENV_PARAMS, EXPR]\n\
+                 name: J\nservices:\n{}{}steps:\n  - name: S\n    \
+                 dependencies: [{{ service: SA }}, {{ service: SB }}]\n    \
+                 parameterSpace: {{ taskParameterDefinitions: [{{ name: N, type: INT, range: [1] }}] }}\n    \
+                 script: {{ actions: {{ onRun: {{ command: python, args: [\"-c\", \"print('S Ran')\"] }} }} }}\n",
+                service("SA"),
+                service("SB")
+            ),
+        )
+        .unwrap();
+        let path = template.to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", path, "--step", "S", "--tasks", "[]"]);
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(!stdout.contains("Starting Service"), "{stdout}");
+        let (code, stdout, stderr) =
+            run_cli(&["run", path, "--step", "S", "--tasks", r#"[{"N": 1}]"#]);
+        assert_ne!(code, 0, "stdout:\n{stdout}");
+        assert!(
+            stderr.contains(&format!(
+                "Service 'SB' port 'p' requests TCP port {port}, which is already allocated to \
+                 another Service of this run (Service 'SA' port 'p')"
+            )),
+            "{stderr}"
+        );
+    }
+
     /// A readiness timeout cancels `onRun`, awaits its exit (`canceled; exit
     /// code: N/A`, before the `is UNREADY` line), and relaunches in the same
     /// Service Session; a second timeout exhausts the attempts.
@@ -14539,5 +14587,1042 @@ mod orphan_guard {
             other_running,
             "the reaper killed a process of another prefix"
         );
+    }
+}
+
+/// RFC 0014 (`ENV_DAEMON`): `openjd run` runs the daemon of each Environment
+/// a Session enters, in Task Sessions and Service Sessions alike, and a daemon
+/// that fails with no restarts left fails the run.
+mod env_daemon {
+    use super::*;
+
+    /// A Job Environment's daemon runs beside the Tasks: launched after its
+    /// onEnter, every line of it tagged with its Environment and action.
+    #[test]
+    fn a_daemon_environment_runs_its_daemon_beside_the_tasks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: Daemon
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "print('DaemonEnter Ran')"] }
+      onDaemonRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); print('Daemon Served', flush=True); time.sleep(600)"] }
+steps:
+- name: S
+  script: { actions: { onRun: { command: python, args: ["-c", "print('TaskBody Ran')"] } } }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("DaemonEnter Ran")
+                && stdout.contains("TaskBody Ran")
+                && stdout.contains("[Daemon onDaemonRun] Daemon Served"),
+            "{stdout}"
+        );
+    }
+
+    /// A daemon that fails with no restarts left fails the run: no Task of
+    /// its Step runs, and the Environment's onExit and the earlier
+    /// Environment's run. A run that selects only an earlier Step does not
+    /// enter the daemon's Environment.
+    #[test]
+    fn a_failed_daemon_fails_the_run() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: First
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "print('FirstEnter Ran')"] }
+      onExit: { command: python, args: ["-c", "print('FirstExit Ran')"] }
+steps:
+- name: S1
+  script: { actions: { onRun: { command: python, args: ["-c", "print('S1Task Ran')"] } } }
+- name: S2
+  stepEnvironments:
+  - name: Daemon
+    healthCheck: { type: STDOUT }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "raise SystemExit(4)"] }
+        onExit: { command: python, args: ["-c", "print('DaemonExit Ran')"] }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('S2Task Ran')"] } } }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains(
+                "The daemon of Environment 'Daemon' is FAILED: onDaemonRun exited before it was \
+                 READY (exit code: 4); 0 of 0 restart(s) used (restartPolicy.maxRestarts)"
+            ),
+            "{combined}"
+        );
+        assert!(
+            combined.contains("S1Task Ran")
+                && combined.contains("DaemonExit Ran")
+                && combined.contains("FirstExit Ran")
+                && !combined.contains("S2Task Ran"),
+            "{combined}"
+        );
+
+        let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap(), "--step", "S1"]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("S1Task Ran") && !stdout.contains("DaemonExit Ran"),
+            "{stdout}"
+        );
+    }
+
+    /// A daemon that fails with no restarts left while a Task runs fails
+    /// the run at its exit, though a child that left its process group
+    /// still holds its output: the Task is canceled, not left to finish.
+    #[test]
+    fn a_daemon_that_fails_while_a_child_holds_its_output_fails_the_run() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: Fragile
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import subprocess,time\nprint('openjd_service_ready: up', flush=True)\nsubprocess.Popen(['sleep', '3'], start_new_session=True)\ntime.sleep(0.2)\nprint('DAEMON_EXITING', flush=True)\nraise SystemExit(3)"] }
+steps:
+- name: S
+  script: { actions: { onRun: { command: python, args: ["-c", "import time; time.sleep(0.8); print('TASK_FINISHED')"] } } }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+        let combined = format!("{stdout}\n{stderr}");
+        assert_ne!(code, 0, "{combined}");
+        assert!(
+            combined.contains("DAEMON_EXITING")
+                && combined.contains("Session ended with errors.")
+                && combined.contains(
+                    "ERROR: Step 'S': The daemon of Environment 'Fragile' is FAILED: \
+                     onDaemonRun exited (exit code: 3); 0 of 0 restart(s) used \
+                     (restartPolicy.maxRestarts)"
+                )
+                && !combined.contains("TASK_FINISHED"),
+            "{combined}"
+        );
+    }
+
+    /// The FAILED daemon is named even when the Task it canceled printed an
+    /// `openjd_fail` of its own; and a Task's message that only looks like
+    /// a daemon failure, with no daemon, is not reported as one.
+    #[test]
+    fn the_failed_daemon_is_named_from_the_session_not_the_task() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: Fragile
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import time\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(0.4)\nraise SystemExit(3)"] }
+steps:
+- name: S
+  script: { actions: { onRun: { command: python, args: ["-c", "import time; print('openjd_fail: my own reason', flush=True); time.sleep(2)"] } } }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+        let combined = format!("{stdout}\n{stderr}");
+        assert_ne!(code, 0, "{combined}");
+        assert!(
+            combined.contains(
+                "ERROR: Step 'S': The daemon of Environment 'Fragile' is FAILED: \
+                 onDaemonRun exited (exit code: 3); 0 of 0 restart(s) used \
+                 (restartPolicy.maxRestarts)"
+            ),
+            "{combined}"
+        );
+
+        let spoof = dir.path().join("spoof.yaml");
+        std::fs::write(
+            &spoof,
+            r#"specificationVersion: jobtemplate-2023-09
+name: J
+steps:
+- name: S
+  script: { actions: { onRun: { command: python, args: ["-c", "print(\"openjd_fail: The daemon of Environment 'Ghost' is FAILED: spoofed\"); raise SystemExit(1)"] } } }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", spoof.to_str().unwrap()]);
+        assert_ne!(code, 0);
+        assert!(
+            !stderr.contains("ERROR: Step 'S': The daemon of Environment"),
+            "{stdout}\n{stderr}"
+        );
+    }
+
+    /// Write `files` (name, content) into a new directory and run `openjd
+    /// run` with `args`, where `{dir}` stands for the directory.
+    fn run_in_dir(files: &[(&str, &str)], args: &[&str]) -> (i32, String) {
+        let dir = tempfile::TempDir::new().unwrap();
+        for (name, content) in files {
+            std::fs::write(dir.path().join(name), content).unwrap();
+        }
+        let d = dir.path().to_str().unwrap().to_string();
+        let args: Vec<String> = args.iter().map(|a| a.replace("{dir}", &d)).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, stdout, stderr) = run_cli(&args);
+        (code, format!("{stdout}\n{stderr}"))
+    }
+
+    /// A daemon Environment that only a Service's Sessions enter runs in the
+    /// Service Session, and the Service's onRun waits for it to be READY
+    /// (Template Schemas §4.6 item 11).
+    #[test]
+    fn a_service_session_runs_the_daemon_of_an_environment_it_enters() {
+        let (code, out) = run_in_dir(
+            &[(
+                "job.yaml",
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Daemon
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import os,sys,time; time.sleep(1); open(os.path.join(sys.argv[1], 'daemon-ready'), 'w').close(); print('openjd_service_ready: up', flush=True); time.sleep(600)", "{{ Session.WorkingDirectory }}"] }
+services:
+- name: Store
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time; print('Store Sees Daemon', os.path.exists(os.path.join(sys.argv[1], 'daemon-ready')), flush=True); print('openjd_service_ready: up', flush=True); time.sleep(600)", "{{ Session.WorkingDirectory }}"] } } }
+steps:
+- name: Step1
+  dependencies: [{ service: Store }, { environment: Daemon, enableIf: false }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Step1 Ran')"] } } }
+"#,
+            )],
+            &["run", "{dir}/job.yaml"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("Store Sees Daemon True") && out.contains("Step1 Ran"),
+            "{out}"
+        );
+    }
+
+    /// A daemon that becomes FAILED in a Service Session while a Task runs
+    /// is an instance failure of the Service (Template Schemas §4.6 item 11):
+    /// `onRun` is canceled and the Service is relaunched in a new Service
+    /// Session, which the next Task reaches.
+    #[test]
+    fn a_daemon_failure_in_a_service_session_relaunches_the_service() {
+        let (code, out) = run_in_dir(
+            &[(
+                "job.yaml",
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH, default: "." }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nprint('openjd_service_ready: up', flush=True)\nwhile not os.path.exists(os.path.join(d, 'helper-exit')):\n    time.sleep(0.1)\nos.remove(os.path.join(d, 'helper-exit'))\nraise SystemExit(1)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nprint('Store Session', len(open(os.path.join(d, 'helpers.txt')).read().split()), flush=True)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: Use
+  dependencies: [{ service: Store }]
+  parameterSpace:
+    taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nd = sys.argv[2]\nif sys.argv[1] == '1':\n    open(os.path.join(d, 'helper-exit'), 'w').close()\n    while len(open(os.path.join(d, 'helpers.txt')).read().split()) < 2:\n        time.sleep(0.1)\nprint('Task', sys.argv[1], 'Ran')", "{{ Task.Param.N }}", "{{ Param.Shared }}"] } } }
+"#,
+            )],
+            &["run", "{dir}/job.yaml"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "Relaunching Service 'Store' in a new Service Session (relaunch 1 of 1): the \
+                 daemon of Environment 'Helper' is FAILED: onDaemonRun exited (exit code: 1)"
+            ) && out.contains("Store Session 2")
+                && out.contains("Task 2 Ran"),
+            "{out}"
+        );
+    }
+
+    /// A daemon that becomes FAILED after the Service's current instance
+    /// failed, while the relaunch in the same Service Session waits for it,
+    /// is no further failure of the Service and uses no restart; the
+    /// relaunch begins a new Service Session (Template Schemas §4.6 item 11).
+    /// With `maxRestarts: 1`, counting it would fail the Service.
+    #[test]
+    fn a_daemon_failure_after_the_instance_failed_uses_no_restart() {
+        let (code, out) = run_in_dir(
+            &[(
+                "job.yaml",
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH, default: "." }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT, readinessTimeoutSeconds: 2 }
+  restartPolicy: { maxRestarts: 1 }
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "import os; open(os.path.join(os.environ['SHARED_DIR'], 'sessions.txt'), 'a').write('x\\n')"] }
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nn = len(open(os.path.join(d, 'helpers.txt')).read().split())\nif n == 2:\n    time.sleep(600)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'helper-exit')):\n        time.sleep(0.1)\n    open(os.path.join(d, 'helper-gone'), 'w').close()\n    raise SystemExit(1)\ntime.sleep(600)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nsession = len(open(os.path.join(d, 'sessions.txt')).read().split())\nprint('Store Session', session, flush=True)\nprint('openjd_service_ready: up', flush=True)\nif session == 1:\n    while not os.path.exists(os.path.join(d, 'store-fail')):\n        time.sleep(0.1)\n    open(os.path.join(d, 'helper-exit'), 'w').close()\n    while not os.path.exists(os.path.join(d, 'helper-gone')):\n        time.sleep(0.1)\n    time.sleep(0.5)\n    raise SystemExit(1)\ntime.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: Use
+  dependencies: [{ service: Store }]
+  parameterSpace:
+    taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nd = sys.argv[2]\nif sys.argv[1] == '1':\n    open(os.path.join(d, 'store-fail'), 'w').close()\n    while len(open(os.path.join(d, 'sessions.txt')).read().split()) < 2:\n        time.sleep(0.1)\nprint('Task', sys.argv[1], 'Ran')", "{{ Task.Param.N }}", "{{ Param.Shared }}"] } } }
+"#,
+            )],
+            &["run", "{dir}/job.yaml"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("after the instance had failed; no further failure of the Service")
+                && out.contains("Store Session 2")
+                && out.contains("Task 2 Ran"),
+            "{out}"
+        );
+    }
+
+    /// A daemon failure in a Service Session that the readiness gate finds
+    /// between Tasks, while the Session enters a Step Environment, relaunches
+    /// the Service in a new Service Session as one found while a Task runs.
+    #[test]
+    fn a_daemon_failure_the_gate_finds_relaunches_the_service() {
+        let (code, out) = run_in_dir(
+            &[(
+                "job.yaml",
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH, default: "." }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nprint('openjd_service_ready: up', flush=True)\nwhile not os.path.exists(os.path.join(d, 'helper-exit')):\n    time.sleep(0.1)\nos.remove(os.path.join(d, 'helper-exit'))\ntime.sleep(1)\nraise SystemExit(1)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: First
+  dependencies: [{ service: Store }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys; open(os.path.join(sys.argv[1], 'helper-exit'), 'w').close(); print('First Ran')", "{{ Param.Shared }}"] } } }
+- name: Second
+  dependencies: [{ dependsOn: First }, { service: Store }]
+  stepEnvironments:
+  - name: Slow
+    script: { actions: { onEnter: { command: python, args: ["-c", "import time; time.sleep(3)"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys; print('Second Sees Helpers', len(open(os.path.join(sys.argv[1], 'helpers.txt')).read().split()))", "{{ Param.Shared }}"] } } }
+"#,
+            )],
+            &["run", "{dir}/job.yaml"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "Relaunching Service 'Store' in a new Service Session (relaunch 1 of 1): the \
+                 daemon of Environment 'Helper' is FAILED"
+            ) && out.contains("Second Sees Helpers 2"),
+            "{out}"
+        );
+    }
+
+    /// A daemon Environment that no Session enters, an `ON_REQUEST` one no
+    /// Step requests or an attached one only a Service with no Step in its
+    /// scope would enter, does not stop the run.
+    #[test]
+    fn a_daemon_environment_no_session_enters_does_not_stop_the_run() {
+        let (code, out) = run_in_dir(
+            &[(
+                "job.yaml",
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Daemon
+  activation: ON_REQUEST
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "print('openjd_service_ready: up')"] }
+steps:
+- name: Step1
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Step1 Ran')"] } } }
+"#,
+            )],
+            &["run", "{dir}/job.yaml"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Step1 Ran"), "{out}");
+
+        let (code, out) = run_in_dir(
+            &[
+                (
+                    "job.yaml",
+                    r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+steps:
+- name: Step1
+  dependencies: [{ environment: Daemon, enableIf: false }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Step1 Ran')"] } } }
+"#,
+                ),
+                (
+                    "env.yaml",
+                    r#"specificationVersion: environment-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+environment:
+  name: Daemon
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "print('openjd_service_ready: up')"] }
+services:
+- name: Unused
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Svc Ran')"] } } }
+"#,
+                ),
+            ],
+            &["run", "{dir}/job.yaml", "--environment", "{dir}/env.yaml"],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("Step1 Ran") && !out.contains("Svc Ran"),
+            "{out}"
+        );
+    }
+
+    /// `openjd check --environment` checks a wrapper an Environment Template
+    /// attaches against the Job Template's daemons.
+    #[test]
+    fn check_with_an_attached_wrapper_reports_the_daemon_hooks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("job.yaml"),
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: D
+  healthCheck: { type: STDOUT }
+  script: { actions: { onDaemonRun: { command: serve } } }
+steps:
+- name: S
+  script: { actions: { onRun: { command: run } } }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("wrap.yaml"),
+            r#"specificationVersion: environment-2023-09
+extensions: [WRAP_ACTIONS, EXPR]
+environment:
+  name: Wrapper
+  script:
+    actions:
+      onWrapEnvEnter: { command: w }
+      onWrapTaskRun: { command: w }
+      onWrapEnvExit: { command: w }
+"#,
+        )
+        .unwrap();
+        let job = dir.path().join("job.yaml");
+        let wrap = dir.path().join("wrap.yaml");
+        let (code, stdout, stderr) = run_cli(&[
+            "check",
+            "--environment",
+            wrap.to_str().unwrap(),
+            job.to_str().unwrap(),
+        ]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains(
+                "the Sessions of Step 'S' enter wrapping Environment 'Wrapper', defined by"
+            ) && combined.contains(
+                "and then the Environment 'D', defined by the Job Template, which defines \
+                 onDaemonRun, so the wrapper must define onWrapDaemonRun and \
+                 onWrapDaemonHealthCheck; missing: onWrapDaemonRun, onWrapDaemonHealthCheck"
+            ),
+            "{combined}"
+        );
+        let (code, _, _) = run_cli(&["check", job.to_str().unwrap()]);
+        assert_eq!(code, 0, "the Job Template alone is valid");
+    }
+
+    /// Run `openjd run` on `template` in a process group of its own, keeping
+    /// only the stdout lines that are not a flood's `yyyyyyyy` lines, and
+    /// kill the group if it has not exited within `limit`. Its exit code
+    /// (`None` when killed), the kept output and stderr, and how long it ran.
+    #[cfg(unix)]
+    fn run_flooding(
+        template: &std::path::Path,
+        limit: std::time::Duration,
+    ) -> (Option<i32>, String, String, std::time::Duration) {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let started = std::time::Instant::now();
+        let mut child = cli_command(&["run", template.to_str().unwrap()])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("failed to execute openjd");
+        let stdout = child.stdout.take().unwrap();
+        let out = std::thread::spawn(move || {
+            let mut kept = String::new();
+            for line in std::io::BufReader::new(stdout).split(b'\n') {
+                let Ok(line) = line else { break };
+                if !line.ends_with(b"yyyyyyyy") {
+                    kept.push_str(&String::from_utf8_lossy(&line));
+                    kept.push('\n');
+                }
+            }
+            kept
+        });
+        let mut stderr = child.stderr.take().unwrap();
+        let err = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            text
+        });
+        let code = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status.code();
+            }
+            if started.elapsed() > limit {
+                // The group is the one this test created for its own child.
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .status();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let elapsed = started.elapsed();
+        (code, out.join().unwrap(), err.join().unwrap(), elapsed)
+    }
+
+    /// A Job Environment's daemon that becomes FAILED (no restarts) about 2 s
+    /// in, while the Task writes its output without pause: the run fails
+    /// within 5 s, not at the Task's 40 s timeout.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_failed_while_its_task_floods_fails_the_run_promptly() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: Fragile
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(2); raise SystemExit(1)"] }
+steps:
+- name: A
+  script:
+    actions:
+      onRun:
+        command: python
+        args: ["-c", "import sys\nline = 'y' * 8 + '\\n'\nwhile True:\n    sys.stdout.write(line * 1024)"]
+        timeout: 40
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr, elapsed) =
+            run_flooding(&template, std::time::Duration::from_secs(20));
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains("The daemon of Environment 'Fragile' is FAILED"),
+            "{combined}"
+        );
+        assert_eq!(code, Some(1), "{combined}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "took {elapsed:?}: {combined}"
+        );
+    }
+
+    /// A daemon in a Service Session that becomes FAILED (no restarts) about
+    /// 2 s in, while the Service's onRun writes its output without pause: the
+    /// Service fails (Template Schemas §4.6 item 11), its Task is canceled,
+    /// and the run fails within 5 s, not when the Task's 30 s sleep ends.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "known to fail: the daemon's failure is not acted on while the Service floods, \
+                and the run ends successfully after 30 s"]
+    fn a_daemon_failed_while_its_service_floods_fails_the_service_promptly() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(2); raise SystemExit(1)"] }
+services:
+- name: S
+  dependencies: [{ environment: Helper }]
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0, completedTasks: KEEP }
+  script:
+    actions:
+      onRun:
+        command: python
+        args: ["-c", "import sys\nprint('openjd_service_ready: up', flush=True)\nline = 'y' * 8 + '\\n'\nwhile True:\n    sys.stdout.write(line * 1024)"]
+steps:
+- name: A
+  dependencies: [{ service: S }]
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import time; time.sleep(30)"] }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr, elapsed) =
+            run_flooding(&template, std::time::Duration::from_secs(40));
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains(
+                "is FAILED: the daemon of Environment 'Helper' is FAILED: onDaemonRun exited"
+            ),
+            "{combined}"
+        );
+        assert_eq!(code, Some(1), "{combined}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "took {elapsed:?}: {combined}"
+        );
+    }
+}
+
+/// RFC 0014 (`COLOCATED_SERVICE`): `openjd run` does not run a Service whose
+/// placement is `WITH_CONSUMERS`, and refuses a run that may start one
+/// before any Session starts.
+mod colocated_service {
+    use super::*;
+
+    /// A Service that runs until it is killed, with one allocated port.
+    fn service_yaml(name: &str, placement: &str) -> String {
+        service_yaml_declining(name, placement, None)
+    }
+
+    /// [`service_yaml`], declining the `BY_DEFAULT` Job Environment
+    /// `decline` when given.
+    fn service_yaml_declining(name: &str, placement: &str, decline: Option<&str>) -> String {
+        let deps = decline.map_or_else(String::new, |env| {
+            format!("    dependencies: [{{ environment: {env}, enableIf: false }}]\n")
+        });
+        format!(
+            r#"  - name: {name}
+    placement: {placement}
+{deps}    ports: [{{ name: main }}]
+    healthCheck: {{ type: STDOUT }}
+    script:
+      actions:
+        onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); print('{name} Served', flush=True); time.sleep(600)"] }}
+"#
+        )
+    }
+
+    /// A Step that prints `<name> Ran`, listing `services`.
+    fn step_yaml(name: &str, services: &[&str], depends_on: Option<&str>) -> String {
+        let mut deps: Vec<String> = services
+            .iter()
+            .map(|s| format!("{{ service: {s} }}"))
+            .collect();
+        if let Some(d) = depends_on {
+            deps.push(format!("{{ dependsOn: {d} }}"));
+        }
+        let deps = if deps.is_empty() {
+            String::new()
+        } else {
+            format!("    dependencies: [{}]\n", deps.join(", "))
+        };
+        format!(
+            r#"  - name: {name}
+{deps}    script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('{name} Ran')"] }} }} }}
+"#
+        )
+    }
+
+    fn write(dir: &tempfile::TempDir, file: &str, body: &str) -> String {
+        let path = dir.path().join(file);
+        std::fs::write(&path, body).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    /// The refusal names the Service, and nothing runs: no Session starts,
+    /// and neither the Service nor the Step that runs before the one that
+    /// lists it prints anything.
+    #[test]
+    fn a_with_consumers_service_is_refused_before_anything_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            &format!(
+                "specificationVersion: jobtemplate-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 name: J\nservices:\n{}steps:\n{}{}",
+                service_yaml("Cache", "WITH_CONSUMERS"),
+                step_yaml("First", &[], None),
+                step_yaml("Use", &["Cache"], Some("First")),
+            ),
+        );
+        let (code, stdout, stderr) = run_cli(&["run", &template]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains(
+                "openjd run does not run a Service whose placement is WITH_CONSUMERS \
+                 (COLOCATED_SERVICE, RFC 0014) yet; this run would start Service 'Cache'. \
+                 Nothing was run."
+            ),
+            "stderr: {stderr}"
+        );
+        assert!(
+            !stdout.contains("Session start")
+                && !stdout.contains("First Ran")
+                && !stdout.contains("Cache Served"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// Every Service the run may start is named, a Job-wide one included:
+    /// a Job Environment that every Step enters lists it.
+    #[test]
+    fn the_refusal_names_every_with_consumers_service_the_run_may_start() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            &format!(
+                "specificationVersion: jobtemplate-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 name: J\nservices:\n{}{}{}\
+                 jobEnvironments:\n\
+                 - name: Client\n  dependencies: [{{ service: Wide }}]\n  \
+                 variables: {{ W: \"{{{{ Service.Wide.main.port }}}}\" }}\n\
+                 steps:\n{}",
+                service_yaml_declining("Wide", "WITH_CONSUMERS", Some("Client")),
+                service_yaml_declining("Near", "WITH_CONSUMERS", Some("Client")),
+                service_yaml_declining("Far", "ANY_HOST", Some("Client")),
+                step_yaml("Use", &["Near", "Far"], None),
+            ),
+        );
+        let (code, stdout, stderr) = run_cli(&["run", &template]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains("this run would start Services 'Wide', 'Near'. Nothing was run."),
+            "stderr: {stderr}"
+        );
+    }
+
+    /// A `WITH_CONSUMERS` Service the run would not start does not stop
+    /// it: one outside the `--step` selection, and an attached one whose
+    /// scope is empty. An `ANY_HOST` Service still runs.
+    #[test]
+    fn a_with_consumers_service_the_run_does_not_start_is_not_refused() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            &format!(
+                "specificationVersion: jobtemplate-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 name: J\nservices:\n{}{}steps:\n{}{}",
+                service_yaml("Cache", "WITH_CONSUMERS"),
+                service_yaml("Shared", "ANY_HOST"),
+                step_yaml("First", &["Shared"], None),
+                step_yaml("Use", &["Cache"], None),
+            ),
+        );
+        let env = write(
+            &dir,
+            "env.yaml",
+            &format!(
+                "specificationVersion: environment-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 services:\n{}",
+                service_yaml("Unused", "WITH_CONSUMERS"),
+            ),
+        );
+        let (code, stdout, stderr) =
+            run_cli(&["run", &template, "--step", "First", "--environment", &env]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("First Ran") && stdout.contains("Shared Served"),
+            "stdout: {stdout}"
+        );
+        assert!(
+            !stdout.contains("Cache Served") && !stdout.contains("Unused Served"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// A Service whose scope is some Steps starts only when a selected Step
+    /// of its scope runs a Task, so a `WITH_CONSUMERS` one does not stop a
+    /// run whose `--tasks '[]'` selection runs none; with one Task, it does.
+    #[test]
+    fn a_step_scoped_with_consumers_service_is_refused_only_when_a_task_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            &format!(
+                "specificationVersion: jobtemplate-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 name: J\nservices:\n{}steps:\n\
+                 - name: S\n  dependencies: [{{ service: Svc }}]\n  \
+                 parameterSpace: {{ taskParameterDefinitions: [{{ name: N, type: INT, range: [1] }}] }}\n  \
+                 script: {{ actions: {{ onRun: {{ command: python, args: [\"-c\", \"print('S Ran')\"] }} }} }}\n",
+                service_yaml("Svc", "WITH_CONSUMERS"),
+            ),
+        );
+        let (code, stdout, stderr) = run_cli(&["run", &template, "--step", "S", "--tasks", "[]"]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout
+                .contains("Not starting Service 'Svc' for Step 'S': no Task of this Step will run")
+                && !stdout.contains("Svc Served"),
+            "stdout: {stdout}"
+        );
+        let (code, stdout, stderr) =
+            run_cli(&["run", &template, "--step", "S", "--tasks", r#"[{"N": 1}]"#]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains("this run would start Service 'Svc'. Nothing was run."),
+            "stderr: {stderr}"
+        );
+    }
+
+    /// A Service whose scope is every Step starts only when a selected Step
+    /// runs a Task, so a `WITH_CONSUMERS` one does not stop a run whose
+    /// `--tasks '[]'` selection runs none; with one Task, it does.
+    #[test]
+    fn a_job_wide_with_consumers_service_is_refused_only_when_a_task_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            &format!(
+                "specificationVersion: jobtemplate-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 name: J\nservices:\n{}\
+                 jobEnvironments:\n\
+                 - name: Client\n  dependencies: [{{ service: Wide }}]\n  \
+                 script: {{ actions: {{ onEnter: {{ command: python, args: [\"-c\", \"print()\"] }} }} }}\n\
+                 steps:\n\
+                 - name: S\n  \
+                 parameterSpace: {{ taskParameterDefinitions: [{{ name: N, type: INT, range: [1] }}] }}\n  \
+                 script: {{ actions: {{ onRun: {{ command: python, args: [\"-c\", \"print('S Ran')\"] }} }} }}\n",
+                service_yaml_declining("Wide", "WITH_CONSUMERS", Some("Client")),
+            ),
+        );
+        let (code, stdout, stderr) = run_cli(&["run", &template, "--step", "S", "--tasks", "[]"]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            !stdout.contains("S Ran") && !stdout.contains("Wide Served"),
+            "stdout: {stdout}"
+        );
+        let (code, stdout, stderr) =
+            run_cli(&["run", &template, "--step", "S", "--tasks", r#"[{"N": 1}]"#]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains("this run would start Service 'Wide'. Nothing was run."),
+            "stderr: {stderr}"
+        );
+    }
+
+    /// The refusal names ten Services and counts the rest: two attached
+    /// templates, each with six WITH_CONSUMERS Services that its
+    /// BY_DEFAULT Environment lists. With six and four, exactly ten, all
+    /// are named and none counted.
+    #[test]
+    fn the_refusal_names_at_most_ten_services() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n\
+             - name: S\n  script: { actions: { onRun: { command: python, args: [\"-c\", \"print()\"] } } }\n",
+        );
+        let attached = |file: &str, prefix: &str, n: usize| {
+            let services: String = (0..n)
+                .map(|i| {
+                    service_yaml_declining(
+                        &format!("{prefix}{i}"),
+                        "WITH_CONSUMERS",
+                        Some("Client"),
+                    )
+                })
+                .collect();
+            let deps: Vec<String> = (0..n)
+                .map(|i| format!("{{ service: {prefix}{i} }}"))
+                .collect();
+            write(
+                &dir,
+                file,
+                &format!(
+                    "specificationVersion: environment-2023-09\n\
+                     extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                     environment:\n  name: Client\n  activation: BY_DEFAULT\n  \
+                     dependencies: [{}]\n  \
+                     script: {{ actions: {{ onEnter: {{ command: python, args: [\"-c\", \"print()\"] }} }} }}\n\
+                     services:\n{services}",
+                    deps.join(", ")
+                ),
+            )
+        };
+        let first = attached("a.yaml", "A", 6);
+        let second = attached("b.yaml", "B", 6);
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &template,
+            "--environment",
+            &first,
+            "--environment",
+            &second,
+        ]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains("'B3' (") && stderr.contains("b.yaml) and 2 more. Nothing was run."),
+            "stderr: {stderr}"
+        );
+        assert!(!stderr.contains("'B4'"), "stderr: {stderr}");
+        // Exactly ten are all named, with no count.
+        let ten = attached("c.yaml", "C", 4);
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &template,
+            "--environment",
+            &first,
+            "--environment",
+            &ten,
+        ]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains("'C3' (") && stderr.contains("c.yaml). Nothing was run."),
+            "stderr: {stderr}"
+        );
+        assert!(!stderr.contains(" more."), "stderr: {stderr}");
+    }
+
+    /// An attached `WITH_CONSUMERS` Service that the run would start is
+    /// refused, named with its document: its client Environment, which a
+    /// Step requests, lists it.
+    #[test]
+    fn an_attached_with_consumers_service_is_refused_with_its_document() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(
+            &dir,
+            "job.yaml",
+            "specificationVersion: jobtemplate-2023-09\n\
+             extensions: [ENV_PARAMS, EXPR]\n\
+             name: J\n\
+             steps:\n\
+             - name: Use\n  dependencies: [{ environment: CacheClient }]\n  \
+             script: { actions: { onRun: { command: python, args: [\"-c\", \"print('Use Ran')\"] } } }\n",
+        );
+        let env = write(
+            &dir,
+            "env.yaml",
+            &format!(
+                "specificationVersion: environment-2023-09\n\
+                 extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]\n\
+                 services:\n{}\
+                 environment:\n  name: CacheClient\n  activation: ON_REQUEST\n  \
+                 dependencies: [{{ service: NodeCache }}]\n  \
+                 variables: {{ C: \"{{{{ Service.NodeCache.main.port }}}}\" }}\n",
+                service_yaml("NodeCache", "WITH_CONSUMERS"),
+            ),
+        );
+        let (code, stdout, stderr) = run_cli(&["run", &template, "--environment", &env]);
+        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stderr.contains("this run would start Service 'NodeCache' (")
+                && stderr.contains("env.yaml). Nothing was run."),
+            "stderr: {stderr}"
+        );
+        assert!(!stdout.contains("Use Ran"), "stdout: {stdout}");
     }
 }

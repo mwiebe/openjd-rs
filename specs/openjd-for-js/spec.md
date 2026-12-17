@@ -552,6 +552,20 @@ Sessions are excluded because they manage OS processes and filesystem I/O, which
 
 `getSupportedExtensions()` includes `SERVICE`, so `decodeJobTemplate` and `decodeEnvironmentTemplate` accept templates that declare it by default, with every validation rule of Template Schemas §9. `Job.toJSON()` then carries `services` and `externalServices`, each Service with the ENV_PARAMS fields a Step has (`environmentParameters`, `environmentStatuses`, `discardedHostRequirements`, see [above](#jobtojson-with-env_params)); there is no Service form of `Job.enteredJobEnvironments`, so a caller reads the Job Environments a Service enters from its `environmentStatuses` (the `ENTERED` rows of a scope other than `STEP`). `createJob` takes no Environment Templates, so no attached Service can satisfy an `externalServices` entry, and job creation fails for a template that has one (Template Schemas §1.2.2 item 2). `FunctionLibrary.default()` is built from `ExprProfile::current()`, which has no expression-level extensions, so the `SERVICE` additions to the library — the four string functions (`join_host_port`, `split_host_port`, `is_ipv4`, `is_ipv6`) and the `repr_sh(int)` / `repr_sh(list[int])` signatures — are not in it; a caller evaluating a `SERVICE` template's expressions standalone does not have them.
 
+### `ENV_DAEMON` extension (RFC 0014)
+
+`getSupportedExtensions()` includes `ENV_DAEMON`, so templates that declare it decode by default,
+with the validation rules of Template Schemas §4.6. A created `Job`'s Environments carry the
+daemon's `ports`, `healthCheck` and `restartPolicy`, and its `onDaemonRun`, `onDaemonHealthCheck`
+and `onWrapDaemon*` actions, in `toJSON()`, each omitted when absent. Nothing here runs a daemon.
+
+### `COLOCATED_SERVICE` extension (RFC 0014)
+
+`getSupportedExtensions()` includes `COLOCATED_SERVICE`, so templates that declare it decode by
+default, with the validation rules of Template Schemas §9.10 that need no Environment Template:
+`createJob` takes none, so the checks across documents are not made. A created `Job`'s Services
+carry `placement` in `toJSON()`, omitted when it is the default `ANY_HOST`.
+
 ## Size Budget
 
 Measured on the release build (`npm run build`, wasm-bindgen 0.2.129, 2026-10):

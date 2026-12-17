@@ -177,7 +177,8 @@ All template types use `#[serde(deny_unknown_fields)]`, so unexpected fields pro
 Fields that an extension adds, such as RFC 0009's `services`, are known fields of every
 document, so writing one without its extension is a validation error that names the extension
 (see validation.md), not an unknown field. serde decodes a present `null` as `None`, the same as
-an absent key, except for the keys that use `deserialize_present` (the ENV_PARAMS keys and every
+an absent key, except for the keys that use `deserialize_present` (the ENV_PARAMS keys, the ENV_DAEMON
+keys of `<Environment>` and `<EnvironmentActions>` (RFC 0014), and every
 key of a `<StepDependency>` but `enableIf`), where it is a decode error at the key. So before
 deserialization, in a document whose `extensions` do not list
 `SERVICE`, `mark_written_service_only_nulls` replaces each `SERVICE`-only key written as `null`

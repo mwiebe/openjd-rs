@@ -44,7 +44,13 @@ use tokio_util::sync::CancellationToken;
 use crate::action::{ActionMessage, ActionResult, ActionState};
 use crate::action_status::ActionStatus;
 use crate::cross_user_helper::run_via_helper;
+use crate::daemon::{
+    daemon_subject, spawn_supervisor, DaemonHandle, DaemonSpec, DaemonState, ResolvedDaemonAction,
+    Supervision, SupervisorContext,
+};
 use crate::embedded_files::{EmbeddedFiles, EmbeddedFilesScope};
+use crate::host_ports::HostPorts;
+use crate::subprocess::PidSlot;
 
 /// Notify period (in seconds) of the cross-user helper cancel command that
 /// [`Session::cancel_action`] or [`SessionCancelHandle::cancel`] sends after
@@ -357,6 +363,12 @@ pub(crate) struct CancelShared {
     run_gate: Option<Arc<crate::cross_user_helper::HelperRunGate>>,
     /// When true, a Canceled action result is reported as Failed.
     pub(crate) mark_failed: bool,
+    /// RFC 0014: whether a daemon that becomes FAILED cancels the
+    /// registered action, which then fails (Template Schemas §4.6 item 5):
+    /// set for a Task and an Environment's `onEnter` (or the hook that
+    /// wraps it), and never for an `onExit`, which runs to completion.
+    /// Cleared with each new registration.
+    cancel_on_daemon_failure: bool,
 }
 
 /// One cancelation target: the state a [`SessionCancelHandle`] delivers a
@@ -388,6 +400,7 @@ impl ActionCancelSlot {
                 cancel_method: None,
                 run_gate: None,
                 mark_failed: false,
+                cancel_on_daemon_failure: false,
             })),
             helper_routed,
             #[cfg(any(test, feature = "test-utils"))]
@@ -428,7 +441,14 @@ impl ActionCancelSlot {
         // substitute the action. Cleared here; recorded by
         // `set_cancel_method` once the action to run is resolved.
         shared.cancel_method = None;
+        shared.cancel_on_daemon_failure = false;
         run_gate
+    }
+
+    /// Mark the registered action as one a FAILED daemon cancels (see
+    /// [`CancelShared::cancel_on_daemon_failure`]).
+    pub(crate) fn set_cancel_on_daemon_failure(&self) {
+        self.lock().cancel_on_daemon_failure = true;
     }
 
     /// Record the effective action's cancel method. Called after
@@ -445,6 +465,7 @@ impl ActionCancelSlot {
         shared.cancel_method = None;
         shared.run_gate = None;
         shared.mark_failed = false;
+        shared.cancel_on_daemon_failure = false;
     }
 
     /// A handle that cancels whatever action is registered in this slot.
@@ -502,6 +523,11 @@ impl CancelFields {
     pub(crate) fn reset(&self) {
         self.slot.reset();
     }
+
+    /// See [`ActionCancelSlot::set_cancel_on_daemon_failure`].
+    pub(crate) fn set_cancel_on_daemon_failure(&self) {
+        self.slot.set_cancel_on_daemon_failure();
+    }
 }
 
 /// A thread-safe handle for cancelling a `Session`'s currently running
@@ -546,10 +572,37 @@ impl SessionCancelHandle {
         // action on the session thread) take the same lock, so the helper
         // pipe command, the time-limit send, and the token cancel are all
         // guaranteed to refer to the same action.
-        let mut shared = self
+        let shared = self
             .shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.deliver(shared, time_limit, mark_action_failed)
+    }
+
+    /// RFC 0014: cancel the registered action, which then fails, if it is
+    /// one a FAILED daemon cancels — a Task or an `onEnter` (Template
+    /// Schemas §4.6 item 5). Decided under the same lock as the delivery,
+    /// so it cannot cancel an action registered after the decision.
+    /// Returns `true` if an action was canceled.
+    pub(crate) fn cancel_for_daemon_failure(&self) -> bool {
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !shared.cancel_on_daemon_failure {
+            return false;
+        }
+        self.deliver(shared, None, true)
+    }
+
+    /// Deliver a cancel to the action registered in `shared`, whose lock
+    /// the caller holds. See [`cancel`](Self::cancel).
+    fn deliver(
+        &self,
+        mut shared: std::sync::MutexGuard<'_, CancelShared>,
+        time_limit: Option<Duration>,
+        mark_action_failed: bool,
+    ) -> bool {
         let Some(token) = shared.token.clone() else {
             return false;
         };
@@ -822,6 +875,57 @@ pub struct Session {
     limits: crate::limits::SessionLimits,
     /// See [`SessionConfig::log_tag`].
     log_tag: Option<String>,
+    /// RFC 0014 (`ENV_DAEMON`): the daemons of the entered Environments, in
+    /// the order the Session entered them.
+    daemons: Vec<DaemonHandle>,
+    /// RFC 0014: the numbers allocated to each entered Environment's
+    /// `ports`, in declaration order, until the Session exits it.
+    daemon_ports: HashMap<EnvironmentIdentifier, Vec<DaemonPort>>,
+    /// The record of the port numbers in use on the host, which daemon
+    /// ports are allocated from. See [`Session::with_host_ports`].
+    host_ports: HostPorts,
+    /// Bumped by every daemon supervisor on each change of its state, so the
+    /// Session can wait for a change of any daemon's.
+    daemon_changes: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The first daemon the Session saw FAILED, `(Environment, reason)`.
+    /// Kept after the daemon's Environment is exited, since the Session has
+    /// failed (Template Schemas §4.6 item 5).
+    daemon_failure: Option<(String, String)>,
+    /// The first daemon that became FAILED, `(Environment, reason)`, as its
+    /// supervisor records it: a Service Session's `onRun` driver watches it
+    /// (§4.6 item 11).
+    daemon_failed: Arc<tokio::sync::watch::Sender<Option<(String, String)>>>,
+    /// Every value the Session or its daemons were asked to redact, which
+    /// every action's output filter reads line by line (RFC 0014 §4.6 item
+    /// 7: a daemon runs alongside the other actions). A superset of
+    /// `redacted_values`.
+    daemon_redactions: crate::action_filter::LiveRedactions,
+}
+
+/// The most `ports` an Environment's daemon may declare (Template Schemas
+/// §4.6 constraint 3).
+const MAX_DAEMON_PORTS: usize = 10;
+
+/// The most port names a daemon's `TCP_CONNECT` health check may give
+/// (Template Schemas §4.6 constraint 4, after §9.4 item 2).
+const MAX_HEALTH_CHECK_PORTS: usize = 10;
+
+/// One allocated port of an Environment's daemon (RFC 0014).
+#[derive(Debug, Clone)]
+struct DaemonPort {
+    name: String,
+    protocol: openjd_model::job::ServicePortProtocol,
+    number: u16,
+}
+
+/// What a wait for the daemons to be READY ended with.
+enum DaemonGate {
+    /// No daemon holds the Session back.
+    Clear,
+    /// The wait was canceled through the Session's cancel slot, or by the
+    /// Session-wide cancel token. `mark_failed` is the cancel's
+    /// `mark_action_failed`.
+    Canceled { mark_failed: bool },
 }
 
 impl Session {
@@ -871,6 +975,13 @@ impl Session {
             limits: crate::limits::SessionLimits::default(),
             echo_openjd_directives: true, // matches default in production config
             log_tag: None,
+            daemons: Vec::new(),
+            daemon_ports: HashMap::new(),
+            host_ports: HostPorts::new(),
+            daemon_changes: Arc::new(tokio::sync::watch::channel(0).0),
+            daemon_failure: None,
+            daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
+            daemon_redactions: Default::default(),
         }
     }
 
@@ -1158,7 +1269,82 @@ impl Session {
             echo_openjd_directives: config.echo_openjd_directives,
             limits: config.limits,
             log_tag: config.log_tag,
+            daemons: Vec::new(),
+            daemon_ports: HashMap::new(),
+            host_ports: HostPorts::new(),
+            daemon_changes: Arc::new(tokio::sync::watch::channel(0).0),
+            daemon_failure: None,
+            daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
+            daemon_redactions: Default::default(),
         })
+    }
+
+    /// Allocate the daemons' `ports` (RFC 0014) from `ports`, the record of
+    /// the numbers in use on the host, instead of a record of this Session's
+    /// own. Give every Session on the host the same record, and record in it
+    /// every number allocated outside the Sessions, such as a Service
+    /// Session's ports ([`HostPorts::reserve`]), so that no daemon is given
+    /// a number in use (Template Schemas §4.6.1). Call it before entering an
+    /// Environment.
+    #[must_use]
+    pub fn with_host_ports(mut self, ports: HostPorts) -> Self {
+        self.set_host_ports(ports);
+        self
+    }
+
+    /// See [`with_host_ports`](Self::with_host_ports).
+    pub(crate) fn set_host_ports(&mut self, ports: HostPorts) {
+        self.host_ports = ports;
+    }
+
+    /// The state of the daemon of the entered Environment `identifier`
+    /// (RFC 0014), or `None` when that Environment defines no daemon or is
+    /// not entered.
+    pub fn daemon_state(&self, identifier: &str) -> Option<DaemonState> {
+        self.daemons
+            .iter()
+            .find(|d| d.identifier == identifier)
+            .map(|d| d.supervision().public())
+    }
+
+    /// Tell the Session that it has begun to exit the entered Environment
+    /// `identifier` and every Environment entered after it (Template Schemas
+    /// §4.6 item 6), before exiting them one by one with
+    /// [`exit_environment`](Self::exit_environment). From now on their
+    /// daemons are not supervised: a daemon that is not READY is canceled at
+    /// once, a pending relaunch is dropped, and nothing a daemon does is a
+    /// failure. A READY daemon runs on until its Environment is exited. The
+    /// daemons of the Environments entered before `identifier` stay
+    /// supervised. [`exit_environment`](Self::exit_environment) does this
+    /// for the Environment it exits; call this first when exiting several,
+    /// so that an earlier one's daemon is not supervised while the later
+    /// ones exit. An exit with `keep_session_running` false does it for
+    /// every entered Environment.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::UnknownEnvironment`] when `identifier` is not entered.
+    pub fn begin_environment_exit(
+        &mut self,
+        identifier: &EnvironmentIdentifier,
+    ) -> Result<(), SessionError> {
+        let Some(position) = self
+            .environments_entered
+            .iter()
+            .position(|id| id == identifier)
+        else {
+            return Err(SessionError::UnknownEnvironment {
+                identifier: identifier.clone(),
+            });
+        };
+        let exiting: HashSet<&EnvironmentIdentifier> =
+            self.environments_entered[position..].iter().collect();
+        for daemon in &self.daemons {
+            if exiting.contains(&daemon.identifier) {
+                daemon.begin_exit();
+            }
+        }
+        Ok(())
     }
 
     /// Replace the session's path mapping rules, keeping the order given.
@@ -1322,12 +1508,15 @@ impl Session {
     /// The session's lifecycle state.
     ///
     /// `ReadyEnding` is derived: it is the stored `Ready` state while the
-    /// session is ending-only (spec § Brittle Sessions). Every state check
-    /// in this type goes through here, so ending-only mode has one source of
-    /// truth.
+    /// session is ending-only (spec § Brittle Sessions), or once a daemon
+    /// of an entered Environment is FAILED (RFC 0014: the Session has
+    /// failed). Every state check in this type goes through here, so
+    /// ending-only mode has one source of truth.
     pub fn state(&self) -> SessionState {
         match self.state {
-            StoredState::Ready if self.ending_only => SessionState::ReadyEnding,
+            StoredState::Ready if self.ending_only || self.failed_daemon().is_some() => {
+                SessionState::ReadyEnding
+            }
             StoredState::Ready => SessionState::Ready,
             StoredState::Running => SessionState::Running,
             StoredState::Canceling => SessionState::Canceling,
@@ -1399,8 +1588,23 @@ impl Session {
     pub fn redact(&self, text: &str) -> String {
         // Sort by length descending so longer matches are replaced first,
         // preventing partial replacements when values overlap (e.g. "FOOBAR" and "BAR").
-        let mut vals: Vec<&str> = self.redacted_values.iter().map(|s| s.as_str()).collect();
-        vals.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        // RFC 0014: with the values the Session's daemons asked to redact,
+        // as they are now.
+        let daemon_values = self
+            .daemon_redactions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .to_vec();
+        let mut vals: Vec<&str> = self
+            .redacted_values
+            .iter()
+            .map(String::as_str)
+            .chain(daemon_values.iter().map(String::as_str))
+            .filter(|v| !v.is_empty())
+            .collect();
+        vals.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        vals.dedup();
         let mut result = text.to_string();
         for val in vals {
             result = result.replace(val, "********");
@@ -1533,6 +1737,13 @@ impl Session {
                 return Err(SessionError::SessionCanceled);
             }
         }
+        // RFC 0014: a FAILED daemon has failed the Session for good.
+        if let Some((environment, reason)) = self.failed_daemon() {
+            return Err(SessionError::EnvironmentDaemonFailed {
+                environment,
+                reason,
+            });
+        }
         // The stored state is already `Ready`: clearing the flag is all
         // that takes the session from `ReadyEnding` to `Ready`.
         self.ending_only = false;
@@ -1618,6 +1829,26 @@ impl Session {
     fn cleanup_with_delays(&mut self, delays: &[Duration]) {
         if self.cleanup_called {
             return;
+        }
+        // RFC 0014: a daemon whose Environment was not exited is killed now,
+        // with its health check's invocation, and then its numbers are
+        // released.
+        if !self.daemons.is_empty() {
+            session_log!(
+                warn,
+                &self.session_id,
+                LogContent::PROCESS_CONTROL,
+                "Cleaning up with {} daemon(s) whose Environment was not exited; killing them",
+                self.daemons.len()
+            );
+            for daemon in &self.daemons {
+                daemon.kill_now();
+            }
+            self.daemons.clear();
+        }
+        let identifiers: Vec<_> = self.daemon_ports.keys().cloned().collect();
+        for id in identifiers {
+            self.release_daemon_ports(&id);
         }
         self.cleanup_called = true;
 
@@ -1772,6 +2003,9 @@ impl Session {
     /// [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN) bytes, so
     /// path mapping refuses it. These are raised before any state for the
     /// Environment is recorded, and change nothing.
+    /// [`SessionError::EnvironmentDaemonFailed`] once the daemon of an
+    /// entered Environment is FAILED (RFC 0014), which makes the Session
+    /// ending-only; see `specs/sessions/daemons.md`.
     ///
     /// Any other error fails the action and makes the session ending-only;
     /// the environment stays entered, so the caller must still exit it (it
@@ -1865,6 +2099,25 @@ impl Session {
         os_env_vars: Option<&HashMap<String, String>>,
         profile: Option<&openjd_model::ModelProfile>,
     ) -> Result<(String, String), SessionError> {
+        self.enter_environment_impl(env, resolved_symtab, identifier, os_env_vars, profile, 0)
+            .await
+    }
+
+    /// [`enter_environment_with_profile`](Self::enter_environment_with_profile),
+    /// for an entry whose daemon (RFC 0014) has used `restarts_used`
+    /// restarts already: 0 for a new entry, and the count so far for a
+    /// re-entry (Template Schemas §4.6 item 4).
+    #[allow(clippy::too_many_arguments)]
+    async fn enter_environment_impl(
+        &mut self,
+        env: &Environment,
+        resolved_symtab: &openjd_expr::SerializedSymbolTable,
+        identifier: Option<&str>,
+        os_env_vars: Option<&HashMap<String, String>>,
+        profile: Option<&openjd_model::ModelProfile>,
+        restarts_used: u64,
+    ) -> Result<(String, String), SessionError> {
+        self.refuse_after_daemon_failure()?;
         if self.state() != SessionState::Ready {
             return Err(SessionError::InvalidState {
                 expected: vec![SessionState::Ready],
@@ -1914,6 +2167,20 @@ impl Session {
             .map(|table| self.environment_parameter_symbols(&env.name, table))
             .transpose()?;
 
+        // RFC 0014 (Template Schemas §4.6 item 2): no Environment is entered
+        // while the daemon of one entered before it is not READY.
+        if let DaemonGate::Canceled { .. } = self.wait_for_daemons().await? {
+            let banner = format!("Entering Environment: {}", env.name);
+            return Err(self.fail_action_before_start(
+                &banner,
+                SessionError::Runtime(format!(
+                    "canceled while waiting for a daemon to be READY before entering \
+                     Environment '{}'",
+                    env.name
+                )),
+            ));
+        }
+
         let identifier = match identifier {
             Some(id) => id.to_string(),
             None => format!("{}:{}", self.session_id, uuid::Uuid::new_v4().simple()),
@@ -1928,6 +2195,9 @@ impl Session {
             description: env.description.clone(),
             script: env.script.clone(),
             variables: env.variables.clone(),
+            ports: env.ports.clone(),
+            health_check: env.health_check.clone(),
+            restart_policy: env.restart_policy.clone(),
             resolved_symtab: base_symtab,
             dependencies: env.dependencies.clone(),
         };
@@ -1965,10 +2235,18 @@ impl Session {
                 Ok(symtab) => symtab,
                 Err(e) => return Err(self.fail_action_before_start(&banner, e)),
             };
+        // RFC 0014 (§4.6 item 1): the daemon's port numbers are allocated
+        // before any of the Environment's format strings resolves, and are
+        // its own `Env.Port.*`, beside its `Env.Param.*`.
+        let port_symbols = match self.allocate_daemon_ports(&identifier, env) {
+            Ok(layer) => layer,
+            Err(e) => return Err(self.fail_action_before_start(&banner, e)),
+        };
+        let own_layer = merge_layers(env_param_symbols, port_symbols);
         // Set static variables. All of them resolve before any is set, so a
         // failure sets none of them, as in the Python runtime. They resolve
-        // in the Environment's own scope, with its Env.Param.*.
-        let own_symtab = with_layer(&symtab, env_param_symbols.as_ref());
+        // in the Environment's own scope, with its Env.Param.* and Env.Port.*.
+        let own_symtab = with_layer(&symtab, own_layer.as_ref());
         let variables =
             match self.resolve_variables(env.variables.as_ref(), &own_symtab, Some(&lib)) {
                 Ok(variables) => variables,
@@ -1996,6 +2274,9 @@ impl Session {
             let cancel_token = self.new_action_cancel_token();
             let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
             let run_gate = self.cancel.set_action(cancel_token.clone(), cancel_tx);
+            // RFC 0014 (§4.6 item 5): an earlier daemon that becomes FAILED
+            // cancels this onEnter, which fails.
+            self.cancel_on_daemon_failure();
 
             let env_vars = self.evaluate_env_vars(os_env_vars);
             let mut action_symtab = symtab.clone();
@@ -2036,7 +2317,7 @@ impl Session {
                         env.script
                             .as_ref()
                             .and_then(|s| s.embedded_files.as_deref()),
-                        &with_layer(&action_symtab, env_param_symbols.as_ref()),
+                        &with_layer(&action_symtab, own_layer.as_ref()),
                         Some(&lib),
                     )
                     .map_err(|e| self.fail_action_setup(e))?;
@@ -2077,7 +2358,7 @@ impl Session {
             }
 
             // Unwrapped, the onEnter runs in this Environment's own scope.
-            if let (None, Some(layer)) = (&wrap_action, &env_param_symbols) {
+            if let (None, Some(layer)) = (&wrap_action, &own_layer) {
                 action_symtab.merge_from(layer);
             }
 
@@ -2122,6 +2403,7 @@ impl Session {
             .with_limits(self.limits)
             .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
             .with_shared_redactions(self.shared_redactions.clone())
+            .with_live_redactions(self.daemon_redactions.clone())
             .with_session_tag(self.log_tag.clone())
             .with_cancel_token(cancel_token)
             .with_cancel_request_rx(cancel_rx);
@@ -2161,10 +2443,21 @@ impl Session {
             let result = result?;
 
             if result.state != ActionState::Success {
+                // RFC 0014 (§4.6 item 5): an earlier daemon that became
+                // FAILED canceled this onEnter; say so.
+                self.note_daemon_failure_on_action();
+                let reason = match self.failed_daemon() {
+                    Some((environment, reason)) => format!(
+                        "{}; canceled: {} is FAILED: {reason}",
+                        format_exit_code(result.exit_code),
+                        daemon_subject(&environment)
+                    ),
+                    None => format_exit_code(result.exit_code),
+                };
                 return Err(SessionError::EnvironmentScriptFailed {
                     name: env.name.clone(),
                     action: "onEnter".into(),
-                    reason: format_exit_code(result.exit_code),
+                    reason,
                 });
             }
             result.stdout.clone()
@@ -2189,6 +2482,24 @@ impl Session {
 
             String::new()
         };
+
+        // RFC 0014 (§4.6 item 1): the daemon is launched once onEnter has
+        // succeeded, or, with no onEnter, once the variables are set. It is
+        // supervised from now on; the next Environment and the next Task
+        // wait for it to be READY. A daemon that cannot be prepared has
+        // failed the Environment.
+        if env.defines_daemon() {
+            if let Err(e) = self.start_daemon(
+                &identifier,
+                &symtab,
+                own_layer.as_ref(),
+                &lib,
+                os_env_vars,
+                restarts_used,
+            ) {
+                return Err(self.fail_action_setup(e));
+            }
+        }
 
         Ok((identifier, output))
     }
@@ -2272,6 +2583,30 @@ impl Session {
         keep_session_running: bool,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError> {
+        let result = self
+            .exit_environment_impl(
+                identifier,
+                resolved_symtab,
+                keep_session_running,
+                os_env_vars,
+            )
+            .await;
+        // RFC 0014 (§4.6.1): the daemon's numbers are released once the
+        // Environment's onExit has run, whatever it did, and not when the
+        // exit was refused before the Environment was removed.
+        if !self.environments.contains_key(identifier) {
+            self.release_daemon_ports(identifier);
+        }
+        result
+    }
+
+    async fn exit_environment_impl(
+        &mut self,
+        identifier: &EnvironmentIdentifier,
+        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        keep_session_running: bool,
+        os_env_vars: Option<&HashMap<String, String>>,
+    ) -> Result<String, SessionError> {
         if !matches!(
             self.state(),
             SessionState::Ready | SessionState::ReadyEnding
@@ -2301,6 +2636,17 @@ impl Session {
             });
         }
 
+        // RFC 0014 (§4.6 item 6): a Session that is ending exits every
+        // Environment, so none of their daemons is supervised from now on;
+        // and this Environment's daemon is canceled, and waited for, before
+        // its onExit.
+        if !keep_session_running {
+            for daemon in &self.daemons {
+                daemon.begin_exit();
+            }
+        }
+        self.stop_daemon(identifier).await;
+
         // ENV_PARAMS: the onExit binds the values the Environment was
         // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now:
         // the exit-time symbol table's `Env.Param.*` / `Env.RawParam.*` entries are
@@ -2308,8 +2654,9 @@ impl Session {
         // This rebuilds the symbols enter built from the same stored values.
         // It cannot fail here once enter succeeded: the only step that reads
         // more than the values is path mapping, which reads the current
-        // rules, and it fails only on the unmapped value's length.
-        let env_param_symbols = self.stored_environment_parameter_symbols(identifier)?;
+        // rules, and it fails only on the unmapped value's length. RFC 0014:
+        // with the numbers of the daemon's ports.
+        let env_param_symbols = self.stored_own_scope_symbols(identifier)?;
 
         // Evaluate env vars BEFORE removing from tracking (matching Python)
         // Box to keep off the async state machine — see run_task for rationale.
@@ -2532,6 +2879,7 @@ impl Session {
             .with_limits(self.limits)
             .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
             .with_shared_redactions(self.shared_redactions.clone())
+            .with_live_redactions(self.daemon_redactions.clone())
             .with_session_tag(self.log_tag.clone())
             .with_cancel_token(cancel_token)
             .with_cancel_request_rx(cancel_rx);
@@ -2643,6 +2991,7 @@ impl Session {
         resolved_symtab: &openjd_expr::SerializedSymbolTable,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<ActionResult, SessionError> {
+        self.refuse_after_daemon_failure()?;
         if self.state() != SessionState::Ready {
             return Err(SessionError::InvalidState {
                 expected: vec![SessionState::Ready],
@@ -2658,6 +3007,11 @@ impl Session {
                 symbol: shortened(symbol).into_owned(),
             });
         }
+        // RFC 0014 (Template Schemas §4.6 item 2): no Task starts while a
+        // daemon of an entered Environment is not READY.
+        if let DaemonGate::Canceled { mark_failed } = self.wait_for_daemons().await? {
+            return Ok(self.task_canceled_before_start(mark_failed));
+        }
 
         self.action.reset();
         self.state = StoredState::Running;
@@ -2672,6 +3026,9 @@ impl Session {
         let cancel_token = self.new_action_cancel_token();
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
         let run_gate = self.cancel.set_action(cancel_token.clone(), cancel_tx);
+        // RFC 0014 (§4.6 item 5): a daemon that becomes FAILED cancels the
+        // Task, which fails.
+        self.cancel_on_daemon_failure();
 
         let env_vars = self.evaluate_env_vars(os_env_vars);
         let mut action_symtab = symtab.clone();
@@ -2798,6 +3155,7 @@ impl Session {
         .with_limits(self.limits)
         .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
         .with_shared_redactions(self.shared_redactions.clone())
+        .with_live_redactions(self.daemon_redactions.clone())
         .with_session_tag(self.log_tag.clone())
         .with_cancel_token(cancel_token)
         .with_cancel_request_rx(cancel_rx);
@@ -2865,6 +3223,9 @@ impl Session {
             .await;
         self.cross_user.helper = runner.take_helper();
         let result = result?;
+        if result.state != ActionState::Success {
+            self.note_daemon_failure_on_action();
+        }
 
         Ok(ActionResult {
             state: result.state,
@@ -2957,9 +3318,12 @@ impl Session {
             cancel_method,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: self.debug_collect_stdout,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new(
             &self.session_id,
@@ -3039,9 +3403,12 @@ impl Session {
             cancel_method,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: self.debug_collect_stdout,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         let helper = self
@@ -3189,7 +3556,20 @@ impl Session {
 
     /// Record values to redact from subsequent output.
     pub(crate) fn add_redacted_values(&mut self, values: impl IntoIterator<Item = String>) {
-        self.redacted_values.extend(values);
+        for value in values {
+            self.add_redacted_value(value);
+        }
+    }
+
+    /// Record one value to redact from subsequent output, and from the
+    /// output of a daemon that runs now (RFC 0014), which reads the
+    /// Session's live list as it filters each line.
+    fn add_redacted_value(&mut self, value: String) {
+        self.daemon_redactions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(value.clone());
+        self.redacted_values.insert(value);
     }
 
     /// The embedded-files helper for one scope, configured for this session.
@@ -3228,23 +3608,31 @@ impl Session {
         cancel_token: CancellationToken,
         cancel_rx: tokio::sync::watch::Receiver<Option<Duration>>,
     ) -> crate::runner::ScriptRunnerBase {
-        let mut base = crate::runner::ScriptRunnerBase::new(
-            &self.session_id,
-            self.working_directory.clone(),
-            self.files_directory.clone(),
-            self.cross_user.user.clone(),
-        );
-        base.redactions_enabled = self.redactions_enabled();
-        base.debug_collect_stdout = self.debug_collect_stdout;
-        base.echo_openjd_directives = self.echo_openjd_directives;
-        base.limits = self.limits;
-        base.initial_redacted_values = self.redacted_values.iter().cloned().collect();
-        base.shared_redactions = self.shared_redactions.clone();
-        base.session_tag = self.log_tag.clone();
-        base.cancel_token = cancel_token;
-        base.cancel_request_rx = Some(cancel_rx);
-        base.helpers_directory = self.cross_user.helpers_dir.clone();
-        base
+        self.detached_runner_factory().base(cancel_token, cancel_rx)
+    }
+
+    /// A [`DetachedRunnerFactory`] with this session's runner settings, as
+    /// they are now, for a runner made later away from the Session: by a
+    /// daemon's supervisor (RFC 0014), once per instance.
+    pub(crate) fn detached_runner_factory(&self) -> DetachedRunnerFactory {
+        DetachedRunnerFactory {
+            session_id: self.session_id.clone(),
+            working_directory: self.working_directory.clone(),
+            files_directory: self.files_directory.clone(),
+            user: self.cross_user.user.clone(),
+            redactions_enabled: self.redactions_enabled(),
+            debug_collect_stdout: self.debug_collect_stdout,
+            echo_openjd_directives: self.echo_openjd_directives,
+            limits: self.limits,
+            initial_redacted_values: self.redacted_values.iter().cloned().collect(),
+            shared_redactions: self.shared_redactions.clone(),
+            live_redactions: self.daemon_redactions.clone(),
+            session_tag: self.log_tag.clone(),
+            helpers_directory: self.cross_user.helpers_dir.clone(),
+            helper_path: self.cross_user.helper_path.clone(),
+            #[cfg(any(test, feature = "test-utils"))]
+            before_helper_run_hook: self.cancel.slot.before_helper_run_hook.clone(),
+        }
     }
 
     /// Return the cross-user helper taken by [`new_runner_base`](Self::new_runner_base).
@@ -3264,22 +3652,7 @@ impl Session {
     /// [`new_detached_runner_base`](Self::new_detached_runner_base) and drop
     /// the runner when the action is over, which shuts the helper down.
     pub(crate) fn spawn_detached_helper(&self) -> Result<Option<DetachedHelper>, SessionError> {
-        let (Some(user), Some(path)) = (&self.cross_user.user, &self.cross_user.helper_path) else {
-            return Ok(None);
-        };
-        if user.is_process_user() {
-            return Ok(None);
-        }
-        #[cfg(unix)]
-        let (helper, cancel_writer) = CrossUserHelper::spawn(path, user.as_ref())?;
-        #[cfg(windows)]
-        let (helper, cancel_writer) = CrossUserHelperWin::spawn(path, user.as_ref())?;
-        let auth_token = helper.auth_token().to_string();
-        Ok(Some(DetachedHelper {
-            helper,
-            cancel_writer,
-            auth_token,
-        }))
+        self.detached_runner_factory().spawn_helper()
     }
 
     /// Like [`new_runner_base`](Self::new_runner_base), but for an action that
@@ -3302,23 +3675,8 @@ impl Session {
         ActionCancelSlot,
         Option<(Arc<std::fs::File>, String)>,
     ) {
-        let mut base = self.runner_base_without_helper(cancel_token, cancel_rx);
-        #[allow(unused_mut, reason = "set only with test-utils")]
-        let mut slot = ActionCancelSlot::new(helper.is_some());
-        #[cfg(any(test, feature = "test-utils"))]
-        {
-            slot.before_helper_run_hook = self.cancel.slot.before_helper_run_hook.clone();
-        }
-        let handle_route = helper.map(|h| {
-            let DetachedHelper {
-                helper,
-                cancel_writer,
-                auth_token,
-            } = h;
-            base.helper = Some(helper);
-            (Arc::new(cancel_writer), auth_token)
-        });
-        (base, slot, handle_route)
+        self.detached_runner_factory()
+            .detached(cancel_token, cancel_rx, helper)
     }
 
     /// The scope a wrap hook resolves against before the wrapping
@@ -3368,7 +3726,7 @@ impl Session {
                 name: env.name.clone(),
                 resolved_symtab: env.resolved_symtab.clone(),
                 let_bindings: script.let_bindings.clone(),
-                env_param_symbols: self.stored_environment_parameter_symbols(id)?,
+                env_param_symbols: self.stored_own_scope_symbols(id)?,
             },
             library: self.env_library(id),
             embedded_files: script.embedded_files.clone(),
@@ -3513,7 +3871,7 @@ impl Session {
                         changes.insert(key, Some(value.clone()));
                     }
                 }
-                self.redacted_values.insert(value);
+                self.add_redacted_value(value);
             }
             ActionMessage::ServiceReady(_) => {
                 // RFC 0009: honored only from a Service's onRun (see
@@ -4381,7 +4739,7 @@ impl Session {
             name: env.name.clone(),
             resolved_symtab: env.resolved_symtab.clone(),
             let_bindings: script.let_bindings.clone(),
-            env_param_symbols: self.stored_environment_parameter_symbols(id)?,
+            env_param_symbols: self.stored_own_scope_symbols(id)?,
         };
         Ok(Some((scope, action)))
     }
@@ -4436,6 +4794,970 @@ impl Session {
     }
 }
 
+/// RFC 0014 (`ENV_DAEMON`): the parts of the daemon runtime that need the
+/// Session itself. The supervisor of each daemon is in `daemon.rs`.
+impl Session {
+    /// The record of the first daemon that became FAILED, for a Service
+    /// Session's `onRun` driver (§4.6 item 11).
+    pub(crate) fn daemon_failure_watch(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<(String, String)>> {
+        self.daemon_failed.subscribe()
+    }
+
+    /// Begin the exit of every daemon (§4.6 item 6): for a Service Session
+    /// that is ending (item 11).
+    pub(crate) fn begin_exit_of_every_daemon(&self) {
+        for daemon in &self.daemons {
+            daemon.begin_exit();
+        }
+    }
+
+    /// Wait for every daemon of the entered Environments to be READY
+    /// (§4.6 item 2), for a Service Session's `onEnter` and `onRun`
+    /// (item 11).
+    ///
+    /// # Errors
+    ///
+    /// As [`wait_for_daemons`](Self::wait_for_daemons), and
+    /// [`SessionError::Runtime`] when the wait is canceled.
+    pub(crate) async fn wait_for_daemons_ready(&mut self) -> Result<(), SessionError> {
+        match self.wait_for_daemons().await? {
+            DaemonGate::Clear => Ok(()),
+            DaemonGate::Canceled { .. } => Err(SessionError::Runtime(
+                "canceled while waiting for a daemon to be READY".to_string(),
+            )),
+        }
+    }
+
+    /// The first daemon seen FAILED, `(Environment, reason)`, if any.
+    pub(crate) fn failed_daemon(&self) -> Option<(String, String)> {
+        self.daemon_failure.clone().or_else(|| {
+            self.daemons.iter().find_map(|d| match d.supervision() {
+                Supervision::Failed { reason } => Some((d.environment.clone(), reason)),
+                _ => None,
+            })
+        })
+    }
+
+    /// Refuse a call that would start something, once a daemon is FAILED
+    /// (Template Schemas §4.6 item 5: the Session has failed). The Session
+    /// is made ending-only, and only `exit_environment` and `cleanup` are
+    /// left. A call made while an action runs is left to the state check.
+    fn refuse_after_daemon_failure(&mut self) -> Result<(), SessionError> {
+        if self.state != StoredState::Ready {
+            return Ok(());
+        }
+        match self.failed_daemon() {
+            Some((environment, reason)) => {
+                self.daemon_failure
+                    .get_or_insert_with(|| (environment.clone(), reason.clone()));
+                self.ending_only = true;
+                Err(SessionError::EnvironmentDaemonFailed {
+                    environment,
+                    reason,
+                })
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Mark the action just registered in the cancel slot as one a FAILED
+    /// daemon cancels (§4.6 item 5). A daemon that became FAILED after the
+    /// wait for the daemons, before the mark, found nothing to cancel, so
+    /// that case is checked here and the action canceled now, before its
+    /// process starts.
+    pub(crate) fn cancel_on_daemon_failure(&mut self) {
+        self.cancel.set_cancel_on_daemon_failure();
+        if self.failed_daemon().is_some() {
+            self.cancel_handle().cancel_for_daemon_failure();
+        }
+    }
+
+    /// After an action that did not succeed: if a daemon is FAILED, which
+    /// canceled it (§4.6 item 5), say so in the action's fail message.
+    fn note_daemon_failure_on_action(&mut self) {
+        if let Some((environment, reason)) = self.failed_daemon() {
+            if self.action.fail_message.is_none() {
+                self.action.fail_message = Some(format!(
+                    "{} is FAILED: {reason}",
+                    daemon_subject(&environment)
+                ));
+                self.notify_callback();
+            }
+        }
+    }
+
+    /// Wait until no daemon of an entered Environment holds the Session
+    /// back (§4.6 item 2): each is READY, or the Session has begun to exit
+    /// its Environment. On the way, re-enter an Environment whose daemon
+    /// failed before it was READY (item 4). The wait is an action of the
+    /// Session's: a cancel through its cancel slot or cancel handle, or of
+    /// the Session-wide token, ends it with [`DaemonGate::Canceled`].
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::EnvironmentDaemonFailed`] when a daemon is FAILED,
+    /// which makes the Session ending-only; an error of a re-entry's
+    /// `onExit` or `onEnter`, as from
+    /// [`exit_environment`](Self::exit_environment) and
+    /// [`enter_environment`](Self::enter_environment).
+    fn wait_for_daemons(
+        &mut self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<DaemonGate, SessionError>> + Send + '_>,
+    > {
+        // Boxed, as a `Send` future: a re-entry enters the Environment
+        // again, which waits here first, so the future would otherwise
+        // contain itself.
+        Box::pin(self.wait_for_daemons_unboxed())
+    }
+
+    /// See [`wait_for_daemons`](Self::wait_for_daemons).
+    async fn wait_for_daemons_unboxed(&mut self) -> Result<DaemonGate, SessionError> {
+        if self.daemons.is_empty() {
+            return Ok(DaemonGate::Clear);
+        }
+        let mut changes = self.daemon_changes.subscribe();
+        let mut announced: Option<String> = None;
+        loop {
+            // Mark the current count seen before reading the states, so a
+            // change after the reading wakes the wait below. One reading of
+            // every state decides this pass: a daemon that becomes FAILED
+            // between two readings would otherwise read as neither failed
+            // nor holding the Session back.
+            changes.borrow_and_update();
+            let states: Vec<Supervision> =
+                self.daemons.iter().map(DaemonHandle::supervision).collect();
+            if let Some((index, Supervision::Failed { reason })) = states
+                .iter()
+                .enumerate()
+                .find(|(_, state)| matches!(state, Supervision::Failed { .. }))
+            {
+                let environment = self.daemons[index].environment.clone();
+                self.daemon_failure
+                    .get_or_insert_with(|| (environment, reason.clone()));
+            }
+            self.refuse_after_daemon_failure()?;
+            if let Some(index) = states
+                .iter()
+                .position(|state| matches!(state, Supervision::Reenter { .. }))
+            {
+                self.reenter_daemon_environment(index).await?;
+                continue;
+            }
+            let Some(holding) = states
+                .iter()
+                .position(Supervision::holds_the_session)
+                .map(|index| self.daemons[index].environment.clone())
+            else {
+                return Ok(DaemonGate::Clear);
+            };
+            if announced.as_deref() != Some(holding.as_str()) {
+                session_log!(
+                    info,
+                    &self.session_id,
+                    LogContent::PROCESS_CONTROL,
+                    "Waiting for {} to be READY",
+                    daemon_subject(&holding)
+                );
+                announced = Some(holding);
+            }
+            let token = self.new_action_cancel_token();
+            let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(None);
+            let _gate = self.cancel.set_action(token.clone(), cancel_tx);
+            let canceled = tokio::select! {
+                // The Session holds the sender, so the channel never closes.
+                _ = changes.changed() => false,
+                () = token.cancelled() => true,
+            };
+            let mark_failed = self.cancel.lock().mark_failed;
+            self.cancel.reset();
+            if canceled {
+                session_log!(
+                    info,
+                    &self.session_id,
+                    LogContent::PROCESS_CONTROL,
+                    "Canceled while waiting for a daemon to be READY"
+                );
+                return Ok(DaemonGate::Canceled { mark_failed });
+            }
+        }
+    }
+
+    /// The result of a Task canceled while it waited for the daemons
+    /// (§4.6 item 2), before its action began: `Canceled`, or `Failed` when
+    /// the cancel marked it so. The Session becomes ending-only, as after
+    /// any canceled action.
+    fn task_canceled_before_start(&mut self, mark_failed: bool) -> ActionResult {
+        self.action.reset();
+        self.log_banner("Running Task");
+        let state = if mark_failed {
+            ActionState::Failed
+        } else {
+            ActionState::Canceled
+        };
+        self.action.state = Some(state);
+        self.action.fail_message =
+            Some("canceled while waiting for a daemon to be READY".to_string());
+        self.action.ended_at = Some(std::time::SystemTime::now());
+        self.settle_after_action(state);
+        self.notify_callback();
+        ActionResult {
+            state,
+            exit_code: None,
+            stdout: String::new(),
+        }
+    }
+
+    /// §4.6 item 4's re-entry: the daemon at `index` exited before it was
+    /// READY since the Session entered its Environment, which declares
+    /// ports, and a restart remains. Exit the Environment (its `onExit`)
+    /// and enter it again (its `onEnter`, new port numbers, its variables,
+    /// `let` and embedded files resolved again), under the same identifier,
+    /// with the restarts used so far.
+    async fn reenter_daemon_environment(&mut self, index: usize) -> Result<(), SessionError> {
+        let mut daemon = self.daemons.remove(index);
+        let Supervision::Reenter {
+            restarts_used,
+            reason,
+        } = daemon.supervision()
+        else {
+            self.daemons.insert(index, daemon);
+            return Ok(());
+        };
+        daemon.stop_and_wait().await;
+        let identifier = daemon.identifier.clone();
+        let environment = daemon.environment.clone();
+        let os_env_vars = daemon.os_env_vars.clone();
+        drop(daemon);
+        // Nothing is entered after an Environment whose daemon has not been
+        // READY (item 2), so it is the innermost. Should it not be, a
+        // re-entry would exit the later ones too: fail instead.
+        if self.environments_entered.last() != Some(&identifier) {
+            self.daemon_failure.get_or_insert((
+                environment,
+                format!("{reason}; its Environment cannot be entered again, since an Environment was entered after it"),
+            ));
+            return Ok(());
+        }
+        let Some(env) = self.environments.get(&identifier).cloned() else {
+            return Err(SessionError::UnknownEnvironment { identifier });
+        };
+        // The stored Environment's symbol table has its parameter entries
+        // split off (ENV_PARAMS); put them back, so the re-entry checks and
+        // binds the same values as the first entry.
+        let resolved_symtab = match self.environment_parameter_tables.get(&identifier) {
+            None => env.resolved_symtab.clone(),
+            Some(parameters) => {
+                let entries_of = |table: &openjd_expr::SerializedSymbolTable| {
+                    table.as_value().as_array().cloned().unwrap_or_default()
+                };
+                let mut entries = entries_of(&env.resolved_symtab);
+                entries.extend(entries_of(parameters));
+                openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(entries))
+            }
+        };
+        let profile = self
+            .environment_profiles
+            .get(&identifier)
+            .map(|p| p.profile.clone());
+        session_log!(
+            info,
+            &self.session_id,
+            LogContent::PROCESS_CONTROL,
+            "Entering Environment '{}' again with new port numbers (restart {restarts_used}): {reason}",
+            env.name
+        );
+        self.exit_environment(&identifier, None, true, os_env_vars.as_ref())
+            .await?;
+        self.enter_environment_impl(
+            &env,
+            &resolved_symtab,
+            Some(&identifier),
+            os_env_vars.as_ref(),
+            profile.as_ref(),
+            restarts_used,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Cancel the daemon of the Environment `identifier`, if it has one, and
+    /// wait for it to stop (§4.6 item 6), before its `onExit`.
+    async fn stop_daemon(&mut self, identifier: &EnvironmentIdentifier) {
+        let Some(index) = self
+            .daemons
+            .iter()
+            .position(|d| &d.identifier == identifier)
+        else {
+            return;
+        };
+        let mut daemon = self.daemons.remove(index);
+        if let Supervision::Failed { reason } = daemon.supervision() {
+            // The Session failed with it, and stays failed.
+            self.daemon_failure
+                .get_or_insert((daemon.environment.clone(), reason));
+        }
+        // The stop is the action the exit runs now: a cancel through the
+        // cancel slot or a `SessionCancelHandle` reaches it. The daemon is
+        // being canceled with its own cancelation method already, so only a
+        // cancel's time limit matters: with one, the daemon's process trees
+        // are killed when it ends (at once for an urgent cancel), as a
+        // cancel's limit ends any action's notify period.
+        let killer = daemon.killer();
+        let token = self.new_action_cancel_token();
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(None);
+        let _gate = self.cancel.set_action(token.clone(), cancel_tx);
+        // The slot is reset however the wait ends, a dropped future
+        // included, so no later cancel reports a delivery to the stop.
+        struct ResetSlot<'a>(&'a CancelFields);
+        impl Drop for ResetSlot<'_> {
+            fn drop(&mut self) {
+                self.0.reset();
+            }
+        }
+        let _reset = ResetSlot(&self.cancel);
+        let state_rx = daemon.state_rx.clone();
+        let environment = daemon.environment.clone();
+        let stop = daemon.stop_and_wait();
+        tokio::pin!(stop);
+        let mut canceled = false;
+        let mut limits_open = true;
+        let mut kill_at: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+        let mut deadline: Option<tokio::time::Instant> = None;
+        loop {
+            let limit = tokio::select! {
+                biased;
+                () = &mut stop => break,
+                () = async { kill_at.as_mut().expect("guarded").await }, if kill_at.is_some() => {
+                    kill_at = None;
+                    killer.kill_now();
+                    continue;
+                }
+                () = token.cancelled(), if !canceled => {
+                    canceled = true;
+                    *cancel_rx.borrow_and_update()
+                }
+                r = cancel_rx.changed(), if canceled && limits_open => match r {
+                    Ok(()) => *cancel_rx.borrow_and_update(),
+                    Err(_) => {
+                        // The slot was reset: no later cancel can come.
+                        limits_open = false;
+                        None
+                    }
+                },
+            };
+            if let Some(limit) = limit {
+                let at = tokio::time::Instant::now() + limit;
+                if deadline.is_none_or(|d| at < d) {
+                    deadline = Some(at);
+                    if limit.is_zero() {
+                        killer.kill_now();
+                    } else {
+                        kill_at = Some(Box::pin(tokio::time::sleep_until(at)));
+                    }
+                }
+            }
+        }
+        // A daemon that exited before its Environment's exit began is FAILED
+        // by its supervisor during the stop (§4.6 items 3 and 6); the
+        // Session fails with it, as for one FAILED before.
+        let last = state_rx.borrow().clone();
+        if let Supervision::Failed { reason } = last {
+            self.daemon_failure.get_or_insert((environment, reason));
+        }
+    }
+
+    /// Allocate the numbers of `env`'s `ports` on `127.0.0.1` from the
+    /// host's record (Template Schemas §4.6.1) and return them as the
+    /// Environment's `Env.Port.<name>` symbols; `None` when it declares no
+    /// ports. On an error nothing stays allocated.
+    fn allocate_daemon_ports(
+        &mut self,
+        identifier: &EnvironmentIdentifier,
+        env: &Environment,
+    ) -> Result<Option<SymbolTable>, SessionError> {
+        let Some(declared) = env.ports.as_ref() else {
+            return Ok(None);
+        };
+        if declared.is_empty() {
+            return Err(SessionError::Runtime(format!(
+                "Environment '{}' declares an empty list of daemon ports; give at least one, or \
+                 leave ports out",
+                env.name
+            )));
+        }
+        // Template Schemas §4.6 constraint 3, checked here too for an
+        // Environment that did not come from job creation: at most
+        // MAX_DAEMON_PORTS ports, with distinct names, before anything is
+        // bound.
+        if declared.len() > MAX_DAEMON_PORTS {
+            return Err(SessionError::Runtime(format!(
+                "Environment '{}' declares {} daemon ports; at most {MAX_DAEMON_PORTS} are allowed",
+                env.name,
+                declared.len()
+            )));
+        }
+        let mut names = HashSet::with_capacity(declared.len());
+        if let Some(duplicate) = declared.iter().find(|p| !names.insert(p.name.as_str())) {
+            return Err(SessionError::Runtime(format!(
+                "Environment '{}': port '{}' is declared more than once",
+                env.name,
+                shown_port_name(&duplicate.name)
+            )));
+        }
+        let mut allocated: Vec<DaemonPort> = Vec::with_capacity(declared.len());
+        let release = |ports: &HostPorts, allocated: &[DaemonPort]| {
+            for p in allocated {
+                ports.release(p.protocol, p.number);
+            }
+        };
+        for port in declared {
+            match self.host_ports.allocate_loopback(port.protocol) {
+                Ok(number) => allocated.push(DaemonPort {
+                    name: port.name.clone(),
+                    protocol: port.protocol,
+                    number,
+                }),
+                Err(e) => {
+                    release(&self.host_ports, &allocated);
+                    return Err(SessionError::Runtime(format!(
+                        "Environment '{}': could not allocate a {} port number for port '{}' on \
+                         127.0.0.1: {e}",
+                        env.name,
+                        port.protocol,
+                        shown_port_name(&port.name)
+                    )));
+                }
+            }
+        }
+        let layer = match daemon_port_symbols(&env.name, &allocated) {
+            Ok(layer) => layer,
+            Err(e) => {
+                release(&self.host_ports, &allocated);
+                return Err(e);
+            }
+        };
+        session_log!(
+            info,
+            &self.session_id,
+            LogContent::PROCESS_CONTROL,
+            "Environment '{}' daemon ports: {}",
+            env.name,
+            allocated
+                .iter()
+                .map(|p| format!("{} = 127.0.0.1:{} ({})", p.name, p.number, p.protocol))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        self.daemon_ports.insert(identifier.clone(), allocated);
+        Ok(Some(layer))
+    }
+
+    /// Release the numbers of the Environment `identifier`'s ports.
+    fn release_daemon_ports(&mut self, identifier: &EnvironmentIdentifier) {
+        if let Some(ports) = self.daemon_ports.remove(identifier) {
+            for p in ports {
+                self.host_ports.release(p.protocol, p.number);
+            }
+        }
+    }
+
+    /// The entered Environment `identifier`'s own scope: its `Env.Param.*` /
+    /// `Env.RawParam.*`, from the values it was entered with, and its
+    /// `Env.Port.*`, from the numbers allocated to it.
+    fn stored_own_scope_symbols(
+        &self,
+        identifier: &EnvironmentIdentifier,
+    ) -> Result<Option<SymbolTable>, SessionError> {
+        let params = self.stored_environment_parameter_symbols(identifier)?;
+        let ports = match self.daemon_ports.get(identifier) {
+            Some(ports) => {
+                let name = self
+                    .environments
+                    .get(identifier)
+                    .map_or(identifier.as_str(), |e| e.name.as_str());
+                Some(daemon_port_symbols(name, ports)?)
+            }
+            None => None,
+        };
+        Ok(merge_layers(params, ports))
+    }
+
+    /// Resolve the daemon of the just-entered Environment `identifier` and
+    /// start supervising it (§4.6 item 1). `symtab` is the table the
+    /// Environment's variables resolved in, without its own scope,
+    /// `own_layer` its `Env.Param.*` and `Env.Port.*`, and `lib` its
+    /// document's library.
+    fn start_daemon(
+        &mut self,
+        identifier: &EnvironmentIdentifier,
+        symtab: &SymbolTable,
+        own_layer: Option<&SymbolTable>,
+        lib: &Arc<FunctionLibrary>,
+        os_env_vars: Option<&HashMap<String, String>>,
+        restarts_used: u64,
+    ) -> Result<(), SessionError> {
+        let env = self.environments.get(identifier).cloned().ok_or_else(|| {
+            SessionError::UnknownEnvironment {
+                identifier: identifier.clone(),
+            }
+        })?;
+        let script = env
+            .script
+            .as_ref()
+            .expect("an Environment that defines a daemon has a script");
+        let on_daemon_run = script
+            .actions
+            .on_daemon_run
+            .clone()
+            .expect("defines_daemon checked onDaemonRun");
+        let health = env.health_check.clone().ok_or_else(|| {
+            SessionError::Runtime(format!(
+                "Environment '{}' defines onDaemonRun but no healthCheck, which Template Schemas \
+                 §4.6 requires",
+                env.name
+            ))
+        })?;
+        let plan = self.daemon_health_plan(identifier, &env, &health, symtab, lib)?;
+        let max_restarts = match env
+            .restart_policy
+            .as_ref()
+            .and_then(|p| p.max_restarts.as_ref())
+        {
+            Some(fs) => crate::runner::resolve_numeric_field(
+                fs,
+                symtab,
+                Some(lib),
+                &self.limits,
+                &format!("Environment '{}' maxRestarts", env.name),
+                0..=crate::runner::DAEMON_NUMBER_RANGE_MAX,
+                "an integer from 0 to 9223372036854775807",
+            )?
+            .unwrap_or(0),
+            None => 0,
+        };
+        let needs_check = matches!(
+            health,
+            openjd_model::template::ServiceHealthCheck::Command { .. }
+        );
+        let missing_check = || {
+            SessionError::Runtime(format!(
+                "Environment '{}' has a COMMAND healthCheck but defines no onDaemonHealthCheck",
+                env.name
+            ))
+        };
+
+        let mut action_symtab = symtab.clone();
+        self.materialize_path_mapping(&mut action_symtab)?;
+        let own_scope = with_layer(&action_symtab, own_layer).into_owned();
+        // §4.6 item 10: a wrapping Environment entered before this one runs
+        // the daemon's actions as its onWrapDaemon* hooks. Its own daemon,
+        // and one entered before it, is not wrapped.
+        let (run, check) = match self.wrap_env_id_excluding(identifier).cloned() {
+            Some(wrap_id) => {
+                let hook_lib = self.wrap_library(Some(&wrap_id));
+                let missing_hooks = |wrapper: &str| {
+                    SessionError::Runtime(format!(
+                        "Environment '{}' runs a daemon after the wrapping Environment \
+                         '{wrapper}', which does not define onWrapDaemonRun and \
+                         onWrapDaemonHealthCheck (Template Schemas §4.6.3)",
+                        env.name
+                    ))
+                };
+                let wrapper_name = self
+                    .environments
+                    .get(&wrap_id)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default();
+                let (wrap_env, hook) = self
+                    .wrap_scope(Some(&wrap_id), |a| &a.on_wrap_daemon_run)?
+                    .ok_or_else(|| missing_hooks(&wrapper_name))?;
+                let run = self.wrapped_daemon_action(
+                    &wrap_id,
+                    &env,
+                    &wrap_env,
+                    hook,
+                    &on_daemon_run,
+                    "onWrapDaemonRun",
+                    "onDaemonRun",
+                    &action_symtab,
+                    own_layer,
+                    lib,
+                    &hook_lib,
+                )?;
+                let check = if needs_check {
+                    let inner = script
+                        .actions
+                        .on_daemon_health_check
+                        .clone()
+                        .ok_or_else(missing_check)?;
+                    let (wrap_env, hook) = self
+                        .wrap_scope(Some(&wrap_id), |a| &a.on_wrap_daemon_health_check)?
+                        .ok_or_else(|| missing_hooks(&wrapper_name))?;
+                    Some(self.wrapped_daemon_action(
+                        &wrap_id,
+                        &env,
+                        &wrap_env,
+                        hook,
+                        &inner,
+                        "onWrapDaemonHealthCheck",
+                        "onDaemonHealthCheck",
+                        &action_symtab,
+                        own_layer,
+                        lib,
+                        &hook_lib,
+                    )?)
+                } else {
+                    None
+                };
+                (run, check)
+            }
+            None => {
+                // The Environment's own scope, with its `let` and its
+                // embedded files, written once for every instance: they stay
+                // in place, unchanged, until the Session exits the
+                // Environment (§4.6 item 8).
+                let symtab = Box::new(self.build_wrapped_inner_scope(
+                    EmbeddedFilesScope::Env,
+                    script.let_bindings.as_deref(),
+                    script.embedded_files.as_deref(),
+                    &own_scope,
+                    Some(lib),
+                )?);
+                let check = if needs_check {
+                    Some(ResolvedDaemonAction {
+                        name: "onDaemonHealthCheck",
+                        action: script
+                            .actions
+                            .on_daemon_health_check
+                            .clone()
+                            .ok_or_else(missing_check)?,
+                        symtab: symtab.clone(),
+                        library: lib.clone(),
+                    })
+                } else {
+                    None
+                };
+                let run = ResolvedDaemonAction {
+                    name: "onDaemonRun",
+                    action: on_daemon_run,
+                    symtab,
+                    library: lib.clone(),
+                };
+                (run, check)
+            }
+        };
+        let spec = DaemonSpec {
+            environment: env.name.clone(),
+            run,
+            check,
+            env_vars: self.evaluate_env_vars(os_env_vars),
+            plan,
+            max_restarts,
+            declares_ports: env.ports.as_ref().is_some_and(|p| !p.is_empty()),
+        };
+        let ctx = SupervisorContext {
+            session_id: self.session_id.clone(),
+            session_tag: self.log_tag.clone(),
+            runners: DetachedRunnerFactory {
+                // openjd_redacted_env from the daemon follows its own
+                // document's REDACTED_ENV_VARS, as its onEnter's does.
+                redactions_enabled: self.env_redactions_enabled(identifier),
+                ..self.detached_runner_factory()
+            },
+            parent_token: self.cancel.parent_token.clone(),
+            earlier: self.daemons.iter().map(|d| d.state_rx.clone()).collect(),
+            changes: self.daemon_changes.clone(),
+            failed: self.daemon_failed.clone(),
+            main_cancel: self.cancel_handle(),
+            restarts_used,
+            run_pid: PidSlot::default(),
+            check_pid: PidSlot::default(),
+            redactions: self.daemon_redactions.clone(),
+        };
+        let handle = spawn_supervisor(identifier.clone(), spec, ctx, os_env_vars.cloned());
+        self.daemons.push(handle);
+        Ok(())
+    }
+
+    /// One of the daemon's actions run as the wrapping Environment's
+    /// `hook` (§4.6 item 10), with the hook's scope built as for
+    /// `onWrapEnvEnter`: the Session's table with the wrapping
+    /// Environment's `Env.File.*`, its own scope, and `WrappedAction.*`
+    /// resolved against the daemon's Environment's own scope, and
+    /// `WrappedEnv.Name`.
+    #[allow(clippy::too_many_arguments)]
+    fn wrapped_daemon_action(
+        &mut self,
+        wrap_id: &EnvironmentIdentifier,
+        env: &Environment,
+        wrap_env: &WrapEnvironmentScope,
+        hook: openjd_model::job::Action,
+        inner: &openjd_model::job::Action,
+        hook_name: &'static str,
+        inner_name: &str,
+        base: &SymbolTable,
+        own_layer: Option<&SymbolTable>,
+        lib: &Arc<FunctionLibrary>,
+        hook_lib: &Arc<FunctionLibrary>,
+    ) -> Result<ResolvedDaemonAction, SessionError> {
+        let script = env.script.as_ref();
+        // The inner scope is built before the wrapper's files are
+        // registered, so it does not see them.
+        let inner_symtab = self.build_wrapped_inner_scope(
+            EmbeddedFilesScope::Env,
+            script.and_then(|s| s.let_bindings.as_deref()),
+            script.and_then(|s| s.embedded_files.as_deref()),
+            &with_layer(base, own_layer),
+            Some(lib),
+        )?;
+        let mut hook_symtab = base.clone();
+        let files = self
+            .environments
+            .get(wrap_id)
+            .and_then(|e| e.script.as_ref())
+            .and_then(|s| s.embedded_files.clone());
+        self.ensure_wrap_env_files(wrap_id, files.as_deref(), &mut hook_symtab)?;
+        seed_wrapped_action_symbols(
+            &mut hook_symtab,
+            wrap_env,
+            &inner_symtab,
+            inner,
+            WrappedContext::Env(&env.name),
+            &self.live_session_env_vars(),
+            WrapLibraries {
+                inner: Some(lib),
+                hook: Some(hook_lib),
+            },
+            &self.limits,
+            inner_name,
+        )?;
+        self.write_wrap_env_file_contents(wrap_id, &hook_symtab, Some(hook_lib))?;
+        Ok(ResolvedDaemonAction {
+            name: hook_name,
+            action: hook,
+            symtab: Box::new(hook_symtab),
+            library: hook_lib.clone(),
+        })
+    }
+
+    /// The daemon's health check (§4.6 item 2), its numbers resolved with
+    /// `symtab` (they cannot read `Env.Port.*`) and the §9.4 defaults, and a
+    /// `TCP_CONNECT` check's targets on `127.0.0.1` with the allocated
+    /// numbers.
+    fn daemon_health_plan(
+        &self,
+        identifier: &EnvironmentIdentifier,
+        env: &Environment,
+        health: &openjd_model::template::ServiceHealthCheck,
+        symtab: &SymbolTable,
+        lib: &Arc<FunctionLibrary>,
+    ) -> Result<crate::supervised::HealthPlan, SessionError> {
+        use crate::supervised::{HealthPlan, ProbePlan};
+        use openjd_model::template::ServiceHealthCheck as Check;
+        let positive = |fs: Option<&openjd_model::FormatString>,
+                        field: &str|
+         -> Result<Option<u64>, SessionError> {
+            match fs {
+                Some(fs) => crate::runner::resolve_numeric_field(
+                    fs,
+                    symtab,
+                    Some(lib),
+                    &self.limits,
+                    &format!("Environment '{}' {field}", env.name),
+                    1..=crate::runner::DAEMON_NUMBER_RANGE_MAX,
+                    "an integer from 1 to 9223372036854775807",
+                ),
+                None => Ok(None),
+            }
+        };
+        let seconds = |fs, field, default| -> Result<Duration, SessionError> {
+            Ok(Duration::from_secs(positive(fs, field)?.unwrap_or(default)))
+        };
+        let readiness_timeout = seconds(
+            health.readiness_timeout_seconds(),
+            "readinessTimeoutSeconds",
+            Check::DEFAULT_READY_TIMEOUT_SECONDS,
+        )?;
+        let failure_threshold = positive(health.failure_threshold(), "failureThreshold")?
+            .unwrap_or(Check::DEFAULT_FAILURE_THRESHOLD);
+        let (probe, health_interval) = match health {
+            Check::TcpConnect {
+                ports,
+                readiness_interval_seconds,
+                health_interval_seconds,
+                ..
+            } => {
+                let allocated = self
+                    .daemon_ports
+                    .get(identifier)
+                    .map_or(&[][..], Vec::as_slice);
+                let tcp = |name: &str| {
+                    allocated.iter().find(|p| {
+                        p.name == name && p.protocol == openjd_model::job::ServicePortProtocol::Tcp
+                    })
+                };
+                // §4.6 constraint 4, checked here too for an Environment
+                // that did not come from job creation: the check gives 1 to
+                // MAX_HEALTH_CHECK_PORTS names, none twice, before any
+                // target is built.
+                if let Some(names) = ports {
+                    if names.is_empty() || names.len() > MAX_HEALTH_CHECK_PORTS {
+                        return Err(SessionError::Runtime(format!(
+                            "Environment '{}': the TCP_CONNECT healthCheck gives {} ports; give 1 \
+                             to {MAX_HEALTH_CHECK_PORTS}, or leave ports out",
+                            env.name,
+                            names.len()
+                        )));
+                    }
+                    let mut seen = HashSet::with_capacity(names.len());
+                    if let Some(duplicate) = names.iter().find(|n| !seen.insert(n.as_str())) {
+                        return Err(SessionError::Runtime(format!(
+                            "Environment '{}': the TCP_CONNECT healthCheck gives port '{}' more \
+                             than once",
+                            env.name,
+                            shown_port_name(duplicate)
+                        )));
+                    }
+                }
+                let names: Vec<String> = match ports {
+                    Some(names) => names.clone(),
+                    None => allocated
+                        .iter()
+                        .filter(|p| p.protocol == openjd_model::job::ServicePortProtocol::Tcp)
+                        .map(|p| p.name.clone())
+                        .collect(),
+                };
+                let mut targets = Vec::with_capacity(names.len());
+                for name in names {
+                    let port = tcp(&name).ok_or_else(|| {
+                        SessionError::Runtime(format!(
+                            "Environment '{}': the TCP_CONNECT healthCheck names port '{}', \
+                             which is not a TCP port of its ports",
+                            env.name,
+                            shown_port_name(&name)
+                        ))
+                    })?;
+                    targets.push((name, "127.0.0.1".to_string(), port.number));
+                }
+                // §4.6 constraint 4: a TCP_CONNECT check needs a TCP port.
+                // With none, the probe would succeed without connecting.
+                if targets.is_empty() {
+                    return Err(SessionError::Runtime(format!(
+                        "Environment '{}': the TCP_CONNECT healthCheck has no TCP port to probe",
+                        env.name
+                    )));
+                }
+                (
+                    ProbePlan::TcpConnect {
+                        targets,
+                        readiness_interval: seconds(
+                            readiness_interval_seconds.as_ref(),
+                            "readinessIntervalSeconds",
+                            Check::DEFAULT_TCP_CONNECT_READINESS_INTERVAL_SECONDS,
+                        )?,
+                    },
+                    Some(seconds(
+                        health_interval_seconds.as_ref(),
+                        "healthIntervalSeconds",
+                        Check::DEFAULT_HEALTH_INTERVAL_SECONDS,
+                    )?),
+                )
+            }
+            Check::Command {
+                readiness_interval_seconds,
+                health_interval_seconds,
+                ..
+            } => (
+                ProbePlan::Command {
+                    readiness_interval: seconds(
+                        readiness_interval_seconds.as_ref(),
+                        "readinessIntervalSeconds",
+                        Check::DEFAULT_COMMAND_READINESS_INTERVAL_SECONDS,
+                    )?,
+                },
+                Some(seconds(
+                    health_interval_seconds.as_ref(),
+                    "healthIntervalSeconds",
+                    Check::DEFAULT_HEALTH_INTERVAL_SECONDS,
+                )?),
+            ),
+            // No default: no heartbeat is expected without one.
+            Check::Stdout {
+                health_interval_seconds,
+                ..
+            } => (
+                ProbePlan::Stdout,
+                positive(health_interval_seconds.as_ref(), "healthIntervalSeconds")?
+                    .map(Duration::from_secs),
+            ),
+        };
+        Ok(HealthPlan {
+            probe,
+            readiness_timeout,
+            health_interval,
+            failure_threshold,
+        })
+    }
+}
+
+/// `Env.Port.<name>` for each allocated port of the Environment
+/// `environment` (Template Schemas §4 scope item 10), an `int`.
+/// A port name as an error message shows it: the name of an Environment
+/// that did not come from job creation is unchecked, so at most 64 of its
+/// characters, then "...".
+fn shown_port_name(name: &str) -> String {
+    const SHOWN: usize = 64;
+    let mut shown: String = name.chars().take(SHOWN).collect();
+    if name.chars().nth(SHOWN).is_some() {
+        shown.push_str("...");
+    }
+    shown
+}
+
+fn daemon_port_symbols(
+    environment: &str,
+    ports: &[DaemonPort],
+) -> Result<SymbolTable, SessionError> {
+    let mut layer = SymbolTable::new();
+    for p in ports {
+        // Validation has made each name an identifier; a dotted name would
+        // collide in the symbol table, so it is refused rather than set.
+        if !openjd_model::template::is_identifier(&p.name) {
+            return Err(SessionError::Runtime(format!(
+                "Environment '{environment}': port name '{}' is not an identifier",
+                shown_port_name(&p.name)
+            )));
+        }
+        layer
+            .set(
+                &format!("Env.Port.{}", p.name),
+                openjd_expr::ExprValue::Int(i64::from(p.number)),
+            )
+            .map_err(|e| {
+                SessionError::Runtime(format!(
+                    "Environment '{environment}': could not bind Env.Port.{}: {e}",
+                    p.name
+                ))
+            })?;
+    }
+    Ok(layer)
+}
+
+/// The union of two layers of an Environment's own scope.
+fn merge_layers(a: Option<SymbolTable>, b: Option<SymbolTable>) -> Option<SymbolTable> {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            a.merge_from(&b);
+            Some(a)
+        }
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
 /// Returns true iff the environment defines any of the three wrap hooks
 /// from RFC 0008. The model-level validator enforces that this is either
 /// zero or one environment per session; this check gates runtime dispatch.
@@ -4469,7 +5791,8 @@ pub(crate) struct WrapEnvironmentScope {
     resolved_symtab: openjd_expr::SerializedSymbolTable,
     let_bindings: Option<Vec<String>>,
     /// `ENV_PARAMS`: the wrap environment's own `Env.Param.*` /
-    /// `Env.RawParam.*`, built from the values it was entered with.
+    /// `Env.RawParam.*`, built from the values it was entered with, and, for
+    /// one that runs a daemon of its own (RFC 0014), its `Env.Port.*`.
     env_param_symbols: Option<SymbolTable>,
 }
 
@@ -4486,6 +5809,133 @@ fn shortened(text: &str) -> Cow<'_, str> {
     let head: String = text.chars().take(KEEP).collect();
     let tail: String = text.chars().skip(count - KEEP).collect();
     Cow::Owned(format!("{head}...{tail}"))
+}
+
+/// What [`DetachedRunnerFactory::make`] returns: the runner, its own cancel
+/// slot, and the cancel-pipe writer and auth token of its cross-user helper,
+/// when it has one.
+pub(crate) type DetachedRunner = (
+    crate::runner::ScriptRunnerBase,
+    ActionCancelSlot,
+    Option<(Arc<std::fs::File>, String)>,
+);
+
+/// A runner a [`Session`] builds for an action that runs concurrently with
+/// its current one, kept so the runner can be made later, away from the
+/// Session: a daemon's supervisor (RFC 0014) makes one for each instance of
+/// the daemon, and one for each instance's health check, each with its own
+/// cancel slot and, in a cross-user Session, its own helper process. The
+/// settings are the Session's when the factory was made
+/// ([`Session::detached_runner_factory`]); the Session's own runners use the
+/// same construction ([`DetachedRunnerFactory::base`]).
+pub(crate) struct DetachedRunnerFactory {
+    session_id: String,
+    working_directory: PathBuf,
+    files_directory: PathBuf,
+    user: Option<Arc<dyn SessionUser>>,
+    redactions_enabled: bool,
+    debug_collect_stdout: bool,
+    echo_openjd_directives: bool,
+    limits: crate::limits::SessionLimits,
+    initial_redacted_values: Vec<String>,
+    shared_redactions: Option<crate::action_filter::SharedRedactions>,
+    live_redactions: crate::action_filter::LiveRedactions,
+    session_tag: Option<String>,
+    helpers_directory: Option<PathBuf>,
+    helper_path: Option<PathBuf>,
+    #[cfg(any(test, feature = "test-utils"))]
+    before_helper_run_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl DetachedRunnerFactory {
+    /// A runner with the Session's settings and no cross-user helper.
+    pub(crate) fn base(
+        &self,
+        cancel_token: CancellationToken,
+        cancel_rx: tokio::sync::watch::Receiver<Option<Duration>>,
+    ) -> crate::runner::ScriptRunnerBase {
+        let mut base = crate::runner::ScriptRunnerBase::new(
+            &self.session_id,
+            self.working_directory.clone(),
+            self.files_directory.clone(),
+            self.user.clone(),
+        );
+        base.redactions_enabled = self.redactions_enabled;
+        base.debug_collect_stdout = self.debug_collect_stdout;
+        base.echo_openjd_directives = self.echo_openjd_directives;
+        base.limits = self.limits;
+        base.initial_redacted_values = self.initial_redacted_values.clone();
+        base.shared_redactions = self.shared_redactions.clone();
+        base.live_redactions = Some(self.live_redactions.clone());
+        base.session_tag = self.session_tag.clone();
+        base.cancel_token = cancel_token;
+        base.cancel_request_rx = Some(cancel_rx);
+        base.helpers_directory = self.helpers_directory.clone();
+        base
+    }
+
+    /// See [`Session::spawn_detached_helper`].
+    pub(crate) fn spawn_helper(&self) -> Result<Option<DetachedHelper>, SessionError> {
+        let (Some(user), Some(path)) = (&self.user, &self.helper_path) else {
+            return Ok(None);
+        };
+        if user.is_process_user() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        let (helper, cancel_writer) = CrossUserHelper::spawn(path, user.as_ref())?;
+        #[cfg(windows)]
+        let (helper, cancel_writer) = CrossUserHelperWin::spawn(path, user.as_ref())?;
+        let auth_token = helper.auth_token().to_string();
+        Ok(Some(DetachedHelper {
+            helper,
+            cancel_writer,
+            auth_token,
+        }))
+    }
+
+    /// See [`Session::new_detached_runner_base`].
+    pub(crate) fn detached(
+        &self,
+        cancel_token: CancellationToken,
+        cancel_rx: tokio::sync::watch::Receiver<Option<Duration>>,
+        helper: Option<DetachedHelper>,
+    ) -> (
+        crate::runner::ScriptRunnerBase,
+        ActionCancelSlot,
+        Option<(Arc<std::fs::File>, String)>,
+    ) {
+        let mut base = self.base(cancel_token, cancel_rx);
+        #[allow(unused_mut, reason = "set only with test-utils")]
+        let mut slot = ActionCancelSlot::new(helper.is_some());
+        #[cfg(any(test, feature = "test-utils"))]
+        {
+            slot.before_helper_run_hook = self.before_helper_run_hook.clone();
+        }
+        let handle_route = helper.map(|h| {
+            let DetachedHelper {
+                helper,
+                cancel_writer,
+                auth_token,
+            } = h;
+            base.helper = Some(helper);
+            (Arc::new(cancel_writer), auth_token)
+        });
+        (base, slot, handle_route)
+    }
+
+    /// [`spawn_helper`](Self::spawn_helper), then
+    /// [`detached`](Self::detached) with the new helper: a runner for one
+    /// concurrently running action, with its own cancel slot and, in a
+    /// cross-user Session, its own helper.
+    pub(crate) fn make(
+        &self,
+        cancel_token: CancellationToken,
+        cancel_rx: tokio::sync::watch::Receiver<Option<Duration>>,
+    ) -> Result<DetachedRunner, SessionError> {
+        let helper = self.spawn_helper()?;
+        Ok(self.detached(cancel_token, cancel_rx, helper))
+    }
 }
 
 /// A second cross-user helper process, spawned by
@@ -4925,6 +6375,17 @@ impl Drop for Session {
             if !self.retain_working_dir {
                 let _ = std::fs::remove_dir_all(&self.working_directory);
             }
+            // RFC 0014: as cleanup does, kill the daemons whose Environment
+            // was not exited, then release their numbers in a shared
+            // HostPorts.
+            for daemon in &self.daemons {
+                daemon.kill_now();
+            }
+            self.daemons.clear();
+            let identifiers: Vec<_> = self.daemon_ports.keys().cloned().collect();
+            for id in identifiers {
+                self.release_daemon_ports(&id);
+            }
         }
     }
 }
@@ -4964,6 +6425,9 @@ mod wrap_actions_tests {
             }),
             variables: None,
             resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
+            ports: None,
+            health_check: None,
+            restart_policy: None,
         }
     }
 
@@ -4978,6 +6442,10 @@ mod wrap_actions_tests {
             on_wrap_service_health_check: None,
             on_wrap_service_exit: None,
             on_exit: None,
+            on_daemon_run: None,
+            on_daemon_health_check: None,
+            on_wrap_daemon_run: None,
+            on_wrap_daemon_health_check: None,
         }
     }
 
@@ -5024,6 +6492,9 @@ mod wrap_actions_tests {
             script: None,
             variables: None,
             resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
+            ports: None,
+            health_check: None,
+            restart_policy: None,
         };
         assert!(!env_has_any_wrap_hook(&env));
     }

@@ -43,7 +43,16 @@ template's `extensions` (RFC 0009)." (`EXPR and ENV_PARAMS must also be listed �
 are missing) — with pass 10's `WRAP_ACTIONS` prerequisite error when it applies, and no pass
 runs. (A document that also breaks the `ENV_PARAMS` prerequisite gets both messages.) Every
 SERVICE rule in the passes below and at job creation therefore takes `EXPR` and `ENV_PARAMS`
-as listed wherever `SERVICE` is. A decode error, such as an unknown `activation` value, is
+as listed wherever `SERVICE` is. Then a document that lists `ENV_DAEMON` must also list `EXPR` (Template Schemas §4.6
+constraint 1): `env_daemon::check_expr_prerequisite` reports one that does not at `extensions`,
+"ENV_DAEMON requires EXPR; both must be listed in the template's `extensions` (Template Schemas
+§4.6 constraint 1, RFC 0014).", with pass 10's `WRAP_ACTIONS` prerequisite error when it applies,
+and no pass runs. Then a document that lists `COLOCATED_SERVICE` must also list `SERVICE`
+(Template Schemas §1.1 item 3, §9.10): `colocated_service::check_prerequisite` reports one that
+does not at `extensions`, "COLOCATED_SERVICE requires SERVICE, and so EXPR and ENV_PARAMS; SERVICE
+must also be listed in the template's `extensions` (Template Schemas §1.1 item 3, §9.10, RFC
+0014).", with pass 10's `WRAP_ACTIONS` prerequisite error when it applies, and no pass runs;
+`SERVICE`'s own prerequisite is checked before it. A decode error, such as an unknown `activation` value, is
 reported instead, as for any other document.
 
 | Pass | File | Purpose |
@@ -54,9 +63,11 @@ reported instead, as for any other document.
 | 7 | `feature_bundle_1.rs` | Gate FEATURE_BUNDLE_1 features (simple actions, endOfLine) |
 | 8 | `format_strings/`, then `service_diagnostics.rs` | Validate format string variable references; adapts scopes and expression complexity based on EXPR; with SERVICE, the `Service.*` / `Service.File.*` / `WrappedService.*` scopes and every `<Service>`'s format strings and `let` bindings (RFC 0009). `service_diagnostics.rs` then rewrites the generic undefined-variable message of each out-of-scope `Service.*` / `Task.*` / `Step.*` reference whose Service the document declares or requires into the scope rule it breaks, and, without `SERVICE`, drops references to a Service the (gated) `services` / `externalServices` lists name |
 | 9 | `task_chunking.rs` | Gate TASK_CHUNKING features (ChunkInt parameters) |
-| 10 | `wrap_actions.rs` | Gate WRAP_ACTIONS features (the three RFC 0008 hooks and, with SERVICE, the four `onWrapService*` hooks), enforce the all-or-nothing rule (without SERVICE) or Template Schemas §4.3 WRAP_ACTIONS constraint 6 (with SERVICE), and the single-wrap-layer-per-session rule (RFC 0008, RFC 0009) |
+| 10 | `wrap_actions.rs` | Gate WRAP_ACTIONS features (the three RFC 0008 hooks, with SERVICE the four `onWrapService*` hooks, and with ENV_DAEMON the two `onWrapDaemon*` hooks), enforce the all-or-nothing rule (without SERVICE and ENV_DAEMON) or Template Schemas §4.3 WRAP_ACTIONS constraint 6 (with either), that the two daemon hooks are defined together (§4.6 constraint 7), and the single-wrap-layer-per-session rule (RFC 0008, RFC 0009) |
 | 11 | `env_params.rs` | Gate ENV_PARAMS features (RFC 0010) and check their structure, with SERVICE also for the `environment:` entries of a Job Template Service's `dependencies` (Template Schemas §3.2, the paragraph before constraint 10): see [Pass 11](#pass-11-env_params-gating) |
 | 12 | `service.rs` | With SERVICE declared: validate every `<Service>` and `<ServiceRequirement>` structurally (including that a literal `maxRestarts` greater than 0 comes with `completedTasks`), resolve every `service` dependency and each Service's and each Environment's `dependencies` (with the wrong-key hints), and check the combined Step/Service/Job-Environment dependency graph for cycles and every Service's computed scope (`template::service_scope`) (RFC 0009, Template Schemas §4 item 8, §9). The prerequisites are checked before pass 5 (see [Pass Architecture](#pass-architecture)); the gated fields of a template without SERVICE are the gating step's, above |
+| 13 | `env_daemon.rs` | Gate ENV_DAEMON features (RFC 0014) and check Template Schemas §4.6 constraints 2 to 5 on every Environment, then §4.6.3 for the Sessions known to enter a wrapper and a daemon's Environment after it; see [Pass 13](#pass-13-env_daemon-rfc-0014) |
+| 14 | `colocated_service.rs` | With SERVICE declared: gate COLOCATED_SERVICE's `placement` (RFC 0014) and check Template Schemas §9.10 constraints 3 and 1, the latter over the dependency edges known here; see [Pass 14](#pass-14-colocated_service-rfc-0014) |
 
 ### Environment template pipeline
 
@@ -423,8 +434,10 @@ no PATH `Param.*`, a PATH definition adds no `Param.<name>`.
    fields of its `environment:` entries, and its Step Environments' timing fields and
    `enableIf`.
 4. **Session scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name` (and
-   with ENV_PARAMS `Job.EnvNames`), the environment's `Env.File.*` and its own `Env.Param.*` /
+   with ENV_PARAMS `Job.EnvNames`), the environment's `Env.File.*`, its own `Env.Param.*` /
    `Env.RawParam.*` (see [Environment parameter scopes](#environment-parameter-scopes-env_params)),
+   and, with ENV_DAEMON, `Env.Port.<name>` (`unresolved[int]`) for each of its own `ports` whose name is an identifier
+   (`format_strings::add_unresolved_daemon_ports`, which job creation's check table also uses),
    and in a Step Environment, with EXPR, `Step.Name` and the Step's `let` values from its Step
    template scope (its script's and SimpleActions' `let` bindings, and a Step `let` with no
    expression, are not in it); then the environment script's `let` bindings. An environment's
@@ -481,7 +494,12 @@ the `timeout` / `notifyPeriodInSeconds` / deferred `mode` constraints for
 every action; job creation calls the same helpers with the parameters
 bound, so a parameter-dependent violation (`timeout: "{{ Param.T }}"`
 with `T = 0`) fails at submission at the same path with the same
-message (see `specs/model/job-creation.md`).
+message (see `specs/model/job-creation.md`). With ENV_DAEMON, the numbers of
+an environment's `healthCheck` (each `> 0`) and its `restartPolicy`'s
+`maxRestarts` (`>= 0`) validate the same way, in the scope of its action
+`timeout`s, so `Env.Port.*` is undefined there (`validate_daemon_numbers_fs`,
+called from `validate_env_body`). The daemon's `onDaemonRun` and
+`onDaemonHealthCheck` take the session scope.
 
 **`Job.EnvNames`** (ENV_PARAMS, §7.3.1) is `unresolved[list[string]]` in every table that
 has `Job.Name` when the document lists ENV_PARAMS, except an Environment parameter `default`'s.
@@ -1201,15 +1219,24 @@ Service hooks (Template Schemas §4.3 "WRAP_ACTIONS extension constraints"):
   `<hook> requires the SERVICE extension.`, or `<hook> requires the WRAP_ACTIONS and SERVICE
   extensions.` Without `SERVICE` a hook written as `null` gets the same message (see Pass 12,
   "Gating").
+- **Daemon hooks** (`onWrapDaemonRun`, `onWrapDaemonHealthCheck`; RFC 0014): require both
+  `WRAP_ACTIONS` and `ENV_DAEMON`, with the messages of the Service hooks naming
+  `ENV_DAEMON` (`<hook> requires the WRAP_ACTIONS and ENV_DAEMON extensions.`). With both
+  declared, an environment that defines one must define the other (Template Schemas §4.6
+  constraint 7): `an environment that defines either of onWrapDaemonRun or
+  onWrapDaemonHealthCheck must define both (Template Schemas §4.6 constraint 7).` at the
+  `actions` path. Their wrap-hook scope is `WrapHookScope::Daemon`, which adds
+  `WrappedEnv.Name`.
 - **EXPR prerequisite**: `WRAP_ACTIONS` requires `EXPR` to also be declared (the wrap
   mechanism forwards inner-action bytes through the EXPR function library). Declaring
   `WRAP_ACTIONS` without `EXPR` is an error.
-- **All-or-nothing rule** (constraint 1; `WRAP_ACTIONS` without `SERVICE`): an environment that
+- **All-or-nothing rule** (constraint 1; `WRAP_ACTIONS` without `SERVICE` or `ENV_DAEMON`): an environment that
   defines any one of the three RFC 0008 wrap hooks must define all three. Defining a partial
   set is an error at the `actions` path: `an environment that defines any of onWrapEnvEnter,
   onWrapTaskRun, or onWrapEnvExit must define all three (RFC 0008).` The Service hooks do not
-  take part in this count (each has already been rejected for lacking `SERVICE`).
-- **Template Schemas §4.3 WRAP_ACTIONS constraint 6** (`WRAP_ACTIONS` with `SERVICE`, replacing the
+  take part in this count, nor do the daemon hooks (each has already been rejected for lacking
+  its extension).
+- **Template Schemas §4.3 WRAP_ACTIONS constraint 6** (`WRAP_ACTIONS` with `SERVICE` or `ENV_DAEMON`, replacing the
   all-or-nothing rule): a *wrapping* environment — one that defines any wrap hook
   (`has_any_wrap_hook`) — must define the hook for every kind of action a kind of Session entering
   it runs inside it: `onWrapEnvEnter`, `onWrapTaskRun`, and `onWrapEnvExit` if any Task Session
@@ -1741,6 +1768,115 @@ the `environment:` entries of a Service's `dependencies` (pass 11), `let` bindin
 strings inside a Service (pass 8), job creation of Services (see
 [job-creation.md](job-creation.md)), and the submission-time checks (next section).
 
+## Pass 13: ENV_DAEMON (RFC 0014)
+
+`env_daemon.rs` validates or rejects an Environment's daemon (Template Schemas §4.6) on every
+Job Environment, Step Environment and Environment Template `environment`:
+
+- **Without `ENV_DAEMON`** each written `ports`, `healthCheck`, `restartPolicy`, `onDaemonRun`
+  and `onDaemonHealthCheck` is an error at its path, `<field> requires the ENV_DAEMON
+  extension.` (§4 items 12 to 14, §4.3 items 7 and 8; an Environment Template that defines a
+  daemon must list the extension itself, §1.2 item 3). Each of these keys decodes with
+  `deserialize_present`, so one written as `null` is a decode error at the key rather than an
+  absent field. Inside them, as for a Service, a numeric field (`maxRestarts`, a health check
+  number) and a `TCP_CONNECT` check's `ports` written as `null` are not provided. `Env.Port.*` of a declared port is still in pass 8's scope, so the gating error
+  is not followed by an undefined variable.
+- **Constraint 2.** On an Environment whose script does not define `onDaemonRun`, each of those
+  fields is `<field> is permitted only on an Environment whose script defines onDaemonRun
+  (Template Schemas §4.6 constraint 2).`, and nothing else is checked. With `onDaemonRun`,
+  `healthCheck` is required (`must be provided on an Environment whose script defines
+  onDaemonRun; a daemon's health check has no default …` at `healthCheck`).
+- **Constraint 3.** `ports` has 1 to 10 elements with distinct names, each an identifier
+  (`'1x' is not a valid port name: …`, `helpers::validate_identifier`). A list over 10 gets only the
+  count error, and its elements are not checked one by one, so the errors stay bounded. A `port` key, or a
+  `protocol` other than `TCP` or `UDP`, is a decode error.
+- **Constraint 4.** A `TCP_CONNECT` check needs a TCP port (`a TCP_CONNECT health check has no
+  TCP port to probe: …`); the other checks of a declared health check are a Service's
+  (`service::check_declared_health_check`, one home for both): literal numbers `> 0`, a
+  `TCP_CONNECT` check's `ports` not empty, at most 10 entries (`must not contain more than 10
+  elements.`, the Environment's own limit), no name twice (`duplicate port name '<name>'.` on
+  the repeat), and naming only declared TCP ports, and a `STDOUT` check's `failureThreshold`
+  only with `healthIntervalSeconds`. The messages, and the bounds on them, are a Service's (see
+  "Health-check consistency" and "Bounded `ports` errors" in pass 12): each echoed name is
+  shortened to 64 characters, the declared ports are listed once with
+  `helpers::capped_name_list` (or "no ports are declared"), and after ten errors of one kind the
+  rest are counted in one at `healthCheck -> ports`. A decode error inside the check is moved
+  to its field (`healthCheck -> readinessTimeoutSeconds`, `healthCheck -> ports[i]`) and a
+  pre-revision field name gets its rename hint, as for a Service's
+  (`decode_errors::within_health_check_owner` admits `jobEnvironments[k]`,
+  `stepEnvironments[k]` and an Environment Template's `environment` as owners).
+  `onDaemonHealthCheck` is defined exactly when the type is `COMMAND`.
+- **Constraint 5.** A literal `maxRestarts` is `>= 0`; a format string is checked at job
+  creation. `completedTasks` is a decode error.
+- **§4.6.3 (constraint 8).** `env_daemon::WrappedDaemonCheck` is the one implementation, here
+  and at job creation. Here it is fed, for the Sessions of each Step and each Service, the
+  Environments of the Job Template they are known to enter, in order: the Job Environments
+  `Entrances::from_known_enable_ifs` reports as `Enters`, then the Step's Step Environments
+  whose `enableIf` is known to be `true`. Wherever a wrapping Environment comes before one that
+  defines `onDaemonRun`, the wrapper must define both daemon hooks (`the Sessions of Step 'S'
+  enter wrapping Environment 'W', defined by the Job Template, and then the Environment 'D'
+  (stepEnvironments of Step 'S'), which defines onDaemonRun, so the wrapper must define
+  onWrapDaemonRun and onWrapDaemonHealthCheck; missing: … (Template Schemas §4.3 WRAP_ACTIONS
+  constraint 6, §4.6.3).` at the wrapper's `actions`), and the daemon's health check is not
+  `TCP_CONNECT` (`… enter the wrapping Environment 'W', defined by the Job Template, before the
+  Environment 'D' …, so its daemon is wrapped and may not have a TCP_CONNECT health check …` at
+  its `healthCheck`). Each error names the first Step or Service whose Sessions enter both, and
+  is reported once for each pair of Environments. A wrapper's own daemon and one entered before
+  it are not wrapped. Only a Session with exactly one wrapping Environment is checked: with more,
+  the single-layer rule is its error. A Session whose Environments were already checked is not
+  checked again, so the pairs are examined once for each distinct sequence of Environments;
+  listing each entity's Environments still costs Steps times Environments, as building the
+  `Entrances` table does. What is not
+  known here, and every attached Environment, is checked at job creation (see "Submission-time
+  checks").
+
+The `Env.Port.*` scope (constraint 6) is pass 8's: `Env.Port.<name>` is only in the declaring
+Environment's session scope, so a reference from another Environment, a Step or Service, a
+`timeout`, a `cancelation`, an `enableIf`, `hostRequirements`, or a daemon number is an
+undefined variable. With `ENV_DAEMON`, the rule that an environment script defines an action
+counts `onDaemonRun`, and its message names it (`must define at least one of onEnter or onExit,
+or onDaemonRun.`).
+
+## Pass 14: COLOCATED_SERVICE (RFC 0014)
+
+`colocated_service.rs` validates or rejects a Service's `placement` (Template Schemas §9 item 11,
+§9.10) on every Service of a Job Template's or an Environment Template's `services`. It runs
+only when the document lists `SERVICE`; without it `services` itself is the error.
+
+- **Decode.** `placement` is `ANY_HOST` or `WITH_CONSUMERS` (`ServicePlacement`),
+  case-sensitive; any other value is a decode error at `services[k] -> placement` (`unknown
+  variant `with_consumers`, expected `ANY_HOST` or `WITH_CONSUMERS``). An absent one is
+  `ANY_HOST` (`Service::placement`).
+- **Without `COLOCATED_SERVICE`** each written `placement`, whatever its value, is an error at
+  its path, `placement requires the COLOCATED_SERVICE extension.`
+- **Constraint 3.** Each `port` of a `WITH_CONSUMERS` Service's `ports`, literal or format
+  string, is an error at `services[k] -> ports[i] -> port`: `a Service whose placement is
+  WITH_CONSUMERS must not provide a port number, as a literal or a format string; the scheduler
+  allocates every number of its host instances (Template Schemas §9.10 constraint 3).` After
+  ten of them, on an oversized `ports` list, the rest are counted in one at `services[k] ->
+  ports`: `and N more ports that provide a port number.` (`service::CappedReports`, as for
+  pass 12's port errors).
+- **Constraint 1.** Over the dependency graph that pass 12's cycle check uses
+  (`service_scope::known_job_template_graph`; for an Environment Template,
+  `service_scope::environment_template_graph`), each edge from an `ANY_HOST` Service to a
+  `WITH_CONSUMERS` one is an error at the depending Service's `services[k]`
+  (`service_scope::any_host_on_with_consumers`, the one home of the rule, which job creation also
+  uses): `Service Central, whose placement is ANY_HOST, lists Service Local, whose placement is
+  WITH_CONSUMERS, in its dependencies: the host the scheduler chooses for an ANY_HOST Service
+  need run no instance of a WITH_CONSUMERS Service (Template Schemas §9.10 constraint 1).`, or,
+  for an edge entering an Environment adds, `… depends on Service Local, whose placement is
+  WITH_CONSUMERS, because its Sessions enter Job Environment 'Client', which lists it: …`. The
+  graph's edges are the ones known here: each `service:` entry naming a Service of the document,
+  and an Environment the Service's Sessions are known to enter (`Entrances`, as for the cycles).
+  An edge decided by an `enableIf` that is not known, by an `exclusiveGroup`, or by an attached
+  Environment, and a `service:` entry naming an `externalServices` requirement, are checked at
+  job creation (see [job-creation.md](job-creation.md#placement-colocated_service)). The check
+  runs whether or not pass 12 found a cycle, since each edge it reports is an error either way.
+  The shared helper counts a Service's dependencies past ten in one error, but a document has at
+  most ten Services (`MAX_SERVICES`), so template validation cannot reach that cap; only job
+  creation and `check_environment_templates`, over the combined Job, can (see
+  [job-creation.md](job-creation.md#placement-colocated_service)).
+
 ## Submission-time checks (RFC 0009, Template Schemas §1.2.2 items 2–4, §9.9 last two rows)
 
 Some of the SERVICE extension's rules relate documents that only the scheduler sees together
@@ -1801,6 +1937,24 @@ at the Job Template's own paths:
   Service (`JobTemplate -> services[i]` or `<doc> -> services[i]`) as `its Sessions would enter
   2 Environments that define wrap hooks (onWrapEnvEnter, onWrapEnvExit, onWrapService*): …`,
   Services with the same layers sharing one error at the first.
+
+- **Template Schemas §4.6.3 over the combined Job (RFC 0014; `check_wrapped_daemons`, through
+  `env_daemon::WrappedDaemonCheck`, as at template validation).** For each Step that is not
+  stopped and each used Service, the Environments its Sessions enter, in order (the Environments
+  of the Job, inline or attached, then a Step's Step Environments that it enters). Wherever a
+  wrapping Environment comes before one that defines `onDaemonRun`, the wrapper must define both
+  daemon hooks, whatever its document declares, and the daemon must not have a `TCP_CONNECT`
+  check: `the Sessions of Step 'S' enter wrapping Environment 'W', defined
+  by <doc>, and then the Environment 'D' (stepEnvironments of Step 'S'), which defines
+  onDaemonRun, so the wrapper must define onWrapDaemonRun and onWrapDaemonHealthCheck; missing:
+  … (Template Schemas §4.3 WRAP_ACTIONS constraint 6, §4.6.3).`, adding, for a wrapper from a
+  document that does not declare `ENV_DAEMON`, `Its document does not declare the ENV_DAEMON
+  extension, so it cannot define them: …` with the remedies §4.6.3 gives. Filed under §7.4.1
+  step 7 after `check_wrap_hooks`'s errors, once for each pair. With `ENV_DAEMON` declared by a
+  wrapper's document, `check_wrap_hooks` also applies the Task-Session form of constraint 6 to
+  it, as with `SERVICE`.
+- **Template Schemas §9.10 constraints 1 and 2, and §9.10's combined attribute check
+  (RFC 0014, `COLOCATED_SERVICE`; the attribute check is made at job creation only).** See [job-creation.md](job-creation.md#placement-colocated_service).
 
 The 10-element cap on `services` (pass 12) is per document; the combined list is not capped.
 Everything else in §9.9 is checked per document by the passes above.

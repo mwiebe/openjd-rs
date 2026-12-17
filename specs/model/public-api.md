@@ -67,9 +67,11 @@ the flat re-exports of `error::*` and `types::*`.
 The structural template types — `template::JobTemplate`,
 `template::EnvironmentTemplate`, `template::StepTemplate`,
 `template::Environment`, `template::EnvironmentActivation`, `template::EnvironmentScript`,
+`template::EnvironmentDaemonPort`, `template::EnvironmentDaemonRestartPolicy`,
 `template::EnvironmentActions`, `template::WrapHookScope`, `template::Action`,
 `template::EmbeddedFile`, `template::StepScript`,
-`template::Service`, `template::ServicePort`, `template::ServicePortProtocol`,
+`template::Service`, `template::ServicePlacement`, `template::ServicePort`,
+`template::ServicePortProtocol`,
 `template::ServiceHealthCheck`, `template::SERVICE_HEALTH_CHECK_NUMERIC_FIELDS`,
 `template::ServiceRestartPolicy`,
 `template::CompletedTasksPolicy`, `template::ServiceScript`,
@@ -588,6 +590,12 @@ pub struct template::Environment {
     pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<template::EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
+    /// RFC 0014 (`ENV_DAEMON`, §4 items 12 to 14) — the Environment's
+    /// daemon's named ports, its required health check, and its restart
+    /// policy. Permitted only with `onDaemonRun`.
+    pub ports: Option<Vec<template::EnvironmentDaemonPort>>,
+    pub health_check: Option<template::ServiceHealthCheck>,
+    pub restart_policy: Option<template::EnvironmentDaemonRestartPolicy>,
 }
 
 impl template::Environment {
@@ -597,6 +605,26 @@ impl template::Environment {
     pub fn depends_on_service(&self) -> bool;
     /// Any format string references a `Service.*` value.
     pub fn references_service(&self) -> bool;
+    /// The script defines `onDaemonRun` (RFC 0014).
+    pub fn defines_daemon(&self) -> bool;
+    /// The TCP `ports`' names, in order.
+    pub fn daemon_tcp_port_names(&self) -> impl Iterator<Item = &str>;
+}
+
+/// §4.6.1 — one daemon port; the runtime allocates its number on 127.0.0.1.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct template::EnvironmentDaemonPort {
+    pub name: String,
+    pub protocol: ServicePortProtocol,   // default TCP
+}
+
+/// §4.6.2 — a daemon's restart policy; only `maxRestarts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct template::EnvironmentDaemonRestartPolicy {
+    pub max_restarts: Option<FormatString>,  // >= 0; format string resolved at job creation
+}
+impl template::EnvironmentDaemonRestartPolicy {
+    pub const DEFAULT_MAX_RESTARTS: i64 = 0;   // as ServiceRestartPolicy's
 }
 
 pub struct template::EnvironmentScript {
@@ -617,22 +645,31 @@ pub struct template::EnvironmentActions {
     pub on_wrap_service_health_check: Option<template::Action>,
     pub on_wrap_service_exit: Option<template::Action>,
     pub on_exit: Option<template::Action>,
+    /// RFC 0014 — require `ENV_DAEMON`; the two hooks also `WRAP_ACTIONS`.
+    pub on_daemon_run: Option<template::Action>,
+    pub on_daemon_health_check: Option<template::Action>,
+    pub on_wrap_daemon_run: Option<template::Action>,
+    pub on_wrap_daemon_health_check: Option<template::Action>,
 }
 
 impl template::EnvironmentActions {
     pub const ON_EXIT_DEFAULT_TIMEOUT_SECONDS: u64 = 300;
     pub const ON_WRAP_SERVICE_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+    pub const ON_DAEMON_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64 = 30;
     /// onExit/onWrapEnvExit/onWrapServiceExit → Some(300);
-    /// onWrapServiceHealthCheck → Some(30); anything else → None.
+    /// onWrapServiceHealthCheck, onDaemonHealthCheck, onWrapDaemonHealthCheck
+    /// → Some(30); anything else → None.
     pub fn default_timeout_seconds(action_name: &str) -> Option<u64>;
     /// The four RFC 0009 hooks, in lifecycle order.
     pub fn service_wrap_hooks(&self) -> [(&'static str, &Option<template::Action>); 4];
     pub fn has_any_service_wrap_hook(&self) -> bool;
-    // Shared helpers (also on job::EnvironmentActions, with 5 slots / 3 hooks there):
-    pub fn named_slots(&self) -> [(&'static str, &Option<template::Action>); 9];
+    /// The two RFC 0014 hooks.
+    pub fn daemon_wrap_hooks(&self) -> [(&'static str, &Option<template::Action>); 2];
+    // Shared helpers (also on job::EnvironmentActions, with the same 13 slots / 9 hooks):
+    pub fn named_slots(&self) -> [(&'static str, &Option<template::Action>); 13];
     pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &template::Action)>;
     pub fn iter_actions(&self) -> impl Iterator<Item = &template::Action>;
-    pub fn wrap_hooks(&self) -> [(&'static str, &Option<template::Action>, WrapHookScope); 7];
+    pub fn wrap_hooks(&self) -> [(&'static str, &Option<template::Action>, WrapHookScope); 9];
     pub fn has_any_action(&self) -> bool;
     pub fn has_any_wrap_hook(&self) -> bool;
 }
@@ -643,6 +680,7 @@ pub enum template::WrapHookScope {
     EnvName,   // `WrappedEnv.Name`  — onWrapEnvEnter, onWrapEnvExit
     StepName,  // `WrappedStep.Name` — onWrapTaskRun
     Service,   // `WrappedService.*` — the onWrapService* hooks (RFC 0009)
+    Daemon,    // `WrappedEnv.Name`  — the onWrapDaemon* hooks (RFC 0014)
 }
 ```
 
@@ -741,9 +779,14 @@ pub struct template::Service {
     pub restart_policy: Option<template::ServiceRestartPolicy>,
     pub variables: Option<HashMap<String, FormatString>>,
     pub script: template::ServiceScript,
+    /// COLOCATED_SERVICE (RFC 0014, §9 item 11, §9.10), as written; `None`
+    /// is `ANY_HOST`. Rejected by template validation without the extension.
+    pub placement: Option<template::ServicePlacement>,
 }
 
 impl template::Service {
+    /// Declared, or the §9.10 default `ANY_HOST`.
+    pub fn placement(&self) -> template::ServicePlacement;
     /// Declared, or the §9 default `{ type: TCP_CONNECT }` on every TCP port.
     pub fn health_check(&self) -> ServiceHealthCheck;
     /// Declared, or the §9 default `{ maxRestarts: 0 }` (no `completedTasks`).
@@ -792,8 +835,27 @@ impl template::ServicePortProtocol {
 }
 impl Display for template::ServicePortProtocol;  // as_str()
 
+/// §9.10 `<ServicePlacement>` (COLOCATED_SERVICE, RFC 0014). Case-sensitive;
+/// any other value is a decode error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum template::ServicePlacement {
+    #[default]
+    AnyHost,         // one instance on a host the scheduler chooses (RFC 0009)
+    WithConsumers,   // a host instance on each Worker Host that runs Tasks of the scope
+}
+
+impl template::ServicePlacement {
+    pub fn as_str(&self) -> &'static str;   // "ANY_HOST" | "WITH_CONSUMERS"
+    pub fn is_default(&self) -> bool;       // `== AnyHost`, for skip_serializing_if
+}
+impl Display for template::ServicePlacement;  // as_str()
+
 /// Discriminated on `type`; the numeric fields are `@fmtstring`. STDOUT has
-/// no `readiness_interval_seconds` (rejected as an unknown field).
+/// no `readiness_interval_seconds` (rejected as an unknown field). Also an
+/// Environment daemon's `healthCheck` (RFC 0014). Derives `Serialize`,
+/// `PartialEq`, `Eq` and `Hash` too, omitting absent fields, so that
+/// `job::Environment` carries it.
 pub enum template::ServiceHealthCheck {
     TcpConnect {
         ports: Option<Vec<String>>,
@@ -1296,7 +1358,8 @@ every other type here implements `Serialize` and `Deserialize`.
 
 ```rust
 pub use template::{
-    CompletedTasksPolicy, DependencyTarget, ServicePortProtocol, ServiceScope, StepKey,
+    CompletedTasksPolicy, DependencyTarget, EnvironmentDaemonPort, EnvironmentDaemonRestartPolicy,
+    ServicePlacement, ServicePortProtocol, ServiceScope, StepKey,
 };   // re-exported as job::*
 
 pub struct job::Job {
@@ -1615,6 +1678,11 @@ pub struct job::Environment {
     pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
+    /// RFC 0014 — the daemon's fields, as written; omitted from JSON when
+    /// `None`. A runtime resolves the numbers with `resolved_symtab`.
+    pub ports: Option<Vec<EnvironmentDaemonPort>>,
+    pub health_check: Option<template::ServiceHealthCheck>,
+    pub restart_policy: Option<EnvironmentDaemonRestartPolicy>,
     /// Filtered symbol table with only the symbols this environment references,
     /// which job creation writes for every Environment, a Step Environment's
     /// from its Step's scope. Serde: required, a JSON array.
@@ -1629,6 +1697,10 @@ impl job::Environment {
     pub fn depends_on_services(&self) -> impl Iterator<Item = &str>;
     /// `dependencies` lists `service: <name>`.
     pub fn depends_on_service(&self, name: &str) -> bool;
+    /// The script defines `onDaemonRun` (RFC 0014).
+    pub fn defines_daemon(&self) -> bool;
+    /// The daemon's numeric format strings, each with its schema name.
+    pub fn daemon_numeric_fields(&self) -> impl Iterator<Item = (&'static str, &FormatString)> + '_;
 }
 
 pub struct job::EnvironmentScript {
@@ -1656,14 +1728,19 @@ pub struct job::EnvironmentActions {
     pub on_wrap_service_health_check: Option<Action>,
     pub on_wrap_service_exit: Option<Action>,
     pub on_exit: Option<Action>,
+    /// RFC 0014 — the daemon's actions and hooks. Omitted from JSON when `None`.
+    pub on_daemon_run: Option<Action>,
+    pub on_daemon_health_check: Option<Action>,
+    pub on_wrap_daemon_run: Option<Action>,
+    pub on_wrap_daemon_health_check: Option<Action>,
 }
 
 impl job::EnvironmentActions {
-    // Same shape as template::EnvironmentActions (9 slots, 7 wrap hooks):
-    pub fn named_slots(&self) -> [(&'static str, &Option<Action>); 9];
+    // Same shape as template::EnvironmentActions (13 slots, 9 wrap hooks):
+    pub fn named_slots(&self) -> [(&'static str, &Option<Action>); 13];
     pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &Action)>;
     pub fn iter_actions(&self) -> impl Iterator<Item = &Action>;
-    pub fn wrap_hooks(&self) -> [(&'static str, &Option<Action>, template::WrapHookScope); 7];
+    pub fn wrap_hooks(&self) -> [(&'static str, &Option<Action>, template::WrapHookScope); 9];
     pub fn has_any_action(&self) -> bool;
     pub fn has_any_wrap_hook(&self) -> bool;
     pub fn service_wrap_hooks(&self) -> [(&'static str, &Option<Action>); 4];
@@ -1778,6 +1855,10 @@ pub struct job::Service {
     /// Environment Template, set by job creation. Two
     /// Services are the same Service iff `(document, name)` agree.
     pub document: Document,
+    /// COLOCATED_SERVICE (§9 item 11, §9.10): the template's `placement`, or
+    /// `AnyHost`, also for a document without the extension. Omitted from JSON
+    /// when `AnyHost`. `openjd run` runs no `WithConsumers` Service.
+    pub placement: ServicePlacement,
     /// §9.1: the Steps whose Tasks depend on the Service, computed from the
     /// template's `dependencies` lists and Job Environments; for an external
     /// Service, computed over the combined Job at submission (empty when
@@ -1950,6 +2031,8 @@ pub enum ModelExtension {
     WrapActions,       // RFC 0008 — "WRAP_ACTIONS"
     EnvParams,         // RFC 0010 — "ENV_PARAMS"
     Service,           // RFC 0009 — "SERVICE" (requires EXPR and ENV_PARAMS)
+    EnvDaemon,         // RFC 0014 — "ENV_DAEMON" (requires EXPR)
+    ColocatedService,  // RFC 0014 — "COLOCATED_SERVICE" (requires SERVICE)
 }
 
 impl ModelExtension {

@@ -70,6 +70,16 @@ struct WrapGating {
     wrap_active: bool,
     /// `SERVICE` is declared.
     service_active: bool,
+    /// `ENV_DAEMON` is declared (RFC 0014).
+    env_daemon_active: bool,
+}
+
+impl WrapGating {
+    /// §4.3 WRAP_ACTIONS constraint 6 replaces the all-or-nothing rule:
+    /// the document declares `SERVICE` or `ENV_DAEMON`.
+    fn every_action_rule(self) -> bool {
+        self.service_active || self.env_daemon_active
+    }
 }
 
 /// The entities known at template validation to enter a wrapping
@@ -101,12 +111,18 @@ fn check_environment_actions(
         if slot.is_none() {
             continue;
         }
-        let needs_service = scope == WrapHookScope::Service;
-        let missing: &str = match (gating.wrap_active, needs_service && !gating.service_active) {
-            (true, false) => continue,
-            (false, false) => "the WRAP_ACTIONS extension",
-            (true, true) => "the SERVICE extension",
-            (false, true) => "the WRAP_ACTIONS and SERVICE extensions",
+        // The RFC 0009 hooks also need SERVICE, and the RFC 0014 hooks
+        // ENV_DAEMON (Template Schemas §4.6 constraint 7).
+        let other = match scope {
+            WrapHookScope::Service => (!gating.service_active).then_some("SERVICE"),
+            WrapHookScope::Daemon => (!gating.env_daemon_active).then_some("ENV_DAEMON"),
+            WrapHookScope::EnvName | WrapHookScope::StepName => None,
+        };
+        let missing: String = match (gating.wrap_active, other) {
+            (true, None) => continue,
+            (false, None) => "the WRAP_ACTIONS extension".to_string(),
+            (true, Some(other)) => format!("the {other} extension"),
+            (false, Some(other)) => format!("the WRAP_ACTIONS and {other} extensions"),
         };
         errors.add(
             &path_field(actions_path, name),
@@ -120,7 +136,20 @@ fn check_environment_actions(
         return;
     }
 
-    if gating.service_active {
+    // §4.6 constraint 7: the two daemon hooks are defined together or not
+    // at all.
+    if gating.env_daemon_active {
+        let [(_, run), (_, probe)] = actions.daemon_wrap_hooks();
+        if run.is_some() != probe.is_some() {
+            errors.add(
+                actions_path,
+                "an environment that defines either of onWrapDaemonRun or \
+                 onWrapDaemonHealthCheck must define both (Template Schemas §4.6 constraint 7).",
+            );
+        }
+    }
+
+    if gating.every_action_rule() {
         let defined = defined_wrap_hooks(&wrap_hooks);
         if let Some(message) = wrap_hook_rule_1(&defined, entrants.task.as_deref(), true) {
             errors.add(actions_path, message);
@@ -131,13 +160,14 @@ fn check_environment_actions(
         return;
     }
 
-    // All-or-nothing rule (RFC 0008, without SERVICE): an env that defines
-    // any of the three RFC 0008 wrap hooks must define all three. The RFC
-    // 0009 Service hooks are not part of this count; each of them has
-    // already been rejected above for lacking SERVICE.
+    // All-or-nothing rule (RFC 0008, without SERVICE or ENV_DAEMON): an
+    // env that defines any of the three RFC 0008 wrap hooks must define all
+    // three. The RFC 0009 Service hooks and the RFC 0014 daemon hooks are
+    // not part of this count; each of them has already been rejected above
+    // for lacking its extension.
     let rfc0008_hooks: Vec<_> = wrap_hooks
         .iter()
-        .filter(|(_, _, scope)| *scope != WrapHookScope::Service)
+        .filter(|(_, _, scope)| !matches!(scope, WrapHookScope::Service | WrapHookScope::Daemon))
         .collect();
     let defined = rfc0008_hooks
         .iter()
@@ -262,6 +292,7 @@ fn gating_for(ctx: &ValidationContext) -> WrapGating {
     WrapGating {
         wrap_active: ctx.profile.has_extension(ModelExtension::WrapActions),
         service_active: ctx.profile.has_extension(ModelExtension::Service),
+        env_daemon_active: ctx.profile.has_extension(ModelExtension::EnvDaemon),
     }
 }
 
@@ -287,11 +318,12 @@ pub(crate) fn validate_wrap_actions_job_template(
     // Which entities are known to enter each Job Environment (Template
     // Schemas §4 item 8), for §4.3 WRAP_ACTIONS constraint 6 and the
     // Service Sessions' single-layer rule. Both apply only with
-    // `WRAP_ACTIONS` and `SERVICE`: without `SERVICE` the all-or-nothing
-    // rule replaces constraint 6, and `services` is itself the error, so its
-    // consequences go unreported. The table has an entry for every entity
-    // and Job Environment, so it is not built otherwise.
-    let entrances = (gating.wrap_active && gating.service_active)
+    // `WRAP_ACTIONS` and `SERVICE` or `ENV_DAEMON`: without either the
+    // all-or-nothing rule replaces constraint 6, and without `SERVICE`
+    // `services` is itself the error, so its consequences go unreported.
+    // The table has an entry for every entity and Job Environment, so it is
+    // not built otherwise.
+    let entrances = (gating.wrap_active && gating.every_action_rule())
         .then(|| Entrances::from_known_enable_ifs(jt, known));
     let first_known = |of: fn(&Entrances) -> &[Vec<Entrance>], e: usize| {
         entrances

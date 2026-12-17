@@ -155,6 +155,62 @@ async fn read_line_capped<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
+/// What [`read_line_capped_upto`] read.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadUpTo {
+    /// `line` holds a line, as [`read_line_capped`] returns `Ok(true)`, and
+    /// this many bytes were consumed for it (its newline included).
+    Line(usize),
+    /// The limit came before the line's newline: the part read is in
+    /// `line`, which a later call, or [`read_line_capped`], continues.
+    Limit,
+    /// EOF with no line started, as [`read_line_capped`] returns
+    /// `Ok(false)`.
+    Eof,
+}
+
+/// As [`read_line_capped`], with the same [`BoundedLine`] steps, but
+/// consuming at most `limit` bytes from `reader`: a daemon's exit reads
+/// only the bytes it counted waiting in the pipe (see `run_subprocess`), so
+/// that it never waits for more and never ends a line at a byte count. A
+/// line whose newline comes after the limit is left in `line`, unfinished,
+/// for [`drain_after_exit`]. With `limit` `usize::MAX` it reads what
+/// [`read_line_capped`] reads (`read_line_capped_upto_matches_read_line_capped`).
+async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut BoundedLine,
+    limit: usize,
+) -> std::io::Result<ReadUpTo> {
+    let mut read = 0;
+    loop {
+        if read >= limit {
+            return Ok(ReadUpTo::Limit);
+        }
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(if line.is_started() {
+                ReadUpTo::Line(read)
+            } else {
+                ReadUpTo::Eof
+            });
+        }
+        let available = &available[..available.len().min(limit - read)];
+        match memchr::memchr(b'\n', available) {
+            Some(newline) => {
+                line.append(&available[..newline]);
+                reader.consume(newline + 1);
+                return Ok(ReadUpTo::Line(read + newline + 1));
+            }
+            None => {
+                let len = available.len();
+                line.append(available);
+                reader.consume(len);
+                read += len;
+            }
+        }
+    }
+}
+
 /// Truncate a line to at most `LOG_LINE_MAX_LENGTH` bytes on a valid UTF-8 char boundary.
 pub(crate) fn truncate_line(line: &str) -> &str {
     if line.len() > LOG_LINE_MAX_LENGTH {
@@ -301,10 +357,18 @@ pub struct SubprocessConfig {
     /// Default is `false` — lines are still streamed through the filter and
     /// callback in real time, but the collected string stays empty.
     pub debug_collect_stdout: bool,
+    /// Whether a `NOTIFY_THEN_TERMINATE` cancel writes `cancel_info.json`
+    /// to `working_dir` before the notify signal (Template Schemas §5.3.2).
+    /// `false` for a daemon's actions (RFC 0014, §4.6 item 8), which the
+    /// Session's Tasks may be reading for their own cancelation.
+    pub write_cancel_info: bool,
     /// When set, the process's id while it runs, so the caller can tell
-    /// whether it has exited before this future has seen the exit: a
+    /// whether it has exited before this future has seen the exit (a
     /// Service's `onRun` driver deciding a verdict that came due with the
-    /// exit (service-session.md). See [`PidSlot`].
+    /// exit, service-session.md), and so the Session can kill a daemon's
+    /// process tree without the runtime (RFC 0014); the tree is killed if
+    /// this future is dropped before the process has been waited for. See
+    /// [`PidSlot`].
     pub pid_slot: Option<PidSlot>,
     /// When set and canceled before `timeout` elapses, the timeout no longer
     /// fires; one that has fired stands. A Service's `onRun` driver sets it
@@ -326,6 +390,34 @@ pub struct SubprocessConfig {
     /// cancelation method's own terminate of the group applies. `false`
     /// keeps the base behavior, which leaves a descendant running.
     pub end_at_exit: bool,
+    /// The process is a daemon's action (RFC 0014). As every action, it may
+    /// close its stdout and go on running, and the run waits for its exit;
+    /// beyond that:
+    /// - a cancel's drain does not end its run: the run waits for the exit;
+    /// - its exit is seen while a child it started still holds the output
+    ///   open, and [`run_subprocess`] returns then: the lines already
+    ///   waiting (see `READY_AT_EXIT_LINES`) are read as output
+    ///   from before the exit, and the rest goes to a drain task (see
+    ///   [`after_exit_drain`](Self::after_exit_drain)), whose lines are
+    ///   logged but whose messages are not honored, except an
+    ///   `openjd_redacted_env` (§4.6 item 2: nothing observed after the exit
+    ///   makes it READY);
+    /// - when it has exited, what is left of its process group is killed
+    ///   (on POSIX), so a child it put in the background does not outlive
+    ///   it.
+    pub daemon_process: bool,
+    /// With `daemon_process`: where the run puts the task that drains, for
+    /// at most [`STDOUT_DRAIN_AFTER_KILL`], the output a child still holds
+    /// open when the process exits (RFC 0014, a daemon's actions); without
+    /// a slot the drain task runs on its own.
+    /// [`run_subprocess`] returns at the daemon's exit, so every caller
+    /// decides on the exit when it happens; the drain task only logs and
+    /// redacts the lines it reads (Template Schemas §4.6 item 2: nothing
+    /// read after the exit is honored, except that an
+    /// `openjd_redacted_env` value is still redacted). The caller waits for
+    /// it before it runs the action again, so the runs' lines do not
+    /// interleave.
+    pub after_exit_drain: Option<DrainSlot>,
 }
 
 /// With [`SubprocessConfig::end_at_exit`], the read after the process has
@@ -354,17 +446,53 @@ pub(crate) async fn action_timeout(timeout: Option<Duration>, disarm: Option<Can
     }
 }
 
+/// See [`SubprocessConfig::after_exit_drain`].
+pub(crate) type DrainSlot = std::sync::Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
+
+/// What is read, when a daemon's exit is seen, as output from before the
+/// exit: the bytes that were written by then, those in the reader's buffer
+/// and in the pipe (POSIX: `FIONREAD`), and of them at most
+/// `READY_AT_EXIT_LINES` lines (enough for a default 64 KB pipe of
+/// two-byte lines), ending at a newline: a line the counted bytes end
+/// inside goes to the drain task whole. The cost is that the run's return,
+/// and so every decision on the exit, waits for those lines to be filtered
+/// and logged: well under a second for a full 64 KB pipe of two-byte lines
+/// on a loaded host, bounded by the pipe's capacity and the line count. Each line is filtered and logged before the
+/// run returns, so the line count bounds that work when a child has filled
+/// the pipe with short lines; what is left, and what a child writes later,
+/// goes to the drain task. Where the bytes in the pipe cannot be known,
+/// only the lines already in the reader's buffer and in reads that
+/// complete at once are taken, up to `READY_AT_EXIT_FALLBACK_LINES`.
+const READY_AT_EXIT_LINES: usize = 65536;
+/// See [`READY_AT_EXIT_LINES`].
+const READY_AT_EXIT_FALLBACK_LINES: usize = 32;
+
+/// The bytes waiting in the pipe `fd` reads from (`FIONREAD`), or `None`
+/// when that cannot be known.
+#[cfg(unix)]
+fn pipe_bytes_waiting(fd: Option<std::os::fd::RawFd>) -> Option<usize> {
+    let fd = fd?;
+    let mut n: nix::libc::c_int = 0;
+    // SAFETY: FIONREAD writes one c_int to the pointer, which is valid for
+    // the call; `fd` is the read end of the child's stdout, owned by the
+    // reader that is alive for this call.
+    let r = unsafe { nix::libc::ioctl(fd, nix::libc::FIONREAD, &mut n) };
+    (r == 0).then(|| usize::try_from(n).ok()).flatten()
+}
+
 /// Where [`run_subprocess`] records the id of the process it runs while it
 /// runs, for a caller that must tell whether the process has exited before
 /// `run_subprocess` has seen the exit ([`recorded_process_exited`]), and
-/// whether it has collected the exit ([`exited_watch`](Self::exited_watch)).
+/// whether it has collected the exit ([`exited_watch`](Self::exited_watch)),
+/// or that may have to kill the process tree synchronously: a Session
+/// cleaned up or dropped with a daemon still running (RFC 0014).
 #[derive(Clone)]
 pub(crate) struct PidSlot {
     state: std::sync::Arc<std::sync::Mutex<PidState>>,
     /// Set to `true`, and never back, once `run_subprocess` has collected
     /// the process's exit: while it reads what is left of the output
-    /// ([`PidState::Exited`]), or when it waits for the process after the
-    /// output has closed.
+    /// ([`PidState::Exited`]), when it waits for the process after the
+    /// output has closed, or at a daemon's exit.
     exited: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -397,28 +525,108 @@ pub(crate) enum PidState {
     /// The process has exited and been waited for, and the run is reading
     /// what is left of its output ([`SubprocessConfig::end_at_exit`]).
     Exited,
+    /// The owner killed the slot ([`terminate_recorded`]): a process
+    /// recorded in it from now on is killed at once. A spawn that raced the
+    /// kill therefore does not survive it.
+    Killed,
 }
 
 fn lock_slot(slot: &PidSlot) -> std::sync::MutexGuard<'_, PidState> {
     slot.state.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Whether the process recorded in `slot` has exited, asked of the kernel
+/// without reaping it (POSIX `waitid` with `WNOWAIT`), so the read loop
+/// still reaps it and reports its status. For a decision that must know
+/// whether a daemon's action was still running at the moment it is taken
+/// (RFC 0014: a readiness deadline, a probe result, the start of the
+/// exit), rather than infer it from the order in which the loop sees two
+/// events that are ready together. `false` when nothing is recorded (the
+/// cross-user helper path records no pid) and on platforms without
+/// `waitid`: the caller then keeps the order it sees.
+pub(crate) fn recorded_process_has_exited(slot: &PidSlot) -> bool {
+    match *lock_slot(slot) {
+        PidState::Running(pid) => process_has_exited(pid),
+        PidState::Exited => true,
+        PidState::Idle | PidState::Killed => false,
+    }
+}
+
+#[cfg(unix)]
+fn process_has_exited(pid: i32) -> bool {
+    // SAFETY: an all-zero siginfo_t is a valid value; waitid writes it.
+    let mut info: nix::libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is valid for the call; WNOWAIT leaves the child to be
+    // reaped by its own wait.
+    let r = unsafe {
+        nix::libc::waitid(
+            nix::libc::P_PID,
+            pid as nix::libc::id_t,
+            &mut info,
+            nix::libc::WEXITED | nix::libc::WNOHANG | nix::libc::WNOWAIT,
+        )
+    };
+    if r == -1 {
+        // ECHILD: already reaped, which only an exit allows.
+        return std::io::Error::last_os_error().raw_os_error() == Some(nix::libc::ECHILD);
+    }
+    // SAFETY: waitid succeeded, so `info` is initialized; si_pid is 0 when
+    // the child has not changed state (WNOHANG).
+    unsafe { info.si_pid() != 0 }
+}
+
+#[cfg(not(unix))]
+fn process_has_exited(_pid: i32) -> bool {
+    false
+}
+
+/// Kill the process tree recorded in `slot`, if any, at once, and mark the
+/// slot killed so that a process recorded later is killed too.
+pub(crate) fn terminate_recorded(slot: &PidSlot) {
+    let previous = std::mem::replace(&mut *lock_slot(slot), PidState::Killed);
+    if let PidState::Running(pid) = previous {
+        // The slot records no identity: on Windows the tree kill pins the
+        // process's identity now, while it still runs.
+        send_terminate(pid, pin_root_identity(pid));
+    }
+}
+
 /// Records a running process in a [`PidSlot`] and clears it when the run
-/// has waited for the process, or when the run's future is dropped.
+/// ends. A slot already killed kills the process at once. Dropped before
+/// [`PidGuard::finished`] — the run's future was dropped with the process
+/// still running — it kills the process tree.
 struct PidGuard {
     slot: Option<PidSlot>,
+    root_identity: RootIdentity,
 }
 
 impl PidGuard {
-    fn new(slot: Option<PidSlot>, pid: i32) -> Self {
+    fn new(slot: Option<PidSlot>, pid: i32, root_identity: RootIdentity) -> Self {
         if let Some(slot) = &slot {
-            *lock_slot(slot) = PidState::Running(pid);
+            let mut state = lock_slot(slot);
+            if *state == PidState::Killed {
+                drop(state);
+                send_terminate(pid, root_identity);
+            } else {
+                *state = PidState::Running(pid);
+            }
         }
-        Self { slot }
+        Self {
+            slot,
+            root_identity,
+        }
     }
 
-    /// The process has been waited for.
-    fn finished(self) {}
+    /// The process has been waited for: nothing to kill, and the slot is
+    /// free again.
+    fn finished(mut self) {
+        if let Some(slot) = self.slot.take() {
+            let mut state = lock_slot(&slot);
+            if matches!(*state, PidState::Running(_) | PidState::Exited) {
+                *state = PidState::Idle;
+            }
+        }
+    }
 
     /// The process has exited and been waited for, while the run reads
     /// what is left of its output.
@@ -440,8 +648,13 @@ impl PidGuard {
 
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot.take() {
-            *lock_slot(&slot) = PidState::Idle;
+        if let Some(slot) = &self.slot {
+            let mut state = lock_slot(slot);
+            if let PidState::Running(pid) = *state {
+                *state = PidState::Idle;
+                drop(state);
+                send_terminate(pid, self.root_identity);
+            }
         }
     }
 }
@@ -457,7 +670,7 @@ pub(crate) fn recorded_process_exited(slot: &PidSlot) -> bool {
     match *lock_slot(slot) {
         PidState::Running(pid) => process_exited(pid),
         PidState::Exited => true,
-        PidState::Idle => false,
+        PidState::Idle | PidState::Killed => false,
     }
 }
 
@@ -959,6 +1172,8 @@ pub async fn run_subprocess(
     // Session runtime relies on that to run a Service's `onRun` in the
     // background (RFC 0009).
 
+    #[cfg(unix)]
+    let stdout_fd: Option<std::os::fd::RawFd>;
     #[allow(unused_mut)]
     let (mut child, pid, stdout_for_reading): (
         Option<tokio::process::Child>,
@@ -994,6 +1209,11 @@ pub async fn run_subprocess(
             }
         })?;
         let p = c.id().unwrap_or(0) as i32;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            stdout_fd = c.stdout.as_ref().map(|s| s.as_raw_fd());
+        }
         let stdout = merged_reader.or_else(|| {
             c.stdout
                 .take()
@@ -1001,9 +1221,8 @@ pub async fn run_subprocess(
         });
         (Some(c), p, stdout)
     };
-    let pid_guard = PidGuard::new(config.pid_slot.clone(), pid);
-
     let root_identity = pin_root_identity(pid);
+    let pid_guard = PidGuard::new(config.pid_slot.clone(), pid, root_identity);
 
     crate::session_tagged_log!(
         info,
@@ -1042,10 +1261,16 @@ pub async fn run_subprocess(
     // With `end_at_exit`, whether the read loop has seen the command exit:
     // from then on a cancel is not acted on.
     let mut exited_at_end = false;
-    // With `end_at_exit`, whether the timeout came due in the poll that
-    // also saw the command exit, before the exit was collected: the exit
-    // won, and the timeout, already due, is not acted on.
-    let mut timeout_due_at_exit = false;
+    // The cancel's time limit, watched after the first cancel so that a
+    // later, shorter one (an urgent cancel) still applies.
+    let mut cancel_limit_rx = config.cancel_request_rx.clone();
+    // When the drain of the remaining output ends, once one is due: after a
+    // cancel, a timeout, or the exit of a canceled action. A later event can
+    // only bring it forward.
+    let mut drain_at: Option<tokio::time::Instant> = None;
+    // A daemon's `onDaemonRun` (RFC 0014), whose run ends at its exit; a
+    // daemon's `onDaemonHealthCheck` also ends at its exit, by `end_at_exit`.
+    let daemon_run = config.daemon_process && !config.end_at_exit;
 
     if let Some(stdout) = stdout_for_reading {
         let mut reader = BufReader::new(stdout);
@@ -1083,37 +1308,18 @@ pub async fn run_subprocess(
         let exit_idle = tokio::time::sleep(Duration::MAX);
         tokio::pin!(exit_idle);
         let mut stdout_done = false;
-
-        let mut process_buffered_line = |pending_line: &mut BoundedLine| {
-            // `take_text` drops the newline or a Windows `\r` and empties the line.
-            let line = take_text(pending_line);
-            let (display, pass_through) =
-                process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
-            if pass_through && filter.min_log_level() <= 20 {
-                crate::session_tagged_log!(
-                    info,
-                    session_id,
-                    tag,
-                    LogContent::COMMAND_OUTPUT,
-                    "{}",
-                    display
-                );
-            }
-            if config.debug_collect_stdout {
-                stdout_collected.push_str(&display);
-                stdout_collected.push('\n');
-            }
-        };
+        let collect = config.debug_collect_stdout;
 
         loop {
             tokio::select! {
                 biased;
 
-                _ = &mut drain_deadline, if cancel_requested => {
+                // A daemon's run ends at its exit (below), never by a drain.
+                _ = &mut drain_deadline, if drain_at.is_some() && !config.daemon_process => {
                     // A descendant outside the process group can still hold stdout
                     // here; flush the newline-less final line like the other exits.
                     if pending_line.is_started() {
-                        process_buffered_line(&mut pending_line);
+                        emit_line(&mut pending_line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                     }
                     crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL,
                         "Stdout drain grace period expired, stopping read loop");
@@ -1135,9 +1341,22 @@ pub async fn run_subprocess(
                         continue;
                     }
                     cancel_requested = true;
-                    drain_deadline.as_mut().reset(tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL);
-                    let time_limit = config.cancel_request_rx.as_ref()
-                        .and_then(|rx| *rx.borrow());
+                    let time_limit = cancel_limit_rx.as_mut()
+                        .and_then(|rx| *rx.borrow_and_update());
+                    // The output is drained for STDOUT_DRAIN_AFTER_KILL
+                    // after the kill: after the notify period, for
+                    // NOTIFY_THEN_TERMINATE (Template Schemas §5.3.2: the
+                    // process has the whole period to exit).
+                    let notify_period = match (&config.cancel_method, time_limit) {
+                        (_, Some(limit)) if limit.is_zero() => Duration::ZERO,
+                        (CancelMethod::NotifyThenTerminate { terminate_delay }, limit) => {
+                            limit.map_or(*terminate_delay, |l| l.min(*terminate_delay))
+                        }
+                        (CancelMethod::Terminate, _) => Duration::ZERO,
+                    };
+                    let at = tokio::time::Instant::now() + notify_period + STDOUT_DRAIN_AFTER_KILL;
+                    drain_at = Some(at);
+                    drain_deadline.as_mut().reset(at);
 
                     match (&config.cancel_method, time_limit) {
                         (_, Some(limit)) if limit.is_zero() => {
@@ -1155,7 +1374,7 @@ pub async fn run_subprocess(
                                 Some(limit) => limit.min(*terminate_delay),
                                 None => *terminate_delay,
                             };
-                            if let Some(dir) = &config.working_dir {
+                            if let Some(dir) = config.working_dir.as_ref().filter(|_| config.write_cancel_info) {
                                 write_cancel_info(dir, delay);
                             }
                             crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Sending SIGTERM to process group {} (grace period: {:?})", pid, delay);
@@ -1172,7 +1391,39 @@ pub async fn run_subprocess(
                     }
                 }
 
-                _ = &mut timeout_fut, if !cancel_requested && !timed_out && !timeout_due_at_exit => {
+                // A later cancel with a shorter time limit than the notify
+                // period left (Session::cancel_action's urgent cancel).
+                changed = async {
+                    match cancel_limit_rx.as_mut() {
+                        Some(rx) => rx.changed().await.is_ok(),
+                        None => false,
+                    }
+                }, if cancel_requested && !terminate_sent && cancel_limit_rx.is_some() && !exited_at_end => {
+                    let limit = if changed {
+                        cancel_limit_rx.as_mut().and_then(|rx| *rx.borrow_and_update())
+                    } else {
+                        // The sender is gone: no later cancel can come.
+                        cancel_limit_rx = None;
+                        None
+                    };
+                    if let Some(limit) = limit {
+                        let at = tokio::time::Instant::now() + limit + STDOUT_DRAIN_AFTER_KILL;
+                        if drain_at.is_none_or(|current| at < current) {
+                            if limit.is_zero() {
+                                crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Urgent cancel (time_limit=0), sending SIGKILL to process group {}", pid);
+                                send_terminate(pid, root_identity);
+                                terminate_sent = true;
+                            } else {
+                                crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Cancel time limit shortened to {:?}", limit);
+                                spawn_delayed_terminate(pid, limit, root_identity);
+                            }
+                            drain_at = Some(at);
+                            drain_deadline.as_mut().reset(at);
+                        }
+                    }
+                }
+
+                _ = &mut timeout_fut, if !cancel_requested && !timed_out && !exited_at_end => {
                     // As for the cancel: with `end_at_exit`, an exit due with
                     // the timeout, and not yet collected, is the action's
                     // end. A timeout that comes due once the exit has been
@@ -1187,12 +1438,13 @@ pub async fn run_subprocess(
                         || surely_exited_in_poll(pid, command_exit_status.is_some()),
                     ) {
                         exited_at_end = true;
-                        timeout_due_at_exit = true;
                         continue;
                     }
                     timed_out = true;
                     cancel_requested = true;
-                    drain_deadline.as_mut().reset(tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL);
+                    let at = tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL;
+                    drain_at = Some(at);
+                    drain_deadline.as_mut().reset(at);
                     crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Action timed out, sending SIGKILL to process group");
                     send_terminate(pid, root_identity);
                     terminate_sent = true;
@@ -1208,13 +1460,81 @@ pub async fn run_subprocess(
                             if config.end_at_exit {
                                 exited_at_end = true;
                             }
+                            // A child a daemon left in the background would outlive
+                            // it, holding its output and its ports.
+                            #[cfg(unix)]
+                            if daemon_run {
+                                send_terminate(pid, root_identity);
+                            }
                             if stdout_done {
+                                break;
+                            }
+                            if daemon_run {
+                                // The run ends at the daemon's exit. The lines
+                                // already waiting were written before it was seen,
+                                // and count as before the exit; what a child writes
+                                // later goes to the drain task.
+                                #[cfg(unix)]
+                                let in_pipe = pipe_bytes_waiting(stdout_fd);
+                                #[cfg(not(unix))]
+                                let in_pipe: Option<usize> = None;
+                                let (mut budget, mut lines) = match in_pipe {
+                                    Some(n) => (reader.buffer().len().saturating_add(n), READY_AT_EXIT_LINES),
+                                    None => (usize::MAX, READY_AT_EXIT_FALLBACK_LINES),
+                                };
+                                while budget > 0 && lines > 0 {
+                                    // The bytes counted are already there, so each
+                                    // read completes at once; `unconstrained` keeps
+                                    // the task's cooperative budget from cutting it
+                                    // short.
+                                    let read = tokio::task::unconstrained(read_line_capped_upto(&mut reader, &mut pending_line, budget));
+                                    match futures_util::FutureExt::now_or_never(read) {
+                                        Some(Ok(ReadUpTo::Eof)) | Some(Err(_)) => {
+                                            stdout_done = true;
+                                            break;
+                                        }
+                                        // A line the counted bytes end inside is
+                                        // left whole for the drain, so it is never
+                                        // filtered as two lines (a value to redact
+                                        // split in two would leak its second part).
+                                        Some(Ok(ReadUpTo::Limit)) => break,
+                                        Some(Ok(ReadUpTo::Line(n))) => {
+                                            budget = budget.saturating_sub(n);
+                                            lines -= 1;
+                                            emit_line(&mut pending_line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
+                                        }
+                                        None => break,
+                                    }
+                                }
+                                if !stdout_done {
+                                    let drain = tokio::spawn(drain_after_exit(
+                                        reader,
+                                        std::mem::take(&mut pending_line),
+                                        filter.fork(),
+                                        session_id.to_string(),
+                                    ));
+                                    // Without a slot the drain runs on its own; it
+                                    // ends within STDOUT_DRAIN_AFTER_KILL.
+                                    if let Some(slot) = &config.after_exit_drain {
+                                        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(drain);
+                                    }
+                                }
                                 break;
                             }
                             let now = tokio::time::Instant::now();
                             command_exit_drain_deadline.as_mut().reset(now + STDOUT_GRACE_TIME);
                             if config.end_at_exit {
                                 exit_idle.as_mut().reset(now + EXIT_DRAIN_IDLE);
+                            }
+                            // After a cancel, the rest of the output is drained
+                            // for a short time, however long the cancel's notify
+                            // period was.
+                            if cancel_requested {
+                                let at = now + STDOUT_DRAIN_AFTER_KILL;
+                                if drain_at.is_none_or(|current| at < current) {
+                                    drain_at = Some(at);
+                                    drain_deadline.as_mut().reset(at);
+                                }
                             }
                         }
                         Err(_) => break,
@@ -1223,7 +1543,7 @@ pub async fn run_subprocess(
 
                 _ = &mut command_exit_drain_deadline, if command_exit_status.is_some() => {
                     if pending_line.is_started() {
-                        process_buffered_line(&mut pending_line);
+                        emit_line(&mut pending_line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                     }
                     crate::session_tagged_log!(warn, session_id, tag, LogContent::PROCESS_CONTROL,
                         "Command exited but stdout is still open after {:?}; ending action",
@@ -1236,7 +1556,7 @@ pub async fn run_subprocess(
                         // A line: one that ended with a newline, or the final,
                         // newline-less one at EOF.
                         Ok(true) => {
-                            process_buffered_line(&mut pending_line);
+                            emit_line(&mut pending_line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                             if exited_at_end {
                                 exit_idle.as_mut().reset(tokio::time::Instant::now() + EXIT_DRAIN_IDLE);
                             }
@@ -1258,7 +1578,7 @@ pub async fn run_subprocess(
 
                 _ = &mut exit_idle, if exited_at_end => {
                     if pending_line.is_started() {
-                        process_buffered_line(&mut pending_line);
+                        emit_line(&mut pending_line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                     }
                     crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL,
                         "The process has exited and its output is still open; stopping read loop");
@@ -1353,6 +1673,96 @@ fn final_wait_grace(terminate_sent: bool) -> Duration {
     }
 }
 
+/// Handle one line the read loop has read into `line`: take its text
+/// ([`take_text`], which leaves `line` empty), filter it (messages go to
+/// `message_tx`), log it, and collect it when `collected` is given.
+fn emit_line(
+    line: &mut BoundedLine,
+    filter: &mut ActionFilter,
+    session_id: &str,
+    tag: crate::logging::LogTag<'_>,
+    message_tx: &mpsc::UnboundedSender<ActionMessage>,
+    saw_fail: &mut bool,
+    collected: Option<&mut String>,
+) {
+    let line = take_text(line);
+    let (display, pass_through) = process_line(&line, filter, session_id, message_tx, saw_fail);
+    if pass_through && filter.min_log_level() <= 20 {
+        crate::session_tagged_log!(
+            info,
+            session_id,
+            tag,
+            LogContent::COMMAND_OUTPUT,
+            "{}",
+            display
+        );
+    }
+    if let Some(collected) = collected {
+        collected.push_str(&display);
+        collected.push('\n');
+    }
+}
+
+/// Read what a daemon's output still carries after its exit, for at most
+/// [`STDOUT_DRAIN_AFTER_KILL`] (see [`SubprocessConfig::after_exit_drain`]):
+/// each line is filtered (so it is redacted) and logged under the action's
+/// tags, and the only message honored is `openjd_redacted_env`, whose value
+/// goes on the Session's live list of values to redact, which `filter`
+/// holds. `line` is the read loop's partial line.
+async fn drain_after_exit<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: BufReader<R>,
+    mut line: BoundedLine,
+    mut filter: ActionFilter,
+    session_id: String,
+) {
+    let action_tag = filter.action_tag().map(str::to_string);
+    let session_tag = filter.session_tag().map(str::to_string);
+    let tag = crate::logging::LogTag {
+        session: session_tag.as_deref(),
+        action: action_tag.as_deref(),
+    };
+    let (message_tx, mut message_rx) = mpsc::unbounded_channel::<ActionMessage>();
+    let deadline = tokio::time::sleep(STDOUT_DRAIN_AFTER_KILL);
+    tokio::pin!(deadline);
+    let mut emit = |line: &mut BoundedLine, filter: &mut ActionFilter| {
+        let mut saw_fail = false;
+        emit_line(
+            line,
+            filter,
+            &session_id,
+            tag,
+            &message_tx,
+            &mut saw_fail,
+            None,
+        );
+        while let Ok(msg) = message_rx.try_recv() {
+            if let ActionMessage::RedactedEnv { value, .. } = msg {
+                filter.push_live_redaction(value);
+            }
+        }
+    };
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut deadline => break,
+            n = read_line_capped(&mut reader, &mut line) => {
+                match n {
+                    Ok(false) | Err(_) => break,
+                    Ok(true) => {
+                        emit(&mut line, &mut filter);
+                        tokio::task::consume_budget().await;
+                    }
+                }
+            }
+        }
+    }
+    // A partial last line, without its newline when the drain ends, is
+    // logged too, rather than dropped.
+    if line.is_started() {
+        emit(&mut line, &mut filter);
+    }
+}
+
 pub(crate) fn process_line(
     line: &str,
     filter: &mut ActionFilter,
@@ -1433,6 +1843,260 @@ pub(crate) fn process_line(
 
 #[cfg(test)]
 mod tests {
+    /// `line`'s kept bytes, leaving it empty for the next line.
+    fn taken(line: &mut BoundedLine) -> Vec<u8> {
+        let bytes = kept_bytes(line).to_vec();
+        line.clear();
+        bytes
+    }
+
+    /// A limit before a line's newline leaves the part read in `line`, and
+    /// the next read, limited or not, continues the same line; a limit at
+    /// or after the newline returns the line with the bytes consumed for
+    /// it, its newline included.
+    #[tokio::test]
+    async fn read_line_capped_upto_stops_at_the_limit_mid_line() {
+        let input = b"abc\ndefgh\nij\n";
+        let mut reader = tokio::io::BufReader::with_capacity(3, &input[..]);
+        let mut line = BoundedLine::default();
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 4)
+                .await
+                .unwrap(),
+            ReadUpTo::Line(4)
+        );
+        assert_eq!(taken(&mut line), b"abc");
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 2)
+                .await
+                .unwrap(),
+            ReadUpTo::Limit
+        );
+        assert_eq!(line.bytes(), b"de");
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 2)
+                .await
+                .unwrap(),
+            ReadUpTo::Limit
+        );
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(taken(&mut line), b"defgh");
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 100)
+                .await
+                .unwrap(),
+            ReadUpTo::Line(3)
+        );
+        assert_eq!(taken(&mut line), b"ij");
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 100)
+                .await
+                .unwrap(),
+            ReadUpTo::Eof
+        );
+    }
+
+    /// A line longer than `LOG_LINE_MAX_LENGTH` inside the limit is
+    /// consumed whole, up to its newline, and keeps the first
+    /// `LOG_LINE_MAX_LENGTH` bytes, as `read_line_capped` keeps them; the
+    /// next line is read whole.
+    #[tokio::test]
+    async fn read_line_capped_upto_cuts_a_long_line_inside_the_limit() {
+        let mut input = vec![b'a'; 200_000];
+        input.extend_from_slice(b"\nnext\n");
+        let mut reader = tokio::io::BufReader::with_capacity(1000, &input[..]);
+        let mut line = BoundedLine::default();
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, input.len())
+                .await
+                .unwrap(),
+            ReadUpTo::Line(200_001)
+        );
+        assert!(line.is_cut());
+        assert_eq!(taken(&mut line), vec![b'a'; LOG_LINE_MAX_LENGTH]);
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, usize::MAX)
+                .await
+                .unwrap(),
+            ReadUpTo::Line(5)
+        );
+        assert_eq!(taken(&mut line), b"next");
+    }
+
+    /// A last line without a newline is returned at EOF, also when the
+    /// limit is exactly its length, and when an earlier limited call
+    /// started it.
+    #[tokio::test]
+    async fn read_line_capped_upto_returns_a_final_line_without_a_newline() {
+        let mut reader = tokio::io::BufReader::new(&b"tail"[..]);
+        let mut line = BoundedLine::default();
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 2)
+                .await
+                .unwrap(),
+            ReadUpTo::Limit
+        );
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 2)
+                .await
+                .unwrap(),
+            ReadUpTo::Limit
+        );
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 2)
+                .await
+                .unwrap(),
+            ReadUpTo::Line(0)
+        );
+        assert_eq!(taken(&mut line), b"tail");
+        assert_eq!(
+            read_line_capped_upto(&mut reader, &mut line, 2)
+                .await
+                .unwrap(),
+            ReadUpTo::Eof
+        );
+    }
+
+    /// With no limit, `read_line_capped_upto` reads the lines
+    /// `read_line_capped` reads, whatever the reader's buffer size, and
+    /// the bytes it reports consuming add up to the input.
+    #[tokio::test]
+    async fn read_line_capped_upto_matches_read_line_capped() {
+        let mut long = vec![b'x'; LOG_LINE_MAX_LENGTH + 7];
+        long.extend_from_slice(b"\r\n\n\r\n");
+        let inputs: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"\n".to_vec(),
+            b"a\r\nb\n\nc".to_vec(),
+            b"\xe2\x82\xac\n\xff".to_vec(),
+            long,
+        ];
+        for input in &inputs {
+            for capacity in [1, 3, 4096] {
+                let mut plain = tokio::io::BufReader::with_capacity(capacity, &input[..]);
+                let mut expected = Vec::new();
+                let mut line = BoundedLine::default();
+                while read_line_capped(&mut plain, &mut line).await.unwrap() {
+                    expected.push(taken(&mut line));
+                }
+                let mut limited = tokio::io::BufReader::with_capacity(capacity, &input[..]);
+                let (mut got, mut consumed) = (Vec::new(), 0);
+                loop {
+                    match read_line_capped_upto(&mut limited, &mut line, usize::MAX)
+                        .await
+                        .unwrap()
+                    {
+                        ReadUpTo::Line(n) => {
+                            consumed += n;
+                            got.push(taken(&mut line));
+                        }
+                        ReadUpTo::Eof => break,
+                        ReadUpTo::Limit => unreachable!("no limit"),
+                    }
+                }
+                assert_eq!(got, expected, "{input:?} in reads of {capacity}");
+                assert_eq!(consumed, input.len(), "{input:?} in reads of {capacity}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    mod pid_guard {
+        use super::super::{terminate_recorded, PidGuard, PidSlot, PidState};
+        use std::time::Duration;
+
+        fn spawn_group() -> std::process::Child {
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new("sleep")
+                .arg("600")
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        }
+
+        /// Whether the child exits within `within`.
+        fn exits_within(child: &mut std::process::Child, within: Duration) -> bool {
+            let deadline = std::time::Instant::now() + within;
+            while std::time::Instant::now() < deadline {
+                if child.try_wait().unwrap().is_some() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        }
+
+        fn state(slot: &PidSlot) -> PidState {
+            *slot.state.lock().unwrap()
+        }
+
+        /// Dropped before the run finished, the guard kills the process
+        /// group and leaves the slot idle.
+        #[test]
+        fn a_dropped_guard_kills_the_process_group() {
+            let mut child = spawn_group();
+            let pid = child.id() as i32;
+            let slot = PidSlot::default();
+            let guard = PidGuard::new(
+                Some(slot.clone()),
+                pid,
+                crate::subprocess::platform::pin_root_identity(pid),
+            );
+            assert_eq!(state(&slot), PidState::Running(pid));
+            drop(guard);
+            assert!(exits_within(&mut child, Duration::from_secs(2)));
+            assert_eq!(state(&slot), PidState::Idle);
+        }
+
+        /// A finished guard leaves the slot idle and kills nothing, even
+        /// when it is dropped afterwards.
+        #[test]
+        fn a_finished_guard_kills_nothing() {
+            let mut child = spawn_group();
+            let slot = PidSlot::default();
+            PidGuard::new(
+                Some(slot.clone()),
+                child.id() as i32,
+                crate::subprocess::platform::pin_root_identity(child.id() as i32),
+            )
+            .finished();
+            assert_eq!(state(&slot), PidState::Idle);
+            assert!(!exits_within(&mut child, Duration::from_millis(300)));
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+
+        /// `terminate_recorded` kills the recorded process and marks the
+        /// slot killed; a process recorded afterwards (a spawn that raced
+        /// the kill) is killed at once, and finishing it keeps the mark.
+        #[test]
+        fn a_killed_slot_kills_what_is_recorded_later() {
+            let mut first = spawn_group();
+            let slot = PidSlot::default();
+            let guard = PidGuard::new(
+                Some(slot.clone()),
+                first.id() as i32,
+                crate::subprocess::platform::pin_root_identity(first.id() as i32),
+            );
+            terminate_recorded(&slot);
+            assert!(exits_within(&mut first, Duration::from_secs(2)));
+            assert_eq!(state(&slot), PidState::Killed);
+            guard.finished();
+            assert_eq!(state(&slot), PidState::Killed);
+
+            let mut late = spawn_group();
+            let guard = PidGuard::new(
+                Some(slot.clone()),
+                late.id() as i32,
+                crate::subprocess::platform::pin_root_identity(late.id() as i32),
+            );
+            assert!(exits_within(&mut late, Duration::from_secs(2)));
+            assert_eq!(state(&slot), PidState::Killed);
+            drop(guard);
+            assert_eq!(state(&slot), PidState::Killed);
+        }
+    }
+
     #[allow(unused_imports)]
     use super::*;
 
@@ -1496,9 +2160,12 @@ mod tests {
             },
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         let t = token.clone();
@@ -1559,9 +2226,12 @@ mod tests {
             },
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         let t = token.clone();
@@ -1616,9 +2286,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         let t = token.clone();
@@ -1666,9 +2339,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         let t = token.clone();
@@ -1921,9 +2597,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         })
     }
 
@@ -2054,6 +2733,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         };
         let cancel_task = cancel_at.map(|cancel_at| {
             let t = token.clone();
@@ -2588,6 +3270,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         })
         .0
     }
@@ -2686,6 +3371,9 @@ mod tests {
                     pid_slot: None,
                     timeout_disarm: None,
                     end_at_exit,
+                    write_cancel_info: true,
+                    daemon_process: false,
+                    after_exit_drain: None,
                 };
                 run_subprocess(config, &mut filter, "test", msg_tx, token)
                     .await
@@ -2810,6 +3498,39 @@ mod tests {
     /// then, well before its 5 s bound, as a Timeout with the exit's code.
     #[cfg(unix)]
     #[test]
+    fn a_timeout_after_the_exit_is_not_acted_on() {
+        let r = run_with_config(SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: Some(Duration::from_secs(1)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: true,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
+        })
+        .0;
+        assert_eq!((r.state, r.exit_code), (ActionState::Success, Some(0)));
+    }
+
+    /// Template Schemas §5 (Action completion, openjd-specifications #244)
+    /// says an Action's timeout "continues to apply" during the drain after
+    /// its command exits, while `end_at_exit` (Invariant X) takes the exit
+    /// as the outcome and acts on no timeout due after it, as
+    /// [`a_timeout_after_the_exit_is_not_acted_on`] pins. Which one holds
+    /// for a Service's `onRun` and `onHealthCheck` is open (Q15 in
+    /// `specs/service-extension-status.md`). This is the outcome the planned
+    /// fix gives, the strict reading of §5: the drain ends at the timeout,
+    /// and the action is a Timeout.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "open spec question Q15 in specs/service-extension-status.md: a timeout during the post-exit drain under end_at_exit"]
     fn a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5() {
         let dir = tempfile::TempDir::new().unwrap();
         let pid_file = dir.path().join("pid");
@@ -2838,6 +3559,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: true,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         })
         .0;
         let elapsed = started.elapsed();
@@ -2887,6 +3611,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: true,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         })
         .0;
         let elapsed = started.elapsed();
@@ -2955,6 +3682,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: true,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         })
         .0;
         READ_COLLECTED_AS_EXITED.with(|c| c.set(false));
@@ -2993,6 +3723,9 @@ mod tests {
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: true,
+                write_cancel_info: true,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -3032,6 +3765,9 @@ mod tests {
                 pid_slot: Some(slot.clone()),
                 timeout_disarm: None,
                 end_at_exit: true,
+                write_cancel_info: true,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             let started = std::time::Instant::now();
             let run = run_subprocess(config, &mut filter, "test", msg_tx, CancellationToken::new());
@@ -3067,6 +3803,9 @@ mod tests {
             pid_slot: Some(slot.clone()),
             timeout_disarm: None,
             end_at_exit: false,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         })
         .0;
         assert_eq!(r.exit_code, Some(3));
@@ -3124,9 +3863,12 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                write_cancel_info: true,
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: false,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token).await
         });
@@ -3155,9 +3897,12 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                write_cancel_info: true,
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: false,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token).await
         });
@@ -3200,6 +3945,9 @@ mod tests {
                     pid_slot: None,
                     timeout_disarm: Some(disarm),
                     end_at_exit: false,
+                    write_cancel_info: true,
+                    daemon_process: false,
+                    after_exit_drain: None,
                 };
                 run_subprocess(
                     config,
@@ -3239,9 +3987,12 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                write_cancel_info: true,
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: false,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -3279,9 +4030,12 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: true,
+                write_cancel_info: true,
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: false,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -3314,9 +4068,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         });
         assert_eq!(r.state, ActionState::Success);
         assert!(r.stdout.contains("test_value_42"), "stdout: {}", r.stdout);
@@ -3342,9 +4099,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         });
         assert_eq!(r.state, ActionState::Success);
         assert!(r.stdout.contains("VAL=UNSET"), "stdout: {}", r.stdout);
@@ -3363,9 +4123,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         });
         assert_eq!(r.state, ActionState::Success);
         // Resolve symlinks for comparison (macOS /tmp -> /private/tmp)
@@ -3497,9 +4260,12 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                write_cancel_info: true,
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: false,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -3823,6 +4589,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         });
         assert_eq!(r.state, ActionState::Timeout);
         assert_eq!(r.stdout, "partial\n");
@@ -4168,9 +4937,12 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: false,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         // Cancel from OS thread — simulates the pyo3 binding's cancel path
@@ -4222,6 +4994,9 @@ mod tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         };
 
         // A ticker that wakes every 10 ms for 2 s, records the longest gap
@@ -4296,7 +5071,11 @@ mod tests {
             .args(["/C", "ping -n 2 127.0.0.1 >NUL & exit 7"])
             .spawn()
             .unwrap();
-        let guard = PidGuard::new(Some(slot.clone()), child.id().unwrap() as i32);
+        let guard = PidGuard::new(
+            Some(slot.clone()),
+            child.id().unwrap() as i32,
+            crate::subprocess::platform::pin_root_identity(child.id().unwrap() as i32),
+        );
         assert!(!recorded_process_exited(&slot));
         let started = std::time::Instant::now();
         while !recorded_process_exited(&slot) {

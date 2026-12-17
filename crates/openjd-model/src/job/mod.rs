@@ -48,7 +48,8 @@ pub use environment_status::{
 
 use crate::template::RangeConstraint;
 pub use crate::template::{
-    CompletedTasksPolicy, DependencyTarget, ServicePortProtocol, ServiceScope, StepKey,
+    CompletedTasksPolicy, DependencyTarget, EnvironmentDaemonPort, EnvironmentDaemonRestartPolicy,
+    ServicePlacement, ServicePortProtocol, ServiceScope, StepKey,
 };
 use crate::types::JobParameterType;
 
@@ -926,6 +927,26 @@ pub struct Environment {
     pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
+    /// RFC 0014 `ports` (Template Schemas §4 item 12): the daemon's named
+    /// ports, as written. A runtime allocates each number on `127.0.0.1`
+    /// when a Session enters the Environment and binds it as
+    /// `Env.Port.<name>` before it resolves the Environment's format
+    /// strings (§4.6 item 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ports: Option<Vec<EnvironmentDaemonPort>>,
+    /// RFC 0014 `healthCheck` (§4 item 13): the daemon's probe, as written.
+    /// Its numeric fields are format strings in the scope of the
+    /// Environment's action `timeout`s; job creation has checked each one
+    /// that it can resolve, and a runtime resolves them, applying the §9.4
+    /// defaults, with [`resolved_symtab`](Self::resolved_symtab), as its
+    /// action `timeout`s are. Validation has required it on an Environment
+    /// whose script defines `onDaemonRun`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_check: Option<crate::template::ServiceHealthCheck>,
+    /// RFC 0014 `restartPolicy` (§4.6.2), as written; `maxRestarts` is
+    /// resolved as [`health_check`](Self::health_check)'s numbers are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_policy: Option<EnvironmentDaemonRestartPolicy>,
     /// The Environment's symbol table: the symbols of its scope that its
     /// format strings (variables, actions, embedded files) and `let`
     /// bindings reference, in JSON transport format, as
@@ -963,6 +984,36 @@ impl Environment {
     pub fn depends_on_service(&self, name: &str) -> bool {
         self.depends_on_services().any(|n| n == name)
     }
+
+    /// True when this Environment's script defines `onDaemonRun`, so that it
+    /// runs a daemon (RFC 0014), as
+    /// [`template::Environment::defines_daemon`](crate::template::Environment::defines_daemon)
+    /// says of the Environment it was created from.
+    #[must_use]
+    pub fn defines_daemon(&self) -> bool {
+        self.script
+            .as_ref()
+            .is_some_and(|s| s.actions.on_daemon_run.is_some())
+    }
+
+    /// The numeric format strings of the Environment's daemon (RFC 0014):
+    /// each given field of its `healthCheck`, paired with its schema name,
+    /// then `restartPolicy.maxRestarts` as `"maxRestarts"`. A runtime
+    /// resolves them as [`health_check`](Self::health_check) says.
+    pub fn daemon_numeric_fields(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &FormatString)> + '_ {
+        self.health_check
+            .iter()
+            .flat_map(|hc| hc.numeric_fields())
+            .filter_map(|(name, value)| value.map(|v| (name, v)))
+            .chain(
+                self.restart_policy
+                    .as_ref()
+                    .and_then(|p| p.max_restarts.as_ref())
+                    .map(|v| ("maxRestarts", v)),
+            )
+    }
 }
 
 /// Manual because `HashMap` has no `Hash`; `variables` hashes as
@@ -980,6 +1031,9 @@ impl Hash for Environment {
                 hash_map_entries(vars.iter(), state);
             }
         }
+        self.ports.hash(state);
+        self.health_check.hash(state);
+        self.restart_policy.hash(state);
         self.resolved_symtab.hash(state);
     }
 }
@@ -1028,6 +1082,20 @@ pub struct EnvironmentActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_wrap_service_exit: Option<Action>,
     pub on_exit: Option<Action>,
+    /// RFC 0014 — the Environment's daemon (Template Schemas §4.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_daemon_run: Option<Action>,
+    /// RFC 0014 — the probe of a `COMMAND` daemon health check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_daemon_health_check: Option<Action>,
+    /// RFC 0014 — wraps the `onDaemonRun` of every Environment entered
+    /// after this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_wrap_daemon_run: Option<Action>,
+    /// RFC 0014 — wraps the `onDaemonHealthCheck` of every Environment
+    /// entered after this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_wrap_daemon_health_check: Option<Action>,
 }
 
 // The job-side struct mirrors the template side's slots exactly, including
@@ -1045,6 +1113,10 @@ crate::template::impl_environment_actions_helpers!(
         ("onWrapServiceHealthCheck", on_wrap_service_health_check),
         ("onWrapServiceExit", on_wrap_service_exit),
         ("onExit", on_exit),
+        ("onDaemonRun", on_daemon_run),
+        ("onDaemonHealthCheck", on_daemon_health_check),
+        ("onWrapDaemonRun", on_wrap_daemon_run),
+        ("onWrapDaemonHealthCheck", on_wrap_daemon_health_check),
     ],
     wrap_hooks: [
         ("onWrapEnvEnter", on_wrap_env_enter, EnvName),
@@ -1054,6 +1126,8 @@ crate::template::impl_environment_actions_helpers!(
         ("onWrapServiceRun", on_wrap_service_run, Service),
         ("onWrapServiceHealthCheck", on_wrap_service_health_check, Service),
         ("onWrapServiceExit", on_wrap_service_exit, Service),
+        ("onWrapDaemonRun", on_wrap_daemon_run, Daemon),
+        ("onWrapDaemonHealthCheck", on_wrap_daemon_health_check, Daemon),
     ]
 );
 
@@ -1123,6 +1197,14 @@ pub struct Service {
     /// Service of this document (or, in the Job Template, a required one).
     #[serde(default, skip_serializing_if = "is_job_template_document")]
     pub document: Document,
+    /// Where the scheduler runs this Service (`COLOCATED_SERVICE`, Template
+    /// Schemas §9 item 11, §9.10): its `placement`, or
+    /// [`ServicePlacement::AnyHost`], the default, which is also the
+    /// placement of every Service of a document that does not list
+    /// `COLOCATED_SERVICE`. The default is omitted from JSON. `openjd run`
+    /// runs no `WITH_CONSUMERS` Service.
+    #[serde(default, skip_serializing_if = "ServicePlacement::is_default")]
+    pub placement: ServicePlacement,
     /// The Steps whose Tasks depend on this Service (Template Schemas §9.1),
     /// computed from the template's `dependencies` lists: the Steps that list
     /// it with the `service` key, those in the scope of a Service that lists
@@ -1236,6 +1318,7 @@ impl Hash for Service {
         self.name.hash(state);
         self.description.hash(state);
         self.document.hash(state);
+        self.placement.hash(state);
         self.scope.hash(state);
         self.dependencies.hash(state);
         self.host_requirements.hash(state);

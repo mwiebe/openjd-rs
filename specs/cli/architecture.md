@@ -186,7 +186,9 @@ This is deferred until there's demand for it.
 
 All commands that accept `--extensions` default to enabling all supported extensions,
 `openjd_model::ModelExtension::ALL`: `TASK_CHUNKING`, `REDACTED_ENV_VARS`,
-`FEATURE_BUNDLE_1`, `EXPR`, `WRAP_ACTIONS`, and `ENV_PARAMS`. The first four match
+`FEATURE_BUNDLE_1`, `EXPR`, `WRAP_ACTIONS`, `ENV_PARAMS`, `SERVICE`, `ENV_DAEMON`, and
+`COLOCATED_SERVICE`. The
+first four match
 the Python CLI's `SUPPORTED_EXTENSIONS` list. The shared extension parser in `common.rs`
 and the context help in `help.rs` both read `ALL`, so the list is not duplicated.
 

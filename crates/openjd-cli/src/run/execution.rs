@@ -23,15 +23,18 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
     // Step's Environment set, attached Environments included; what is left
     // is the Service Sessions' stack.
     let selection = prepare_selection(&args, &prepared.job)?;
+    refuse_with_consumers_services(&prepared.job, &selection)?;
 
     let cancel_token = CancellationToken::new();
     let teardown_cancel_token = CancellationToken::new();
+    let host_ports = openjd_sessions::HostPorts::new();
     let session_settings = SessionSettings {
         param_values: prepared.param_values.clone(),
         path_rules: prepared.path_rules.clone(),
         preserve: args.preserve,
         profile: prepared.revision_profile.clone(),
         cancel_token: cancel_token.clone(),
+        host_ports: host_ports.clone(),
     };
     let session = session_settings.create()?;
     let services = ServiceManager::new(services::ServiceRunConfig {
@@ -41,6 +44,7 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
         profile: prepared.revision_profile.clone(),
         attached_profiles: prepared.attached_profiles.clone(),
         requirement_bindings: prepared.requirement_bindings.clone(),
+        host_ports,
         cancel_token: cancel_token.clone(),
         teardown_cancel_token: teardown_cancel_token.clone(),
         limits: openjd_sessions::SessionLimits::from(&crate::common::caller_limits()),
@@ -200,6 +204,71 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
     })
 }
 
+/// The Services of `job` that this run may start: one whose scope is
+/// every Step, or one whose scope holds a selected Step, when a selected
+/// Step in its scope runs a Task (How Jobs Are Run "Service lifecycle"
+/// constraint 9). This is the rule `run_workload`'s readiness gate
+/// follows: it activates a Service for a Step only when that Step runs a
+/// Task (`step_runs_tasks`).
+fn services_that_may_start<'j>(
+    job: &'j Job,
+    selection: &RunSelection,
+) -> impl Iterator<Item = &'j Service> {
+    // The selected Steps that run a Task.
+    let running: BTreeSet<&str> = selection
+        .steps_to_run
+        .iter()
+        .filter(|&&i| step_runs_tasks(i, selection))
+        .map(|&i| job.steps[i].name.as_str())
+        .collect();
+    job.services
+        .iter()
+        .flatten()
+        .filter(move |s| match &s.scope {
+            ServiceScope::AllSteps => !running.is_empty(),
+            ServiceScope::Steps { .. } => running.iter().any(|name| s.scope.contains(name)),
+        })
+}
+
+/// Refuse a run that may start a Service whose placement is
+/// `WITH_CONSUMERS` (`COLOCATED_SERVICE`, RFC 0014, Template Schemas
+/// §9.10), before any Session starts: `openjd run` does not run one yet.
+/// The error names the first ten such Services and counts the rest. One the run would not start, such
+/// as an attached Service whose scope is empty or one outside the
+/// `--step` selection, does not stop it.
+fn refuse_with_consumers_services(job: &Job, selection: &RunSelection) -> Result<(), RunError> {
+    let names: Vec<String> = services_that_may_start(job, selection)
+        .filter(|s| s.placement == openjd_model::job::ServicePlacement::WithConsumers)
+        .map(|s| {
+            if s.document == openjd_model::job::Document::JobTemplate {
+                format!("'{}'", s.name)
+            } else {
+                format!("'{}' ({})", s.name, s.document)
+            }
+        })
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    // At most MAX_NAMED Services are named, so the message does not grow
+    // with the number of attached Services (Q14).
+    const MAX_NAMED: usize = 10;
+    let mut listed = names[..names.len().min(MAX_NAMED)].join(", ");
+    if names.len() > MAX_NAMED {
+        listed.push_str(&format!(" and {} more", names.len() - MAX_NAMED));
+    }
+    let noun = if names.len() == 1 {
+        "Service"
+    } else {
+        "Services"
+    };
+    Err(format!(
+        "openjd run does not run a Service whose placement is WITH_CONSUMERS \
+         (COLOCATED_SERVICE, RFC 0014) yet; this run would start {noun} {listed}. Nothing was run."
+    )
+    .into())
+}
+
 fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError> {
     let selected_step_idx = if let Some(step_name) = &args.step {
         Some(
@@ -288,6 +357,9 @@ pub(super) struct SessionSettings {
     pub(super) profile: ModelProfile,
     /// The run's interruption token, shared by every Session of the run.
     pub(super) cancel_token: CancellationToken,
+    /// The record of the port numbers in use on the host (RFC 0014), shared
+    /// by every Session of the run and by the Service port allocator.
+    pub(super) host_ports: openjd_sessions::HostPorts,
 }
 
 impl SessionSettings {
@@ -319,6 +391,7 @@ fn create_session(settings: &SessionSettings) -> Result<Session, RunError> {
         limits: openjd_sessions::SessionLimits::from(&crate::common::caller_limits()),
     };
     Session::with_config(session_config)
+        .map(|s| s.with_host_ports(settings.host_ports.clone()))
         .map_err(|e| format!("Failed to create session: {e}").into())
 }
 
@@ -479,16 +552,7 @@ async fn run_workload(
     // Two Services of this run pinning one port number can never both
     // start: fail now, before either is launched, rather than after the
     // first is READY.
-    let may_start: Vec<Service> = job
-        .services
-        .iter()
-        .flatten()
-        .filter(|s| match &s.scope {
-            ServiceScope::AllSteps => job_runs_tasks,
-            ServiceScope::Steps { .. } => selected.iter().any(|name| s.scope.contains(name)),
-        })
-        .cloned()
-        .collect();
+    let may_start: Vec<Service> = services_that_may_start(job, selection).cloned().collect();
     if let Err(e) = ctx.services.reserve_requested_ports(&may_start) {
         return Err(e.into());
     }

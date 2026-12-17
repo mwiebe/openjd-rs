@@ -24,16 +24,14 @@ use super::service;
 use super::structure;
 use super::EffectiveLimits;
 use actions::{
-    validate_env_body, validate_env_comprehensions, validate_service_body, validate_step_script,
+    validate_env_body, validate_env_comprehensions, validate_health_and_restart_numbers_fs,
+    validate_service_body, validate_step_script,
 };
 pub(crate) use carried_forward::{
     check_carried_forward_environment, check_carried_forward_let_bindings,
     check_carried_forward_service, check_carried_forward_step_script,
 };
-use constraints::{
-    ResolvedConstraint, SERVICE_MAX_RESTARTS_CONSTRAINT, SERVICE_PORT_CONSTRAINT,
-    SERVICE_SECONDS_CONSTRAINT,
-};
+use constraints::{ResolvedConstraint, SERVICE_PORT_CONSTRAINT};
 pub(crate) use env_params::{
     known_enable_ifs, known_environment_template_enable_if, known_environment_template_enable_ifs,
     known_environment_template_enable_ifs_with, step_template_scope, KnownEnableIfs,
@@ -48,7 +46,9 @@ pub(crate) use host_requirements::check_partially_resolved_host_requirements;
 use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
 pub(crate) use lets::let_name_strs;
 use lets::let_names;
-pub(crate) use scope::{add_params, env_param_names_and_types, unresolve_template_paths};
+pub(crate) use scope::{
+    add_params, add_unresolved_daemon_ports, env_param_names_and_types, unresolve_template_paths,
+};
 use scope::{FsCtx, RetainedBindings, StepLetScope, RETAINED_SCOPE_BUDGET};
 
 mod actions;
@@ -721,35 +721,16 @@ fn validate_service_format_strings(
             );
         }
     }
-    if let Some(declared) = &svc.health_check {
-        let hc_path = path_field(path, "healthCheck");
-        for (name, value) in declared.numeric_fields() {
-            if let Some(value) = value {
-                validate_fs_with(
-                    value,
-                    &template_symtab,
-                    &f.template,
-                    &path_field(&hc_path, name),
-                    Some(&SERVICE_SECONDS_CONSTRAINT),
-                    errors,
-                );
-            }
-        }
-    }
-    if let Some(attempts) = svc
-        .restart_policy
-        .as_ref()
-        .and_then(|p| p.max_restarts.as_ref())
-    {
-        validate_fs_with(
-            attempts,
-            &template_symtab,
-            &f.template,
-            &path_field(&path_field(path, "restartPolicy"), "maxRestarts"),
-            Some(&SERVICE_MAX_RESTARTS_CONSTRAINT),
-            errors,
-        );
-    }
+    validate_health_and_restart_numbers_fs(
+        f,
+        svc.health_check.as_ref(),
+        svc.restart_policy
+            .as_ref()
+            .and_then(|p| p.max_restarts.as_ref()),
+        &template_symtab,
+        path,
+        errors,
+    );
 
     // ── Service-execution scope ──
     let mut session_symtab = f.service_scope(svc, &template_symtab, &service_let_names);

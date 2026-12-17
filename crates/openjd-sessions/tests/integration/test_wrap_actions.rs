@@ -57,11 +57,18 @@ fn plain_env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> E
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -96,11 +103,18 @@ fn wrap_env(
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -1503,11 +1517,18 @@ fn wrap_env_with_files(
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: Some(embedded_files),
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -2298,11 +2319,18 @@ async fn wrap_env_file_same_name_inner_shadows_correctly() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: Some(vec![inner_embedded]),
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     session
         .enter_environment(&inner, &inner.resolved_symtab, None, None)
@@ -2392,11 +2420,18 @@ async fn wrap_env_file_different_name_inner_cannot_reference_wrapper_file() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let result = session
         .enter_environment(&inner, &inner.resolved_symtab, None, None)
@@ -2731,11 +2766,18 @@ async fn wrap_env_file_does_not_leak_into_wrapped_inner_exit_scope() {
                     timeout: None,
                     cancelation: None,
                 }),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let inner_id = session
         .enter_environment(&inner, &inner.resolved_symtab, None, None)

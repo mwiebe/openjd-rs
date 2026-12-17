@@ -1103,9 +1103,10 @@ fn known_steps(
     } else if wanted == Wanted::Errors {
         let certain = super::services::certain_graph(&sub, &states, bindings, &excluded);
         let used = super::services::known_used(&sub, &states, &certain);
+        let certain = certain.without_unused_sessions(&states, &used);
         // A stopped entity has no edge through an Environment, so the cycles
         // found are certain whether or not some entity is stopped.
-        let cycle = super::services::certain_cycle(&states, certain, &used);
+        let cycle = super::services::certain_cycle(&states, &certain);
         // As at job creation, a cycle leaves the scopes unknown, so no
         // attached Service is used and none of their buffered errors is
         // reported.
@@ -1156,8 +1157,10 @@ fn known_steps(
                 .at(Stage::Step7, NO_SINGLE_INDEX, 0)
                 .add(&path, cycle.to_string());
         } else {
+            super::services::check_certain_placements(&states, &used, &certain, &mut staged);
             super::statuses::check_wrap_layers(&sub, &states, &used, &mut staged);
             super::services::check_wrap_hooks(&sub, &states, &used, &mut staged);
+            super::services::check_wrapped_daemons(&sub, &states, &used, &mut staged);
             // Job creation stops a Step whose entry names an Environment two
             // or more attachments define, whether the entry is enabled
             // (§3.2.1 item 3) or, for an `ALWAYS` one, disabled, so it

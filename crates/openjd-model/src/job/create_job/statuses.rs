@@ -142,6 +142,8 @@ pub(super) fn created_job<'a>(
         .iter()
         .map(|s| s.requester.attachment().is_none())
         .collect();
+    // Whether the scopes over the combined Job were computed.
+    let mut scopes_known = false;
     if !states.iter().any(|s| s.stopped) {
         let mut decide = |i: usize| -> Vec<bool> {
             let x = i - n_steps;
@@ -204,6 +206,19 @@ pub(super) fn created_job<'a>(
                     svc.scope = scope;
                 }
             }
+            scopes_known = true;
+            // Each Service's state, found once: service_state searches.
+            let service_states: Vec<usize> = (0..job.services.as_ref().map_or(0, Vec::len))
+                .map(|k| service_state(n_steps, &states, k))
+                .collect();
+            services::check_placements(
+                &analysis.graph,
+                n_steps,
+                job.services.as_deref().unwrap_or(&[]),
+                |k| used[service_states[k]],
+                |k| &states[service_states[k]],
+                &mut staged,
+            );
         }
     }
     for (i, v) in values.into_iter().enumerate() {
@@ -261,6 +276,7 @@ pub(super) fn created_job<'a>(
     );
     check_wrap_layers(sub, &states, &used, &mut staged);
     services::check_wrap_hooks(sub, &states, &used, &mut staged);
+    services::check_wrapped_daemons(sub, &states, &used, &mut staged);
     super::host_requirements::combine_step_host_requirements(
         &mut job,
         sub,
@@ -269,6 +285,14 @@ pub(super) fn created_job<'a>(
         &used,
         &mut staged,
     );
+    if scopes_known {
+        super::host_requirements::check_with_consumers_attributes(
+            &job,
+            &states,
+            &used,
+            &mut staged,
+        );
+    }
     staged.finish(sub.model_name())?;
     limits?;
 

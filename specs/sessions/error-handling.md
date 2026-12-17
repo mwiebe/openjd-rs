@@ -62,6 +62,8 @@ pub enum SessionError {
     #[error("The symbol table for a Task contains the Environment parameter symbol '{symbol}'; \
              a Task's symbol table must not contain Env.Param.* or Env.RawParam.* entries.")]
     EnvironmentParameterInTaskSymbolTable { symbol: String },
+    #[error("The daemon of Environment '{environment}' is FAILED: {reason}")]
+    EnvironmentDaemonFailed { environment: String, reason: String },
 }
 ```
 
@@ -198,6 +200,17 @@ the symbol table rather than a failure of the session, and it names a different 
 `InvalidEnvironmentParameters`, whose `environment` field it would have no value for.
 `exit_environment` ignores these entries instead (its caller normally passes the
 Environment's own symbol table, which carries them), and `enter_environment` binds them.
+### EnvironmentDaemonFailed
+
+RFC 0014 (`ENV_DAEMON`): the daemon of an entered Environment failed with no restarts left
+(Template Schemas §4.6 item 5), so the Environment and the Session have failed. Returned by
+`enter_environment`, `run_task`, and `clear_ending_only` once that has happened, and by
+`ServiceSession::enter` and `launch` (a start failure of the Service). The Session is made
+ending-only and stays failed, even once the daemon's Environment is exited: only
+`exit_environment` and `cleanup` remain. `environment` is the Environment's name and `reason`
+why its last instance failed, with the restarts it used, for example `onDaemonRun exited
+(exit code: 3); 0 of 0 restart(s) used (restartPolicy.maxRestarts)`. See
+[daemons.md](daemons.md#failure).
 
 ## Error Propagation Patterns
 

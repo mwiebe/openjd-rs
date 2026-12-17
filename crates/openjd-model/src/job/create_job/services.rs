@@ -729,9 +729,9 @@ pub(super) fn finish_attached_service<'a>(
 /// that the Sessions of a used Service (`used`, index for index with
 /// `states`) enter must define `onWrapEnvEnter`, `onWrapEnvExit`, and the
 /// four `onWrapService*` hooks. The Task-Session case is checked here only
-/// for an Environment from a document that declares `SERVICE`: without it,
-/// RFC 0008's rule that a wrapper defines all three of its hooks was
-/// checked at template validation. The Service-Session case covers every
+/// for an Environment from a document that declares `SERVICE` or
+/// `ENV_DAEMON`: without either, RFC 0008's rule that a wrapper defines all
+/// three of its hooks was checked at template validation. The Service-Session case covers every
 /// document: one that does not declare `SERVICE` cannot define the hooks. A
 /// wrapping Step Environment is entered only by its Step's Task Sessions;
 /// template validation checked the ones whose `enableIf` is known to be
@@ -752,9 +752,11 @@ pub(super) fn check_wrap_hooks(
     let errors = staged.at(Stage::Step7, NO_SINGLE_INDEX, 1);
     for (c, cand) in sub.candidates.iter().enumerate() {
         let declares_service = cand.ctx.profile.has_extension(ModelExtension::Service);
-        // Without SERVICE, RFC 0008's rule that a wrapper defines all three
-        // of its hooks was checked at template validation.
-        let task = declares_service
+        // Without SERVICE or ENV_DAEMON, RFC 0008's rule that a wrapper
+        // defines all three of its hooks was checked at template validation.
+        let every_action_rule =
+            declares_service || cand.ctx.profile.has_extension(ModelExtension::EnvDaemon);
+        let task = every_action_rule
             .then(|| {
                 order
                     .iter()
@@ -781,10 +783,9 @@ pub(super) fn check_wrap_hooks(
             errors,
         );
     }
-    if !sub
-        .job_template
-        .profile()
-        .has_extension(ModelExtension::Service)
+    let job_profile = sub.job_template.profile();
+    if !job_profile.has_extension(ModelExtension::Service)
+        && !job_profile.has_extension(ModelExtension::EnvDaemon)
     {
         return;
     }
@@ -821,6 +822,80 @@ pub(super) fn check_wrap_hooks(
                 errors,
             );
         }
+    }
+}
+
+/// Template Schemas §4.6.3 over the combined Job, once every entity's
+/// Environments are known, with the one implementation of the rule that
+/// template validation also uses
+/// ([`WrappedDaemonCheck`](crate::template::validate_v2023_09::env_daemon::WrappedDaemonCheck)):
+/// for the Sessions of each Step that is not stopped, and of each used
+/// Service (`used`, index for index with `states`), the Environments they
+/// enter in order (the Environments of the Job they enter, then, for a
+/// Step, its Step Environments that its Sessions enter). A wrapper's
+/// document may not declare `ENV_DAEMON`, and the message then says how to
+/// fix it. Filed under §7.4.1 step 7, after `check_wrap_hooks`'s errors.
+/// Template validation reported the pairs in the Job Template that its
+/// Sessions were known to enter, so a Job reaches this check only without
+/// them.
+pub(super) fn check_wrapped_daemons(
+    sub: &super::Submission<'_>,
+    states: &[EntityState<'_>],
+    used: &[bool],
+    staged: &mut StagedErrors,
+) {
+    use crate::template::validate_v2023_09::env_daemon::{EnteredEnvironment, WrappedDaemonCheck};
+    let n_steps = sub.job_template.steps.len();
+    let job_declares = sub
+        .job_template
+        .profile()
+        .has_extension(ModelExtension::EnvDaemon);
+    // `(None, c)` for `sub.candidates[c]`, `(Some(t), j)` for entity `t`'s
+    // `stepEnvironments[j]`.
+    let mut check = WrappedDaemonCheck::<(Option<usize>, usize)>::new();
+    let errors = staged.at(Stage::Step7, NO_SINGLE_INDEX, 2);
+    for t in job_order(n_steps, states) {
+        let state = &states[t];
+        // Every Step is used; a Service is used when its scope is not empty.
+        if state.stopped || !used[t] {
+            continue;
+        }
+        let mut entered: Vec<EnteredEnvironment<'_, _>> = sub
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(c, _)| state.enters_job_environment(*c))
+            .map(|(c, cand)| EnteredEnvironment {
+                env: cand.environment,
+                path: cand.path.clone(),
+                label: format!(
+                    "'{}', defined by {}",
+                    cand.environment.name,
+                    document_name(sub.attached, cand.attachment)
+                ),
+                declares_env_daemon: cand.ctx.profile.has_extension(ModelExtension::EnvDaemon),
+                key: (None, c),
+            })
+            .collect();
+        // A Service has no Step Environments.
+        for (j, (env, enabled)) in state
+            .requester
+            .step_environments()
+            .iter()
+            .zip(&state.step_environments_enabled)
+            .enumerate()
+        {
+            if *enabled == Some(true) {
+                entered.push(EnteredEnvironment {
+                    env,
+                    path: path_index(&path_field(&state.path, "stepEnvironments"), j),
+                    label: format!("'{}' (stepEnvironments of {})", env.name, state.label),
+                    declares_env_daemon: job_declares,
+                    key: (Some(t), j),
+                });
+            }
+        }
+        check.check(&state.label, &entered, errors);
     }
 }
 
@@ -1425,25 +1500,37 @@ pub(super) fn certain_graph(
     CertainGraph { graph, order, node }
 }
 
+impl CertainGraph {
+    /// The graph without the edges of the Sessions of each attached Service
+    /// that is not known to be used (`used`, [`known_used`]): one whose
+    /// scope is empty has no Sessions (§1.2.2), so job creation does not
+    /// count them either (`composition::analyze`); its own `dependencies`
+    /// edges stay. [`certain_cycle`] and [`check_certain_placements`] both
+    /// read this graph.
+    pub(super) fn without_unused_sessions(
+        mut self,
+        states: &[EntityState<'_>],
+        used: &[bool],
+    ) -> Self {
+        for (t, state) in states.iter().enumerate() {
+            if state.requester.attachment().is_some() && !used[t] {
+                self.graph.edges[self.node[t]].retain(|e| e.via_environment.is_none());
+            }
+        }
+        self
+    }
+}
+
 /// The first cycle of the combined dependency graph (Template Schemas §3.2
 /// constraint 12) over the edges that are certain without Job Parameter
-/// values (`certain`, [`certain_graph`]), for `check_environment_templates`.
-/// The Sessions of an attached Service that is not known to be used (`used`,
-/// [`known_used`]) add no edge: one whose scope is empty has no Sessions
-/// (§1.2.2), so job creation does not count them either
-/// (`composition::analyze`); its own `dependencies` edges stay. Returns the
-/// cycle with the attachment every node of it is a Service of, when there
-/// is one.
+/// values (`certain`, [`certain_graph`], then
+/// [`CertainGraph::without_unused_sessions`]), for
+/// `check_environment_templates`. Returns the cycle with the attachment
+/// every node of it is a Service of, when there is one.
 pub(super) fn certain_cycle(
     states: &[EntityState<'_>],
-    mut certain: CertainGraph,
-    used: &[bool],
+    certain: &CertainGraph,
 ) -> Option<(crate::template::ServiceDependencyCycle, Option<usize>)> {
-    for (t, state) in states.iter().enumerate() {
-        if state.requester.attachment().is_some() && !used[t] {
-            certain.graph.edges[certain.node[t]].retain(|e| e.via_environment.is_none());
-        }
-    }
     let graph = &certain.graph;
     let cycle = graph.find_cycle()?;
     // The attachment every node of the cycle is a Service of, when there is
@@ -1455,6 +1542,78 @@ pub(super) fn certain_cycle(
     let first = cycle.path.first().and_then(node_doc);
     let doc = first.filter(|d| cycle.path.iter().all(|l| node_doc(l) == Some(*d)));
     Some((cycle, doc))
+}
+
+/// Template Schemas §9.10 constraints 1 and 2 for
+/// [`check_environment_templates`](super::environment_templates::check_environment_templates),
+/// over the edges that are certain without Job Parameter values (`certain`,
+/// [`certain_graph`], then [`CertainGraph::without_unused_sessions`], as
+/// for [`certain_cycle`]): each Service known to be used (`used`) whose
+/// placement is `ANY_HOST` and that certainly depends on a
+/// `WITH_CONSUMERS` Service is reported with job creation's message, at
+/// its path, under step 7; the Service it depends on need not be known to
+/// be used, since [`known_used`] does not follow every edge. An attached
+/// Service not known to be used is not checked, and its Sessions add no
+/// edge. A Service of a document that does not list `COLOCATED_SERVICE` is
+/// `ANY_HOST`.
+pub(super) fn check_certain_placements(
+    states: &[EntityState<'_>],
+    used: &[bool],
+    certain: &CertainGraph,
+    staged: &mut StagedErrors,
+) {
+    use crate::template::service_scope::any_host_on_with_consumers;
+    let (graph, order) = (&certain.graph, &certain.order);
+    let placement_of = |i: usize| match states[order[i]].requester {
+        Requester::Service { template, .. } => Some(template.placement()),
+        Requester::Step(_) => None,
+    };
+    // Only the depending Service need be known to be used: a Service it
+    // certainly depends on is used whenever it is.
+    for (from, message) in any_host_on_with_consumers(graph, placement_of, |i| used[order[i]]) {
+        let state = &states[order[from]];
+        staged
+            .at(Stage::Step7, state.index, NO_SINGLE_INDEX)
+            .add(&state.path, message);
+    }
+}
+
+/// Template Schemas §9.10 constraints 1 and 2 over a combined Job's
+/// dependency `graph` (the `n_steps` Steps, then `services`, index for
+/// index): each used Service (`used`, by index into `services`) whose
+/// placement is `ANY_HOST` that
+/// lists a `WITH_CONSUMERS` Service, or whose Sessions enter an
+/// Environment that lists one, is an error at the depending Service's path
+/// (`state_of`), filed under step 7 with the scopes. A Service of a
+/// document that does not list `COLOCATED_SERVICE` is `ANY_HOST`
+/// ([`job::Service::placement`]). An attached Service whose scope is empty
+/// is not checked (§1.2.2): its `service` entries name only its own
+/// document's Services, which that document's validation checked.
+/// Template validation has rejected every edge it knew, so each error
+/// here is one known only for the combined Job.
+pub(super) fn check_placements<'s>(
+    graph: &crate::template::service_scope::DependencyGraph,
+    n_steps: usize,
+    services: &[job::Service],
+    used: impl Fn(usize) -> bool,
+    state_of: impl Fn(usize) -> &'s EntityState<'s>,
+    staged: &mut StagedErrors,
+) {
+    use crate::template::service_scope::any_host_on_with_consumers;
+    let placement_of = |i: usize| {
+        i.checked_sub(n_steps)
+            .and_then(|k| services.get(k))
+            .map(|svc| svc.placement)
+    };
+    // A Service a used one depends on is in its scope's reach, so only the
+    // depending Service's use matters.
+    let checked = |i: usize| i.checked_sub(n_steps).is_some_and(&used);
+    for (from, message) in any_host_on_with_consumers(graph, placement_of, checked) {
+        let state = state_of(from - n_steps);
+        staged
+            .at(Stage::Step7, state.index, NO_SINGLE_INDEX)
+            .add(&state.path, message);
+    }
 }
 
 /// The Services in a Job made of `sub`'s documents: whether the Job

@@ -573,7 +573,8 @@ impl<'a> Submission<'a> {
     /// document's context ([`Candidate::ctx`]: an attachment's own profile,
     /// so its own extensions, with the caller limits). A violation template
     /// validation could only lower-bound is decidable here, such as a
-    /// `FEATURE_BUNDLE_1` `timeout` that resolves to `0`: fail at
+    /// `FEATURE_BUNDLE_1` `timeout` that resolves to `0`, or with
+    /// `ENV_DAEMON` one of its daemon's format string numbers: fail at
     /// submission, not on the worker. The base table is the Environment's
     /// TEMPLATE scope, with `Job.EnvNames` only when a checked field reads
     /// it ([`template_scope`](Self::template_scope)).
@@ -1244,5 +1245,76 @@ mod tests {
             Vec::new()
         );
         create_job(&jt, &[], &JobParameterValues::new(), &ctx).unwrap();
+    }
+
+    /// `instantiate::carried_forward_symbols`, which decides whether an
+    /// Environment's carried-forward checks bind `Job.EnvNames`, holds the
+    /// symbols its daemon's numbers read, which those checks check: one
+    /// Environment per field that can read it, and one that does not.
+    #[test]
+    fn carried_forward_symbols_hold_what_each_daemon_number_reads() {
+        let daemon = |name: &str, field: serde_json::Value| {
+            let mut env = serde_json::json!({
+                "name": name,
+                "healthCheck": { "type": "STDOUT" },
+                "script": { "actions": { "onDaemonRun": { "command": "s" } } }
+            });
+            for (k, v) in field.as_object().unwrap() {
+                env[k] = v.clone();
+            }
+            env
+        };
+        let reads = "{{ len(Job.EnvNames) }}";
+        let envs = vec![
+            daemon(
+                "R",
+                serde_json::json!({ "restartPolicy": { "maxRestarts": reads } }),
+            ),
+            daemon(
+                "RT",
+                serde_json::json!({
+                    "healthCheck": { "type": "STDOUT", "readinessTimeoutSeconds": reads }
+                }),
+            ),
+            daemon(
+                "HI",
+                serde_json::json!({
+                    "healthCheck": { "type": "STDOUT", "healthIntervalSeconds": reads }
+                }),
+            ),
+            serde_json::json!({ "name": "V", "variables": { "N": reads } }),
+            serde_json::json!({
+                "name": "A",
+                "script": { "actions": { "onEnter": { "command": "s", "args": [reads] } } }
+            }),
+            serde_json::json!({
+                "name": "T",
+                "script": { "actions": { "onEnter": { "command": "s", "timeout": reads } } }
+            }),
+            daemon("None", serde_json::json!({})),
+        ];
+        let template = serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["EXPR", "ENV_DAEMON", "ENV_PARAMS", "FEATURE_BUNDLE_1"],
+            "name": "J",
+            "jobEnvironments": envs,
+            "steps": [{ "name": "S", "script": { "actions": { "onRun": { "command": "run" } } } }]
+        });
+        let jt = crate::decode_job_template(
+            template,
+            Some(&["EXPR", "ENV_DAEMON", "ENV_PARAMS", "FEATURE_BUNDLE_1"]),
+            &crate::CallerLimits::default(),
+        )
+        .unwrap();
+        let envs = jt.job_environments.as_ref().unwrap();
+        let (last, reading) = envs.split_last().unwrap();
+        for env in reading {
+            assert!(
+                instantiate::carried_forward_symbols(env).contains("Job.EnvNames"),
+                "{} reads it",
+                env.name
+            );
+        }
+        assert!(!instantiate::carried_forward_symbols(last).contains("Job.EnvNames"));
     }
 }

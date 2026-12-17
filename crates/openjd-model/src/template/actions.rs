@@ -183,6 +183,30 @@ pub struct EnvironmentActions {
     /// extensions.
     pub on_wrap_service_exit: Option<Action>,
     pub on_exit: Option<Action>,
+    /// RFC 0014 — the Environment's daemon: a long-lived action the
+    /// runtime launches once the Environment is entered and cancels before
+    /// its `onExit` (Template Schemas §4.3 item 7, §4.6). Requires the
+    /// `ENV_DAEMON` extension; an Environment that defines it needs no
+    /// `onEnter` or `onExit`.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub on_daemon_run: Option<Action>,
+    /// RFC 0014 — the probe of a `COMMAND` daemon health check, run
+    /// repeatedly while `onDaemonRun` runs (§4.3 item 8). Defined exactly
+    /// when the Environment's `healthCheck` has type `COMMAND`. Requires
+    /// the `ENV_DAEMON` extension.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub on_daemon_health_check: Option<Action>,
+    /// RFC 0014 — wraps the `onDaemonRun` of every Environment entered
+    /// after this one (§4.3 item 9). Requires both the `WRAP_ACTIONS` and
+    /// `ENV_DAEMON` extensions, and is defined together with
+    /// `onWrapDaemonHealthCheck` or not at all.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub on_wrap_daemon_run: Option<Action>,
+    /// RFC 0014 — wraps the `onDaemonHealthCheck` of every Environment
+    /// entered after this one (§4.3 item 9). Requires both the
+    /// `WRAP_ACTIONS` and `ENV_DAEMON` extensions.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub on_wrap_daemon_health_check: Option<Action>,
 }
 
 impl EnvironmentActions {
@@ -193,13 +217,19 @@ impl EnvironmentActions {
     /// wrapped `<ServiceActions>.onHealthCheck` default (RFC 0009), as
     /// `onWrapEnvExit` takes `onExit`'s.
     pub const ON_WRAP_SERVICE_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+    /// Template Schemas §5 default `timeout` for `onDaemonHealthCheck`, in
+    /// seconds (RFC 0014), shared by `onWrapDaemonHealthCheck`, which has
+    /// the default of the daemon action it wraps.
+    pub const ON_DAEMON_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 
     /// The default `timeout` of the named `<EnvironmentActions>` slot when
     /// the template gives none, per the Template Schemas §5 timeout table:
     /// `onExit` and `onWrapEnvExit` 300 seconds; the RFC 0009 Service hooks
     /// take the wrapped `<ServiceActions>` default — `onWrapServiceExit` 300
-    /// seconds, `onWrapServiceHealthCheck` 30 seconds; every other slot
-    /// has no default (`None`). Also `None` for a name that is not an
+    /// seconds, `onWrapServiceHealthCheck` 30 seconds; the RFC 0014
+    /// `onDaemonHealthCheck` and `onWrapDaemonHealthCheck` 30 seconds;
+    /// every other slot, `onDaemonRun` and `onWrapDaemonRun` included, has
+    /// no default (`None`). Also `None` for a name that is not an
     /// `<EnvironmentActions>` slot.
     pub fn default_timeout_seconds(action_name: &str) -> Option<u64> {
         match action_name {
@@ -208,6 +238,9 @@ impl EnvironmentActions {
             }
             "onWrapServiceHealthCheck" => {
                 Some(Self::ON_WRAP_SERVICE_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS)
+            }
+            "onDaemonHealthCheck" | "onWrapDaemonHealthCheck" => {
+                Some(Self::ON_DAEMON_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS)
             }
             _ => None,
         }
@@ -235,6 +268,18 @@ impl EnvironmentActions {
             .iter()
             .any(|(_, slot)| slot.is_some())
     }
+
+    /// The two RFC 0014 `onWrapDaemon*` hooks, each paired with its schema
+    /// name. A wrapping Environment that a Session enters before a daemon's
+    /// Environment must define both (Template Schemas §4.3 WRAP_ACTIONS
+    /// constraint 6, §4.6.3), and they are defined together or not at all
+    /// (§4.6 constraint 7).
+    pub fn daemon_wrap_hooks(&self) -> [(&'static str, &Option<Action>); 2] {
+        [
+            ("onWrapDaemonRun", &self.on_wrap_daemon_run),
+            ("onWrapDaemonHealthCheck", &self.on_wrap_daemon_health_check),
+        ]
+    }
 }
 
 /// The per-hook companion template variables a wrap hook exposes in
@@ -248,6 +293,9 @@ pub enum WrapHookScope {
     /// `WrappedService.*` — available in the four RFC 0009 `onWrapService*`
     /// hooks (`SERVICE` extension).
     Service,
+    /// `WrappedEnv.Name`, the daemon's Environment — available in the two
+    /// RFC 0014 `onWrapDaemon*` hooks (`ENV_DAEMON` extension).
+    Daemon,
 }
 
 /// Generate the shared accessor/iteration helpers for an
@@ -338,6 +386,10 @@ impl_environment_actions_helpers!(
         ("onWrapServiceHealthCheck", on_wrap_service_health_check),
         ("onWrapServiceExit", on_wrap_service_exit),
         ("onExit", on_exit),
+        ("onDaemonRun", on_daemon_run),
+        ("onDaemonHealthCheck", on_daemon_health_check),
+        ("onWrapDaemonRun", on_wrap_daemon_run),
+        ("onWrapDaemonHealthCheck", on_wrap_daemon_health_check),
     ],
     wrap_hooks: [
         ("onWrapEnvEnter", on_wrap_env_enter, EnvName),
@@ -347,5 +399,7 @@ impl_environment_actions_helpers!(
         ("onWrapServiceRun", on_wrap_service_run, Service),
         ("onWrapServiceHealthCheck", on_wrap_service_health_check, Service),
         ("onWrapServiceExit", on_wrap_service_exit, Service),
+        ("onWrapDaemonRun", on_wrap_daemon_run, Daemon),
+        ("onWrapDaemonHealthCheck", on_wrap_daemon_health_check, Daemon),
     ]
 );

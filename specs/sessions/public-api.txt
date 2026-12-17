@@ -102,6 +102,9 @@ pub openjd_sessions::error::SessionError::EmbeddedFilePath
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::filename: alloc::string::String
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::name: alloc::string::String
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::reason: alloc::string::String
+pub openjd_sessions::error::SessionError::EnvironmentDaemonFailed
+pub openjd_sessions::error::SessionError::EnvironmentDaemonFailed::environment: alloc::string::String
+pub openjd_sessions::error::SessionError::EnvironmentDaemonFailed::reason: alloc::string::String
 pub openjd_sessions::error::SessionError::EnvironmentParameterInTaskSymbolTable
 pub openjd_sessions::error::SessionError::EnvironmentParameterInTaskSymbolTable::symbol: alloc::string::String
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed
@@ -373,6 +376,9 @@ pub fn openjd_sessions::service_session::ServiceAction::fmt(&self, &mut core::fm
 impl core::marker::Copy for openjd_sessions::service_session::ServiceAction
 impl core::marker::StructuralPartialEq for openjd_sessions::service_session::ServiceAction
 pub enum openjd_sessions::service_session::ServiceHealth
+pub openjd_sessions::service_session::ServiceHealth::DaemonFailed
+pub openjd_sessions::service_session::ServiceHealth::DaemonFailed::environment: alloc::string::String
+pub openjd_sessions::service_session::ServiceHealth::DaemonFailed::reason: alloc::string::String
 pub openjd_sessions::service_session::ServiceHealth::ExitedBeforeReady
 pub openjd_sessions::service_session::ServiceHealth::Failed
 pub openjd_sessions::service_session::ServiceHealth::Failed::message: alloc::string::String
@@ -451,6 +457,7 @@ pub fn openjd_sessions::service_session::ServiceSession::state(&self) -> openjd_
 pub async fn openjd_sessions::service_session::ServiceSession::wait_exit(&mut self) -> core::result::Result<openjd_sessions::service_session::ServiceRunExit, openjd_sessions::error::SessionError>
 pub async fn openjd_sessions::service_session::ServiceSession::wait_ready(&self) -> core::result::Result<openjd_sessions::service_session::ServiceHealth, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::service_session::ServiceSession::with_config(openjd_sessions::service_session::ServiceSessionConfig) -> core::result::Result<Self, openjd_sessions::error::SessionError>
+pub fn openjd_sessions::service_session::ServiceSession::with_host_ports(self, openjd_sessions::HostPorts) -> Self
 impl core::ops::drop::Drop for openjd_sessions::service_session::ServiceSession
 pub fn openjd_sessions::service_session::ServiceSession::drop(&mut self)
 pub struct openjd_sessions::service_session::ServiceSessionConfig
@@ -501,6 +508,7 @@ impl core::marker::StructuralPartialEq for openjd_sessions::session::SessionStat
 pub struct openjd_sessions::session::Session
 impl openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::action_status(&self) -> core::option::Option<openjd_sessions::action_status::ActionStatus>
+pub fn openjd_sessions::session::Session::begin_environment_exit(&mut self, &openjd_sessions::session::EnvironmentIdentifier) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::build_symbol_table(&self, core::option::Option<&openjd_model::types::TaskParameterSet>, &openjd_expr::symbol_table::SerializedSymbolTable) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_action(&mut self, core::option::Option<core::time::Duration>, bool) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_handle(&self) -> openjd_sessions::session::SessionCancelHandle
@@ -510,6 +518,7 @@ pub fn openjd_sessions::session::Session::clone_cancel_writer(&self) -> core::op
 pub async fn openjd_sessions::session::Session::enter_environment(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
 pub async fn openjd_sessions::session::Session::enter_environment_with_output(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
 pub async fn openjd_sessions::session::Session::enter_environment_with_profile(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>, core::option::Option<&openjd_model::types::ModelProfile>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
+pub fn openjd_sessions::session::Session::daemon_state(&self, &str) -> core::option::Option<openjd_sessions::DaemonState>
 pub fn openjd_sessions::session::Session::environments_entered(&self) -> &[openjd_sessions::session::EnvironmentIdentifier]
 pub fn openjd_sessions::session::Session::evaluate_env_vars(&self, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> std::collections::hash::map::HashMap<alloc::string::String, core::option::Option<alloc::string::String>>
 pub async fn openjd_sessions::session::Session::exit_environment(&mut self, &openjd_sessions::session::EnvironmentIdentifier, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, bool, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
@@ -526,6 +535,7 @@ pub async fn openjd_sessions::session::Session::run_task(&mut self, &str, &openj
 pub fn openjd_sessions::session::Session::session_id(&self) -> &str
 pub fn openjd_sessions::session::Session::state(&self) -> openjd_sessions::session::SessionState
 pub fn openjd_sessions::session::Session::with_config(openjd_sessions::session::SessionConfig) -> core::result::Result<Self, openjd_sessions::error::SessionError>
+pub fn openjd_sessions::session::Session::with_host_ports(self, openjd_sessions::HostPorts) -> Self
 pub fn openjd_sessions::session::Session::with_path_mapping(self, alloc::vec::Vec<openjd_expr::path_mapping::PathMappingRule>) -> core::result::Result<Self, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::with_profile(self, openjd_model::types::ModelProfile) -> Self
 pub fn openjd_sessions::session::Session::working_directory(&self) -> &std::path::Path
@@ -659,6 +669,22 @@ impl core::fmt::Debug for openjd_sessions::runner::CancelMethod
 pub fn openjd_sessions::runner::CancelMethod::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for openjd_sessions::runner::CancelMethod
 pub fn openjd_sessions::runner::CancelMethod::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum openjd_sessions::DaemonState
+pub openjd_sessions::DaemonState::Failed
+pub openjd_sessions::DaemonState::Failed::reason: alloc::string::String
+pub openjd_sessions::DaemonState::Ready
+pub openjd_sessions::DaemonState::Stopping
+pub openjd_sessions::DaemonState::Unready
+impl core::clone::Clone for openjd_sessions::DaemonState
+pub fn openjd_sessions::DaemonState::clone(&self) -> openjd_sessions::DaemonState
+impl core::cmp::Eq for openjd_sessions::DaemonState
+impl core::cmp::PartialEq for openjd_sessions::DaemonState
+pub fn openjd_sessions::DaemonState::eq(&self, &openjd_sessions::DaemonState) -> bool
+impl core::fmt::Debug for openjd_sessions::DaemonState
+pub fn openjd_sessions::DaemonState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_sessions::DaemonState
+pub fn openjd_sessions::DaemonState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_sessions::DaemonState
 pub enum openjd_sessions::ScriptRunnerState
 pub openjd_sessions::ScriptRunnerState::Canceled
 pub openjd_sessions::ScriptRunnerState::Canceling
@@ -692,6 +718,9 @@ pub fn openjd_sessions::service_session::ServiceAction::fmt(&self, &mut core::fm
 impl core::marker::Copy for openjd_sessions::service_session::ServiceAction
 impl core::marker::StructuralPartialEq for openjd_sessions::service_session::ServiceAction
 pub enum openjd_sessions::ServiceHealth
+pub openjd_sessions::ServiceHealth::DaemonFailed
+pub openjd_sessions::ServiceHealth::DaemonFailed::environment: alloc::string::String
+pub openjd_sessions::ServiceHealth::DaemonFailed::reason: alloc::string::String
 pub openjd_sessions::ServiceHealth::ExitedBeforeReady
 pub openjd_sessions::ServiceHealth::Failed
 pub openjd_sessions::ServiceHealth::Failed::message: alloc::string::String
@@ -740,6 +769,9 @@ pub openjd_sessions::SessionError::EmbeddedFilePath
 pub openjd_sessions::SessionError::EmbeddedFilePath::filename: alloc::string::String
 pub openjd_sessions::SessionError::EmbeddedFilePath::name: alloc::string::String
 pub openjd_sessions::SessionError::EmbeddedFilePath::reason: alloc::string::String
+pub openjd_sessions::SessionError::EnvironmentDaemonFailed
+pub openjd_sessions::SessionError::EnvironmentDaemonFailed::environment: alloc::string::String
+pub openjd_sessions::SessionError::EnvironmentDaemonFailed::reason: alloc::string::String
 pub openjd_sessions::SessionError::EnvironmentParameterInTaskSymbolTable
 pub openjd_sessions::SessionError::EnvironmentParameterInTaskSymbolTable::symbol: alloc::string::String
 pub openjd_sessions::SessionError::EnvironmentScriptFailed
@@ -849,6 +881,18 @@ impl core::default::Default for openjd_sessions::action_status::ActionStatus
 pub fn openjd_sessions::action_status::ActionStatus::default() -> Self
 impl core::fmt::Debug for openjd_sessions::action_status::ActionStatus
 pub fn openjd_sessions::action_status::ActionStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct openjd_sessions::HostPorts
+impl openjd_sessions::HostPorts
+pub fn openjd_sessions::HostPorts::contains(&self, openjd_model::template::service::ServicePortProtocol, u16) -> bool
+pub fn openjd_sessions::HostPorts::new() -> Self
+pub fn openjd_sessions::HostPorts::release(&self, openjd_model::template::service::ServicePortProtocol, u16)
+pub fn openjd_sessions::HostPorts::reserve(&self, openjd_model::template::service::ServicePortProtocol, u16) -> bool
+impl core::clone::Clone for openjd_sessions::HostPorts
+pub fn openjd_sessions::HostPorts::clone(&self) -> openjd_sessions::HostPorts
+impl core::default::Default for openjd_sessions::HostPorts
+pub fn openjd_sessions::HostPorts::default() -> openjd_sessions::HostPorts
+impl core::fmt::Debug for openjd_sessions::HostPorts
+pub fn openjd_sessions::HostPorts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct openjd_sessions::LogContent(_)
 impl openjd_sessions::logging::LogContent
 pub const openjd_sessions::logging::LogContent::BANNER: Self
@@ -1013,6 +1057,7 @@ pub fn openjd_sessions::service_session::ServiceSession::state(&self) -> openjd_
 pub async fn openjd_sessions::service_session::ServiceSession::wait_exit(&mut self) -> core::result::Result<openjd_sessions::service_session::ServiceRunExit, openjd_sessions::error::SessionError>
 pub async fn openjd_sessions::service_session::ServiceSession::wait_ready(&self) -> core::result::Result<openjd_sessions::service_session::ServiceHealth, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::service_session::ServiceSession::with_config(openjd_sessions::service_session::ServiceSessionConfig) -> core::result::Result<Self, openjd_sessions::error::SessionError>
+pub fn openjd_sessions::service_session::ServiceSession::with_host_ports(self, openjd_sessions::HostPorts) -> Self
 impl core::ops::drop::Drop for openjd_sessions::service_session::ServiceSession
 pub fn openjd_sessions::service_session::ServiceSession::drop(&mut self)
 pub struct openjd_sessions::ServiceSessionConfig
@@ -1042,6 +1087,7 @@ impl core::marker::StructuralPartialEq for openjd_sessions::service_session::Ser
 pub struct openjd_sessions::Session
 impl openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::action_status(&self) -> core::option::Option<openjd_sessions::action_status::ActionStatus>
+pub fn openjd_sessions::session::Session::begin_environment_exit(&mut self, &openjd_sessions::session::EnvironmentIdentifier) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::build_symbol_table(&self, core::option::Option<&openjd_model::types::TaskParameterSet>, &openjd_expr::symbol_table::SerializedSymbolTable) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_action(&mut self, core::option::Option<core::time::Duration>, bool) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_handle(&self) -> openjd_sessions::session::SessionCancelHandle
@@ -1051,6 +1097,7 @@ pub fn openjd_sessions::session::Session::clone_cancel_writer(&self) -> core::op
 pub async fn openjd_sessions::session::Session::enter_environment(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
 pub async fn openjd_sessions::session::Session::enter_environment_with_output(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
 pub async fn openjd_sessions::session::Session::enter_environment_with_profile(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>, core::option::Option<&openjd_model::types::ModelProfile>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
+pub fn openjd_sessions::session::Session::daemon_state(&self, &str) -> core::option::Option<openjd_sessions::DaemonState>
 pub fn openjd_sessions::session::Session::environments_entered(&self) -> &[openjd_sessions::session::EnvironmentIdentifier]
 pub fn openjd_sessions::session::Session::evaluate_env_vars(&self, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> std::collections::hash::map::HashMap<alloc::string::String, core::option::Option<alloc::string::String>>
 pub async fn openjd_sessions::session::Session::exit_environment(&mut self, &openjd_sessions::session::EnvironmentIdentifier, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, bool, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
@@ -1067,6 +1114,7 @@ pub async fn openjd_sessions::session::Session::run_task(&mut self, &str, &openj
 pub fn openjd_sessions::session::Session::session_id(&self) -> &str
 pub fn openjd_sessions::session::Session::state(&self) -> openjd_sessions::session::SessionState
 pub fn openjd_sessions::session::Session::with_config(openjd_sessions::session::SessionConfig) -> core::result::Result<Self, openjd_sessions::error::SessionError>
+pub fn openjd_sessions::session::Session::with_host_ports(self, openjd_sessions::HostPorts) -> Self
 pub fn openjd_sessions::session::Session::with_path_mapping(self, alloc::vec::Vec<openjd_expr::path_mapping::PathMappingRule>) -> core::result::Result<Self, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::with_profile(self, openjd_model::types::ModelProfile) -> Self
 pub fn openjd_sessions::session::Session::working_directory(&self) -> &std::path::Path

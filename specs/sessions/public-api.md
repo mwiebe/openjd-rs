@@ -71,8 +71,10 @@ safety argument).
 openjd_sessions                 — crate root (most public items re-exported here)
 ├── action                      — ActionState, ActionMessage, ActionResult
 ├── action_status               — ActionStatus
+├── (daemon, crate-internal)    — DaemonState, re-exported at the root (RFC 0014)
 ├── embedded_files              — EmbeddedFiles, EndOfLine re-export
 ├── error                       — SessionError
+├── (host_ports, crate-internal)— HostPorts, re-exported at the root (RFC 0014)
 ├── let_bindings                — re-exports openjd_model::evaluate_let_bindings
 ├── logging                     — LogContent, LogTag, session_log!, session_action_log!, session_tagged_log!, banner helpers
 ├── limits                      — SessionLimits (caps + evaluation budgets)
@@ -441,6 +443,23 @@ impl Session {
     /// Replace the session's profile (revision + extensions).
     /// Rebuilds the derived `FunctionLibrary`.
     pub fn with_profile(self, profile: openjd_model::ModelProfile) -> Self;
+
+    // ── Environment daemons (RFC 0014, ENV_DAEMON; daemons.md) ──
+
+    /// Allocate the daemons' `ports` from `ports`, the host's shared
+    /// record, instead of a record of this Session's own. Call it before
+    /// entering an Environment.
+    pub fn with_host_ports(self, ports: HostPorts) -> Self;
+    /// The state of the daemon of the entered Environment `identifier`, or
+    /// `None` when it defines none or is not entered.
+    pub fn daemon_state(&self, identifier: &str) -> Option<DaemonState>;
+    /// The Session has begun to exit `identifier` and every Environment
+    /// entered after it (Template Schemas §4.6 item 6): their daemons are
+    /// no longer supervised, and one that is not READY is canceled at once.
+    /// `UnknownEnvironment` when `identifier` is not entered.
+    pub fn begin_environment_exit(
+        &mut self, identifier: &EnvironmentIdentifier,
+    ) -> Result<(), SessionError>;
 
     /// The session-wide log tag (`SessionConfig::log_tag`).
     pub fn log_tag(&self) -> Option<&str>;
@@ -886,6 +905,12 @@ pub enum ServiceHealth {
     /// failure in itself, before or after READY. Published at once; the
     /// runtime has canceled onRun with its cancelation method.
     Failed { message: String },
+    /// RFC 0014 (Template Schemas §4.6 item 11): the daemon of an
+    /// Environment the Service Session entered became FAILED after onRun
+    /// was launched: an instance failure, after which a relaunch begins a
+    /// new Service Session. Published at once; the runtime has canceled
+    /// onRun with its cancelation method.
+    DaemonFailed { environment: String, reason: String },
 }
 impl ServiceHealth {
     pub fn is_terminal(&self) -> bool;   // !Pending — what wait_ready() returns on
@@ -928,6 +953,9 @@ impl ServiceSession {
     /// onHealthCheck), order the assignment's ports in declaration order,
     /// and create the underlying Session (working directory, cross-user helper).
     pub fn with_config(config: ServiceSessionConfig) -> Result<Self, SessionError>;
+    /// Allocate the ports of the daemons this Service Session runs (RFC
+    /// 0014) from the host's shared record, as `Session::with_host_ports`.
+    pub fn with_host_ports(self, ports: HostPorts) -> Self;
 
     // Accessors
     pub fn session(&self) -> &Session;
@@ -1580,6 +1608,13 @@ pub enum SessionError {
     /// recorded for the rejected environment; the session stays Ready.
     MultipleWrapEnvironments { existing: String, entering: String },
 
+    /// RFC 0014: the daemon of an entered Environment is FAILED, so the
+    /// Session has failed (Template Schemas §4.6 item 5). From
+    /// `enter_environment`, `run_task`, `clear_ending_only`, and
+    /// `ServiceSession::enter` / `launch`. Display: "The daemon of
+    /// Environment '<environment>' is FAILED: <reason>".
+    EnvironmentDaemonFailed { environment: String, reason: String },
+
     /// A path mapping rule is invalid (a relative source path, or a path
     /// longer than 32 KiB), or the rules' trie would pass its size limit
     /// (`SessionLimits::max_path_mapping_trie_bytes`).
@@ -1622,6 +1657,39 @@ pub enum SessionError {
     /// RFC 0009: a declared or probed port has no endpoint in the
     /// `ServiceSessionConfig`. "Service 'svc' port 'metrics' has no endpoint assignment"
     ServicePortUnassigned { name: String, port: String },
+}
+```
+
+## Environment Daemons (RFC 0014)
+
+See [daemons.md](daemons.md) for the runtime.
+
+```rust
+/// The state of a daemon, as `Session::daemon_state` reports it.
+/// Display: "UNREADY", "READY", "FAILED", "STOPPING".
+pub enum DaemonState {
+    /// Waiting to be launched or relaunched, or launched and not yet READY.
+    Unready,
+    Ready,
+    /// No restarts left: the Environment, and the Session, have failed.
+    Failed { reason: String },
+    /// No longer supervised: the Session has begun to exit the
+    /// Environment, or an earlier daemon is FAILED and this one's pending
+    /// launch was dropped.
+    Stopping,
+}
+
+/// A shared record of the port numbers in use on one host, per protocol.
+/// Cloning it shares the record. A caller that allocates ports outside
+/// the Sessions (Service ports) records them with `reserve`, and gives
+/// every Session the same record.
+pub struct HostPorts { /* private */ }
+impl HostPorts {
+    pub fn new() -> Self;
+    /// Record a number; `false` when it is already recorded.
+    pub fn reserve(&self, protocol: ServicePortProtocol, port: u16) -> bool;
+    pub fn contains(&self, protocol: ServicePortProtocol, port: u16) -> bool;
+    pub fn release(&self, protocol: ServicePortProtocol, port: u16);
 }
 ```
 

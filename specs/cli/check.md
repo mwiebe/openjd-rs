@@ -210,7 +210,7 @@ on one line, with the path the deserializer reached, and a rename hint after the
 property an earlier RFC 0009 draft used (`specs/model/parsing.md` "Pass 3"):
 
 ```
-ERROR: Validation error: 'jobtemplate-2023-09' failed checks: services[0] -> readinessCheck: unknown field `readinessCheck`, expected one of `name`, `description`, `let`, `dependencies`, `hostRequirements`, `ports`, `healthCheck`, `restartPolicy`, `variables`, `script`. 'readinessCheck' is not a property; the health check is 'healthCheck'.
+ERROR: Validation error: 'jobtemplate-2023-09' failed checks: services[0] -> readinessCheck: unknown field `readinessCheck`, expected one of `name`, `description`, `let`, `dependencies`, `hostRequirements`, `ports`, `healthCheck`, `restartPolicy`, `variables`, `script`, `placement`. 'readinessCheck' is not a property; the health check is 'healthCheck'.
 ```
 
 An error at the top level of the document has no path (``failed checks: missing field

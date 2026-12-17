@@ -1744,9 +1744,12 @@ mod run_via_helper_gate_tests {
                 cancel_method: method,
                 cancel_request_rx: Some(cancel_rx),
                 debug_collect_stdout: false,
+                write_cancel_info: true,
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit: false,
+                daemon_process: false,
+                after_exit_drain: None,
             },
             path,
             _tmp: tmp,
@@ -2807,6 +2810,9 @@ mod torn_line_after_cancel_tests {
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            write_cancel_info: true,
+            daemon_process: false,
+            after_exit_drain: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2967,9 +2973,12 @@ mod torn_line_after_cancel_tests {
             cancel_method: crate::runner::CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            write_cancel_info: true,
             pid_slot: None,
             timeout_disarm: None,
             end_at_exit: false,
+            daemon_process: false,
+            after_exit_drain: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3351,6 +3360,9 @@ mod real_helper_group_kill_tests {
                 pid_slot: None,
                 timeout_disarm: None,
                 end_at_exit,
+                write_cancel_info: true,
+                daemon_process: false,
+                after_exit_drain: None,
             };
             let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

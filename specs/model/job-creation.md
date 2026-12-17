@@ -419,7 +419,7 @@ requirements](#step-8-combined-host-requirements)).
    before any TEMPLATE-scope expression, including a Step's `let`, but not in the scope of the
    Job name or of an Environment parameter `default`. An Environment's carried-forward
    checks (item 5), its own `enableIf` and its `hostRequirements` are given it only when the
-   field reads it, so the checks of Environments that do not read it cost the
+   field reads it (for the carried-forward checks, its daemon's numbers (ENV_DAEMON) included), so the checks of Environments that do not read it cost the
    same however many Environments the Job has. Each Environment that reads it is checked
    with, and keeps in its `resolved_symtab`, the whole list. Each of those three, including a
    `hostRequirements` check with values `unresolved` (a superseded Environment's, or the one
@@ -619,8 +619,10 @@ re-run on the result:
 | action `timeout` (FB1) | coerced integer > 0; `null` = unset (spec-mandated) |
 | cancelation `notifyPeriodInSeconds` (FB1) | coerced integer > 0, ≤ 600; `null` = unset (spec-mandated) |
 | deferred cancelation `mode` (FB1) | `TERMINATE` / `NOTIFY_THEN_TERMINATE`; `null` = unset (spec-mandated) |
+| a daemon's `healthCheck` numbers (ENV_DAEMON) | coerced integer > 0; `null` = the default (spec-mandated, Template Schemas §4.6 constraint 5) |
+| a daemon's `restartPolicy.maxRestarts` (ENV_DAEMON) | coerced integer >= 0; `null` = 0 (spec-mandated) |
 
-The last three rows run through the same helper pass 8 uses
+The three FB1 rows run through the same helper pass 8 uses
 (`validate_action_timing_fs`, with `TIMEOUT_CONSTRAINT`,
 `NOTIFY_PERIOD_CONSTRAINT`, and `ResolvedConstraint::CancelationMode`),
 so `timeout: "{{ Param.T }}"` submitted with `T = 0` fails here with
@@ -656,9 +658,10 @@ time, with everything only a session can know left `Unresolved`:
   them: a binding that fails with the real parameter values fails
   here, deterministically, rather than in every session).
 - **Session scope** (job and step environments): as above minus
-  `Task.*`, plus this environment's `Env.File.*` and (ENV_PARAMS) its
-  `Env.Param.*` / `Env.RawParam.*` (all `Unresolved`, since a Session
-  binds them when it enters the environment), and its script-level `let`
+  `Task.*`, plus this environment's `Env.File.*`, (ENV_PARAMS) its
+  `Env.Param.*` / `Env.RawParam.*` and (ENV_DAEMON) its `Env.Port.*`
+  (all `Unresolved`, since a Session binds them when it enters the
+  environment), and its script-level `let`
   bindings evaluated in.
   An environment `let` binding that fails to evaluate fails job
   creation, under the same error policy as every other evaluation this
@@ -1998,11 +2001,21 @@ not *used*. Such a Service, for which steps 5–7 were not taken, records in its
 and no `environment_parameters`, so `Job::service_entered_job_environments` lists nothing for
 it. The same holds while a Step or Service is stopped, when no scope is computed.
 
+**Wrapped daemons (ENV_DAEMON).** `check_wrapped_daemons` checks Template Schemas §4.6.3 over
+the combined Job, after the wrap rules below: for each Step that is not stopped and each used
+Service, wherever the Environments its Sessions enter put a wrapping Environment before one that
+defines `onDaemonRun`, the wrapper must define both `onWrapDaemon*` hooks, whatever its document
+declares, and the daemon must not have a `TCP_CONNECT` health check. Each error names the first
+such entity in the Job's order, both Environments and their documents, once for each pair; see
+"Submission-time checks" in [validation.md](validation.md). It also runs for a Job Template
+alone, where it covers an `enableIf` or `exclusiveGroup` template validation did not know.
+
 **Wrap rules.** The single-layer rule is checked for each used Service over the wrapping
 Environments its Sessions enter (`report_service_wrap_layers`, at the Service's path: "its
 Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapEnvExit,
 onWrapService*): …"), and §4.3 WRAP_ACTIONS constraint 6 for each wrapping Environment of the Job
-(§1.2.2 item 4): one that a Task Session enters, from a document that declares `SERVICE`, must
+(§1.2.2 item 4): one that a Task Session enters, from a document that declares `SERVICE` or
+`ENV_DAEMON`, must
 define the three Task-Session hooks, and one that the Sessions of a used Service enter must
 define the six Service-Session hooks, at its `script -> actions`, naming the first Step and the
 first such Service in the Job's order and its document; a document that does not declare
@@ -2031,6 +2044,58 @@ repeated name** above).
 `check_environment_templates` takes the same steps before any Job Parameter value is known (see
 [check_environment_templates](#check_environment_templates)).
 
+#### Placement (COLOCATED_SERVICE)
+
+Each `job::Service` carries its template's `placement` (`ServicePlacement`), `AnyHost` when the
+template gives none, which is also the placement of every Service of a document that does not
+list `COLOCATED_SERVICE` (Template Schemas §9.10 constraint 2). Two checks of RFC 0014 need the
+combined Job, and run once the scopes over it are computed, so not when an entity is stopped or
+the graph has a cycle:
+
+- **§9.10 constraints 1 and 2.** `check_placements`, in step 7 with the scopes, walks the
+  combined dependency graph `composition::analyze` builds, with every edge: each `service:`
+  entry, a Job Template's resolved through the requirement bindings to the attached Service it
+  names, and each Environment of the Job, inline or attached, a Step's or Service's Sessions
+  enter. Each edge from a used `ANY_HOST` Service to a `WITH_CONSUMERS` one is an error at the
+  depending Service's path, with template validation's message
+  (`service_scope::any_host_on_with_consumers`), the attached Service named with its document:
+  `Service Central, whose placement is ANY_HOST, depends on Service NodeCache (env.yaml), whose
+  placement is WITH_CONSUMERS, because its Sessions enter Job Environment 'CacheClient'
+  (env.yaml), which lists it: …`. An attached Service whose scope is empty is not checked
+  (§1.2.2). Every edge template validation knew was checked there, so an error here comes from
+  an `enableIf` decided now, an `exclusiveGroup`, an attached Environment, or a requirement
+  binding.
+- **§9.10's combined attribute check.** `check_with_consumers_attributes`, after step 8: for each
+  Step, the attributes of its combined host requirements and of the combined host requirements of
+  every used `WITH_CONSUMERS` Service whose scope includes it are combined as §3.3.3 items 2.1 and
+  2.2 combine one entity's (`check_with_consumers_attribute_sources`, through `combine`), and a
+  conflict is an error at the Step's path, filed under step 8: `Step 'Use': no host can satisfy
+  the combined host requirements for attribute 'attr.worker.preemptible', of which a host has at
+  most one value: the anyOf and allOf values of Step 'Use' and Service 'Cache' have no value in
+  common. Template Schemas §9.10: the host instances of a WITH_CONSUMERS Service run on the hosts
+  of the Steps in its scope, so their attribute requirements are checked together, as §3.3.3
+  combines one entity's.` Amounts are not combined: the Step's Sessions and each host instance
+  reserve their own (§9.10), and none is checked against a host. A conflict within one entity's
+  own combination is step 8's error, and its attribute is left out of that entity's combined
+  set, so it is not reported again here.
+
+`check_environment_templates` makes the first with what is certain before the Job Parameter
+values are known: constraint 1 over the edges `certain_graph` gives (the graph of its cycle
+check), for each ANY_HOST Service known to be used, whether or not the Service it depends on is.
+Fewer edges can only find fewer violations, so each one it reports is one job creation reports
+too, named or, past the cap below, counted: job creation may reach the cap on edges that are not
+certain, and then names other Services than `check_environment_templates` does.
+It does not make the combined attribute check, which §9.9 and §9.10 put at Job creation: step 8
+leaves out of an entity's combined set an attribute its own sources conflict on, so a check
+before the values are known could report a §9.10 conflict where job creation reports a step 8
+one.
+
+In both checks of constraint 1, after ten errors for one depending Service its other
+dependencies on `WITH_CONSUMERS` Services are counted in one error, `Service Central, whose
+placement is ANY_HOST, depends on N more Services whose placement is WITH_CONSUMERS (Template
+Schemas §9.10 constraint 1).` (`1 more Service` when N is 1), so the errors grow with the number
+of Services, not edges.
+
 ### convert_environment
 
 ```rust
@@ -2040,9 +2105,12 @@ pub fn convert_environment(env: &template::Environment) -> job::Environment
 Converts a template environment — a `jobEnvironments` entry, a Step Environment, or an
 Environment Template's `environment` — to a resolved `job::Environment` with an empty
 `resolved_symtab`. Takes 1 argument and is infallible. Environment variables and script fields
-remain as FormatString (session-scope). Which Sessions enter the Environment is not part of it;
-it is recorded on the entities (`job::Step::environment_statuses`,
-`job::Service::environment_statuses`).
+remain as FormatString (session-scope). With ENV_DAEMON, the daemon's `ports`, `healthCheck` and
+`restartPolicy` are carried as written; their numbers stay format strings that a runtime resolves
+with the Environment's `resolved_symtab`, which `convert_environment_with_symtab` and, for a Step
+Environment, job creation fill with their references too; job creation has checked them (see the
+carried-forward checks above). Which Sessions enter the Environment is not part of it; it is
+recorded on the entities (`job::Step::environment_statuses`, `job::Service::environment_statuses`).
 
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
 and sets `resolved_symtab` to the symbols of it that the environment's format strings

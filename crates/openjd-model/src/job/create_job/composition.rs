@@ -116,6 +116,10 @@ pub(crate) struct Composition {
     /// reaches it in the graph: every Step, and each Service whose scope
     /// is not empty.
     pub(crate) reached: Vec<bool>,
+    /// The combined graph: the Steps (`Step X`), then `job.services`
+    /// (`Service X`, `Service X (<document>)`), index for index, with
+    /// every edge.
+    pub(crate) graph: DependencyGraph,
 }
 
 /// Build the combined graph of `job` and compute every Service's scope.
@@ -275,6 +279,7 @@ pub(crate) fn analyze(
             cycle_document,
             scopes: Vec::new(),
             reached,
+            graph,
         };
     }
 
@@ -353,5 +358,6 @@ pub(crate) fn analyze(
         cycle_document: None,
         scopes,
         reached,
+        graph,
     }
 }

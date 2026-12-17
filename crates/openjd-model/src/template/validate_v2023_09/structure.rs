@@ -424,18 +424,26 @@ pub fn validate_single_environment(
         // An environment script must define at least one action. Either
         // `onEnter` or `onExit` alone satisfies this, so an environment whose
         // only work is cleanup is valid. With `WRAP_ACTIONS` a complete set of
-        // wrap hooks also satisfies it. Requiring at least one of the five
-        // known actions is what rejects an empty `actions: {}`. The
-        // all-or-nothing wrap-hook rule (defining any wrap hook requires all
-        // three) is enforced separately in `wrap_actions.rs`, not here.
+        // wrap hooks also satisfies it, and with `ENV_DAEMON` `onDaemonRun`
+        // (§4.3). Requiring at least one known action is what rejects an
+        // empty `actions: {}`. The all-or-nothing wrap-hook rule (defining
+        // any wrap hook requires all three) is enforced separately in
+        // `wrap_actions.rs`, and the rules on the daemon's actions in
+        // `env_daemon.rs`, not here.
         if !script.actions.has_any_action() {
+            let wrap = if rules.wrap_actions_enabled {
+                ", or the complete set of wrap hooks (onWrapEnvEnter, onWrapTaskRun, and onWrapEnvExit together)"
+            } else {
+                ""
+            };
+            let daemon = if rules.env_daemon_enabled {
+                ", or onDaemonRun"
+            } else {
+                ""
+            };
             errors.add(
                 &actions_path,
-                if rules.wrap_actions_enabled {
-                    "must define at least one of onEnter or onExit, or the complete set of wrap hooks (onWrapEnvEnter, onWrapTaskRun, and onWrapEnvExit together)."
-                } else {
-                    "must define at least one of onEnter or onExit."
-                },
+                format!("must define at least one of onEnter or onExit{wrap}{daemon}."),
             );
         }
         for (name, action) in script.actions.iter_named() {

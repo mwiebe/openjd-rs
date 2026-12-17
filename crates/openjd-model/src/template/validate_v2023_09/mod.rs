@@ -16,7 +16,11 @@
 //! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008; RFC 0009 Service hooks)
 //! - Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
 //! - Pass 12: SERVICE (validate or reject, RFC 0009)
+//! - Pass 13: ENV_DAEMON (validate or reject, RFC 0014)
+//! - Pass 14: COLOCATED_SERVICE (validate or reject, RFC 0014)
 
+mod colocated_service;
+pub(crate) mod env_daemon;
 pub(crate) mod env_params;
 mod feature_bundle_1;
 pub(crate) mod format_strings;
@@ -118,6 +122,10 @@ pub struct EffectiveRules {
     /// acceptable choice, and which wording the error uses when no action is
     /// defined. It does not make `onEnter` required.
     pub wrap_actions_enabled: bool,
+    /// The document lists `ENV_DAEMON` (RFC 0014): `onDaemonRun` also
+    /// satisfies the rule that an environment script defines an action,
+    /// and the error for one that defines none says so.
+    pub env_daemon_enabled: bool,
     /// The document lists `ENV_PARAMS`: an empty `hostRequirements` is
     /// valid (§3.3 constraint 1 does not apply), a requirement whose
     /// values may resolve to nothing is not counted as a duplicate, and an
@@ -183,6 +191,7 @@ impl EffectiveRules {
             allowed_task_param_types: task_param_types,
             allow_fmtstring_in_numeric_fields: fb1,
             wrap_actions_enabled: wrap_actions,
+            env_daemon_enabled: ctx.profile.has_extension(ModelExtension::EnvDaemon),
             env_params_enabled: env_params,
         }
     }
@@ -210,6 +219,18 @@ pub(crate) fn validate_job_template(
     // SERVICE rule assumes both, so a document that breaks it is rejected
     // with this error alone.
     if !service::check_prerequisites(ctx, &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("JobTemplate");
+    }
+    // ENV_DAEMON requires EXPR (Template Schemas §4.6 constraint 1), and is
+    // rejected the same way.
+    if !env_daemon::check_expr_prerequisite(ctx, &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("JobTemplate");
+    }
+    // COLOCATED_SERVICE requires SERVICE (Template Schemas §1.1 item 3,
+    // §9.10), and is rejected the same way.
+    if !colocated_service::check_prerequisite(ctx, &mut errors) {
         wrap_actions::check_expr_prerequisite(ctx, &mut errors);
         return errors.into_result("JobTemplate");
     }
@@ -252,6 +273,12 @@ pub(crate) fn validate_job_template(
     // Pass 12: SERVICE (validate or reject, RFC 0009)
     service::validate_services_job_template(jt, &limits, &rules, ctx, &known, &mut errors);
 
+    // Pass 13: ENV_DAEMON (validate or reject, RFC 0014)
+    env_daemon::validate_env_daemon_job_template(jt, ctx, &limits, &known, &mut errors);
+
+    // Pass 14: COLOCATED_SERVICE (validate or reject, RFC 0014)
+    colocated_service::validate_colocated_service_job_template(jt, ctx, &known, &mut errors);
+
     errors.into_result("JobTemplate")
 }
 
@@ -273,6 +300,14 @@ pub fn validate_environment_template(
         return errors.into_result("EnvironmentTemplate");
     }
     if !service::check_prerequisites(ctx, &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("EnvironmentTemplate");
+    }
+    if !env_daemon::check_expr_prerequisite(ctx, &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("EnvironmentTemplate");
+    }
+    if !colocated_service::check_prerequisite(ctx, &mut errors) {
         wrap_actions::check_expr_prerequisite(ctx, &mut errors);
         return errors.into_result("EnvironmentTemplate");
     }
@@ -367,6 +402,18 @@ pub fn validate_environment_template(
     // SERVICE (validate or reject, RFC 0009): the `services` list, the
     // Environment's `dependencies`, and the Services' dependency graph.
     service::validate_services_environment_template(et, &limits, &rules, ctx, &known, &mut errors);
+
+    // ENV_DAEMON (validate or reject, RFC 0014): the Environment's daemon.
+    env_daemon::validate_env_daemon_environment_template(et, ctx, &limits, &mut errors);
+
+    // COLOCATED_SERVICE (validate or reject, RFC 0014): the Services'
+    // `placement`.
+    colocated_service::validate_colocated_service_environment_template(
+        et,
+        ctx,
+        &known,
+        &mut errors,
+    );
 
     errors.into_result("EnvironmentTemplate")
 }

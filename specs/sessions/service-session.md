@@ -1350,6 +1350,28 @@ driver passes the Session's tag into its `LogTag` alongside the action name.
 See `specs/sessions/logging.md` "LogTag and session_tagged_log!". Without a
 tag nothing changes.
 
+## Daemons in a Service Session (RFC 0014)
+
+A Service Session that enters an Environment with a daemon runs it, through its `Session`,
+by the rules of [daemons.md](daemons.md) (Template Schemas §4.6 item 11):
+
+- `enter()` waits for the daemons of the Environments it entered to be READY before the
+  Service's `onEnter`, and `launch()` waits before every launch of `onRun`, first or
+  relaunch (`Session::wait_for_daemons_ready`). A daemon that is FAILED first fails the call
+  with `SessionError::EnvironmentDaemonFailed`: before `onRun` has been launched in the
+  Service Session, a start failure; on a relaunch after a failed instance, the caller's to
+  classify (`openjd run` counts it as no further failure, and begins a new Service Session).
+  The Service's `onEnter` is an action a FAILED daemon cancels.
+- After `onRun` is launched, the driver watches the Session's first daemon failure
+  (`RunDriverInputs::daemon_failure`). When a daemon becomes FAILED it publishes
+  `ServiceHealth::DaemonFailed`, stops probing, and cancels `onRun` with its cancelation
+  method, as on UNHEALTHY; the exit is not a caller's cancel (`canceled: false`). A daemon
+  relaunched in place does not touch `onRun` or its health check.
+- `end()` begins the exit of every daemon (`Session::begin_exit_of_every_daemon`) before it
+  cancels `onRun`, so nothing a daemon does from then on is a failure, and the Session's
+  `exit_environment` stops each daemon before its Environment's `onExit`.
+- `with_host_ports` gives the Session the host's port record, as for a Task Session.
+
 ## Not covered by this runtime (by design)
 
 - Port allocation, `bindAddress`/`connectAddress` selection, and the restart

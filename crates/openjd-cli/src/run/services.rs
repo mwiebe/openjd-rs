@@ -387,6 +387,10 @@ pub(super) struct ServiceRunConfig {
     /// Template's Tasks, Environments and inline Services see
     /// `Service.<requirement>.*` as that Service's endpoints.
     pub requirement_bindings: Vec<RequirementBinding>,
+    /// The record of the port numbers in use on the host, shared with the
+    /// run's Task Sessions, whose daemons allocate from it (RFC 0014): the
+    /// Services' numbers are recorded in it.
+    pub host_ports: openjd_sessions::HostPorts,
     /// The run's interruption token. A Service Session does not share it
     /// (a token canceled while a Session is being torn down would cancel
     /// its `onExit` and Environment exits too, which constraint 7 wants
@@ -512,11 +516,35 @@ enum FailureKind {
     /// so this is not a suspected port conflict and the relaunch stays in
     /// the Session.
     Reported(String),
+    /// RFC 0014 (Template Schemas §4.6 item 11): a daemon of an Environment
+    /// the Service Session entered became FAILED after `onRun` was launched
+    /// there: an instance failure, and the relaunch begins a new Service
+    /// Session.
+    DaemonFailed(String),
+    /// RFC 0014 (§4.6 item 11): a daemon became FAILED in a Service Session
+    /// whose current instance had already failed, before the relaunch
+    /// launched `onRun` again there. It is no further failure of the
+    /// Service and uses no restart, but the Service Session ends, and the
+    /// relaunch decided for the failed instance begins a new one.
+    DaemonFailedAfterFailure(String),
 }
 
 impl FailureKind {
     fn requires_new_session(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::ExitedBeforeReady(_))
+        matches!(
+            self,
+            Self::Start(_)
+                | Self::ExitedBeforeReady(_)
+                | Self::DaemonFailed(_)
+                | Self::DaemonFailedAfterFailure(_)
+        )
+    }
+
+    /// Whether this failure uses one of the Service's restarts ("Service
+    /// failure and restart" step 3); every failure does except
+    /// [`DaemonFailedAfterFailure`](Self::DaemonFailedAfterFailure).
+    fn uses_a_restart(&self) -> bool {
+        !matches!(self, Self::DaemonFailedAfterFailure(_))
     }
 
     fn describe(&self) -> String {
@@ -537,6 +565,10 @@ impl FailureKind {
             ),
             Self::Unhealthy(unhealthy) => format!("instance UNHEALTHY: {unhealthy}"),
             Self::Reported(message) => format!("onRun reported openjd_fail: {message}"),
+            Self::DaemonFailed(reason) => reason.clone(),
+            Self::DaemonFailedAfterFailure(reason) => format!(
+                "{reason}, after the instance had failed; no further failure of the Service"
+            ),
         }
     }
 }
@@ -971,6 +1003,9 @@ enum InstanceFailure {
     Unhealthy(ServiceUnhealthy),
     /// `onRun` reported `openjd_fail`; the runtime canceled it.
     Reported(String),
+    /// A daemon of the Service Session became FAILED (RFC 0014); the
+    /// runtime canceled `onRun`.
+    Daemon(String),
 }
 
 impl InstanceFailure {
@@ -992,8 +1027,15 @@ impl InstanceFailure {
             Self::Exit(exit) => FailureKind::Exited(Box::new(exit)),
             Self::Unhealthy(u) => FailureKind::Unhealthy(u),
             Self::Reported(message) => FailureKind::Reported(message),
+            Self::Daemon(reason) => FailureKind::DaemonFailed(reason),
         }
     }
+}
+
+/// How the log names a daemon failure the Session reported in
+/// [`ServiceHealth::DaemonFailed`].
+fn describe_daemon_failure(environment: &str, reason: &str) -> String {
+    format!("the daemon of Environment '{environment}' is FAILED: {reason}")
 }
 
 /// The scheduler side of RFC 0009 for one `openjd run`.
@@ -1020,10 +1062,11 @@ fn log_banner(label: &str) {
 
 impl ServiceManager {
     pub(super) fn new(config: ServiceRunConfig) -> Self {
+        let ports = PortAllocator::with_host_ports(config.host_ports.clone());
         Self {
             shared: Arc::new(Shared {
                 config,
-                ports: Mutex::new(PortAllocator::default()),
+                ports: Mutex::new(ports),
                 session_counter: AtomicU32::new(0),
                 settled: tokio::sync::Notify::new(),
                 settled_tasks: Mutex::new(HashSet::new()),
@@ -2220,6 +2263,18 @@ impl ServiceManager {
                                 failure: InstanceFailure::Reported(message),
                             });
                         }
+                        ServiceHealth::DaemonFailed {
+                            environment,
+                            reason,
+                        } => {
+                            return Some(Detected {
+                                idx,
+                                failure: InstanceFailure::Daemon(describe_daemon_failure(
+                                    &environment,
+                                    &reason,
+                                )),
+                            });
+                        }
                         _ => {}
                     }
                     let current = exit_rx.borrow_and_update().clone();
@@ -2385,8 +2440,8 @@ impl ServiceManager {
 
     /// Every instance failure of a READY Service that its Session has
     /// published ([`published_failure`]): an UNHEALTHY or reported failure,
-    /// an `onRun` exit other than by cancelation, or a lost driver. In
-    /// Service order.
+    /// a FAILED daemon of its Service Session (RFC 0014), an `onRun` exit
+    /// other than by cancelation, or a lost driver. In Service order.
     fn poll_failures(&self) -> Vec<Detected> {
         self.services
             .iter()
@@ -3125,8 +3180,8 @@ fn exit_draining(m: &Managed) -> bool {
 }
 
 /// The rule of what a READY instance's health and published exit say is an
-/// instance failure: an UNHEALTHY or reported failure, or an `onRun` exit
-/// other than by cancelation. A lost driver (no exit, channel closed) is
+/// instance failure: an UNHEALTHY or reported failure, a FAILED daemon of its
+/// Service Session (RFC 0014), or an `onRun` exit other than by cancelation. A lost driver (no exit, channel closed) is
 /// one too, decided beside it: [`watched_failure`] reads both for
 /// `published_failure`; the in-Task watcher (`wait_ready_instance_failure`)
 /// applies both as the watches change, waiting rather than reading
@@ -3141,6 +3196,15 @@ fn instance_failure_of(
         ServiceHealth::Unhealthy(u) => return Some(InstanceFailure::Unhealthy(u.clone())),
         ServiceHealth::Failed { message } => {
             return Some(InstanceFailure::Reported(message.clone()))
+        }
+        ServiceHealth::DaemonFailed {
+            environment,
+            reason,
+        } => {
+            return Some(InstanceFailure::Daemon(describe_daemon_failure(
+                environment,
+                reason,
+            )))
         }
         _ => {}
     }
@@ -3475,92 +3539,111 @@ async fn start_or_recover(
                     }
                 }
             }
-            // How Jobs Are Run "Service failure and restart" step 3/4.
-            let max_restarts = inst.service.restart_policy.max_restarts;
-            if inst.relaunches >= max_restarts {
-                let reason = format!(
-                    "{}; {} of {} relaunch(es) used (restartPolicy.maxRestarts)",
-                    k.describe(),
-                    inst.relaunches,
-                    max_restarts
-                );
-                log_line(format!(
-                    "{} {} is FAILED: {reason}",
-                    inst.label, inst.scope_label
-                ));
-                end_instance(&mut inst, &shared).await;
-                return (inst, Outcome::Failed(reason));
-            }
-            // The failure uses this attempt whether or not the relaunch
-            // begins: a stop during the backoff, like a hold below, leaves it
-            // used.
-            inst.relaunches += 1;
-            // The relaunch backoff (invariant B, specs/sessions/service-session.md):
-            // a wait in which nothing is decided, ended at once by the stop
-            // token, so a Service whose `onRun` fails at once does not relaunch
-            // in a tight loop.
-            let backoff = relaunch_backoff(inst.relaunches);
-            if !backoff.is_zero() {
-                log_line(format!(
-                    "Waiting {:.3} s before relaunching {} (relaunch {} of {})",
-                    backoff.as_secs_f64(),
-                    inst.label,
-                    inst.relaunches,
-                    max_restarts
-                ));
-                tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => return (inst, Outcome::Stopped),
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-            }
-            // Lifecycle constraint 2, for a relaunch: one not begun while a
-            // Step the Service lists is being returned has still used this
-            // attempt (the failure counts), and the Service starts again in
-            // a new Service Session once the Step has completed again.
-            if let Some(hold) = shared.hold_instance(&inst) {
-                log_line(format!(
-                    "{} {} is not relaunched until Step '{}' has completed again: {} (relaunch \
-                     {} of {} used); it starts again in a new Service Session then",
-                    inst.label,
-                    inst.scope_label,
-                    hold.step,
-                    hold.reason(),
-                    inst.relaunches,
-                    max_restarts
-                ));
-                end_instance(&mut inst, &shared).await;
-                return (inst, Outcome::Held { step: hold.step });
-            }
-            if k.requires_new_session() {
+            if !k.uses_a_restart() {
+                // RFC 0014 (§4.6 item 11): no further failure of the Service
+                // and no restart, but the Service Session ends and the
+                // relaunch decided for the failed instance begins a new one.
                 replaced = true;
                 log_line(format!(
-                    "Relaunching {} in a new Service Session (relaunch {} of {}): {}",
+                    "Relaunching {} in a new Service Session ({} of {} relaunch(es) used): {}",
                     inst.label,
                     inst.relaunches,
-                    max_restarts,
+                    inst.service.restart_policy.max_restarts,
                     k.describe()
                 ));
                 let relaunches = inst.relaunches;
                 end_instance(&mut inst, &shared).await;
-                // A Service that lists other Services must start only after
-                // they are READY (constraint 2) and with their current
-                // endpoints. This background task cannot see their state, so
-                // hand the new Session back to the gate: it restarts the
-                // Service from idle once its dependencies are READY,
-                // re-seeding `in_scope`. (A Service with no dependencies has
-                // nothing to wait for and relaunches here at once.)
                 if inst.has_service_dependencies {
                     return (inst, Outcome::Regate { relaunches });
                 }
             } else {
-                log_line(format!(
-                    "Relaunching {} onRun in its Service Session (relaunch {} of {}): {}",
-                    inst.label,
-                    inst.relaunches,
-                    max_restarts,
-                    k.describe()
-                ));
+                // How Jobs Are Run "Service failure and restart" step 3/4.
+                let max_restarts = inst.service.restart_policy.max_restarts;
+                if inst.relaunches >= max_restarts {
+                    let reason = format!(
+                        "{}; {} of {} relaunch(es) used (restartPolicy.maxRestarts)",
+                        k.describe(),
+                        inst.relaunches,
+                        max_restarts
+                    );
+                    log_line(format!(
+                        "{} {} is FAILED: {reason}",
+                        inst.label, inst.scope_label
+                    ));
+                    end_instance(&mut inst, &shared).await;
+                    return (inst, Outcome::Failed(reason));
+                }
+                // The failure uses this attempt whether or not the relaunch
+                // begins: a stop during the backoff, like a hold below, leaves it
+                // used.
+                inst.relaunches += 1;
+                // The relaunch backoff (invariant B, specs/sessions/service-session.md):
+                // a wait in which nothing is decided, ended at once by the stop
+                // token, so a Service whose `onRun` fails at once does not relaunch
+                // in a tight loop.
+                let backoff = relaunch_backoff(inst.relaunches);
+                if !backoff.is_zero() {
+                    log_line(format!(
+                        "Waiting {:.3} s before relaunching {} (relaunch {} of {})",
+                        backoff.as_secs_f64(),
+                        inst.label,
+                        inst.relaunches,
+                        max_restarts
+                    ));
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => return (inst, Outcome::Stopped),
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
+                }
+                // Lifecycle constraint 2, for a relaunch: one not begun while a
+                // Step the Service lists is being returned has still used this
+                // attempt (the failure counts), and the Service starts again in
+                // a new Service Session once the Step has completed again.
+                if let Some(hold) = shared.hold_instance(&inst) {
+                    log_line(format!(
+                        "{} {} is not relaunched until Step '{}' has completed again: {} (relaunch \
+                         {} of {} used); it starts again in a new Service Session then",
+                        inst.label,
+                        inst.scope_label,
+                        hold.step,
+                        hold.reason(),
+                        inst.relaunches,
+                        max_restarts
+                    ));
+                    end_instance(&mut inst, &shared).await;
+                    return (inst, Outcome::Held { step: hold.step });
+                }
+                if k.requires_new_session() {
+                    replaced = true;
+                    log_line(format!(
+                        "Relaunching {} in a new Service Session (relaunch {} of {}): {}",
+                        inst.label,
+                        inst.relaunches,
+                        max_restarts,
+                        k.describe()
+                    ));
+                    let relaunches = inst.relaunches;
+                    end_instance(&mut inst, &shared).await;
+                    // A Service that lists other Services must start only after
+                    // they are READY (constraint 2) and with their current
+                    // endpoints. This background task cannot see their state, so
+                    // hand the new Session back to the gate: it restarts the
+                    // Service from idle once its dependencies are READY,
+                    // re-seeding `in_scope`. (A Service with no dependencies has
+                    // nothing to wait for and relaunches here at once.)
+                    if inst.has_service_dependencies {
+                        return (inst, Outcome::Regate { relaunches });
+                    }
+                } else {
+                    log_line(format!(
+                        "Relaunching {} onRun in its Service Session (relaunch {} of {}): {}",
+                        inst.label,
+                        inst.relaunches,
+                        max_restarts,
+                        k.describe()
+                    ));
+                }
             }
         }
 
@@ -3681,6 +3764,7 @@ async fn launch_until_ready(
             decide_end_on: Some(stop.clone()),
             action_check: action_check(inst, shared, inst.action_refused.clone()),
         })
+        .map(|s| s.with_host_ports(shared.config.host_ports.clone()))
         .map_err(|e| FailureKind::Start(e.to_string()))?;
         log_line(format!(
             "{} working directory: {}",
@@ -3736,6 +3820,11 @@ async fn launch_until_ready(
     if stop.is_cancelled() {
         return Ok(Launch::Stopped);
     }
+    // A relaunch in this Service Session follows a failed instance: a
+    // daemon that fails before it is launched is no further failure of the
+    // Service (RFC 0014, Template Schemas §4.6 item 11). In a new Service
+    // Session it is a start failure.
+    let relaunch = session.launch_count() > 0;
     if let Err(e) = session.launch().await {
         if refused.load(Ordering::SeqCst) {
             // A Service of the Session's dependency set is not READY, or is
@@ -3747,7 +3836,16 @@ async fn launch_until_ready(
             log_line(format!("{} {}: {e}", inst.label, inst.scope_label));
             return Ok(Launch::Regate);
         }
-        return Err(FailureKind::Start(format!("could not launch onRun: {e}")));
+        return Err(match e {
+            openjd_sessions::SessionError::EnvironmentDaemonFailed {
+                environment,
+                reason,
+            } if relaunch => FailureKind::DaemonFailedAfterFailure(describe_daemon_failure(
+                &environment,
+                &reason,
+            )),
+            e => FailureKind::Start(format!("could not launch onRun: {e}")),
+        });
     }
     log_line(format!(
         "{} onRun launched (launch {} in this Session); health check: {}",
@@ -3797,6 +3895,22 @@ async fn launch_until_ready(
                 log_run_exit(&label, launch, &exit);
             }
             Err(FailureKind::Reported(message))
+        }
+        Ok(ServiceHealth::DaemonFailed {
+            environment,
+            reason,
+        }) => {
+            // RFC 0014 (§4.6 item 11): a daemon of the Service Session failed
+            // after onRun was launched: the Session has canceled onRun; wait
+            // for the exit, then relaunch in a new Service Session.
+            let launch = session.launch_count();
+            if let Ok(exit) = session.wait_exit().await {
+                log_run_exit(&label, launch, &exit);
+            }
+            Err(FailureKind::DaemonFailed(describe_daemon_failure(
+                &environment,
+                &reason,
+            )))
         }
         Ok(ServiceHealth::ExitedBeforeReady | ServiceHealth::Pending) => {
             let exit = session
@@ -3873,6 +3987,7 @@ mod tests {
             profile: ModelProfile::default(),
             attached_profiles: Vec::new(),
             requirement_bindings: Vec::new(),
+            host_ports: openjd_sessions::HostPorts::new(),
             cancel_token: CancellationToken::new(),
             teardown_cancel_token: CancellationToken::new(),
             limits: Default::default(),
@@ -3939,6 +4054,7 @@ mod tests {
             profile: ModelProfile::default(),
             attached_profiles: Vec::new(),
             requirement_bindings: Vec::new(),
+            host_ports: openjd_sessions::HostPorts::new(),
             cancel_token: CancellationToken::new(),
             teardown_cancel_token: CancellationToken::new(),
             limits: Default::default(),
@@ -4265,6 +4381,23 @@ mod tests {
         assert!(!timed_out.requires_new_session());
         assert!(!exited.requires_new_session());
         assert!(!unhealthy.requires_new_session());
+        // RFC 0014 (§4.6 item 11): a daemon failure begins a new Service
+        // Session; one after the instance had failed uses no restart.
+        let daemon = FailureKind::DaemonFailed(describe_daemon_failure("Helper", "it exited"));
+        let after =
+            FailureKind::DaemonFailedAfterFailure(describe_daemon_failure("Helper", "it exited"));
+        assert!(daemon.requires_new_session() && after.requires_new_session());
+        assert!(daemon.uses_a_restart() && !after.uses_a_restart());
+        assert!(start.uses_a_restart() && exited.uses_a_restart() && unhealthy.uses_a_restart());
+        assert_eq!(
+            daemon.describe(),
+            "the daemon of Environment 'Helper' is FAILED: it exited"
+        );
+        assert_eq!(
+            after.describe(),
+            "the daemon of Environment 'Helper' is FAILED: it exited, after the instance had \
+             failed; no further failure of the Service"
+        );
         assert_eq!(start.describe(), "failed to start: port 1 unavailable");
         assert_eq!(
             before.describe(),

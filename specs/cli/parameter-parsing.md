@@ -246,7 +246,8 @@ Three cases:
 - (not provided) → All supported extensions
 
 `ModelExtension::ALL` is `TASK_CHUNKING`, `REDACTED_ENV_VARS`, `FEATURE_BUNDLE_1`, `EXPR`,
-`WRAP_ACTIONS`, and `ENV_PARAMS`. One path does not use that parser:
+`WRAP_ACTIONS`, `ENV_PARAMS`, `SERVICE`, `ENV_DAEMON`, and `COLOCATED_SERVICE`. One path does not
+use that parser:
 `openjd run <template> --help` (`help.rs`) defaults to the same list but passes explicit
 `--extensions` names to the decoder unchanged (trimmed, not uppercased). The decoder checks
 only the template's own `extensions` against that list, so a name on the command line that is
