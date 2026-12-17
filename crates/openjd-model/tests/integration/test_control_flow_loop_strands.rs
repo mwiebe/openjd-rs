@@ -1581,6 +1581,81 @@ fn loop_outputs_are_added_without_the_task_param_lists() {
     );
 }
 
+/// `add_loop_outputs` keeps what `add_loop_producer_within` decided about
+/// the `TaskParam` lists: a refusal stays a refusal, and lists it built
+/// still count toward the bytes a later producer's lists are checked with.
+#[test]
+fn loop_outputs_keep_the_task_param_lists_refusal_and_bytes() {
+    let fx = Fixture::new(
+        &template(
+            "",
+            &format!(
+                "{}- name: P\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: [1, 2]}}]}}\n  {SCRIPT}\n",
+                strand_loop(
+                    &t_space("[1, 2, 3]"),
+                    UNTIL,
+                    "",
+                    "  outputVariables: [{name: O, type: INT, collect: LAST, value: \"{{Loop.Iteration}}\"}]\n",
+                )
+            ),
+        ),
+        &[],
+    );
+    let job = fx.job();
+    let l = &job.loops[0];
+    let p = step(&job, "P");
+    let o: IndexMap<String, ExprValue> =
+        [("O".to_string(), ints(&[7, 8, 9]))].into_iter().collect();
+    // A refusal is kept.
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_loop_producer_within(l, LoopProducerState::StrandsKnown, Some(1))
+        .unwrap();
+    let refusal = inputs.refusal("Steps.L.TaskParam.T").map(str::to_string);
+    assert!(refusal.is_some());
+    inputs
+        .add_loop_outputs(l, LoopProducerState::Succeeded { outputs: &o })
+        .unwrap();
+    assert_eq!(
+        inputs.refusal("Steps.L.TaskParam.T").map(str::to_string),
+        refusal
+    );
+    assert!(inputs.is_concrete("Steps.L.TaskParam.T"));
+    assert_eq!(inputs.get("Steps.L.Output.O"), Some(&ints(&[7, 8, 9])));
+    // The bytes are kept: the smallest limit each producer's lists fit
+    // alone, and P's are refused at their sum less one with L's held.
+    let fits = |add: &dyn Fn(&mut StepInputs, usize)| {
+        (0..100_000)
+            .find(|&limit| {
+                let mut inputs = StepInputs::new();
+                add(&mut inputs, limit);
+                inputs.refusal("Steps.L.TaskParam.T").is_none()
+                    && inputs.refusal("Steps.P.TaskParam.I").is_none()
+            })
+            .unwrap()
+    };
+    let l_needs = fits(&|i, limit| {
+        i.add_loop_producer_within(l, LoopProducerState::StrandsKnown, Some(limit))
+            .unwrap()
+    });
+    let p_needs = fits(&|i, limit| i.add_tasks_known_within(p, Some(limit)).unwrap());
+    let limit = l_needs + p_needs - 1;
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_loop_producer_within(l, LoopProducerState::StrandsKnown, Some(limit))
+        .unwrap();
+    inputs
+        .add_loop_outputs(l, LoopProducerState::Succeeded { outputs: &o })
+        .unwrap();
+    inputs.add_tasks_known_within(p, Some(limit)).unwrap();
+    assert_eq!(
+        inputs.refusal("Steps.P.TaskParam.I"),
+        Some(format!(
+            "Step 'P' has 2 Tasks, so its Steps.P.TaskParam lists need {p_needs} bytes together, and with the {l_needs} bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of {limit} bytes; they are not built, and no expression can read them."
+        ).as_str())
+    );
+}
+
 /// A loop's parameterSpace may read `Step.Name`, the loop's name, as its
 /// `enableIf` may (RFC 0013 §`<StepLoop>` item 5).
 #[test]

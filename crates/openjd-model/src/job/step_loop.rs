@@ -429,7 +429,9 @@ impl LoopProgress {
 pub const STRAND_BYTES: u128 = 8192;
 
 /// What each element a strand adds to a list over the strands is charged,
-/// in bytes ([`strand_charge`]), besides its value's size: one element of a
+/// in bytes ([`strand_charge`]), besides the size of a loop parameter's
+/// value (a loop output's value is charged at its size by
+/// `CallerLimits::max_loop_memory_bytes` instead): one element of a
 /// `Steps.<L>.TaskParam.<N>` list or of a loop output's list, for each loop
 /// parameter and loop output. Its worst measured cost with `INT` values,
 /// rounded up, is an element of an `APPEND` output on a path where a
@@ -441,10 +443,12 @@ pub const STRAND_ELEMENT_BYTES: u128 = 2048;
 /// ([`strand_charge`]), at their size as EXPR counts it
 /// (`ExprValue::memory_size`): the most copies of a value measured on the
 /// paths a strand travels, rounded up, so that a long `STRING` or `PATH`
-/// value is charged what holding it costs. The most measured is 11.0, for
-/// `PATH` values read through a consumer's `TaskParam` lists with
-/// `--output json` (a Step's `TaskParam` lists cost the same there); a body
-/// Step that reads them costs about one.
+/// value is charged what holding it costs. The most measured a strand itself
+/// costs is 11.3 copies, for `PATH` values read through a consumer's
+/// `TaskParam` lists (13.6 with three iterations under `--output json`, of
+/// which the iterations' history, charged to the history budget, is 2.3); a
+/// Step's `TaskParam` lists cost the same there, and a body Step that reads
+/// the values costs about one.
 pub const STRAND_VALUE_COPIES: u128 = 12;
 
 /// The bytes `strands` strands of a loop are charged, each with

@@ -726,21 +726,41 @@ steps:
     )
 }
 
+/// The time from `Running loop 'L'` to `Loop 'L' succeeded` in a run's log,
+/// from the lines' relative timestamps (`H:MM:SS.mmm`).
+fn loop_span(stdout: &str) -> std::time::Duration {
+    let at = |needle: &str| {
+        let line = stdout
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle:?}:\n{stdout}"));
+        let stamp = line.split('\t').next().unwrap();
+        let (h, rest) = stamp.split_once(':').unwrap();
+        let (m, sec) = rest.split_once(':').unwrap();
+        let secs: f64 = sec.parse().unwrap();
+        std::time::Duration::from_secs_f64(
+            h.parse::<f64>().unwrap() * 3600.0 + m.parse::<f64>().unwrap() * 60.0 + secs,
+        )
+    };
+    at("Loop 'L' succeeded") - at("Running loop 'L'")
+}
+
 /// The work of an iteration does not grow with the strand count: with
-/// twice the strands a run takes well under three times as long. It took
+/// twice the strands the loop takes well under three times as long. It took
 /// more when each iteration copied the loop's inputs, which here hold a
-/// value per strand. The best of two runs of each is compared, to keep a
-/// slow moment of the host from deciding it.
+/// value per strand. Only the loop's span is timed, from the log, so the
+/// Tasks of `P` (one process each) do not decide it, and the best of two
+/// runs of each is compared, to keep a slow moment of the host from
+/// deciding it.
 #[test]
 fn an_iterations_work_does_not_grow_with_the_strand_count() {
     let time = |strands: u32| {
         let job = write(&long_strands(strands, 3));
         (0..2)
             .map(|_| {
-                let start = std::time::Instant::now();
                 let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
                 assert_eq!(code, 0, "{stdout}\n{stderr}");
-                start.elapsed()
+                loop_span(&stdout)
             })
             .min()
             .unwrap()
@@ -748,7 +768,7 @@ fn an_iterations_work_does_not_grow_with_the_strand_count() {
     let (small, large) = (time(200), time(400));
     assert!(
         large < small * 3,
-        "200 strands took {small:?} and 400 took {large:?}"
+        "the loop took {small:?} with 200 strands and {large:?} with 400"
     );
 }
 

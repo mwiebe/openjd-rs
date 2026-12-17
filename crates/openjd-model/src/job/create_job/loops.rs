@@ -951,6 +951,10 @@ fn evaluate_start(
         .map_or(0, |_| LoopMemory::values_len(&empty_outputs));
     let mut held = 0usize;
     let mut strands = Vec::new();
+    // One table for every strand: each strand sets the same loop parameter
+    // names, replacing the previous strand's values, so the job's table is
+    // copied once, not once per strand.
+    let mut strand_symtab = symtab.clone();
     for strand in 0..count {
         let params = match &iter {
             Some(it) => it.get(strand as u64).ok_or_else(|| {
@@ -962,7 +966,6 @@ fn evaluate_start(
             None => TaskParameterSet::new(),
         };
         let label = space.map(|_| job::strand_label(&params));
-        let mut strand_symtab = symtab.clone();
         set_param_symbols(&mut strand_symtab, &params)?;
         held = held.saturating_add(empty_len);
         let start = evaluate_strand_start(
