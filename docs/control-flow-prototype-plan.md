@@ -712,8 +712,9 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   of `enter_environment_with_parameters`, and whose attached-Environment code moves from `create_job/external.rs` to
   `environment_templates.rs` (`Attachments`, `check_environment_templates`) and `statuses.rs` (the created Job's
   statuses, values and single-layer rule). The prototype's `CONTROL_FLOW` additions move with them:
-  `Attachments::ambiguous_required`, and `check_environment_templates`' rule that the per-Step checks are made only
-  for a Step known to be enabled, to `environment_templates.rs`; `combined_environments`, `step_environment_status`,
+  `Attachments::ambiguous_required`, and `check_environment_templates`' rule that the per-Step checks of Environment
+  selection are made only for a Step known to be enabled (a Step's own-field errors are reported whatever its
+  `enableIf`), to `environment_templates.rs`; `combined_environments`, `step_environment_status`,
   `job_wrap_layers` and the single-layer helpers step input binding uses, to `statuses.rs`. `Session::enter_environment`
   takes `&EnvironmentOptions` after `os_env_vars`. With `CONTROL_FLOW`, `check_environment_templates` takes the Steps'
   carried-forward errors from the whole template, with `Step.Name` unresolved, since a template of one entry alone does
