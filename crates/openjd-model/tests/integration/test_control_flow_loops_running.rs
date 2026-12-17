@@ -1535,7 +1535,8 @@ fn loop_start_group_errors_fail_the_loop_finally() {
         .next()
         .unwrap(),
         "Loop 'L' failed in its start group:"
-    ); // A loop without a parameterSpace has no strands to keep known.
+    );
+    // A loop without a parameterSpace has no strands to keep known.
     assert!(
         advance_loop_binding(&fx.jt, &fx.params, &fx.ctx, &job, 0, &p_succeeded(&job, -1))
             .unwrap_err()

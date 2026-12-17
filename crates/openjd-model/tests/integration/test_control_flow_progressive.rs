@@ -337,7 +337,8 @@ fn an_enable_if_that_resolves_to_null_fails_the_step() {
                 "resolved to null, which does not fit type bool (Template Schemas §7.6).\n  Steps.R.Output.Go",
             )])
         )
-    ); // Its Tasks were never known.
+    );
+    // Its Tasks were never known.
     assert!(err.known_before_failure.is_none(), "{err:?}");
 }
 
@@ -2267,4 +2268,39 @@ fn a_remaining_group_failure_keeps_the_tasks_and_host_requirements() {
     };
     assert_eq!(p.host_requirements, GroupState::Known(Some(gpu_hr(1.0))));
     assert_eq!(p.remaining, waiting(&[]));
+}
+
+/// A `let` binding read only by the host requirements belongs to the host
+/// selection group; one that fails in the same call as the Task
+/// enumeration group keeps the Tasks known.
+#[test]
+fn a_host_selection_let_failure_keeps_the_tasks_known() {
+    let template = p_q_c(
+        "    let: ['g = fail(\"no gpu\") if Steps.Q.Output.Gpu < 0 else Steps.Q.Output.Gpu']\n",
+    )
+    .replace("min: '{{Steps.Q.Output.Gpu}}'", "min: '{{g}}'");
+    let f = Fixture::new(&template, &[]);
+    let mut job = f.job();
+    let err = f
+        .advance(&mut job, "C", |j| both(j, 2, -1), 0)
+        .expect_err("the host selection `let` fails");
+    assert_eq!(err.group, MaterializationGroup::HostSelection);
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Step 'C' failed in its host selection group:\n{}",
+            expected(&[(
+                "steps[2] -> let[0]",
+                "Invalid expression in let binding 'g': no gpu\n  g = fail(\"no gpu\") if Steps.Q.Output.Gpu < 0 else Steps.Q.Output.Gpu\n      ^~~~~~~~~~~~~~",
+            )])
+        )
+    );
+    let Some(KnownBeforeFailure::Step(c)) = err.known_before_failure else {
+        panic!("no Step with known Tasks: {:?}", err.known_before_failure);
+    };
+    assert_eq!(c.tasks_known(), Some(2));
+    let StepBinding::PendingInputs(p) = &c.binding else {
+        panic!("{:?}", c.binding);
+    };
+    assert_eq!(p.host_requirements, waiting(&[]));
 }

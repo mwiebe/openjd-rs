@@ -3608,7 +3608,18 @@ impl Simulator {
                 let n = self.current_iteration(li);
                 return self.missing_loop_input(li, n, e).map(Err);
             }
-            Err(e) => {
+            Err(mut e) => {
+                // Its Tasks known stay known, as in `advance`. The loop
+                // fails finally, so nothing reads them; they are reported.
+                if let Some(KnownBeforeFailure::Step(step)) = e.known_before_failure.take() {
+                    report_step_advance(&name, &it.iteration.steps[j], &step);
+                    self.loop_records[li]
+                        .iterations
+                        .last_mut()
+                        .expect("an iteration")
+                        .iteration
+                        .steps[j] = *step;
+                }
                 eprintln!("ERROR: {e}");
                 let it = self.loop_records[li]
                     .iterations

@@ -764,7 +764,11 @@ fn an_environment_host_requirement_conflict_fails_host_selection_at_binding() {
          requirements for amount 'amount.worker.vcpu': steps[2] -> hostRequirements requires \
          min 8, and jobEnvironments[0] -> hostRequirements (Environment 'E') requires max 4. \
          Template Schemas §3.3.3."
-    );
+    ); // Its one Task was known when host selection failed, and stays known.
+    let Some(openjd_model::job::KnownBeforeFailure::Step(c)) = err.known_before_failure else {
+        panic!("no Step with known Tasks: {:?}", err.known_before_failure);
+    };
+    assert_eq!(c.tasks_known(), Some(1));
 }
 
 #[test]
@@ -5103,4 +5107,71 @@ fn check_environment_templates_reports_a_steps_own_field_errors_whatever_its_ena
     let jt = jt_ok(&top("  enableIf: Param.Run\n"), FB1_HEADER);
     let err = create_with(&jt, std::slice::from_ref(&env), &[("Run", "true")]).unwrap_err();
     assert_eq!(err.to_string(), timeout("steps[0]"));
+}
+
+/// The single-layer rule found early, while the remaining group still waits
+/// on Q, fails the Step in the same call as its Task enumeration group, and
+/// the Tasks stay known (RFC 0011 §How a Step is bound, item 3).
+#[test]
+fn an_early_wrap_layers_failure_keeps_the_tasks_known() {
+    let jt = jt_ok(
+        &format!(
+            r#"
+jobEnvironments:
+- name: JW{}
+steps:
+- name: P
+  outputVariables: [{{name: Go, type: BOOL}}, {{name: N, type: INT}}]
+  script: {{actions: {{onRun: {{command: echo, args: [p]}}}}}}
+- name: Q
+  dependencies: [{{dependsOn: P}}]
+  outputVariables: [{{name: T, type: INT}}]
+  script: {{actions: {{onRun: {{command: echo, args: [q]}}}}}}
+- name: B
+  dependencies: [{{dependsOn: P}}, {{dependsOn: Q}}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: I, type: INT, range: "{{{{range(Steps.P.Output.N)}}}}"}}
+  stepEnvironments:
+  - name: SW
+    enableIf: "Steps.P.Output.Go"{}
+  script: {{actions: {{onRun: {{command: echo, args: [b], timeout: "{{{{Steps.Q.Output.T}}}}"}}}}}}
+"#,
+            wrap_hooks("  "),
+            wrap_hooks("    ")
+        ),
+        "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW, WRAP_ACTIONS, FEATURE_BUNDLE_1]
+name: J
+",
+    );
+    let job = created(&jt, &[]);
+    let err = advance(
+        &jt,
+        &[],
+        &[],
+        &job,
+        "B",
+        "P",
+        &[("Go", ExprValue::Bool(true)), ("N", ExprValue::Int(3))],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Step 'B' failed in its remaining group:\nModel validation error: 1 validation error for \
+         JobTemplate\nsteps[2]:\n\tits Sessions would enter 2 Environments that define wrap hooks \
+         (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'JW', 'SW' (stepEnvironments). A \
+         Session may have at most one Environment defining wrap hooks (RFC 0008)."
+    );
+    let Some(openjd_model::job::KnownBeforeFailure::Step(b)) = err.known_before_failure else {
+        panic!("no Step with known Tasks: {:?}", err.known_before_failure);
+    };
+    assert_eq!(b.tasks_known(), Some(3));
+    let StepBinding::PendingInputs(p) = &b.binding else {
+        panic!("{:?}", b.binding);
+    };
+    assert_eq!(
+        format!("{:?}", p.remaining),
+        "Waiting { on: [\"Steps.Q.Output.T\"] }"
+    );
 }

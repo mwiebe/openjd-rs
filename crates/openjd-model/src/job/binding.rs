@@ -102,23 +102,31 @@ pub struct BindingError {
     /// The Step or loop as far as it was bound before [`group`](Self::group)
     /// failed, when its Tasks or strands were known by then: what it gained
     /// before the failure remains (RFC 0011 §How a Step is bound, item 3;
-    /// RFC 0013 §Loop binding). `None` when they were not known, which is
-    /// always the case for a failure of the Task or strand enumeration group
-    /// itself or of a group before it, and for a caller error.
+    /// RFC 0013 §Loop binding). Set by
+    /// [`advance_step_binding`](crate::create_job::advance_step_binding),
+    /// [`advance_loop_binding`](crate::create_job::advance_loop_binding) for
+    /// a loop with a `parameterSpace`, and
+    /// [`advance_body_step_binding`](crate::create_job::advance_body_step_binding).
+    /// `None` when the Tasks or strands were not known by then (always so for
+    /// a failure of the enablement group or of the Task or strand enumeration
+    /// group itself), for a loop without a `parameterSpace`, for the loop
+    /// memory limit and an internal error in a body Step instance, from
+    /// [`start_iteration`](crate::create_job::start_iteration), which creates
+    /// no instance to keep, and for a caller error.
     pub known_before_failure: Option<KnownBeforeFailure>,
 }
 
 /// A Step or loop whose group failed after its Tasks or strands became known
 /// ([`BindingError::known_before_failure`]), with a `PendingInputs` binding:
 /// its enablement group and its Task or strand enumeration group are
-/// `Known`, as is each other group that evaluated before the failure, and the
-/// failed group and the groups after it are `Waiting`. The failure is final,
-/// so nothing binds it further. A caller swaps it into its Job in place of the
-/// Step or loop it passed, so that the `TaskParam` and `TaskRawParam`
-/// symbols of its known Tasks or strands stay concrete
-/// ([`StepInputs::add_tasks_known_within`],
-/// [`LoopProducerState::StrandsKnown`]) and a job output that reads only them
-/// is still evaluated (RFC 0011 §Job outputs, item 4).
+/// `Known`, the failed group is `Waiting`, and each other group is `Known`
+/// if it evaluated before the failure, in this call or an earlier one, and
+/// `Waiting` otherwise. The failure is final, so nothing binds it further. A
+/// caller swaps it into its Job in place of the Step or loop it passed, so
+/// that the `TaskParam` and `TaskRawParam` symbols of its known Tasks or
+/// strands stay concrete ([`StepInputs::add_tasks_known_within`],
+/// [`LoopProducerState::StrandsKnown`]) and a job output that reads only
+/// them is still evaluated (RFC 0011 §Job outputs, item 4).
 #[derive(Debug, Clone)]
 pub enum KnownBeforeFailure {
     /// A Step, or a loop's body Step instance, whose Tasks are known.

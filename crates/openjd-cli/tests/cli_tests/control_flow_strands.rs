@@ -918,9 +918,10 @@ steps:
 }
 
 /// A loop `L` after `P`, whose strands come from `P`'s `R`, `[1, 2, 3]`, with
-/// `fields` under `loop:` and a body Step `W` that runs `w`; and job outputs
-/// `Strands`, which reads only the loop's `TaskParam`, and `Last`, which
-/// reads its output.
+/// `fields` under `loop:` and a body Step `W` that runs `w`; a Step `M` after
+/// it whose range is the loop's `TaskParam`; and job outputs `Strands`,
+/// which reads only the loop's `TaskParam`, `Last`, which reads its output,
+/// and `FromM`, which reads `M`'s `TaskParam`.
 fn after_producer(fields: &str, w: &str) -> String {
     format!(
         r#"specificationVersion: jobtemplate-2023-09
@@ -929,6 +930,7 @@ name: Kept
 jobOutputDefinitions:
 - {{name: Strands, type: "LIST[INT]", value: "{{{{Steps.L.TaskParam.T}}}}"}}
 - {{name: Last, type: "LIST[INT]", value: "{{{{Steps.L.Output.O}}}}"}}
+- {{name: FromM, type: "LIST[INT]", value: "{{{{Steps.M.TaskParam.U}}}}"}}
 steps:
 - name: P
   outputVariables: [{{name: R, type: "LIST[INT]"}}]
@@ -945,6 +947,12 @@ steps:
     - name: W
       script: {{actions: {{onRun: {{command: python, args: [-c, "{w}"]}}}}}}
   outputVariables: [{{name: O, type: INT, collect: LAST, value: "{{{{Loop.Iteration}}}}"}}]
+- name: M
+  dependencies: [{{dependsOn: L}}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: U, type: INT, range: "{{{{Steps.L.TaskParam.T}}}}"}}
+  script: {{actions: {{onRun: {{command: "true"}}}}}}
 "#
     )
 }
@@ -977,7 +985,10 @@ fn a_start_group_failure_keeps_the_strands_known_for_job_outputs() {
             "Output R = [1, 2, 3]",
             "Loop 'L': strands known (3 strands)",
             "Loop 'L' failed in its start group",
+            "Step 'M': Tasks known (3 tasks)",
             "Job output Strands = [1, 2, 3]",
+            "Job output FromM = [1, 2, 3]",
+            "Step 'M' is blocked: its dependency 'L' failed",
             "Job output Last was not evaluated: it waits on Loop 'L', which failed",
         ],
     );
@@ -990,7 +1001,7 @@ fn a_start_group_failure_keeps_the_strands_known_for_job_outputs() {
     let result = json(&stdout);
     assert_eq!(
         result["job_outputs"],
-        serde_json::json!({"Strands": [1, 2, 3]})
+        serde_json::json!({"Strands": [1, 2, 3], "FromM": [1, 2, 3]})
     );
     assert_eq!(
         result["job_outputs_not_evaluated"],
@@ -1020,6 +1031,7 @@ fn a_loop_failed_by_a_body_task_keeps_its_task_param_job_output() {
         &[
             "Loop 'L': strands known (3 strands)",
             "Job output Strands = [1, 2, 3]",
+            "Job output FromM = [1, 2, 3]",
             "Loop 'L' failed: its body Step instance 'L[T=2][0].W' failed",
             "Job output Last was not evaluated: it waits on Loop 'L', which failed",
         ],
@@ -1027,7 +1039,7 @@ fn a_loop_failed_by_a_body_task_keeps_its_task_param_job_output() {
     let result = json(&stdout);
     assert_eq!(
         result["job_outputs"],
-        serde_json::json!({"Strands": [1, 2, 3]})
+        serde_json::json!({"Strands": [1, 2, 3], "FromM": [1, 2, 3]})
     );
     assert_eq!(
         result["job_outputs_not_evaluated"],

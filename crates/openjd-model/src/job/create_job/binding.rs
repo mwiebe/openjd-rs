@@ -685,17 +685,13 @@ pub(super) fn bind_step(
     // A group that fails once the Step's Tasks are known keeps them known
     // (RFC 0011 §How a Step is bound, item 3): `keep_tasks!(failure,
     // host_requirements)` gives the failure the Step as bound so far, with
-    // its Task enumeration group `tasks` (or the one given after `tasks:`),
-    // its host selection group in the given state, and its remaining group
-    // known if an earlier call evaluated it and waiting otherwise.
+    // its Task enumeration group known, its host selection group in the
+    // given state, and its remaining group known if an earlier call
+    // evaluated it and waiting otherwise.
     macro_rules! keep_tasks {
-        ($failure:expr, $host_requirements:expr) => {
-            keep_tasks!($failure, $host_requirements, tasks: &tasks)
-        };
-        ($failure:expr, $host_requirements:expr, tasks: $tasks:expr) => {{
+        ($failure:expr, $host_requirements:expr) => {{
             let failure: GroupFailure = $failure;
-            let tasks: &GroupState<Option<job::StepParameterSpace>> = $tasks;
-            match tasks {
+            match &tasks {
                 GroupState::Known(space) => {
                     let mut known = step.clone();
                     known.binding = StepBinding::PendingInputs(PendingBinding {
@@ -833,10 +829,9 @@ pub(super) fn bind_step(
                 // Environment whose `enableIf` failed is not decided, and
                 // fails the Step already.
                 if !enable_if_failed {
-                    if let Some(message) = super::statuses::step_wrap_layers_error(
-                        std::mem::take(&mut wrap_layers),
-                        &step,
-                    ) {
+                    if let Some(message) =
+                        super::statuses::step_wrap_layers_error(wrap_layers.clone(), &step)
+                    {
                         errors.add(path, message);
                     }
                 }
@@ -870,14 +865,11 @@ pub(super) fn bind_step(
             step.host_requirements = hr;
             step.resolved_symtab = Some(instantiate::resolved_step_symtab(&step, st, &step_symtab));
             if let Some(layer) = &site.loop_layer {
-                if let Err(e) = layer.store_path_values(&mut step, st) {
-                    // Its Tasks are known, as for any later failure.
-                    return Err(keep_tasks!(
-                        GroupFailure::abort(Remaining, e),
-                        GroupState::Known(step.host_requirements.clone()),
-                        tasks: &GroupState::Known(step.parameter_space.clone())
-                    ));
-                }
+                // A body Step instance's `Loop.*` path values; an error
+                // here is internal, and keeps nothing.
+                layer
+                    .store_path_values(&mut step, st)
+                    .map_err(|e| GroupFailure::abort(Remaining, e))?;
             }
             step.binding = StepBinding::Bound;
             Ok(step)
