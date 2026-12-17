@@ -156,7 +156,7 @@ impl Environment {
 
     /// Whether a Step's Sessions may enter the Environment, as known before
     /// the Job is created (§4, after item 10), with `enabled` and `entry` as
-    /// for [`certainly_entered`](Self::certainly_entered): unless they are
+    /// for [`step_status`](Self::step_status): unless they are
     /// known not to, which is when its own `enableIf` is known to be
     /// `false`, or a `BY_DEFAULT` one's entry, or an `ON_REQUEST` one's
     /// entry, is known to be disabled, or an `ON_REQUEST` one has no entry.

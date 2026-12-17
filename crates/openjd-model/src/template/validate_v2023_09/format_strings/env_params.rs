@@ -627,7 +627,8 @@ pub(super) fn validate_env_param_defaults(
 /// of `jt` (RFC 0011 `<Environment>` item 3, Template Schemas §4
 /// `CONTROL_FLOW` rule 3) and takes the `default` of its parameter
 /// `parameter`: none of its entries for the Environment gives a value for
-/// it. Entered is [`Environment::certainly_entered`]: by the
+/// it. Entered is [`KnownStatus::certainly_entered`](crate::template::environment::KnownStatus::certainly_entered)
+/// of [`Environment::step_status`]: by the
 /// bullets after §4 item 10 other than the `exclusiveGroup` one, with the
 /// Environment's own `enableIf` absent or known to be `true`, except that
 /// an `ALWAYS` Environment counts whatever its own `enableIf` is known to

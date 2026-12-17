@@ -461,7 +461,7 @@ impl<'a> DeclaringEnvironment<'a> {
                         continue;
                     };
                     // A literal `default` is checked once, as a definition
-                    // (`check_literal_defaults`), whatever `per_step`.
+                    // (`DeclaringEnvironment::check_definitions`), whatever `per_step`.
                     let literal = matches!(
                         self.defs[k].1.default,
                         Some(EnvironmentParameterValue::Literal(_))
