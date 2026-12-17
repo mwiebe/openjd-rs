@@ -2710,7 +2710,7 @@ expression memory limit of 100000000 bytes together`). Those rows are measured a
 `STRAND_BYTES` and `STRAND_ELEMENT_BYTES` keep their earlier measurements with `INT` values,
 whose size does not vary: 7,095 bytes for a strand with one iteration under `--output json`,
 and 1,296 bytes for an `APPEND` element (222 for a `TaskParam` element), rounded up. An `INT`
-loop with 17 elements is charged 59,392 + 12 x 1,024 = 71,680 bytes a strand, over the 21,170
+loop with 17 elements is charged 43,008 + 12 x 1,024 = 55,296 bytes a strand, over the 21,170
 of its worst row. `STRAND_VALUE_COPIES` covers the long values: binding holds a strand's
 values once, in the space (copies 0.2); a body Step that reads them about once more (1.2 to
 1.5); and a consumer of the `TaskParam` lists up to 13.6 times with three iterations under
@@ -2719,7 +2719,7 @@ budget, as for any loop) is 2.3, leaving 11.3 (`PATH`, plain) as the worst a str
 costs, rounded up to 12. A `STRING` or `PATH` loop with 16 parameters is charged 8,192 + 17 x
 2,048 + 12 x 16,384 = 239,616 bytes a strand, over the 222,571 of its worst row. The consumer
 copies are those a Step's `TaskParam` lists cost too: a Step `S` with the same 15 long Task
-parameters and the same consumer measures 49,212 / 137,136 KB at 300 / 1,000 Tasks, 128,628
+parameters and the same consumer measures 49,212 / 137,136 KB at 300 / 1,000 Tasks, 128,620
 bytes a Task, which the Step's own list charge (`add_producer_within`, each value once) does
 not cover either.
 
@@ -2728,6 +2728,8 @@ not cover either.
 | Copy | When | Size | Charged by |
 |---|---|---|---|
 | The loop's space and its iterator (`BoundLoop::parameter_space`, `strand_index`) | once, at binding | the space | the parameter space limits, as for a Step |
+| The job's symbol table, with a strand's `Loop.Param.*`, for the start groups | once, at binding: one table, whose loop parameters each strand replaces | the job parameters and the dependencies' `Steps.*` values | nothing: it is dropped when binding ends |
+| The job's symbol table for an iteration (`start_iteration`, `evaluate_iteration_boundary`) | each iteration start and boundary, built and dropped | the job parameters | nothing: as for a loop without a `parameterSpace` |
 | Every strand's start values (`LoopStart`) | once, at binding | each `initial` | `max_loop_memory_bytes` (`LoopStrandResults::held_bytes`) and the strand charge |
 | A strand's loop parameters (`BoundLoop::strand_parameters`) | each iteration start and boundary, and each strand end | the strand's values | the strand charge (`STRAND_VALUE_COPIES`); one strand's at a time |
 | A strand's `LoopProgress` (`for_strand`) | each strand start, one strand at a time (`--step L` probes them one after another) | the strand's start values | `max_loop_memory_bytes` |
