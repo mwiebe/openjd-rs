@@ -919,7 +919,7 @@ forbids:
 |---|---|
 | A body Step read outside its loop (top-level Step, job output, another loop or its body) | `'<sym>': Step 'A' is a body Step of loop 'L', and is available only within that loop. Read a loop output instead, as Steps.L.Output.<Name>.` |
 | A body Step reads a top-level entry its loop does not depend on | `'<sym>': Step 'P' is not a dependency of loop 'L'. A body Step reads the Steps its loop depends on: add 'dependsOn: P' to the dependencies of loop 'L' to read Steps.P.*.` |
-| A body Step reads its own loop | `'<sym>': Step 'B' is in the body of loop 'L', which cannot read the loop's own outputs: they are available only after the loop ends.` |
+| A body Step reads its own loop | `'<sym>': Step 'B' is in the body of loop 'L', which cannot read the loop's own outputs: they are available only after the loop ends.` (for a `TaskParam` or `TaskRawParam` symbol: `... which cannot read the loop's own Steps.* symbols: a body Step reads its strand's loop parameters as Loop.Param.* and RawLoop.Param.*.`) |
 | A loop's field reads the loop itself | `'<sym>': a loop cannot read its own Steps.* symbols; they are available only after the loop ends.` |
 | A loop's field reads a top-level entry it does not depend on | `'<sym>': Step 'P' is not a direct dependency of loop 'L'. Add 'dependsOn: P' to its dependencies to read Steps.P.*.` |
 | `enableIf`, `parameterSpace`, `while`, or `initial` reads a body Step | `'<sym>': Step 'A' is a body Step of loop 'L', which the loop's <field> cannot read: it is evaluated before an iteration runs. The loop's until, next, and output values may read its body Steps.` |

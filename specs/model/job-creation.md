@@ -2643,8 +2643,9 @@ item 4's MUST in those templates.
   copies (`COPIES`), as a loop's without a `parameterSpace` do; the other strands' count
   the copies the process holds of them, measured and rounded up: 3 of each start value
   (`START_COPIES`; measured 2.0, the bound loop's `LoopStart` and the caller's progress) and
-  6 of each output of a strand that has ended (`ENDED_OUTPUT_COPIES`; measured 5.0, the
-  strand results, the collected lists and the caller's record). At binding each `initial`
+  6 of each output of a strand that has ended (`ENDED_OUTPUT_COPIES`; measured 5.0 with
+  plain output and 6.0 with `--output json|yaml`: the strand results, the collected lists,
+  the caller's record and the result document). At binding each `initial`
   is counted with the start values of the strands before it. While a strand runs, its
   checks add `LoopProgress::other_strands_bytes`, which `LoopProgress::for_strand` takes
   from the loop's `LoopStrandResults::held_bytes`: every strand's start values, which the
@@ -2653,27 +2654,42 @@ item 4's MUST in those templates.
   were measured with 1 MiB strings (`'a' * 1048574`) and a skipped body Step, at 200 and
   400 strands, plain and `--output json` alike: as start values 423,684 / 833,280 KB
   (2,048 KB a strand), as `LAST` outputs 1,133,948 / 2,158,912 KB (5,125 KB a strand), and
-  as `APPEND` outputs 1,136,564 / 2,161,464 KB (5,125 KB).
+  as `APPEND` outputs 1,136,564 / 2,161,464 KB (5,125 KB); with `--output json`, `LAST`
+  outputs at 700 / 1,400 strands, 4,505,448 / 8,806,448 KB (6,144 KB a strand, 6.0 copies).
 - **The floor for every strand** (RFC 0013 §Limits item 4, which holds per strand). So that
-  `max_loop_memory_bytes` never refuses a loop whose strands are each within the floor and
-  that the strand limits admit, strand enumeration also refuses more strands than fit it at
-  the floor (`LoopMemory::floor_strand_cap`), as item 6 allows: one copy of a 1 MiB value
-  held is 1,048,656 bytes (`FLOOR_HELD_BYTES`, `held_len` of a string of 1,048,574
-  characters, 1 MiB as JSON); the running strand counts 12 of it, and each strand 3 for
-  its start values and 6 for its outputs once it ends, 9 in all, since a strand may hold
-  1 MiB of start values and later 1 MiB of outputs. So `n` strands fit when 12 x 1,048,656 +
-  n x 9 x 1,048,656 is at most the limit: at the CLI's 16 GiB (17,179,869,184 bytes),
-  (17,179,869,184 - 12,583,872) / 9,437,904 = 1,818 strands. Over it the group fails,
-  finally, at `steps[i] -> parameterSpace`: `Loop 'L' has 1819 strands, over this
-  implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1
-  MiB of loop values, at most 1818 fit its loop memory limit of 17179869184 bytes, which the
-  caller's max_loop_memory_bytes sets (RFC 0013 §Limits item 6).` It is checked before the
-  strand charge below. A caller that sets no `max_loop_memory_bytes`, or one too small to
-  hold the floor for one strand (which then departs from item 4 for every loop), has no such
-  cap. At 1,818 strands a loop of 1 MiB start values runs at 3,738,616 KB peak, and one of 1
-  MiB `LAST` outputs at 9,425,836 KB. The cap counts a value held at about its JSON size, as
-  a string or path is; a value held at more bytes per JSON byte (the float lists of "Loops
-  within RFC 0013's floor" above) can still be refused within the floor, as there.
+  `max_loop_memory_bytes` does not refuse a loop whose strands are each within the floor and
+  that the strand limits admit, for values held at about their JSON size (below), strand
+  enumeration also refuses more strands than fit it at the floor
+  (`LoopMemory::floor_strand_cap`), as item 6 allows. One copy of a strand's values at the
+  floor is counted as `floor_held_len(k)` = 1,048,576 + 88 x `k` bytes for a loop with `k`
+  loop variables and loop outputs together (`FLOOR_VALUE_OVERHEAD`: a value's 64-byte slot
+  and an allocation's header and rounding, at most 8 + 15 bytes, over its JSON size). The
+  running strand counts 12 of it, and each strand 3 for its start values and 6 for its
+  outputs once it ends, 9 in all, since a strand may hold 1 MiB of start values and later 1
+  MiB of outputs. So `n` strands fit when 12 x `floor_held_len(k)` + `n` x 9 x
+  `floor_held_len(k)` is at most the limit: at the CLI's 16 GiB (17,179,869,184 bytes) with
+  one value, (17,179,869,184 - 12 x 1,048,664) / (9 x 1,048,664) = 1,818 strands, and with
+  64 values (1,054,208 bytes a copy) 1,809. Over it the group fails, finally, at `steps[i] ->
+  parameterSpace` (at Job creation, or at run time for a space computed from a dependency):
+  `Loop 'L' has 1819 strands, over this implementation's limit on strands: for every strand
+  to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most 1818 fit its loop memory
+  limit of 17179869184 bytes, which the caller's max_loop_memory_bytes sets (RFC 0013
+  §Limits item 6).` It is checked before the strand charge below. A caller that sets no
+  `max_loop_memory_bytes`, a loop with no loop variables or outputs, and a limit too small to
+  hold the floor for one strand (which then departs from item 4 for every loop) have no such
+  cap. Where `usize` cannot hold 16 GiB, the CLI's limit is `usize::MAX` (4 GiB on a 32-bit
+  build), and the cap is 453. At 1,818 strands a loop of 1 MiB start values runs at
+  3,738,616 KB peak, and one of 1 MiB `LAST` outputs at 9,425,836 KB.
+
+  The loop stores each value it evaluates with no spare capacity (`shrink_lists`: list
+  buffers, and string and path buffers, which a format string's pieces or `+` leave at up to
+  twice their length), so a string or path is counted at its JSON size. A value held at more
+  bytes per JSON byte is counted at what it holds, and can still be refused within the
+  floor: a list, whose every element is counted a 64-byte slot (a `LIST[INT]` of 524,287
+  zeros, 1 MiB as JSON, counts 33,554,448 bytes a copy, so 1 MiB of it in every strand is
+  refused past about 55 strands at the CLI's 16 GiB, at a measured 573,780 KB peak RSS for 60
+  strands), and the float lists of "Loops within RFC 0013's floor" above. That departs from
+  item 4 for such loops past those strand counts.
 - **The strand limit** (RFC 0013 §Limits item 6, a scheduler's limit on strands) is
   `job::strand_charge(strands, elements, value_bytes)` within the expression memory limit
   (`CallerLimits::max_eval_memory_bytes`, EXPR's default of 100,000,000 bytes when unset),
@@ -2760,7 +2776,7 @@ not cover either.
 | Copy | When | Size | Charged by |
 |---|---|---|---|
 | The loop's space and its iterator (`BoundLoop::parameter_space`, `strand_index`) | once, at binding | the space | the parameter space limits, as for a Step |
-| The job's symbol table, with a strand's `Loop.Param.*`, for the start groups | once, at binding: one table, whose loop parameters each strand replaces | the job parameters and the dependencies' `Steps.*` values | nothing: it is dropped when binding ends |
+| The job's symbol table, with a strand's `Loop.Param.*`, for the start groups | once, at binding: one table, whose loop parameters each strand replaces, and for a `while` loop a second one for the first `while`, whose `Loop.*` values each strand replaces | the job parameters and the dependencies' `Steps.*` values | nothing: they are dropped when binding ends |
 | The job's symbol table for an iteration (`start_iteration`, `evaluate_iteration_boundary`) | each iteration start and boundary, built and dropped | the job parameters | nothing: as for a loop without a `parameterSpace` |
 | Every strand's start values (`LoopStart`) | once, at binding | each `initial` | `max_loop_memory_bytes` (`LoopStrandResults::held_bytes`) and the strand charge |
 | A strand's loop parameters (`BoundLoop::strand_parameters`) | each iteration start and boundary, and each strand end | the strand's values | the strand charge (`STRAND_VALUE_COPIES`); one strand's at a time |
