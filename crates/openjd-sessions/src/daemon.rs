@@ -457,6 +457,11 @@ impl Core {
         if let (Some(code), true) = (exit, self.has_pid) {
             self.take_exit(code, &mut acts);
         }
+        if self.killed && !matches!(self.phase, Phase::Failed | Phase::Stopping) {
+            // `kill_now` also asks for the stop: take it before anything
+            // else, so nothing after the kill is a failure.
+            self.apply(Event::Stop, &mut acts);
+        }
         self.apply(event, &mut acts);
         self.settle(&mut acts);
         acts
@@ -2243,5 +2248,684 @@ mod tests {
             daemon_action_tag("Cache", "onDaemonRun"),
             "Cache onDaemonRun"
         );
+    }
+
+    // ── The owner's state machine, without processes ────────────────
+
+    const RUN: &str = "onDaemonRun";
+
+    fn launched(max_restarts: u64, declares_ports: bool) -> Core {
+        let mut c = Core::new(RUN, max_restarts, declares_ports, 0);
+        c.step(
+            Event::Launch {
+                has_pid: true,
+                has_check: false,
+            },
+            None,
+        );
+        c
+    }
+
+    fn end_reader(c: &mut Core, code: Option<i32>) -> Vec<Act> {
+        let mut acts = c.step(
+            Event::ReaderEnded(ReaderEnd {
+                exit_code: code,
+                failed_to_run: None,
+            }),
+            None,
+        );
+        acts.extend(c.step(Event::DrainEnded, None));
+        acts
+    }
+
+    #[test]
+    fn a_launch_probes_after_the_spawn_and_is_ready_on_a_probe() {
+        let mut c = Core::new(RUN, 0, false, 0);
+        c.step(Event::LaunchFailed("no helper".into()), None);
+        assert_eq!(c.launches, 1);
+        let mut c = launched(0, false);
+        assert_eq!(c.launches, 1);
+        assert_eq!(c.phase, Phase::Launching);
+        assert_eq!(c.state(), Supervision::Unready);
+        assert_eq!(c.step(Event::Spawned, None), vec![Act::StartProbing]);
+        assert_eq!(c.phase, Phase::Probing);
+        c.step(Event::BecameReady, None);
+        assert_eq!(c.state(), Supervision::Ready);
+        assert!(c.ready_since_entry && c.was_ready);
+    }
+
+    /// Exit rule E: the kernel's exit is taken before the step's event, so a
+    /// probe success taken with it does not make the daemon READY.
+    #[test]
+    fn the_exit_is_taken_before_the_event_of_its_step() {
+        let mut c = launched(1, false);
+        c.step(Event::Spawned, None);
+        let acts = c.step(Event::BecameReady, Some(Some(3)));
+        assert_eq!(c.phase, Phase::Draining);
+        assert!(!c.was_ready);
+        assert!(acts.contains(&Act::StopProbing));
+        assert!(acts.contains(&Act::LogRelaunch(
+            "onDaemonRun exited before it was READY (exit code: 3)".into()
+        )));
+        assert_eq!(c.restarts_used, 1);
+        // The exit is taken once.
+        assert!(c.step(Event::Nothing, Some(Some(3))).is_empty());
+        assert_eq!(c.restarts_used, 1);
+        let acts = end_reader(&mut c, Some(3));
+        assert_eq!(c.phase, Phase::Paused);
+        assert!(acts.contains(&Act::StartPause));
+        c.step(Event::PauseEnded, None);
+        assert_eq!(c.phase, Phase::Pending);
+    }
+
+    #[test]
+    fn an_exit_with_no_restarts_left_is_failed_at_once() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::BecameReady, None);
+        let acts = c.step(Event::Nothing, Some(Some(1)));
+        let reason = "onDaemonRun exited (exit code: 1); 0 of 0 restart(s) used \
+                      (restartPolicy.maxRestarts)";
+        assert_eq!(
+            c.state(),
+            Supervision::Failed {
+                reason: reason.into()
+            }
+        );
+        assert!(acts.contains(&Act::DeclareFailed(reason.into())));
+        // Failed is never left.
+        for e in [
+            Event::BeginExit,
+            Event::Stop,
+            Event::PauseEnded,
+            Event::SessionCancel,
+        ] {
+            c.step(e, Some(Some(1)));
+            assert_eq!(c.phase, Phase::Failed);
+        }
+        assert!(!c.finished);
+        end_reader(&mut c, Some(1));
+        assert!(c.finished);
+    }
+
+    /// Item 4: an exit before READY with ports is a re-entry, decided once
+    /// the lines read with the exit are taken; a ready line among them makes
+    /// it a relaunch in place.
+    #[test]
+    fn a_ready_line_read_with_the_exit_makes_it_a_relaunch() {
+        for ready_line in [false, true] {
+            let mut c = launched(1, true);
+            c.step(Event::Spawned, None);
+            c.step(Event::Nothing, Some(Some(2)));
+            assert_eq!(c.state(), Supervision::Unready);
+            if ready_line {
+                c.step(Event::ReadySignal, None);
+            }
+            end_reader(&mut c, Some(2));
+            if ready_line {
+                assert_eq!(c.phase, Phase::Paused);
+            } else {
+                assert_eq!(
+                    c.state(),
+                    Supervision::Reenter {
+                        restarts_used: 1,
+                        reason: "onDaemonRun exited before it was READY (exit code: 2)".into()
+                    }
+                );
+                assert!(c.finished);
+            }
+        }
+    }
+
+    /// Item 4: an exit before READY whose `openjd_fail` is read with it is
+    /// relaunched in place, with the line as the reason, not re-entered.
+    #[test]
+    fn an_openjd_fail_read_with_the_exit_makes_it_a_relaunch() {
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        c.step(Event::FailLine("bad config".into()), None);
+        let acts = end_reader(&mut c, Some(1));
+        assert_eq!(c.phase, Phase::Paused);
+        assert!(acts.contains(&Act::LogRelaunch(
+            "onDaemonRun reported openjd_fail: bad config".into()
+        )));
+    }
+
+    /// Item 4: a ready line counts for the re-entry test in every phase it
+    /// can be read in: while the instance is canceled for a failure, with
+    /// its exit, or with an exit before READY. The decision on a later
+    /// instance's exit before READY is the same in every case.
+    #[test]
+    fn a_ready_line_counts_whenever_it_is_read() {
+        for failure in [
+            None,
+            Some(Event::ReadinessDeadline("slow".into())),
+            Some(Event::FailLine("broken".into())),
+            Some(Event::RunTimeout),
+        ] {
+            for before_exit in [false, true] {
+                if failure.is_none() && before_exit {
+                    // With no failure decided, a line before the exit
+                    // makes the instance READY: covered elsewhere.
+                    continue;
+                }
+                let mut c = launched(3, true);
+                c.step(Event::Spawned, None);
+                if let Some(f) = &failure {
+                    c.step(f.clone(), None);
+                    assert_eq!(c.phase, Phase::Failing);
+                }
+                if before_exit {
+                    c.step(Event::ReadySignal, None);
+                }
+                c.step(Event::Nothing, Some(None));
+                if !before_exit {
+                    c.step(Event::ReadySignal, None);
+                }
+                end_reader(&mut c, None);
+                assert_eq!(c.phase, Phase::Paused, "{failure:?} {before_exit}");
+                c.step(Event::PauseEnded, None);
+                c.step(
+                    Event::Launch {
+                        has_pid: true,
+                        has_check: false,
+                    },
+                    None,
+                );
+                c.step(Event::Spawned, None);
+                c.step(Event::Nothing, Some(Some(1)));
+                end_reader(&mut c, Some(1));
+                assert_eq!(
+                    c.phase,
+                    Phase::Paused,
+                    "{failure:?}, line before the exit {before_exit}: relaunched in place"
+                );
+            }
+        }
+        // A probe success that raced the stop counts too.
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        c.step(Event::ReadinessDeadline("slow".into()), None);
+        c.step(Event::ReadySignal, None);
+        assert!(c.ready_since_entry);
+    }
+
+    /// A ready line read with the exit of an instance canceled for a failure
+    /// (rule F) counts as READY since entry too.
+    #[test]
+    fn a_ready_line_at_a_canceled_exit_counts_for_the_later_instances() {
+        for failure in [
+            Event::ReadinessDeadline("slow".into()),
+            Event::FailLine("broken".into()),
+            Event::RunTimeout,
+        ] {
+            let mut c = launched(2, true);
+            c.step(Event::Spawned, None);
+            c.step(failure.clone(), None);
+            assert_eq!(c.phase, Phase::Failing);
+            c.step(Event::Nothing, Some(None));
+            c.step(Event::ReadySignal, None);
+            end_reader(&mut c, None);
+            c.step(Event::PauseEnded, None);
+            c.step(
+                Event::Launch {
+                    has_pid: true,
+                    has_check: false,
+                },
+                None,
+            );
+            c.step(Event::Spawned, None);
+            c.step(Event::Nothing, Some(Some(1)));
+            end_reader(&mut c, Some(1));
+            assert_eq!(c.phase, Phase::Paused, "{failure:?}: relaunched in place");
+        }
+    }
+
+    /// Item 4: a ready line read with an instance's exit makes the daemon one
+    /// that has been READY since entry, so a later instance's exit before
+    /// READY is relaunched in place too.
+    #[test]
+    fn a_ready_line_at_one_exit_counts_for_the_later_instances() {
+        let mut c = launched(2, true);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        c.step(Event::ReadySignal, None);
+        end_reader(&mut c, Some(1));
+        assert_eq!(c.phase, Phase::Paused);
+        c.step(Event::PauseEnded, None);
+        c.step(
+            Event::Launch {
+                has_pid: true,
+                has_check: false,
+            },
+            None,
+        );
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        end_reader(&mut c, Some(1));
+        assert_eq!(
+            c.phase,
+            Phase::Paused,
+            "relaunched in place, not re-entered"
+        );
+    }
+
+    #[test]
+    fn an_openjd_fail_read_with_the_exit_is_the_reason() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(3)));
+        c.step(Event::FailLine("broken".into()), None);
+        // A second one is not.
+        c.step(Event::FailLine("later".into()), None);
+        assert_eq!(
+            c.state(),
+            Supervision::Failed {
+                reason: "onDaemonRun reported openjd_fail: broken; 0 of 0 restart(s) used \
+                         (restartPolicy.maxRestarts)"
+                    .into()
+            }
+        );
+    }
+
+    /// Rule F: a failure decided while the instance runs keeps its cause,
+    /// and the exit that follows is its end, not a second failure.
+    #[test]
+    fn a_failure_while_running_keeps_its_cause() {
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        let acts = c.step(Event::ReadinessDeadline("too slow".into()), None);
+        assert!(acts.contains(&Act::CancelInstance));
+        assert_eq!(c.phase, Phase::Failing);
+        c.step(Event::FailLine("printed when canceled".into()), None);
+        let acts = c.step(Event::Nothing, Some(None));
+        assert_eq!(c.phase, Phase::Draining);
+        assert!(acts.contains(&Act::LogRelaunch("too slow".into())));
+        assert_eq!(c.restarts_used, 1);
+    }
+
+    #[test]
+    fn the_start_of_the_exit_cancels_an_instance_that_is_not_ready() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        let acts = c.step(Event::BeginExit, None);
+        assert!(acts.contains(&Act::CancelInstance));
+        assert_eq!(c.state(), Supervision::Stopping);
+        // Its exit is no failure.
+        c.step(Event::Nothing, Some(None));
+        assert_eq!(c.state(), Supervision::Stopping);
+
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::BecameReady, None);
+        let acts = c.step(Event::BeginExit, None);
+        assert!(!acts.contains(&Act::CancelInstance));
+        assert_eq!(c.state(), Supervision::Stopping);
+        assert!(c.step(Event::Stop, None).contains(&Act::CancelInstance));
+    }
+
+    /// An exit taken in the same step as the start of the exit happened
+    /// before it was acted on: a failure (items 3 and 6).
+    #[test]
+    fn an_exit_seen_with_the_start_of_the_exit_is_a_failure() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::BecameReady, None);
+        c.step(Event::BeginExit, Some(Some(1)));
+        assert!(matches!(c.state(), Supervision::Failed { .. }));
+    }
+
+    #[test]
+    fn a_killed_daemon_stops_without_a_failure() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.killed = true;
+        c.step(Event::Nothing, Some(None));
+        assert_eq!(c.state(), Supervision::Stopping);
+    }
+
+    #[test]
+    fn a_launch_that_could_not_be_made_is_relaunched_not_reentered() {
+        let mut c = Core::new(RUN, 1, true, 0);
+        let acts = c.step(Event::LaunchFailed("no helper".into()), None);
+        assert_eq!(c.phase, Phase::Paused);
+        assert!(acts.contains(&Act::LogRelaunch("no helper".into())));
+        c.step(Event::PauseEnded, None);
+        c.step(Event::LaunchFailed("no helper".into()), None);
+        assert!(matches!(c.state(), Supervision::Failed { .. }));
+
+        // An earlier instance's exit, still in its slot, is not the exit of
+        // a launch that started nothing.
+        let mut c = launched(2, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        end_reader(&mut c, Some(1));
+        c.step(Event::PauseEnded, None);
+        c.step(Event::LaunchFailed("no helper".into()), None);
+        assert_eq!(c.phase, Phase::Paused);
+        assert!(c.step(Event::Nothing, Some(Some(1))).is_empty());
+    }
+
+    #[test]
+    fn a_kill_in_reenter_arms_the_deadline_and_keeps_the_phase() {
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        c.step(
+            Event::ReaderEnded(ReaderEnd {
+                exit_code: Some(1),
+                failed_to_run: None,
+            }),
+            None,
+        );
+        c.step(Event::DrainEnded, None);
+        assert_eq!(c.phase, Phase::Reenter);
+        assert_eq!(c.step(Event::Kill, None), vec![Act::ArmKillDeadline]);
+        assert_eq!(c.phase, Phase::Reenter);
+        // Before the re-entry is decided, a kill stops it.
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        c.step(Event::Kill, None);
+        assert_eq!(c.phase, Phase::Stopping);
+    }
+
+    /// A process that could not be started is relaunched in place, never
+    /// re-entered.
+    #[test]
+    fn a_run_that_could_not_start_is_relaunched_in_place() {
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        let acts = c.step(
+            Event::ReaderEnded(ReaderEnd {
+                exit_code: None,
+                failed_to_run: Some("no such file".into()),
+            }),
+            None,
+        );
+        assert!(acts.contains(&Act::LogRelaunch(
+            "onDaemonRun failed to run: no such file".into()
+        )));
+        c.step(Event::DrainEnded, None);
+        assert_eq!(c.phase, Phase::Paused);
+    }
+
+    /// The cross-user path records no pid: the reader's end is the exit.
+    #[test]
+    fn without_a_pid_the_readers_end_is_the_exit() {
+        let mut c = Core::new(RUN, 0, false, 0);
+        c.step(
+            Event::Launch {
+                has_pid: false,
+                has_check: false,
+            },
+            None,
+        );
+        c.step(Event::Spawned, None);
+        // A kernel answer is ignored without a pid.
+        c.step(Event::Nothing, Some(Some(1)));
+        assert_eq!(c.phase, Phase::Probing);
+        end_reader(&mut c, Some(1));
+        assert!(matches!(c.state(), Supervision::Failed { .. }));
+    }
+
+    /// Rule 6: `Draining` waits for the reader, the check and the drain.
+    #[test]
+    fn draining_waits_for_the_reader_the_check_and_the_drain() {
+        let mut c = Core::new(RUN, 1, false, 0);
+        c.step(
+            Event::Launch {
+                has_pid: true,
+                has_check: true,
+            },
+            None,
+        );
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(1)));
+        for e in [
+            Event::ReaderEnded(ReaderEnd {
+                exit_code: Some(1),
+                failed_to_run: None,
+            }),
+            Event::DrainEnded,
+        ] {
+            c.step(e, None);
+            assert_eq!(c.phase, Phase::Draining);
+        }
+        c.step(Event::CheckEnded, None);
+        assert_eq!(c.phase, Phase::Paused);
+    }
+
+    /// The owner cancels an instance once, and never one that has exited.
+    #[test]
+    fn an_instance_is_canceled_once_and_not_after_its_exit() {
+        let mut c = launched(1, false);
+        c.step(Event::Spawned, None);
+        assert!(c
+            .step(Event::RunTimeout, None)
+            .contains(&Act::CancelInstance));
+        assert!(!c.step(Event::Stop, None).contains(&Act::CancelInstance));
+        let mut c = launched(1, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::BecameReady, None);
+        c.step(Event::BeginExit, None);
+        // In Stopping, the instance's own timeout cancels it; no failure.
+        assert!(c
+            .step(Event::RunTimeout, None)
+            .contains(&Act::CancelInstance));
+        assert_eq!(c.phase, Phase::Stopping);
+        let mut c = launched(1, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::BeginExit, Some(None));
+        assert!(!c.step(Event::Stop, None).contains(&Act::CancelInstance));
+        // A timeout in a phase with no instance cancels nothing.
+        let mut c = Core::new(RUN, 1, false, 0);
+        assert!(!c
+            .step(Event::RunTimeout, None)
+            .contains(&Act::CancelInstance));
+    }
+
+    /// An exit code the kernel could not give (a child reaped before it was
+    /// asked) is taken from the reader's end.
+    #[test]
+    fn the_readers_end_gives_an_unknown_exit_code() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(None));
+        end_reader(&mut c, Some(3));
+        assert_eq!(
+            c.state(),
+            Supervision::Failed {
+                reason: "onDaemonRun exited before it was READY (exit code: 3); 0 of 0 \
+                         restart(s) used (restartPolicy.maxRestarts)"
+                    .into()
+            }
+        );
+        let mut c = launched(1, true);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(None));
+        end_reader(&mut c, Some(4));
+        assert_eq!(
+            c.state(),
+            Supervision::Reenter {
+                restarts_used: 1,
+                reason: "onDaemonRun exited before it was READY (exit code: 4)".into()
+            }
+        );
+    }
+
+    /// A reader's `effective` answer agrees with the owner's next step.
+    #[test]
+    fn effective_takes_an_unseen_exit_and_a_requested_start_of_the_exit() {
+        let mut c = launched(0, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::BecameReady, None);
+        let snap = DaemonSnapshot {
+            epoch: 1,
+            core: c.clone(),
+            pid: None,
+        };
+        assert_eq!(effective(&snap, false, false, None), Supervision::Ready);
+        assert!(matches!(
+            effective(&snap, false, false, Some(Some(1))),
+            Supervision::Failed { .. }
+        ));
+        assert_eq!(
+            effective(&snap, true, false, Some(Some(1))),
+            Supervision::Stopping
+        );
+        assert_eq!(effective(&snap, false, true, None), Supervision::Stopping);
+    }
+
+    mod property {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn is_failed(s: &Supervision) -> bool {
+            matches!(s, Supervision::Failed { .. })
+        }
+
+        fn event(n: u8) -> Event {
+            match n % 20 {
+                0 => Event::Nothing,
+                1 => Event::Launch {
+                    has_pid: true,
+                    has_check: n.is_multiple_of(3),
+                },
+                2 => Event::LaunchFailed("could not".into()),
+                3 => Event::EarlierFailed,
+                4 => Event::Spawned,
+                5 => Event::BecameReady,
+                6 => Event::ReadySignal,
+                7 => Event::Unhealthy("sick".into()),
+                8 => Event::FailLine("broken".into()),
+                9 => Event::ReadinessDeadline("slow".into()),
+                10 => Event::RunTimeout,
+                11 => Event::ReaderEnded(ReaderEnd {
+                    exit_code: Some(1),
+                    failed_to_run: None,
+                }),
+                12 => Event::CheckEnded,
+                13 => Event::DrainEnded,
+                14 => Event::PauseEnded,
+                15 => Event::BeginExit,
+                16 => Event::Stop,
+                17 => Event::Kill,
+                18 => Event::KillDeadline,
+                _ => Event::SessionCancel,
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(2000))]
+
+            /// The owner's invariants on every prefix of a sequence of
+            /// events, with the kernel's answer turning to "exited" at a
+            /// random step of each instance; and a reader's `effective`
+            /// answer before each step equal to the owner's next state.
+            #[test]
+            fn the_owner_keeps_its_invariants(
+                max_restarts in 0u64..3,
+                declares_ports: bool,
+                used in 0u64..3,
+                steps in proptest::collection::vec((any::<u8>(), any::<bool>(), any::<bool>()), 1..80),
+            ) {
+                let used = used.min(max_restarts);
+                let mut c = Core::new(RUN, max_restarts, declares_ports, used);
+                let mut exited = false;
+                let mut signaled_ready = false;
+                for (n, exit_now, killed) in steps {
+                    // `kill_now` sets the mark at most once, and never
+                    // clears it.
+                    let killed = c.killed || (killed && n.is_multiple_of(7));
+                    let ev = event(n);
+                    if matches!(ev, Event::Launch { .. }) && c.phase == Phase::Pending {
+                        exited = false;
+                    }
+                    if exit_now && c.launches > 0 {
+                        exited = true;
+                    }
+                    let exit = exited.then_some(Some(1));
+                    let before = c.clone();
+                    // A reader's answer before the step: the owner's state
+                    // after the same kernel answer.
+                    let snap = DaemonSnapshot { epoch: 0, core: before.clone(), pid: None };
+                    let read = effective(&snap, killed, false, exit);
+                    c.killed = killed;
+                    let mut after_exit = c.clone();
+                    let _ = after_exit.step(Event::Nothing, exit);
+                    prop_assert_eq!(&read, &after_exit.state());
+                    // A reader that has asked for the start of the exit
+                    // reads what the owner decides when it takes it.
+                    let asked = effective(&snap, killed, true, exit);
+                    let mut after_begin = c.clone();
+                    let event = if after_begin.exit_began { Event::Nothing } else { Event::BeginExit };
+                    let _ = after_begin.step(event, exit);
+                    prop_assert_eq!(&asked, &after_begin.state());
+                    let _ = c.step(ev.clone(), exit);
+                    // Nothing READY once the kernel says the instance has
+                    // exited.
+                    if exited && c.has_pid {
+                        prop_assert_ne!(c.phase, Phase::Ready);
+                    }
+                    // Failed is never left; Reenter only for Stopping.
+                    if before.phase == Phase::Failed {
+                        prop_assert_eq!(c.phase, Phase::Failed);
+                    }
+                    if before.phase == Phase::Reenter {
+                        prop_assert!(matches!(c.phase, Phase::Reenter | Phase::Stopping));
+                    }
+                    // Every launch passes through Pending, and none follows
+                    // the start of the exit.
+                    if c.launches > before.launches {
+                        prop_assert_eq!(before.phase, Phase::Pending);
+                        prop_assert!(!before.exit_began);
+                    }
+                    if c.phase == Phase::Launching {
+                        prop_assert!(!c.exit_began);
+                    }
+                    // FAILED exactly when a failure finds no restart left.
+                    if c.phase == Phase::Failed && before.phase != Phase::Failed {
+                        prop_assert_eq!(c.restarts_used, max_restarts);
+                        prop_assert!(!c.killed);
+                    }
+                    prop_assert!(c.restarts_used <= max_restarts);
+                    // Reenter only with ports and no READY since entry, and
+                    // never once any ready signal has been taken since a
+                    // launch, in whatever phase it was read (item 4).
+                    signaled_ready |= (ev == Event::ReadySignal && before.launches > 0)
+                        || (ev == Event::BecameReady && before.phase == Phase::Probing);
+                    if c.phase == Phase::Reenter && before.phase != Phase::Reenter {
+                        prop_assert!(declares_ports && !c.ready_since_entry && !c.was_ready);
+                        prop_assert!(!signaled_ready, "re-entered after a ready signal");
+                    }
+                    // A reader's answer matches what the owner published,
+                    // except that a control event in the same step turns
+                    // Unready or Reenter into Stopping.
+                    let published = c.state();
+                    let control = matches!(
+                        ev,
+                        Event::BeginExit | Event::Stop | Event::Kill | Event::SessionCancel
+                            | Event::EarlierFailed
+                    );
+                    if read != published && !control {
+                        // The event itself decided something new.
+                        prop_assert!(!is_failed(&read) || is_failed(&published));
+                    }
+                    if is_failed(&read) {
+                        prop_assert!(is_failed(&published));
+                    }
+                }
+                // From any phase, the stop and the ends of what runs end the
+                // owner's task.
+                c.step(Event::Stop, None);
+                c.step(Event::Nothing, Some(Some(1)));
+                c.step(Event::ReaderEnded(ReaderEnd { exit_code: Some(1), failed_to_run: None }), None);
+                c.step(Event::CheckEnded, None);
+                c.step(Event::DrainEnded, None);
+                prop_assert!(c.finished, "{:?}", c.phase);
+            }
+        }
     }
 }
