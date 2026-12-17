@@ -109,8 +109,11 @@ pub struct BindingError {
     /// [`advance_body_step_binding`](crate::create_job::advance_body_step_binding).
     /// `None` when the Tasks or strands were not known by then (always so for
     /// a failure of the enablement group or of the Task or strand enumeration
-    /// group itself), for a loop without a `parameterSpace`, for the loop
-    /// memory limit and an internal error in a body Step instance, from
+    /// group itself), for a loop without a `parameterSpace`, for a body Step
+    /// instance over the loop memory limit or with an internal error (the
+    /// limit is checked once the instance's groups have all evaluated, so
+    /// there is no partly bound instance to give, and nothing reads an
+    /// instance of a loop that has failed), from
     /// [`start_iteration`](crate::create_job::start_iteration), which creates
     /// no instance to keep, and for a caller error.
     pub known_before_failure: Option<KnownBeforeFailure>,

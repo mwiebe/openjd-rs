@@ -764,7 +764,8 @@ fn an_environment_host_requirement_conflict_fails_host_selection_at_binding() {
          requirements for amount 'amount.worker.vcpu': steps[2] -> hostRequirements requires \
          min 8, and jobEnvironments[0] -> hostRequirements (Environment 'E') requires max 4. \
          Template Schemas §3.3.3."
-    ); // Its one Task was known when host selection failed, and stays known.
+    );
+    // Its one Task was known when host selection failed, and stays known.
     let Some(openjd_model::job::KnownBeforeFailure::Step(c)) = err.known_before_failure else {
         panic!("no Step with known Tasks: {:?}", err.known_before_failure);
     };

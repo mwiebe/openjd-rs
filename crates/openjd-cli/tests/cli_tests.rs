@@ -243,6 +243,23 @@ fn run_cli(args: &[&str]) -> (i32, String, String) {
     (exit_code, stdout, stderr)
 }
 
+/// Run the CLI with stdout and stderr written to one file, and return the
+/// exit code and the text, so a test can check the order of lines across the
+/// two streams: the CLI writes stdout a line at a time and stderr unbuffered.
+fn run_cli_merged(args: &[&str]) -> (i32, String) {
+    use std::io::{Read, Seek};
+    let mut file = tempfile::tempfile().expect("a temporary file");
+    let status = cli_command(args)
+        .stdout(file.try_clone().expect("a stdout handle"))
+        .stderr(file.try_clone().expect("a stderr handle"))
+        .status()
+        .expect("failed to execute openjd");
+    let mut text = String::new();
+    file.rewind().unwrap();
+    file.read_to_string(&mut text).unwrap();
+    (status.code().unwrap_or(-1), text)
+}
+
 // ============================================================
 // Group 1: CLI Entrypoint / Argument Parsing (test_main.py)
 // ============================================================
@@ -6247,6 +6264,13 @@ steps:
             at(&stdout, "Step 'C': Tasks known (2 tasks)")
                 < at(&stdout, "Step 'D': Tasks known (2 tasks)")
         );
+        // The facts it gained come before the error that failed it.
+        let (_, merged) = run_cli_merged(&["run", job.path().to_str().unwrap()]);
+        assert!(
+            at(&merged, "Step 'C': Tasks known (2 tasks)")
+                < at(&merged, "ERROR: Step 'C' failed in its remaining group:"),
+            "{merged}"
+        );
         assert!(
             at(&stdout, "Step 'D': Tasks known (2 tasks)")
                 < at(&stdout, "Job output Items = [4, 5]")
@@ -9063,6 +9087,15 @@ steps:
                     &stdout,
                     "Loop 'L' failed: its body Step instance 'L[0].W2' failed"
                 )
+        );
+        let (_, merged) = run_cli_merged(&["run", job.path().to_str().unwrap()]);
+        assert!(
+            at(&merged, "Step 'L[0].W2': Tasks known (2 tasks)")
+                < at(
+                    &merged,
+                    "ERROR: Step 'L[0].W2' failed in its remaining group:"
+                ),
+            "{merged}"
         );
         let steps = json(&stdout)["steps"].as_array().unwrap().clone();
         let w2 = steps.iter().find(|s| s["name"] == "L[0].W2").unwrap();
