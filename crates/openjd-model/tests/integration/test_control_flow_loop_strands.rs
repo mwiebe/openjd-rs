@@ -573,7 +573,7 @@ fn strands_are_enumerated_and_started_at_job_creation() {
     };
     assert_eq!(b.strand_count(), 4);
     let initials: Vec<String> = b
-        .strands
+        .strands()
         .iter()
         .map(|s| s.initial["V"].to_display_string())
         .collect();
@@ -659,7 +659,7 @@ fn strand_enumeration_waits_for_its_inputs() {
     let LoopBinding::Bound(b) = &l.binding else {
         panic!("{:?}", l.binding);
     };
-    let initials: Vec<&ExprValue> = b.strands.iter().map(|s| &s.initial["V"]).collect();
+    let initials: Vec<&ExprValue> = b.strands().iter().map(|s| &s.initial["V"]).collect();
     assert_eq!(
         initials,
         [
@@ -822,7 +822,7 @@ fn run_strands(
     let mut results = loop_strand_results(job, 0).unwrap();
     let mut names = Vec::new();
     let (zero, other): (Vec<usize>, Vec<usize>) =
-        (0..b.strand_count()).partition(|&s| !b.strands[s].has_iterations());
+        (0..b.strand_count()).partition(|&s| !b.strands()[s].has_iterations());
     for s in zero {
         let r = end_without_iterations(&fx.jt, job, 0, s).map_err(|e| e.to_string())?;
         end_strand(&fx.ctx, job, 0, &mut results, s, r).map_err(|e| e.to_string())?;
@@ -1404,10 +1404,13 @@ fn a_strand_loops_outputs_are_one_value_per_strand() {
             .to_string()
     };
     for o in [given(ints(&[5])), given(ints(&[1, 2, 3, 4]))] {
-        let n = o["O"].list_len().unwrap();
-        let message = format!(
-            "Compatibility error: loop 'L' has 3 strands, but output 'O' was given {n} values."
-        );
+        let message = match o["O"].list_len().unwrap() {
+            1 => "Compatibility error: loop 'L' has 3 strands, but output 'O' was given 1 value."
+                .to_string(),
+            n => format!(
+                "Compatibility error: loop 'L' has 3 strands, but output 'O' was given {n} values."
+            ),
+        };
         assert_eq!(
             refused(LoopProducerState::Succeeded { outputs: &o }),
             message
@@ -1525,4 +1528,54 @@ fn end_strand_refuses_outputs_that_are_not_the_loops() {
     assert_eq!(results.ended(), 1);
     end_strand(&fx.ctx, &job, 0, &mut results, 1, result(&[("Last", 2)])).unwrap();
     assert_eq!(results.ended(), 2);
+}
+
+/// `end_strand` adds each ended strand's outputs to what
+/// `max_loop_memory_bytes` counts, so the outputs of strands that ended
+/// earlier count toward a later one's check (an `INT` output is 12 copies
+/// of a 64-byte slot).
+#[test]
+fn ended_strands_outputs_count_toward_the_memory_limit() {
+    let one_output = 12 * 64;
+    let fx = Fixture::with_limits(
+        &template(
+            "",
+            &strand_loop(
+                &t_space("[1, 2]"),
+                UNTIL,
+                "",
+                "  outputVariables: [{name: Last, type: INT, collect: LAST, value: \"{{Loop.Iteration}}\"}]\n",
+            ),
+        ),
+        &[],
+        CallerLimits {
+            max_loop_memory_bytes: Some(one_output + 10),
+            ..Default::default()
+        },
+    );
+    let job = fx.job();
+    let result = |last: i64| LoopResult {
+        iterations: 1,
+        ended_by: LoopEnd::Until,
+        outputs: [("Last".to_string(), ExprValue::Int(last))]
+            .into_iter()
+            .collect(),
+    };
+    let mut results = loop_strand_results(&job, 0).unwrap();
+    assert_eq!(results.held_bytes(), 0);
+    end_strand(&fx.ctx, &job, 0, &mut results, 0, result(1)).unwrap();
+    assert_eq!(results.held_bytes(), one_output);
+    let e = end_strand(&fx.ctx, &job, 0, &mut results, 1, result(2)).unwrap_err();
+    assert!(!e.is_caller_error());
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "Loop 'L' strand [T=2] failed at the boundary of iteration 0, in the size of its values:\n{}",
+            expected(&[(
+                "steps[0]",
+                &format!("Loop 'L': its loop variable and loop output values take {} bytes of memory, counting each copy this implementation holds, over its limit of {} bytes.", 2 * one_output, one_output + 10),
+            )])
+        )
+    );
+    assert_eq!((results.ended(), results.held_bytes()), (1, one_output));
 }

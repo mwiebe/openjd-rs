@@ -518,3 +518,168 @@ fn the_step_inputs_example_for_a_strand_loop_is_a_list_over_its_strands() {
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
     assert_lines_in_order(&stdout, &["C_[1, 2]_[[], []]"]);
 }
+
+/// A loop whose strands come from `P`, and two consumers: `C` reads its
+/// `TaskParam`, and `W`, a body Step, reads `Steps.P.Output.Y` only in
+/// strand `X=2` (its `enableIf`).
+fn pending_strands() -> String {
+    r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Strands
+steps:
+- name: P
+  outputVariables: [{name: N, type: INT}, {name: Y, type: INT}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["openjd_output_var: N=2", "openjd_output_var: Y=7"]
+- name: Q
+  outputVariables: [{name: N, type: INT}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["openjd_output_var: N=2"]
+- name: L
+  dependencies: [{dependsOn: P}, {dependsOn: Q}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: X, type: INT, range: "{{[i + 1 for i in range(Steps.Q.Output.N)]}}"}
+  loop:
+    until: "true"
+    maxIterations: 2
+    steps:
+    - name: W
+      enableIf: "Loop.Param.X == 2"
+      script:
+        actions:
+          onRun:
+            command: echo
+            args: ["W_{{Steps.P.Output.Y}}"]
+- name: C
+  dependencies: [{dependsOn: L}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: K, type: INT, range: "{{Steps.L.TaskParam.X}}"}
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["C_{{Task.Param.K}}"]
+"#
+    .to_string()
+}
+
+/// What `--step` reports a strand loop's missing values as: a loop
+/// parameter of a loop whose strands are not known, for its consumer; and,
+/// for the loop itself, every strand's iteration 0 is probed, so a value
+/// only one strand's body reads is listed before the Session starts.
+#[test]
+fn step_reports_what_a_strand_loop_and_its_consumer_read() {
+    let job = write(&pending_strands());
+    let path = job.path().to_str().unwrap();
+    let (code, _, stderr) = run_cli(&["run", path, "--step", "C"]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("Steps.L.TaskParam.X (a loop parameter of Loop 'L', whose strands are known only once its parameterSpace is evaluated)"),
+        "{stderr}"
+    );
+    // With Q given, L's strands are known; P's Y, read only by strand X=2's
+    // W, is reported up front.
+    let (code, stdout, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "L",
+        "--step-inputs",
+        r#"{"Steps.Q.Output.N": 2}"#,
+    ]);
+    assert_ne!(code, 0, "stdout: {stdout}");
+    assert!(stderr.contains("Steps.P.Output.Y"), "{stderr}");
+    assert!(!stdout.contains("Running step 'L["), "{stdout}");
+}
+
+/// `--tasks` and `--task-param` are refused for a strand loop, whose
+/// combinations are strands, not Tasks; and `--step-inputs` names a
+/// parameter the loop does not have, and the strand of a value it refuses.
+#[test]
+fn strand_loop_flag_and_step_inputs_messages() {
+    let job = write(&strands("[1, 2]", ""));
+    let path = job.path().to_str().unwrap();
+    let (code, _, stderr) = run_cli(&["run", path, "--step", "L", "--task-param", "T=1"]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("Loop 'L' has no Tasks of its own: the combinations of its parameterSpace are strands, not Tasks; --task-param cannot be used."),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "C",
+        "--step-inputs",
+        r#"{"Steps.L.Output.H": [[1], []], "Steps.L.TaskParam.Nope": [1]}"#,
+    ]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("--step-inputs: Loop 'L' has no loop parameter 'Nope'; remove 'Steps.L.TaskParam.Nope'."),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "C",
+        "--step-inputs",
+        r#"{"Steps.L.Output.H": [[1], 2]}"#,
+    ]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("Steps.L.Output.H: an APPEND output must be given as a list (strand 1, the value at index 1)"),
+        "{stderr}"
+    );
+}
+
+/// A body Step instance whose group fails as its strand's iteration starts
+/// is reported in `--output json` with its strand.
+#[test]
+fn json_output_names_the_strand_of_an_instance_that_failed_to_start() {
+    let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Strands
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: T, type: INT, range: [3, 2]}
+  loop:
+    until: "true"
+    maxIterations: 2
+    steps:
+    - name: W
+      parameterSpace:
+        taskParameterDefinitions:
+        - {name: K, type: INT, range: "{{[10 // (Loop.Param.T - 2)]}}"}
+      script:
+        actions:
+          onRun:
+            command: echo
+            args: ["W"]
+"#;
+    let job = write(template);
+    let (code, stdout, _) = run_cli(&["run", job.path().to_str().unwrap(), "--output", "json"]);
+    assert_ne!(code, 0);
+    let result = json(&stdout);
+    let failed = result["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["state"] == "FAILED" && s["loop"] == "L")
+        .unwrap_or_else(|| panic!("{stdout}"))
+        .clone();
+    assert_eq!(failed["name"], "L[T=2][0].W");
+    assert_eq!(failed["strand"], "T=2");
+    assert_eq!(failed["strand_index"], 1);
+    assert_eq!(failed["iteration"], 0);
+}

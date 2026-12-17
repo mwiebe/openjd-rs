@@ -2073,15 +2073,15 @@ pub enum job::LoopBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Serialize)]
-pub struct job::BoundLoop {
-    /// 1 to 1,000; it bounds each strand.
-    pub max_iterations: u32,
-    /// The strands, for a loop with a parameterSpace. Skipped when None.
-    pub parameter_space: Option<StepParameterSpace>,
-    /// Each strand's start values, by position: one without a parameterSpace.
-    pub strands: Vec<LoopStart>,
-}
+pub struct job::BoundLoop { /* private fields: only loop binding builds one */ }
 impl job::BoundLoop {
+    /// 1 to 1,000; it bounds each strand.
+    pub fn max_iterations(&self) -> u32;
+    /// The strands, for a loop with a parameterSpace (serialized as
+    /// `parameterSpace`, skipped when None).
+    pub fn parameter_space(&self) -> Option<&StepParameterSpace>;
+    /// Each strand's start values, by position: one without a parameterSpace.
+    pub fn strands(&self) -> &[LoopStart];
     pub fn strand_count(&self) -> usize;
     /// Strand `strand`'s loop parameters, in declaration order (empty
     /// without a parameterSpace); None past the strands.
@@ -2171,8 +2171,12 @@ impl job::LoopIteration {
     pub fn instance_name(&self, body_index: usize) -> Option<String>;
 }
 
-/// A strand's loop parameters as `<Name>=<value>, ...`.
+/// A strand's loop parameters as `<Name>=<value>, ...`, each value cut at
+/// STRAND_LABEL_VALUE_CHARS characters and the label at STRAND_LABEL_CHARS,
+/// ending `...` where cut.
 pub fn job::strand_label(parameters: &TaskParameterSet) -> String;
+pub const job::STRAND_LABEL_VALUE_CHARS: usize = 64;
+pub const job::STRAND_LABEL_CHARS: usize = 256;
 
 /// The charge per strand and per value of a list over the strands, in
 /// bytes (see job-creation.md § Loops, Limits).

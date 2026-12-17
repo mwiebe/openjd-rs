@@ -229,9 +229,18 @@ fn prepare_selection(
         // Tasks of its own.
         let name = &job.loops[li].name;
         if !args.task_params.is_empty() || args.tasks.is_some() {
-            return Err(format!(
-                "Loop '{name}' has no Task parameters or Tasks of its own; {option} cannot be used."
-            )
+            return Err(if job.loops[li].has_parameter_space {
+                // Its parameterSpace's combinations are strands, not Tasks
+                // (RFC 0013 §Implementation Impact: a loop parameter selects
+                // a strand, not a Task).
+                format!(
+                    "Loop '{name}' has no Tasks of its own: the combinations of its parameterSpace are strands, not Tasks; {option} cannot be used."
+                )
+            } else {
+                format!(
+                    "Loop '{name}' has no Task parameters or Tasks of its own; {option} cannot be used."
+                )
+            }
             .into());
         }
         if args.step.is_some() && args.maximum_tasks.is_some() {

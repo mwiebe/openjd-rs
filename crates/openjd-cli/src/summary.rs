@@ -348,7 +348,7 @@ fn loop_info(
         })
         .collect();
     let max_iterations = match &l.binding {
-        job::LoopBinding::Bound(b) => Some(b.max_iterations),
+        job::LoopBinding::Bound(b) => Some(b.max_iterations()),
         job::LoopBinding::PendingInputs(p) => match p.bound {
             job::GroupState::Known(n) => Some(n),
             job::GroupState::Waiting { .. } => None,
@@ -357,7 +357,7 @@ fn loop_info(
     };
     // Every strand's first while is false (or there are no strands).
     let zero_iterations = matches!(&l.binding, job::LoopBinding::Bound(b)
-        if b.strands.iter().all(|s| !s.has_iterations()));
+        if b.strands().iter().all(|s| !s.has_iterations()));
     let parameters = jt
         .steps
         .get(l.entry_index)

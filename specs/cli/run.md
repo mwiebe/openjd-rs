@@ -374,7 +374,8 @@ list of exactly N placeholders; a list over 16 Tasks shows its first 16 and `...
 note that it needs one value per Task. A value `--step-inputs` cannot give is listed with
 why: `T; Step 'Q' is pending inputs itself, so --step-inputs cannot give it` for an output
 of a producer not bound at Job creation, and `a Task parameter of Step 'R', whose Tasks are
-known only once it runs` for a `TaskParam`, and the example leaves it out. When no listed
+known only once it runs` for a `TaskParam` (for a loop's, `a loop parameter of Loop 'L', whose
+strands are known only once its parameterSpace is evaluated`), and the example leaves it out. When no listed
 value can be given, the hint is only `Run Step 'C' with --run-dependencies.` and there is
 no example. A key naming a Step whose outputs C
 does not read is refused (`--step-inputs: Step 'C' does not read the outputs of Step
@@ -670,7 +671,10 @@ it, which bounds the tree `--output json|yaml` builds from them, in run order; f
 fit, nothing later is kept. In a loop with a `parameterSpace`, each strand that ends, with
 or without iterations, is charged `job::strand_charge(1, 0)` (8,192 bytes, the measured worst cost of a strand with
 one iteration, [../model/job-creation.md](../model/job-creation.md) § Loops, Limits), and
-an iteration's strand label counts with its instances. An iteration of such a loop that
+each copy of an iteration's strand label counts with its instances: one in each instance's
+name and one in its `strand` field, and two for the iteration (its record and its
+`iteration_values` entry). The label is `job::strand_label`, which cuts each value at 64
+characters and the label at 256, so every copy is bounded. An iteration of such a loop that
 keeps nothing, neither its values nor its instances, is dropped and counted in the loop's
 `iterations_omitted`, since `maxIterations` does not bound its iterations over every
 strand; otherwise such an iteration has `values_omitted: true` in
@@ -718,7 +722,9 @@ the instances that read it as for any producer.
   --step L to run the whole loop.`
 * `--tasks` and `--task-param` fail whenever the selected Step is a loop, named by `--step`
   or selected as the Job's only top-level entry: `Loop 'L' has no Task parameters or Tasks
-  of its own; --tasks cannot be used.`
+  of its own; --tasks cannot be used.`, or for a loop with a `parameterSpace`, whose
+  combinations are strands: `Loop 'L' has no Tasks of its own: the combinations of its
+  parameterSpace are strands, not Tasks; --tasks cannot be used.`
 * An explicit `--maximum-tasks`, even `-1`, fails with `--step` naming a loop: `Loop 'L'
   has no Tasks of its own; --maximum-tasks cannot be used with --step naming a loop.
   Without --step, --maximum-tasks applies to each body Step instance.` In every other run,
@@ -731,11 +737,13 @@ the instances that read it as for any producer.
   is concrete: its groups' inputs while it is pending, and once it is bound, the
   `Steps.*` symbols of producers outside the body that its boundary expressions
   (`Loop::expression_inputs`) and the body Step instances of iteration 0 read (a
-  `start_iteration` call it discards). A missing one fails as for a Step: `Loop 'L' reads
+  `start_iteration` call it discards), for each strand with iterations, since a body Step's
+  `enableIf` may read its strand's `Loop.Param.*`. A missing one fails as for a Step: `Loop 'L' reads
   Steps.* values of Steps this run does not run:` followed by the list, the hint, and the
   example. An instance that iteration 0 skips is not checked. If a later iteration then reads
   a dependency this run does not run, the loop fails there with `Loop 'L' reads, in
-  iteration 1, Steps.* values of 'A', which this run does not run.` followed by `Give them
+  iteration 1, Steps.* values of 'A', which this run does not run.` (`in iteration 1 of
+  strand [X=2], ...` with a `parameterSpace`) followed by `Give them
   with --step-inputs, or run Loop 'L' with --run-dependencies.` (or only `Run Loop 'L'
   with --run-dependencies.` when no such dependency was bound at Job creation, since
   `--step-inputs` cannot give it), the instance that needed it is `FAILED` with that
@@ -755,7 +763,8 @@ the instances that read it as for any producer.
   type: one value under `LAST` and the whole list under `APPEND`, each element checked as a
   reported value is; for a loop with a `parameterSpace`, a list over its strands of those,
   one per strand, none `null` (`Steps.L.Output.H: the loop has 2 strands, but 1 value was
-  given`), and the example a missing one prints is such a list (`{"Steps.L.Output.H": [[],
+  given`), each element checked as one value is, a refusal ending with the strand (`...
+  must be given as a list (strand 1, the value at index 1)`), and the example a missing one prints is such a list (`{"Steps.L.Output.H": [[],
   []]}`). `null` is accepted for a `LAST` output only when its type is `T?` (a
   `while` loop, or a loop with an `enableIf`; RFC 0013 §`Steps.*` in and around a loop).
   As for a Step producer, only the outputs the Step reads need values: the loop is added
@@ -764,7 +773,9 @@ the instances that read it as for any producer.
   that names the target itself is refused (`--step-inputs: 'Steps.L.Output.H' names Loop
   'L' itself; give the outputs of the Steps it reads.`). A `Steps.L.TaskParam.*` key is refused (`Loop 'L'
   has no Task parameters` without a `parameterSpace`; with one, `the strands of Loop 'L' are
-  known at Job creation, so '<key>' comes from its parameterSpace; remove it.`, or, when
+  known at Job creation, so '<key>' comes from its parameterSpace; remove it.`, or
+  `--step-inputs: Loop 'L' has no loop parameter 'Nope'; remove '<key>'.` for one it does
+  not declare, or, when
   they are not, `... are determined at run time, which --step-inputs cannot simulate; use
   --run-dependencies.`), as is a key naming a body Step (`Step 'P' is a body Step of
   loop 'L', and its outputs are not available outside the loop.`). As for a Step producer,
@@ -1194,7 +1205,8 @@ output matches the Python CLI's):
   `iteration`, and the fields of a Step.
   When an instance's group fails as its iteration starts, `start_iteration` returns no
   instances, so that iteration has one entry, `{name, state: "FAILED", task_count: null,
-  reason, loop, iteration}`, for the instance that failed. A boundary that fails after
+  reason, loop, iteration}` (with `strand` and `strand_index` with a `parameterSpace`), for
+  the instance that failed. A boundary that fails after
   evaluating the loop outputs does not report them, since `evaluate_iteration_boundary`
   returns only the error.
 * `job_outputs`: a map from each evaluated job output's name to its value (`null` for no
