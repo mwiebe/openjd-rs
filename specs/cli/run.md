@@ -585,10 +585,16 @@ false)`. Before the first Step, a pending loop is reported as `Loop 'L' is pendi
 with one line per group (`common::loop_binding_lines`: `Enabled:`, `maxIterations:`,
 `Strands:` for a loop with a `parameterSpace`, and `Start (initial values and first
 while):`). A group that fails prints its `BindingError` and fails the loop, as for a Step.
-Once a loop's strands are known, at Job creation or as it binds, a loop that something reads
-is added to the run's `StepInputs` with `LoopProducerState::StrandsKnown`
-(`add_loop_producer_within`), so its consumers can bind their Tasks from its `TaskParam`
-before it runs.
+Once a loop's strands are known, at Job creation or as it binds, its `TaskParam` symbols
+count as concrete for a loop that something reads, and its `TaskParam` lists are built, as a
+Step's are, only when something that reads its `TaskParam` or `TaskRawParam` is advanced,
+attached, or evaluated: they are then added to the run's `StepInputs` with
+`LoopProducerState::StrandsKnown` (`add_loop_producer_within`), so its consumers can bind
+their Tasks from its `TaskParam` before it runs. When it succeeds, or `--step-inputs` gives
+its outputs, only the outputs are added (`StepInputs::add_loop_outputs`), keeping the lists
+if they were built, so a consumer of its outputs alone never holds a list over its strands.
+The run's `StepInputs` is cloned for each iteration of each strand; a clone shares each
+producer's values, so it costs a pointer per producer.
 
 **Starting it.** A loop behind a failed or blocked dependency is blocked, and one still
 pending because a producer did not run all of its Tasks is blocked as a Step is. A skipped
@@ -626,12 +632,15 @@ dependents are advanced, and the job outputs that read it are evaluated.
 §Implementation Impact gives, one a scheduler may choose: when the loop starts, the
 simulator ends every strand with zero iterations first, with `end_without_iterations`,
 printing `Loop 'L' strand [T=0] ended after 0 iterations (the first while is false)` and
-checking its `minLength`s, whatever its place in the space; then it runs the other strands
+checking its `minLength`s, whatever its place in the space. These lines come before
+`Running loop 'L'`, which is printed once the loop has begun and has a strand to run; then it runs the other strands
 one after another, in parameter-space iteration order, each to its end before the next
 starts. Each iteration prints `Loop 'L' strand [T=2] iteration 0: V = 3`, its instances are
 named `L[T=2][0].W` (`<Loop>[<label>][<N>].<Step>`, the label the strand's parameters as
-`<Name>=<value>, ...` in declaration order, for display: two strands with equal values
-share a label), its boundary's outputs print as `Loop 'L'
+`<Name>=<value>, ...` in declaration order, for display, each value cut at 64 characters
+and the label at 256: two strands share a label when their values are equal or agree up
+to where they are cut, and `--output json|yaml` tells them apart by `strand_index`), its
+boundary's outputs print as `Loop 'L'
 strand [T=2] iteration 0 outputs: H = 20`, and its end as `Loop 'L' strand [T=2] ended
 after 2 iterations (while is false)`. Each strand's result goes to `end_strand`, and when
 the last has ended, `collect_loop_outputs` gives the loop's outputs, printed once as lists
@@ -669,7 +678,7 @@ each value's memory as EXPR counts it (`ExprValue::memory_size`), the spellings 
 list elements keep (which that count leaves out), and a JSON value's size for every scalar in
 it, which bounds the tree `--output json|yaml` builds from them, in run order; from the first that does not
 fit, nothing later is kept. In a loop with a `parameterSpace`, each strand that ends, with
-or without iterations, is charged `job::strand_charge(1, 0)` (8,192 bytes, the measured worst cost of a strand with
+or without iterations, is charged `job::strand_charge(1, 0, 0)` (8,192 bytes, the measured worst cost of a strand with
 one iteration, [../model/job-creation.md](../model/job-creation.md) § Loops, Limits), and
 each copy of an iteration's strand label counts with its instances: one in each instance's
 name and one in its `strand` field, and two for the iteration (its record and its

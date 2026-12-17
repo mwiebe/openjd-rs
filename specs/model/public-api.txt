@@ -1525,6 +1525,7 @@ impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepEnvironmen
 pub fn openjd_model::job::StepEnvironmentStatuses::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::StepInputs
 impl openjd_model::job::StepInputs
+pub fn openjd_model::job::StepInputs::add_loop_outputs(&mut self, &openjd_model::job::Loop, openjd_model::job::LoopProducerState<'_>) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::StepInputs::add_loop_producer(&mut self, &openjd_model::job::Loop, openjd_model::job::LoopProducerState<'_>) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::StepInputs::add_loop_producer_within(&mut self, &openjd_model::job::Loop, openjd_model::job::LoopProducerState<'_>, core::option::Option<usize>) -> core::result::Result<(), openjd_model::error::ModelError>
 pub fn openjd_model::job::StepInputs::add_producer(&mut self, &openjd_model::job::Step, openjd_model::job::ProducerState<'_>) -> core::result::Result<(), openjd_model::error::ModelError>
@@ -1595,13 +1596,15 @@ pub fn openjd_model::job::SupersedingEnvironment::serialize<__S>(&self, __S) -> 
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::SupersedingEnvironment
 pub fn openjd_model::job::SupersedingEnvironment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub const openjd_model::job::STRAND_BYTES: u128
+pub const openjd_model::job::STRAND_ELEMENT_BYTES: u128
 pub const openjd_model::job::STRAND_LABEL_CHARS: usize
 pub const openjd_model::job::STRAND_LABEL_VALUE_CHARS: usize
-pub const openjd_model::job::STRAND_VALUE_BYTES: u128
+pub const openjd_model::job::STRAND_VALUE_COPIES: u128
 pub const openjd_model::job::TASK_FAILED_FLAG_BYTES: u128
 pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
-pub fn openjd_model::job::strand_charge(u64, u64) -> u128
+pub fn openjd_model::job::strand_charge(u64, u64, u128) -> u128
 pub fn openjd_model::job::strand_label(&openjd_model::types::TaskParameterSet) -> alloc::string::String
+pub fn openjd_model::job::strand_parameter_value_bytes(&openjd_model::job::StepParameterSpace) -> core::result::Result<u128, openjd_model::error::ModelError>
 pub fn openjd_model::job::task_failed_fits(&openjd_model::job::Step, core::option::Option<usize>) -> bool
 pub type openjd_model::job::MapPath<'a, E> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<openjd_expr::value::ExprValue, E>
 pub mod openjd_model::outputs

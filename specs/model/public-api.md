@@ -1857,6 +1857,8 @@ pub const job::TASK_FAILED_FLAG_BYTES: u128 = 512;
 pub fn job::task_failed_fits(producer: &Step, max_eval_memory_bytes: Option<usize>) -> bool;
 
 #[derive(Debug, Clone, Default)]
+/// Each producer's values are shared between clones (an `Arc`), so a clone
+/// costs a pointer per producer.
 pub struct job::StepInputs { /* private */ }
 
 impl job::StepInputs {
@@ -1926,6 +1928,12 @@ impl job::StepInputs {
     /// memory limit, as add_producer_within refuses a Step's.
     pub fn add_loop_producer_within(&mut self, producer: &Loop,
         state: LoopProducerState<'_>, max_eval_memory_bytes: Option<usize>)
+        -> Result<(), ModelError>;
+    /// A loop's outputs alone, for Succeeded or Given, checked as
+    /// add_loop_producer checks them: its TaskParam lists are not built,
+    /// and those already held are kept (StrandsKnown later keeps the
+    /// outputs), for a caller that builds the lists only for a reader.
+    pub fn add_loop_outputs(&mut self, producer: &Loop, state: LoopProducerState<'_>)
         -> Result<(), ModelError>;
     /// The concrete value of `Steps.<Step>.<Member>.<Name>` (or
     /// `Steps.<Step>.TaskFailed`); `null` for any
@@ -2178,13 +2186,20 @@ pub fn job::strand_label(parameters: &TaskParameterSet) -> String;
 pub const job::STRAND_LABEL_VALUE_CHARS: usize = 64;
 pub const job::STRAND_LABEL_CHARS: usize = 256;
 
-/// The charge per strand and per value of a list over the strands, in
-/// bytes (see job-creation.md § Loops, Limits).
+/// The charge per strand, per element of a list over the strands, and the
+/// copies of a strand's loop parameter values charged at their size
+/// (see job-creation.md § Loops, Limits).
 pub const job::STRAND_BYTES: u128 = 8192;
-pub const job::STRAND_VALUE_BYTES: u128 = 2048;
-/// strands × (STRAND_BYTES + values_per_strand × STRAND_VALUE_BYTES),
-/// saturating: the one charge for strands.
-pub fn job::strand_charge(strands: u64, values_per_strand: u64) -> u128;
+pub const job::STRAND_ELEMENT_BYTES: u128 = 2048;
+pub const job::STRAND_VALUE_COPIES: u128 = 12;
+/// strands x (STRAND_BYTES + elements x STRAND_ELEMENT_BYTES)
+/// + STRAND_VALUE_COPIES x parameter_value_bytes, saturating: the one
+/// charge for strands.
+pub fn job::strand_charge(strands: u64, elements_per_strand: u64,
+    parameter_value_bytes: u128) -> u128;
+/// The memory_size of every strand's loop parameter values together.
+pub fn job::strand_parameter_value_bytes(space: &StepParameterSpace)
+    -> Result<u128, ModelError>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum job::BoundaryOutcome {
