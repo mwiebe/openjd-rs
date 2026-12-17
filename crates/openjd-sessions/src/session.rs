@@ -50,7 +50,6 @@ use crate::daemon::{
 };
 use crate::embedded_files::{EmbeddedFiles, EmbeddedFilesScope};
 use crate::host_ports::HostPorts;
-use crate::subprocess::PidSlot;
 
 /// Notify period (in seconds) of the cross-user helper cancel command that
 /// [`Session::cancel_action`] or [`SessionCancelHandle::cancel`] sends after
@@ -871,6 +870,9 @@ pub struct Session {
     /// Kept after the daemon's Environment is exited, since the Session has
     /// failed (Template Schemas §4.6 item 5).
     daemon_failure: Option<(String, String)>,
+    /// The last action's end was taken once a daemon was FAILED, and failed
+    /// it though it had succeeded (§4.6 item 5), rather than a cancel.
+    failed_at_end_by_daemon: bool,
     /// The first daemon that became FAILED, `(Environment, reason)`, as its
     /// supervisor records it: a Service Session's `onRun` driver watches it
     /// (§4.6 item 11).
@@ -959,6 +961,7 @@ impl Session {
             host_ports: HostPorts::new(),
             daemon_changes: Arc::new(tokio::sync::watch::channel(0).0),
             daemon_failure: None,
+            failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
             daemon_redactions: Default::default(),
         }
@@ -1250,6 +1253,7 @@ impl Session {
             host_ports: HostPorts::new(),
             daemon_changes: Arc::new(tokio::sync::watch::channel(0).0),
             daemon_failure: None,
+            failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
             daemon_redactions: Default::default(),
         })
@@ -1288,8 +1292,12 @@ impl Session {
     /// §4.6 item 6), before exiting them one by one with
     /// [`exit_environment`](Self::exit_environment). From now on their
     /// daemons are not supervised: a daemon that is not READY is canceled at
-    /// once, a pending relaunch is dropped, and nothing a daemon does is a
-    /// failure. A READY daemon runs on until its Environment is exited. The
+    /// once, a pending relaunch is dropped, and nothing a daemon does that
+    /// the runtime learns of afterwards is a failure; a daemon whose process
+    /// had already exited when this is called is FAILED (with no restarts
+    /// left), though the runtime learns of the exit only afterwards
+    /// (`specs/sessions/daemons.md` "Exit timing"). A READY daemon runs on
+    /// until its Environment is exited. The
     /// daemons of the Environments entered before `identifier` stay
     /// supervised. [`exit_environment`](Self::exit_environment) does this
     /// for the Environment it exits; call this first when exiting several,
@@ -2439,9 +2447,16 @@ impl Session {
                 // FAILED canceled this onEnter; say so.
                 self.note_daemon_failure_on_action();
                 let reason = match self.failed_daemon() {
+                    // Canceled by the daemon's failure, or failed at its end
+                    // because the daemon was FAILED by then (§4.6 item 5).
                     Some((environment, reason)) => format!(
-                        "{}; canceled: {} is FAILED: {reason}",
+                        "{}; {}{} is FAILED: {reason}",
                         format_exit_code(result.exit_code),
+                        if self.failed_at_end_by_daemon {
+                            ""
+                        } else {
+                            "canceled: "
+                        },
                         daemon_subject(&environment)
                     ),
                     None => format_exit_code(result.exit_code),
@@ -3738,7 +3753,21 @@ impl Session {
 
         // If the action was canceled but mark_action_failed is set,
         // report it as Failed instead of Canceled (matches Python behavior)
-        let final_state = if self.cancel.lock().mark_failed && r.state == ActionState::Canceled {
+        self.failed_at_end_by_daemon = false;
+        let (mark_failed, daemon_cancels) = {
+            let shared = self.cancel.lock();
+            (shared.mark_failed, shared.cancel_on_daemon_failure)
+        };
+        let final_state = if mark_failed && r.state == ActionState::Canceled {
+            ActionState::Failed
+        } else if daemon_cancels
+            && r.state == ActionState::Success
+            && self.failed_daemon().is_some()
+        {
+            // RFC 0014 (§4.6 item 5): a Task or onEnter whose end is taken
+            // once a daemon is FAILED fails, though it ended before the
+            // daemon's owner could cancel it.
+            self.failed_at_end_by_daemon = true;
             ActionState::Failed
         } else {
             r.state
@@ -4620,6 +4649,17 @@ impl Session {
     }
 }
 
+/// Log a daemon owner's task that ended other than by returning.
+fn log_owner_end(environment: &str, r: Result<(), tokio::task::JoinError>) {
+    if let Err(e) = r {
+        log::error!(
+            target: "openjd.sessions",
+            "{} owner task failed: {e}",
+            daemon_subject(environment)
+        );
+    }
+}
+
 /// RFC 0014 (`ENV_DAEMON`): the parts of the daemon runtime that need the
 /// Session itself. The supervisor of each daemon is in `daemon.rs`.
 impl Session {
@@ -4656,13 +4696,28 @@ impl Session {
         }
     }
 
-    /// The first daemon seen FAILED, `(Environment, reason)`, if any.
+    /// The first daemon seen FAILED, `(Environment, reason)`, if any, read
+    /// through each daemon's [`DaemonHandle::supervision`]. The reason is
+    /// the daemon's current one while its owner runs, which may refine it
+    /// (`specs/sessions/daemons.md` "State and reason").
     pub(crate) fn failed_daemon(&self) -> Option<(String, String)> {
-        self.daemon_failure.clone().or_else(|| {
-            self.daemons.iter().find_map(|d| match d.supervision() {
-                Supervision::Failed { reason } => Some((d.environment.clone(), reason)),
-                _ => None,
-            })
+        if let Some((environment, reason)) = &self.daemon_failure {
+            let current = self
+                .daemons
+                .iter()
+                .filter(|d| &d.environment == environment)
+                .find_map(|d| match d.supervision() {
+                    Supervision::Failed { reason } => Some(reason),
+                    _ => None,
+                });
+            return Some((
+                environment.clone(),
+                current.unwrap_or_else(|| reason.clone()),
+            ));
+        }
+        self.daemons.iter().find_map(|d| match d.supervision() {
+            Supervision::Failed { reason } => Some((d.environment.clone(), reason)),
+            _ => None,
         })
     }
 
@@ -4769,7 +4824,9 @@ impl Session {
                 .iter()
                 .position(|state| matches!(state, Supervision::Reenter { .. }))
             {
-                self.reenter_daemon_environment(index).await?;
+                if let Some(canceled) = self.reenter_daemon_environment(index).await? {
+                    return Ok(canceled);
+                }
                 continue;
             }
             let Some(holding) = states
@@ -4838,21 +4895,83 @@ impl Session {
 
     /// §4.6 item 4's re-entry: the daemon at `index` exited before it was
     /// READY since the Session entered its Environment, which declares
-    /// ports, and a restart remains. Exit the Environment (its `onExit`)
-    /// and enter it again (its `onEnter`, new port numbers, its variables,
-    /// `let` and embedded files resolved again), under the same identifier,
-    /// with the restarts used so far.
-    async fn reenter_daemon_environment(&mut self, index: usize) -> Result<(), SessionError> {
+    /// ports, and a restart remains. Wait for its owner to end (it ends
+    /// once the old instance's reader, check and drain have ended), then
+    /// exit the Environment (its `onExit`) and enter it again (its
+    /// `onEnter`, new port numbers, its variables, `let` and embedded files
+    /// resolved again), under the same identifier, with the restarts used
+    /// so far, as the owner's final snapshot gives them. The wait is an
+    /// action of the Session's, as the gate's is: a cancel through its
+    /// cancel slot or cancel handle, or of the Session-wide token, stops the
+    /// re-entry and returns [`DaemonGate::Canceled`]; so does a final state
+    /// of Stopping (the Session-wide cancel, or `kill_now`).
+    async fn reenter_daemon_environment(
+        &mut self,
+        index: usize,
+    ) -> Result<Option<DaemonGate>, SessionError> {
         let mut daemon = self.daemons.remove(index);
+        // The wait for the owner to end, under the cancel slot: a cancel's
+        // time limit kills the old instance's process trees.
+        let token = self.new_action_cancel_token();
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(None);
+        let gate = self.cancel.set_action(token.clone(), cancel_tx);
+        let mut canceled = false;
+        let mut limits_open = true;
+        let mut join = daemon.join.take();
+        while let Some(handle) = join.as_mut() {
+            let limit = tokio::select! {
+                biased;
+                r = handle => {
+                    log_owner_end(&daemon.environment, r);
+                    break;
+                }
+                () = token.cancelled(), if !canceled => {
+                    canceled = true;
+                    *cancel_rx.borrow_and_update()
+                }
+                r = cancel_rx.changed(), if canceled && limits_open => match r {
+                    Ok(()) => *cancel_rx.borrow_and_update(),
+                    Err(_) => {
+                        limits_open = false;
+                        None
+                    }
+                },
+            };
+            if canceled {
+                // The re-entry is dropped: the owner is told to stop, and a
+                // cancel's time limit kills what is left of the old
+                // instance.
+                daemon.stop();
+            }
+            if let Some(limit) = limit {
+                daemon.kill_after(limit);
+            }
+        }
+        drop(gate);
+        let mark_failed = self.cancel.lock().mark_failed;
+        self.cancel.reset();
+        let last = daemon.published();
+        if canceled || matches!(last, Supervision::Stopping) {
+            self.daemons.insert(index, daemon);
+            session_log!(
+                info,
+                &self.session_id,
+                LogContent::PROCESS_CONTROL,
+                "Canceled while waiting to enter Environment '{}' again",
+                self.daemons[index].environment
+            );
+            return Ok(Some(DaemonGate::Canceled { mark_failed }));
+        }
         let Supervision::Reenter {
             restarts_used,
             reason,
-        } = daemon.supervision()
+        } = last
         else {
+            // The owner ended in another state: the gate's next pass reads
+            // it from the handle, put back.
             self.daemons.insert(index, daemon);
-            return Ok(());
+            return Ok(None);
         };
-        daemon.stop_and_wait().await;
         let identifier = daemon.identifier.clone();
         let environment = daemon.environment.clone();
         let os_env_vars = daemon.os_env_vars.clone();
@@ -4865,7 +4984,7 @@ impl Session {
                 environment,
                 format!("{reason}; its Environment cannot be entered again, since an Environment was entered after it"),
             ));
-            return Ok(());
+            return Ok(None);
         }
         let Some(env) = self.environments.get(&identifier).cloned() else {
             return Err(SessionError::UnknownEnvironment { identifier });
@@ -4894,11 +5013,11 @@ impl Session {
             restarts_used,
         )
         .await
-        .map(|_| ())
+        .map(|_| None)
     }
 
-    /// Cancel the daemon of the Environment `identifier`, if it has one, and
-    /// wait for it to stop (§4.6 item 6), before its `onExit`.
+    /// Stop the daemon of the Environment `identifier`, if it has one, and
+    /// wait for its owner to end (§4.6 item 6), before its `onExit`.
     async fn stop_daemon(&mut self, identifier: &EnvironmentIdentifier) {
         let Some(index) = self
             .daemons
@@ -4909,17 +5028,17 @@ impl Session {
         };
         let mut daemon = self.daemons.remove(index);
         if let Supervision::Failed { reason } = daemon.supervision() {
-            // The Session failed with it, and stays failed.
+            // The Session failed with it, and stays failed, even if this
+            // future is dropped before the owner ends.
             self.daemon_failure
                 .get_or_insert((daemon.environment.clone(), reason));
         }
         // The stop is the action the exit runs now: a cancel through the
         // cancel slot or a `SessionCancelHandle` reaches it. The daemon is
         // being canceled with its own cancelation method already, so only a
-        // cancel's time limit matters: with one, the daemon's process trees
-        // are killed when it ends (at once for an urgent cancel), as a
-        // cancel's limit ends any action's notify period.
-        let killer = daemon.killer();
+        // cancel's time limit matters: the owner kills the daemon's process
+        // trees once it passes (at once for an urgent cancel), as a cancel's
+        // limit ends any action's notify period.
         let token = self.new_action_cancel_token();
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(None);
         let _gate = self.cancel.set_action(token.clone(), cancel_tx);
@@ -4932,22 +5051,17 @@ impl Session {
             }
         }
         let _reset = ResetSlot(&self.cancel);
-        let state_rx = daemon.state_rx.clone();
+        daemon.stop();
         let environment = daemon.environment.clone();
-        let stop = daemon.stop_and_wait();
-        tokio::pin!(stop);
         let mut canceled = false;
         let mut limits_open = true;
-        let mut kill_at: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
-        let mut deadline: Option<tokio::time::Instant> = None;
-        loop {
+        let mut join = daemon.join.take();
+        while let Some(handle) = join.as_mut() {
             let limit = tokio::select! {
                 biased;
-                () = &mut stop => break,
-                () = async { kill_at.as_mut().expect("guarded").await }, if kill_at.is_some() => {
-                    kill_at = None;
-                    killer.kill_now();
-                    continue;
+                r = handle => {
+                    log_owner_end(&environment, r);
+                    break;
                 }
                 () = token.cancelled(), if !canceled => {
                     canceled = true;
@@ -4963,22 +5077,13 @@ impl Session {
                 },
             };
             if let Some(limit) = limit {
-                let at = tokio::time::Instant::now() + limit;
-                if deadline.is_none_or(|d| at < d) {
-                    deadline = Some(at);
-                    if limit.is_zero() {
-                        killer.kill_now();
-                    } else {
-                        kill_at = Some(Box::pin(tokio::time::sleep_until(at)));
-                    }
-                }
+                daemon.kill_after(limit);
             }
         }
-        // A daemon that exited before its Environment's exit began is FAILED
-        // by its supervisor during the stop (§4.6 items 3 and 6); the
-        // Session fails with it, as for one FAILED before.
-        let last = state_rx.borrow().clone();
-        if let Supervision::Failed { reason } = last {
+        // A daemon that exited before the owner acted on the stop is FAILED
+        // by it during the stop (§4.6 items 3 and 6): the Session fails with
+        // it, as for one FAILED before.
+        if let Supervision::Failed { reason } = daemon.published() {
             self.daemon_failure.get_or_insert((environment, reason));
         }
     }
@@ -5282,13 +5387,11 @@ impl Session {
                 ..self.detached_runner_factory()
             },
             parent_token: self.cancel.parent_token.clone(),
-            earlier: self.daemons.iter().map(|d| d.state_rx.clone()).collect(),
+            earlier: self.daemons.iter().map(DaemonHandle::watcher).collect(),
             changes: self.daemon_changes.clone(),
             failed: self.daemon_failed.clone(),
             main_cancel: self.cancel_handle(),
             restarts_used,
-            run_pid: PidSlot::default(),
-            check_pid: PidSlot::default(),
             redactions: self.daemon_redactions.clone(),
         };
         let handle = spawn_supervisor(identifier.clone(), spec, ctx, os_env_vars.cloned());

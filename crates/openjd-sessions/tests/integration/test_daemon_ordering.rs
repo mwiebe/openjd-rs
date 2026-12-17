@@ -62,8 +62,9 @@
 //!    the exit, after a longer block.
 //! 5. **Floods** on both runtimes, beside `test_daemons`'s flood tests.
 //!
-//! A test that fails with this prototype's daemon runtime is `#[ignore]`d
-//! with the case that fails; see `specs/sessions/daemons.md`.
+//! The rule they test is in `specs/sessions/daemons.md` "Exit timing":
+//! where the runtime can ask the kernel, an exit is taken first whenever it
+//! has happened by the time the runtime acts.
 #![cfg(unix)]
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -189,8 +190,14 @@ fn is_ready(state: &Option<DaemonState>) -> bool {
 }
 
 /// The reason of a FAILED daemon, after waiting for it to fail.
+/// The reason of a FAILED daemon. The state is decided when the runtime
+/// sees the exit, and the reason once the lines read with the exit have
+/// been taken (specs/sessions/daemons.md "State and reason"), so the reason
+/// is read a moment after the state.
 async fn failure_reason(s: &Session, id: &str) -> String {
-    match settle(s, id, is_failed).await {
+    let _ = settle(s, id, is_failed).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    match s.daemon_state(id) {
         Some(DaemonState::Failed { reason }) => reason,
         other => panic!("the daemon is not FAILED: {other:?}"),
     }
@@ -241,7 +248,7 @@ fn session_with_token(root: &TempDir, token: CancellationToken) -> Session {
 const READY: &str = "echo 'openjd_service_ready: up'";
 
 /// Generate the three tests of one row of the matrix from `$row`, each
-/// with its own attributes (an `#[ignore]` for a case that fails).
+/// with its own attributes.
 macro_rules! matrix_row {
     ($row:ident: $(#[$a:meta])* $x_first:ident, $(#[$b:meta])* $exit_first:ident,
      $(#[$c:meta])* $together:ident) => {
@@ -419,12 +426,8 @@ async fn ready_line(order: Order) {
 }
 
 matrix_row!(ready_line:
-    #[ignore = "known to fail: the ready line written before the exit and read after it is \
-                ignored, so the daemon is re-entered"]
     ready_line_x_first,
     ready_line_exit_first,
-    #[ignore = "known to fail: the ready line written with the exit is ignored, so the daemon \
-                is re-entered"]
     ready_line_together);
 
 /// The first instance of [`openjd_fail_line`]'s daemon, as
@@ -560,8 +563,6 @@ async fn session_cancel(order: Order) {
 }
 
 call_row!(session_cancel:
-    #[ignore = "known to fail: the Session-wide cancel is taken before an exit the runtime \
-                has not yet acted on, so the daemon reads STOPPING, not FAILED"]
     a_session_cancel_after_an_unseen_exit_finds_it_failed);
 
 /// The later instance of a daemon with a restart: READY 0.3 s after its
@@ -591,8 +592,6 @@ async fn task_gate(order: Order) {
 }
 
 call_row!(task_gate:
-    #[ignore = "known to fail: the gate reads the stale READY and the Task starts beside the \
-                exited daemon"]
     a_task_gate_after_an_unseen_exit_waits_for_the_relaunch);
 
 /// X = a later daemon's launch, due when its Environment's `onEnter` ends
@@ -653,14 +652,8 @@ async fn task_end(order: Order) {
 }
 
 matrix_row!(task_end:
-    #[ignore = "known to fail: the Task's end is taken before the daemon's FAILED, so it \
-                succeeds"]
     task_end_x_first,
-    #[ignore = "known to fail: the Task's end is taken before the daemon's FAILED, so it \
-                succeeds"]
     task_end_exit_first,
-    #[ignore = "known to fail: the Task's end is taken before the daemon's FAILED, so it \
-                succeeds"]
     task_end_together);
 
 // ── 2. Pairs of the daemon's own events ─────────────────────────────
@@ -669,7 +662,6 @@ matrix_row!(task_end:
 /// waiting when the blocked runtime runs again: READY wins, as the line
 /// came first.
 #[tokio::test]
-#[ignore = "known to fail: the deadline is taken before the waiting ready line, which the run reads only after the timers, so the daemon is FAILED"]
 async fn a_ready_line_and_the_readiness_deadline_at_one_poll_make_it_ready() {
     let root = TempDir::new().unwrap();
     let mut s = session(&root);
@@ -726,7 +718,6 @@ async fn a_probe_success_and_the_readiness_deadline_at_one_poll_make_it_ready() 
 /// 1 s (`healthIntervalSeconds: 1`, `failureThreshold: 1`), both waiting
 /// when the blocked runtime runs again: no heartbeat is missed.
 #[tokio::test]
-#[ignore = "known to fail: the deadline is taken before the waiting heartbeat line, which the run reads only after the timers, so the daemon is UNHEALTHY"]
 async fn a_heartbeat_line_and_its_deadline_at_one_poll_miss_nothing() {
     let root = TempDir::new().unwrap();
     let mut s = session(&root);
@@ -938,8 +929,6 @@ async fn a_session_cancel_while_the_gate_waits_to_re_enter_stops_the_re_entry() 
 /// across both. The daemon is FAILED when the Task's end is
 /// taken, so the Task fails (item 5).
 #[tokio::test]
-#[ignore = "known to fail: the Task's end is taken before the daemon's FAILED, so it \
-            succeeds"]
 async fn a_task_that_ends_after_its_daemon_exited_fails() {
     let root = TempDir::new().unwrap();
     let mut s = session(&root);
