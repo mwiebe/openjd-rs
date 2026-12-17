@@ -2000,7 +2000,7 @@ It is `None` when the Tasks were not known by then, which includes every
 failure of the enablement or Task enumeration group, and for a caller error.
 `advance_body_step_binding` sets it by the same rule, for the caller to swap
 into `iteration.steps`, except for the loop memory limit and an internal
-error: the limit is checked once the instance's groups have all evaluated, so
+error storing the instance's `Loop.*` path values: the limit is checked once the instance's groups have all evaluated, so
 there is no partly bound instance to give, and nothing reads an instance of a
 loop that has failed. `start_iteration` never sets it, since the iteration it
 fails is not created. Its `Display` is `Step '<name>' failed in its
@@ -2308,7 +2308,8 @@ earlier one) keeps them known (RFC 0013 §Loop binding): its `known_before_failu
 `KnownBeforeFailure::Loop`, the loop `PendingInputs` with its strand enumeration group
 `Known` and its start group `Waiting`, which the caller swaps in so its `TaskParam`
 lists (`LoopProducerState::StrandsKnown`) stay available. It is `None` for a failure
-of an earlier group, for a loop without a `parameterSpace`, and for a caller error.
+of an earlier group, for a loop without a `parameterSpace`, for an internal error in
+building the bound loop, and for a caller error.
 Called on a bound or skipped loop it returns it unchanged. `create_job` evaluates nothing of a body Step,
 including the carried-forward checks it runs for every other Step: those are evaluation,
 found when iteration 0 starts (RFC 0013 Open Question 6). A body Step's Tasks are not

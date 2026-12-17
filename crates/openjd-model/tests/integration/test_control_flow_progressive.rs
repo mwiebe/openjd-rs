@@ -2304,3 +2304,30 @@ fn a_host_selection_let_failure_keeps_the_tasks_known() {
     };
     assert_eq!(p.host_requirements, waiting(&[]));
 }
+
+/// The `let` pass after every group is known fails only when the inputs
+/// changed between calls, which the caller must not do; the Step it keeps
+/// still has its failed remaining group waiting.
+#[test]
+fn a_final_let_pass_failure_keeps_the_failed_group_waiting() {
+    let template = p_q_c_script(
+        "    let: ['r = fail(\"neg\") if Steps.Q.Output.Gpu < 0 else 1']\n",
+        "{actions: {onRun: {command: echo, args: ['{{r}}']}}}",
+    );
+    let f = Fixture::new(&template, &[]);
+    let mut job = f.job();
+    f.advance(&mut job, "C", |j| gpu_is(j, 1), 0).unwrap();
+    let err = f
+        .advance(&mut job, "C", |j| both(j, 2, -1), 0)
+        .expect_err("`r` fails with the changed Gpu");
+    assert_eq!(err.group, MaterializationGroup::Remaining);
+    let Some(KnownBeforeFailure::Step(c)) = err.known_before_failure else {
+        panic!("no Step with known Tasks: {:?}", err.known_before_failure);
+    };
+    assert_eq!(c.tasks_known(), Some(2));
+    let StepBinding::PendingInputs(p) = &c.binding else {
+        panic!("{:?}", c.binding);
+    };
+    assert!(p.host_requirements.is_known());
+    assert_eq!(p.remaining, waiting(&[]));
+}
