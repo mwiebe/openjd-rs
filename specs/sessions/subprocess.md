@@ -175,14 +175,25 @@ and health checks ([service-session.md](service-session.md)), on a current-threa
 units) is spent, so an action that writes little output never yields because of it.
 
 When `SubprocessConfig::pid_slot` is set, the process's id is recorded in it (`PidSlot`,
-`PidState::Running`) from the spawn until the process has been waited for, or the future is
-dropped. `recorded_process_exited` then tells whether that process has exited without
-waiting for it: on POSIX a `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`, which leaves the
-exit for this loop's own wait to collect; on Windows its exit code is not `STILL_ACTIVE` (a
-process that cannot be opened or queried reads as exited, which at worst holds a verdict for
-nothing, up to the hold's cap). A Service's `onRun` driver uses it to tell an
-`onRun` that is draining the output of an exit from one that floods
-([service-session.md](service-session.md); `a_recorded_exit_is_seen_without_reaping_it`).
+`PidState::Running`) from the spawn until the process has been waited for; then the slot keeps
+the exit and its code (`PidState::Exited`) until another process is recorded in it. A future
+dropped before the wait kills the process tree and leaves the slot `Idle`. A slot marked
+`Killed` (`terminate_recorded`) kills a process recorded in it at once. Two functions ask
+whether the recorded process has exited without waiting for it, both through one kernel call
+(`wait_nowait`: on POSIX a `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`, which leaves the exit
+for this loop's own wait to collect, with the exit code from `si_status`; on Windows its exit
+code is not `STILL_ACTIVE`, a process that cannot be opened or queried reading as exited, and
+the code not read):
+
+- `recorded_process_exited`, which a Service's `onRun` driver uses to tell an `onRun` that is
+  draining the output of an exit from one that floods ([service-session.md](service-session.md);
+  `a_recorded_exit_is_seen_without_reaping_it`). A child the kernel no longer knows reads as
+  running: the run is its only waiter, and its slot says `Exited` once it has waited, which at
+  worst holds a verdict for nothing, up to the hold's cap.
+- `recorded_exit`, which a daemon's owner and every reader of a daemon's state use
+  ([daemons.md](daemons.md#the-state-machine)): a recorded child the kernel no longer knows
+  reads as exited, with its code unknown, since only an exit lets it be reaped. With the slot's
+  kept exit, once any caller has seen the exit every later one does too.
 
 ### 64KB Line Length Limit
 

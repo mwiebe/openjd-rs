@@ -15,13 +15,16 @@ the constraints), §4.6.1 `<EnvironmentDaemonPort>`, §4.6.2 `<EnvironmentDaemon
 
 The code is in two places:
 
-- `src/daemon.rs`: the **supervisor** of one daemon, a tokio task of its own
-  (`spawn_supervisor`), which launches the daemon's instances with the onRun driver of
-  `src/supervised.rs` (the one a Service's `onRun` uses), applies the health check, relaunches
-  an instance that failed while restarts remain, and publishes the daemon's state
-  (`Supervision`). `DaemonState` is the public form.
+- `src/daemon.rs`: the **owner** of one daemon, a tokio task of its own
+  (`spawn_supervisor`, `DaemonOwner`), which launches the daemon's instances, each through a
+  reader task of its own, applies the health check with the pieces a Service's `onRun`
+  driver uses (`HealthTracker`, `start_probe`, `drive_health_check` in
+  `src/service_session.rs`), relaunches an instance that failed while restarts remain, and
+  publishes the daemon's state (`DaemonSnapshot`). Every decision is made by one state
+  machine, `Core`, and every reader reads the state through `effective`.
+  `Supervision` is the state's internal form and `DaemonState` its public form.
 - `src/session.rs`: everything that needs the `Session` itself: allocating the daemon's
-  ports, resolving its actions, starting its supervisor, the wait for the daemons to be READY,
+  ports, resolving its actions, starting its owner, the wait for the daemons to be READY,
   the re-entry of an Environment whose daemon failed before it was READY, and stopping a daemon
   before its Environment's `onExit`.
 
@@ -73,94 +76,174 @@ The code is in two places:
      later Environment (item 1).
 
    A resolution failure fails the action (`fail_action_setup`), and no daemon is supervised.
-5. **Starts the supervisor**, which launches the first instance as soon as every daemon of an
+5. **Starts the owner**, which launches the first instance as soon as every daemon of an
    Environment entered before this one is READY. The call returns; the daemon is supervised
    until the Session begins to exit the Environment.
 
-## The supervisor
+## The owner
 
-One `supervise` task per daemon. Its loop:
+One `DaemonOwner` task per daemon, and per entry of its Environment. While the runtime runs,
+it is the only party that cancels the daemon's instance (apart from `cleanup` and `Drop`,
+below) and the only one that decides on its exit.
 
-1. Wait until no earlier daemon holds the Session back (`wait_for_earlier`, item 2: a launch
-   or relaunch stays pending until every earlier daemon is READY). The wait reads every
-   earlier state at once; an earlier daemon that is FAILED, or the start of the exit, drops
-   the pending launch, and the daemon reads `Stopping`.
-2. Launch an instance (`run_instance`): a runner from the Session's `DetachedRunnerFactory`,
-   with its own cancel slot and, in a cross-user Session, its own helper process, so the
-   instance runs concurrently with the Session's actions. The health check's
-   `onDaemonHealthCheck` gets another such runner. Both runners tag every line with
-   `<Environment> <action>`, such as `[AssetCache onDaemonRun]` (item 8), write no
-   `cancel_info.json` on a `NOTIFY_THEN_TERMINATE` cancel
-   (`ScriptRunnerBase::write_cancel_info`, item 8), collect no stdout whatever
-   `debug_collect_stdout` says, honor `openjd_redacted_env` by the Environment's own document
-   profile, and record their process id in a slot of the daemon's handle
-   (`SubprocessConfig::pid_slot`; see [Exit](#exit)). They run as daemon processes
-   (`SubprocessConfig::daemon_process`,
-   [subprocess.md](subprocess.md#daemon-processes-daemon_process)): their exit is watched on
-   its own, not inferred from the end of their output, so a daemon may redirect its output
-   (`exec > daemon.log`) and go on running, and one that exits while a child holds its output
-   open has exited (item 2: the child's later ready line does not make it READY); when one
-   exits, the rest of its process group is killed. The run returns at the exit, so the driver
-   and the supervisor see the exit when it happens, whatever a child does with the output: what
-   was written by the time the exit is seen (the bytes in the reader's buffer and the pipe, at
-   most 65536 lines, ending at a newline) is read as output from before the exit, and what
-   a child writes later goes
-   to a drain task (`SubprocessConfig::after_exit_drain`) that, for at most 1 s, logs and
-   redacts each line and honors nothing but `openjd_redacted_env`. The onRun driver
-   (`supervised::drive_run`) is given:
-   - the subject `Environment '<name>' daemon` for its log lines;
-   - `honor_status_messages: false`: `openjd_progress` and `openjd_status` are logged and
-     ignored, as are `openjd_env`, `openjd_unset_env` and `openjd_redacted_env`, whose value is
-     appended at once (`redaction_sink`) to the Session's live list of values to redact
-     (`LiveRedactions`, a `RedactionLog` that keeps each value once). Every action of the
-     Session, the running Task, an `onExit` and the other daemons included, reads that list
-     as it filters each line of output (`ActionFilter::set_live_redactions`), so the value is
-     redacted from the next line any action prints (item 7), and `Session::redact` reads it
-     too. Every action's filter puts the value of an `openjd_redacted_env` it filters (a
-     Task's or an `onEnter`'s) on the same list as it filters the line, before the message
-     reaches the Session, so it is redacted from a running daemon's next line as well. The values
-     `onDaemonHealthCheck` prints are added the same way when each invocation ends;
-   - `probe_stop`, fired when the exit begins (below);
-   - no callback: the daemon reports no action status.
-3. Observe the instance: READY publishes `Ready`. A readiness timeout (TimedOut) cancels the
-   instance. UNHEALTHY and `openjd_fail` are canceled by the driver. Each of these publishes
-   `Unready` at once, and so does an exit, so the gate holds again (item 4). At the exit,
-   which is the run's return, the driver stops probing (an `onDaemonHealthCheck` invocation
-   in flight is told to cancel, item 8) and returns without waiting for the check to end
-   (`RunDriverInputs::defer_check_join`), so nothing observed after the exit makes the daemon
-   READY or keeps it READY (item 2), and whether it was READY before it exited decides between
-   a relaunch and a re-entry.
-   The daemon's run is polled last in the driver's and the supervisor's loops, so an
-   output that floods cannot starve the other branches; and since an exit and another
-   event can then be ready at one poll, each decision that holds only while the process
-   runs asks the kernel first (`subprocess::recorded_process_has_exited`, POSIX `waitid`
-   with `WNOWAIT`, on the pid in the instance's `pid_slot`): a READY from a probe, a
-   readiness timeout and a missed heartbeat are not taken once the process has exited,
-   and an exit that begins after the process exited (`exiting` or `stop`) leaves the
-   instance's end a failure (item 3). The check answers only for a process this Session
-   started directly: a cross-user daemon runs under the helper, records no pid, and keeps
-   the order it sees.
-4. At the instance's exit, unless the exit had begun, it has failed (item 3). With no
-   restarts left (`maxRestarts`, counted per entry of the Environment, re-entries included),
-   the daemon is `Failed` (`declare_failed`, the one place this is done): the supervisor
-   records the first failure of the Session (`daemon_failed`), publishes `Failed`, and
-   cancels the action registered in the Session's main cancel slot if that action is one a
-   FAILED daemon cancels (`SessionCancelHandle::cancel_for_daemon_failure`, item 5).
-   These decisions wait for nothing. Afterwards, and only to order what follows, the
-   supervisor waits for the old instance's health check to end its cancel (`finish_check`,
-   with its own cancelation method), before it ends in every case, so `exit_environment` and
-   the Environment's `onExit` follow it (item 6), and before a relaunch or re-entry, so two
-   instances' checks never run at once (item 8). Otherwise a restart is used, once that
-   check and the old instance's drain task have ended (the drain at most 1 s; the start of
-   the exit or the Session's cancel ends the wait for it, and the supervisor then ends), so
-   two instances' lines never interleave under one tag, and:
-   - when the instance exited before it was READY, it has not been READY since the Session
-     entered the Environment, and the Environment declares ports, the supervisor publishes
-     `Reenter` and ends: the Session enters the Environment again (item 4's re-entry);
-   - otherwise it relaunches in place, with the same actions, scope, ports and process
-     environment, after a pause of 250 ms (item 4 lets a runtime wait a short time; the pause
-     bounds how fast a daemon that exits at once is relaunched) and after the earlier daemons
-     are READY (step 1).
+### Each instance
+
+An instance is launched from `Pending` once no earlier daemon holds the Session back (item 2:
+a launch or relaunch stays pending until every earlier daemon is READY; an earlier daemon that
+is FAILED, or a control request, drops it). Before the step that launches it, the owner makes
+the instance's runner from the Session's `DetachedRunnerFactory`, with its own cancel slot
+and, in a cross-user Session, its own helper process, and the `onDaemonHealthCheck` runner of
+a `COMMAND` check the same way. Both runners tag every line with `<Environment> <action>`,
+such as `[AssetCache onDaemonRun]` (item 8), write no `cancel_info.json` on a
+`NOTIFY_THEN_TERMINATE` cancel (`ScriptRunnerBase::write_cancel_info`, item 8), collect no
+stdout whatever `debug_collect_stdout` says, honor `openjd_redacted_env` by the Environment's
+own document profile, and record their process id in a new slot for each instance
+(`DaemonSlots`, `SubprocessConfig::pid_slot`). The instance's cancel token and its check's are
+not children of the Session-wide token: the owner watches that token and cancels the instance
+itself. `onDaemonRun` runs without its own `timeout`; the owner resolves it and enforces it
+as a timer, so its cancel goes through the owner too.
+
+The instance's **reader** task runs `onDaemonRun` as a daemon process
+(`SubprocessConfig::daemon_process`, [subprocess.md](subprocess.md#daemon-processes-daemon_process)):
+its exit is watched on its own, not inferred from the end of its output, so a daemon may
+redirect its output (`exec > daemon.log`) and go on running, and one that exits while a child
+holds its output open has exited; when one exits, the rest of its process group is killed.
+The run returns at the exit: what was written by the time the exit is seen (the bytes in the
+reader's buffer and the pipe, at most 65536 lines, ending at a newline) is read as output from
+before the exit, and what a child writes later goes to a drain task
+(`SubprocessConfig::after_exit_drain`) that, for at most 1 s, logs and redacts each line and
+honors nothing but `openjd_redacted_env`. The reader sends its owner, on one ordered channel,
+`Spawned` after the run's first poll (which spawns the process before it reads anything),
+each `openjd_*` message as soon as the poll that read it returns, and the run's end; then it
+shuts its cross-user helper down. It decides nothing, and a flood of output spends its own
+cooperative budget, not the owner's. The channel holds at most 1024 events, and the reader
+forwards each message before it polls the run again, so a daemon whose output floods faster
+than the owner takes it is held back by its own pipe, as any action whose output is not read:
+the owner falls behind the output by at most the channel's capacity and what one poll of the
+run reads (at most 65536 lines at the exit). The owner takes up to 256 waiting messages in
+one step, after one kernel check.
+
+Messages: `openjd_fail` is a failure (rule F below); `openjd_service_ready` with a `STDOUT`
+check makes the daemon READY or is a heartbeat; `openjd_progress` and `openjd_status` are
+logged and ignored, as are `openjd_env`, `openjd_unset_env` and `openjd_redacted_env`, whose
+value goes at once on the Session's live list of values to redact (`LiveRedactions`, a
+`RedactionLog` that keeps each value once). Every action of the Session, the running Task, an
+`onExit` and the other daemons included, reads that list as it filters each line of output
+(`ActionFilter::set_live_redactions`), so the value is redacted from the next line any action
+prints (item 7), and `Session::redact` reads it too. Every action's filter puts the value of
+an `openjd_redacted_env` it filters (a Task's or an `onEnter`'s) on the same list as it
+filters the line, so it is redacted from a running daemon's next line as well. The values
+`onDaemonHealthCheck` prints are added when the check driver ends.
+
+### The state machine
+
+`Core` holds the daemon's phase and counters and decides every step; the owner feeds it one
+event per step and does what it returns (cancel the instance, stop probing, declare FAILED,
+start the pause, kill) after publishing. The phases, published as `Supervision`:
+
+| Phase | Published as | Meaning |
+| --- | --- | --- |
+| `Pending` | Unready | No instance; waiting for the daemons of earlier Environments (item 2) |
+| `Launching` | Unready | The reader is spawned; the process is not yet known to run |
+| `Probing` | Unready | The instance runs and is not READY |
+| `Ready` | Ready | The instance runs and is READY |
+| `Failing` | Unready | A failure was decided while it runs, with a restart left; it is being canceled |
+| `Draining` | Unready | It has exited; waiting for its reader, check and drain to end (item 8) |
+| `Paused` | Unready | The 250 ms pause before a relaunch (item 4) |
+| `Failed` | Failed | No restarts left (item 5); never left |
+| `Reenter` | Reenter | The Session must enter the Environment again (item 4) |
+| `Stopping` | Stopping | The exit began, or the Session was canceled, before a failure was counted |
+
+The rules:
+
+1. **One step.** First the kernel check: if the current instance's process id is recorded and
+   the kernel says it has exited (`subprocess::recorded_exit`, POSIX `waitid` with `WNOWAIT`;
+   the exit code from `si_status`), exit rule E applies. Then the event. Then the waiting
+   condition of the phase it is in, repeated while it holds. The kernel check, the decision
+   and the publication run while the owner holds the snapshot's write lock
+   (`watch::Sender::send_if_modified`), so a reader sees a step's decision whole.
+2. **Exit rule E.** In `Failing`, the exit is the end of the failure already decided:
+   `Draining`. In `Launching`, `Probing` or `Ready`, after `kill_now` (`killed`), `Stopping`;
+   otherwise a failure (item 3): with no restarts left, `Failed`; else a restart is used, and
+   the instance goes to `Draining`. Whether it is then re-entered or relaunched in place is
+   decided once its reader, check and drain have ended, so that the lines read with the exit
+   have been taken: re-entered when the Environment declares ports, no `openjd_fail` was
+   read with the exit, the process was started (a run that could not start had no port to
+   conflict on), and the daemon has not been READY since the Session entered the
+   Environment; relaunched in place otherwise. "Been READY since entry" is one flag
+   (`ready_since_entry`), set by every READY, every probe success and every ready line the
+   owner reads from any instance of the entry, whatever that instance's phase when it is
+   read (running, canceled for a failure, or with its exit: `Event::ReadySignal`), so the
+   decision does not depend on when the runtime read the line (Template Schemas §4.6 item 4).
+   One case is still decided by timing: a probe that has succeeded but whose result the owner
+   has not yet taken is dropped when the exit, or an `openjd_fail`, is taken first and
+   probing stops, so under load such an instance may be re-entered.
+3. **Failure rule F**, for a failure decided while the instance runs (`openjd_fail`, the
+   readiness timeout, `onDaemonRun`'s own timeout, UNHEALTHY): record the cause, cancel the
+   instance with its cancelation method, stop probing; with no restarts left `Failed`, else a
+   restart is used and the instance goes to `Failing` until its exit.
+4. **The start of the exit** (`BeginExit`, item 6) cancels an instance that is not READY and
+   goes to `Stopping`; a READY one goes to `Stopping` and runs on, unprobed, until `Stop`. A
+   pending launch or relaunch is dropped. Nothing taken afterwards is a failure.
+5. **Stopped events.** Once E has applied, the instance's later probe results, ready lines and
+   deadlines change nothing; an `openjd_redacted_env` value still goes on the live list, an
+   `openjd_fail` read with an unasked-for exit becomes the reason if no cause was decided
+   before, and a ready line read with it counts for the re-entry test of rule 2.
+6. **Ends.** `Failed` and `Stopping` end the owner's task once the reader and the check have
+   ended (the drain runs on, bounded, and no instance follows whose lines it could interleave
+   with); `Reenter` once the drain has ended too; `Draining` moves to `Paused` then.
+7. **Order of the owner's wait** (`next_raw`): the control requests first (the start of the
+   exit, the stop, a kill limit and its deadline, the Session-wide cancel), inside
+   `tokio::task::unconstrained`; then the reader's channel; then the probe result and the
+   timers, inside `unconstrained`; then the ends of the check and the drain; and in `Pending`
+   a change of an earlier daemon. After 64 reader events in a row the owner looks at the
+   timers before the next one, since a reader on another worker can keep the channel full
+   whatever the cooperative budget does. Before it takes a readiness or heartbeat deadline it
+   yields once and takes what the reader and the check driver have forwarded in the
+   meantime, at most 64 batches, so a ready line written, or a probe that succeeded, before
+   the deadline wins; a control request made in the meantime is taken before the deadline.
+   A control request is also taken before an event the owner already holds (a reader event
+   met while it collected a batch, or the end of a drain that was never started).
+
+## State and reason
+
+The state is decided in the step that sees the exit; the reason of a FAILED daemon may still
+be refined until the reader has ended, from the exit status to an `openjd_fail` line read with
+the exit. The Session's record of the first daemon failure (`daemon_failed`, which a Service
+Session's `onRun` driver watches) keeps the reason it had when it was recorded; `failed_daemon`
+reads the daemon's current reason while its owner runs.
+
+## Readers
+
+Every party that decides on a daemon's state, other than its owner, reads it through
+`effective`, which runs a copy of the same `Core` on the latest snapshot with the reader's own
+kernel check (made while the snapshot is borrowed) and, when the Session has asked for the
+start of the exit, that request: so a reader sees the state the owner's next step will
+publish, never READY for an instance the kernel says has exited, and never a FAILED the owner
+will not keep. The readers are the Session's gate before a Task, an Environment or an `onEnter`
+(`wait_for_daemons`), a later daemon's launch test, `failed_daemon` (and through it
+`refuse_after_daemon_failure`, `state()`, the reason of a failed `onEnter`) and `daemon_state`,
+which `openjd run` reads for its ERROR line. The exceptions are a Service Session's `onRun`
+driver, which is woken by the Session's record of the first failure, so a Service's own verdict
+and a daemon's failure ready at one poll are ordered by that driver's poll order; and the
+Session's read of the owner's final state after its task has ended (`DaemonHandle::published`,
+in `stop_daemon` and the re-entry), when there is no later step for `effective` to anticipate.
+
+The end of a Task or an `onEnter` (in `drive_action`, and the Service's `onEnter` in
+`ServiceSession::run_foreground_action`) is a reader too: an action a FAILED daemon cancels
+that ends `Success` while a daemon reads as FAILED fails (item 5), though it ended before the
+owner could cancel it.
+
+## Exit timing
+
+A runtime learns of a daemon's exit, and of each other event, some time after it happens.
+Where a process id is recorded, the owner and every reader ask the kernel first, so an exit is
+taken first whenever it has happened by the time the runtime acts: never later than it was,
+sometimes earlier (an exit just after the Session began to exit the Environment is then a
+failure, and one just after the readiness deadline may be a re-entry). On the cross-user path,
+which records no process id, and where the kernel cannot be asked, the reader's end is the
+exit, and two events closer together than the runtime's latency are taken in the order the
+owner sees them. Template Schemas §4.6 items 2, 3, 5, 6 and 11 state this rule.
 
 Every published change bumps the Session's `daemon_changes` counter, which the Session waits
 on.
@@ -174,11 +257,13 @@ change between two readings cannot be missed, and then:
 
 - a `Failed` daemon fails the Session: the failure is kept (`daemon_failure`), the Session is
   made ending-only, and the call returns `SessionError::EnvironmentDaemonFailed`;
-- a `Reenter` daemon is re-entered (`reenter_daemon_environment`): the Session exits the
-  Environment (its `onExit`, then the numbers are released), enters it again under the same
-  identifier with its stored parameters, profile and `os_env_vars` (new numbers, variables,
-  `let` and embedded files, `onEnter`), and starts a new supervisor with the restarts used so
-  far. The Environment is always the innermost one, since nothing is entered after a daemon
+- a `Reenter` daemon is re-entered (`reenter_daemon_environment`): the Session waits for the
+  owner's task to end, under its cancel slot, then reads the owner's final snapshot. If a
+  cancel came during the wait, or the final state is `Stopping`, the re-entry is dropped and
+  the wait returns as a canceled one. Otherwise the Session exits the Environment (its
+  `onExit`, then the numbers are released), enters it again under the same identifier with
+  its stored parameters, profile and `os_env_vars` (new numbers, variables, `let` and
+  embedded files, `onEnter`), and starts a new owner with the restarts used so far. The Environment is always the innermost one, since nothing is entered after a daemon
   that has not been READY; should it not be, the daemon is recorded as FAILED instead. A
   failure of the re-entry's `onExit` or `onEnter` is returned, as from those calls;
 - an `Unready` daemon is waited for. The wait registers a token in the Session's cancel slot,
@@ -187,9 +272,8 @@ change between two readings cannot be missed, and then:
   it so) without running the Task, and an entry fails before it starts;
 - otherwise (every daemon READY, or its exit begun) the wait is over.
 
-A daemon whose exit has begun reads as `Stopping` from that moment
-(`DaemonHandle::supervision`), whatever its supervisor has published, unless it had already
-FAILED.
+A daemon whose exit the Session has asked for reads as `Stopping` from that moment
+(`effective`), unless it had already FAILED or its process had exited first.
 
 ## Failure
 
@@ -198,27 +282,31 @@ A FAILED daemon (item 5) fails the Session:
 - The action running in the Session's main slot is canceled and fails if it is a Task or an
   `onEnter` (or the hook that wraps it), or a Service's `onEnter`: they are registered with
   `cancel_on_daemon_failure`, which also cancels the action at once when a daemon became FAILED
-  between the wait and the registration. An `onExit` runs to completion. The Task's
-  `fail_message` names the daemon (`note_daemon_failure_on_action`).
+  between the wait and the registration. Such an action that ends `Success` once a daemon
+  reads as FAILED fails too (see [Readers](#readers)). An `onExit` runs to completion. The
+  Task's `fail_message` names the daemon (`note_daemon_failure_on_action`).
 - `state()` reports `ReadyEnding` from then on, even once the daemon's Environment is exited.
   `enter_environment` and `run_task` return `SessionError::EnvironmentDaemonFailed`, and
   `clear_ending_only` refuses with it. Only `exit_environment` and `cleanup` remain.
 - In a Service Session (item 11), a daemon that fails before the Service's `onRun` is launched
   fails `ServiceSession::enter` or `launch`; after it, the onRun driver, which watches the
-  Session's first failure (`RunDriverInputs::daemon_failure`), publishes
-  `ServiceHealth::DaemonFailed` and cancels `onRun` as on UNHEALTHY, and the exit is not a
-  caller's cancel. `openjd run` relaunches the Service in a new Service Session
+  Session's first failure (`RunDriverInputs::daemon_failure`, polled inside
+  `tokio::task::unconstrained`, so an `onRun` that floods its output does not hide it),
+  publishes `ServiceHealth::DaemonFailed` and cancels `onRun` as on UNHEALTHY, and the exit is
+  not a caller's cancel. `openjd run` relaunches the Service in a new Service Session
   ([../cli/run.md](../cli/run.md)).
 
 ## Exit
 
-`exit_environment` cancels the Environment's daemon, if it has one, and waits for its
-supervisor to end (`stop_daemon`: the instance is canceled with its cancelation method, the
-health check's invocation in flight is canceled), before its `onExit`. The numbers are
+`exit_environment` stops the Environment's daemon, if it has one, and waits for its owner to
+end (`stop_daemon`: the owner cancels the instance with its cancelation method and the health
+check's invocation in flight), before its `onExit`. A daemon that reads as FAILED is recorded as
+the Session's failure before the wait and again from the owner's final state after it, so a
+dropped `exit_environment` future does not lose it. The numbers are
 released once the `onExit` has run (`release_daemon_ports`). The wait is registered in the
 Session's cancel slot, so a cancel through `cancel_action` or a `SessionCancelHandle` while
-it runs reaches the daemon: one with a time limit kills the daemon's process trees
-(`DaemonKiller::kill_now`) when the limit ends, at once for an urgent cancel
+it runs reaches the daemon: its time limit goes to the owner (`DaemonHandle::kill_after`), which
+kills the daemon's process trees when the limit ends, at once for an urgent cancel
 (`Some(Duration::ZERO)`), as a cancel's limit ends any action's notify period. The cancel
 applies to the stop only; the `onExit` that follows is a new action. If the
 `exit_environment` future is dropped while it waits, the daemon's handle, already taken
@@ -233,21 +321,24 @@ The **exit begins** (item 6) for one Environment's daemon when:
 - `ServiceSession::end` begins, for every daemon of the Service Session
   (`begin_exit_of_every_daemon`), before the Service's own actions are canceled.
 
-From then on the daemon is not supervised: its pending relaunch is dropped, probing stops
-(`probe_stop`), nothing it does is a failure, and one that is not READY is canceled at once.
-A READY one runs on until its Environment is exited. A cancel of the Session-wide token
-(`SessionConfig::cancel_token`) also begins the exit, but cancels every daemon at once,
-READY or not, with its cancelation method: the daemons' action tokens are children of it,
-as every action's are, so it cancels the Session's actions as a whole, an `onExit`
-included, rather than one exit at a time. A Session that exits only Environments
+From then on the daemon is not supervised: its pending relaunch is dropped, probing stops,
+nothing the owner learns of afterwards is a failure, and one that is not READY is canceled at
+once. A daemon whose process had already exited when the exit began is FAILED (with no
+restarts left) when the owner, or a reader, next asks the kernel, so its state may read
+`Stopping` and then `Failed` ([Exit timing](#exit-timing)). A READY one runs on until its Environment is exited. A cancel of the Session-wide token
+(`SessionConfig::cancel_token`) also begins the exit, but the owner cancels its instance at
+once, READY or not, with its cancelation method, as the token cancels the Session's other
+actions, an `onExit` included, rather than one exit at a time. A Session that exits only Environments
 entered after a daemon's, without one of these, keeps it supervised.
 
 `cleanup` kills the process trees of the daemons of Environments that were not exited, and
 of their health checks' invocations, at once and without their cancelation method
-(`DaemonHandle::kill_now`, from the process ids recorded in `pid_slot`), and then releases
-their numbers; dropping the Session without `cleanup` does the same. The kill marks each
-slot killed (`PidState::Killed`), so an instance spawned while the kill ran, by a launch
-that had passed its check of the exit, is killed as soon as its process id is recorded.
+(`DaemonHandle::kill_now`, from the process ids recorded in the current instance's slots), and
+then releases their numbers; dropping the Session without `cleanup` does the same. The kill
+marks the slots killed (`PidState::Killed`) and sets the owner's `killed` mark under the mutex
+under which the owner makes each instance's slots, which it then makes killed, so an instance
+spawned while the kill ran is killed as soon as its process id is recorded. The owner reads the
+mark as a stop, so nothing after the kill is a failure.
 A run's future dropped before its process was waited for, for example when the runtime
 shuts down, kills the tree too (`PidGuard`). The kill reaches the process group, so a child
 that left it (`setsid`) is not killed.
@@ -333,13 +424,17 @@ before the exit, or by a child after the runtime has seen the exit. A call
 is made once the runtime runs again, after an exit it has not yet acted on. The file also covers
 pairs of the daemon's own events at one poll, a cancel while the gate waits to re-enter an
 Environment, a Task that ends after its daemon exited, a probe result and a heartbeat deadline
-ready with the exit after a longer block, and floods on both runtimes. The flood tests of
-`test_daemons.rs` run on both runtimes too, and `openjd run`'s `env_daemon` CLI tests cover a
-daemon that fails while its Task, or its Service's `onRun`, floods its output. The tests that the
-runtime does not yet pass are `#[ignore]`d with the case that fails.
+ready with the exit after a longer block, and floods on both runtimes; and, on a multi-thread
+runtime, a reader polling `daemon_state` in a loop while the daemon exits, and `cleanup`
+racing a relaunch and a health check. The flood tests of `test_daemons.rs` run on both
+runtimes too, and `openjd run`'s `env_daemon` CLI tests cover a daemon that fails while its
+Task, or its Service's `onRun`, floods its output. With `OPENJD_DAEMON_TEST_JITTER` set, the
+daemon tests' Session helper starts a task that blocks the runtime for a random 0 to 50 ms
+every 10 ms, for stress runs.
 
 `src/daemon.rs`, `src/host_ports.rs`, `src/subprocess.rs` (`pid_guard`, the capped line read,
 at the production cap and against the helper's framer) and `src/action_filter.rs` have unit
-tests for the failure reasons, the states, the allocation, the pid slot, the line cap and the
-live redaction list. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
+tests for the owner's state machine (one per rule, and a `proptest` property over random event
+sequences that checks its invariants and that `effective` agrees with the owner's next step),
+the states, the allocation, the pid slot, the line cap and the live redaction list. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
 the README's job-run list through `openjd run` on every platform.
