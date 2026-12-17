@@ -280,6 +280,16 @@ fn loop_parameters_appear_only_where_the_loop_scope_allows() {
     ));
     let cases = [
         (
+            with(
+                UNTIL,
+                "        let: [\"t = Steps.L.TaskParam.T\"]\n",
+                "",
+                "",
+            ),
+            "steps[0] -> loop -> steps[0] -> let[0]",
+            "Invalid expression in let binding 't': 'Steps.L.TaskParam.T': Step 'W' is in the body of loop 'L', which cannot read the loop's own Steps.* symbols: a body Step reads its strand's loop parameters as Loop.Param.* and RawLoop.Param.*.",
+        ),
+        (
             with(UNTIL, "", "  enableIf: \"Loop.Param.T > 0\"\n", ""),
             "steps[0] -> enableIf",
             "'Loop.Param.T': Loop.* and RawLoop.* symbols are not available in a loop's enableIf, which is evaluated before the loop's first iteration.",
@@ -815,18 +825,20 @@ fn the_strand_limit_is_the_strand_charge_within_the_memory_limit() {
 
 /// So that every strand may hold RFC 0013 §Limits item 4's 1 MiB floor
 /// within `max_loop_memory_bytes`, strand enumeration refuses more strands
-/// than fit it at the floor: 12 copies of a 1 MiB string's 1,048,656 bytes
-/// held for the running strand, and 3 for each strand's start values and 6
-/// for its outputs once it ends.
+/// than fit it at the floor: 12 copies of 1 MiB and 88 bytes for each of the
+/// loop's values (one output here, 1,048,664 bytes) held for the running
+/// strand, and 3 for each strand's start values and 6 for its outputs once
+/// it ends.
 #[test]
 fn the_strand_limit_keeps_the_loop_memory_floor_for_every_strand() {
-    const FLOOR: usize = 1_048_656;
+    const FLOOR: usize = 1_048_576 + 88;
+    const OUTPUT: &str = "  outputVariables: [{name: O, type: INT, collect: LAST, value: \"1\"}]\n";
     let at_floor = |strands: usize| 12 * FLOOR + strands * 9 * FLOOR;
     let fixture = |strands: u32| {
         Fixture::with_limits(
             &template(
                 "",
-                &strand_loop(&t_space(&format!("\"1-{strands}\"")), UNTIL, "", ""),
+                &strand_loop(&t_space(&format!("\"1-{strands}\"")), UNTIL, "", OUTPUT),
             ),
             &[],
             CallerLimits {
@@ -851,7 +863,7 @@ fn the_strand_limit_keeps_the_loop_memory_floor_for_every_strand() {
     );
     // One byte less fits one strand fewer.
     let fx = Fixture::with_limits(
-        &template("", &strand_loop(&t_space("\"1-3\""), UNTIL, "", "")),
+        &template("", &strand_loop(&t_space("\"1-3\""), UNTIL, "", OUTPUT)),
         &[],
         CallerLimits {
             max_loop_memory_bytes: Some(at_floor(3) - 1),
@@ -863,6 +875,68 @@ fn the_strand_limit_keeps_the_loop_memory_floor_for_every_strand() {
         .unwrap_err()
         .to_string()
         .contains("Loop 'L' has 3 strands, over this implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most 2 fit"));
+    // A loop with no loop variables or outputs holds no loop values, so the
+    // floor caps nothing.
+    let fx = Fixture::with_limits(
+        &template("", &strand_loop(&t_space("\"1-4\""), UNTIL, "", "")),
+        &[],
+        CallerLimits {
+            max_loop_memory_bytes: Some(at_floor(3)),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(fx.job().loops[0].binding, LoopBinding::Bound(_)));
+}
+
+/// At binding each strand's `initial` values are counted with the start
+/// values of the strands before it, so a third strand that would fit alone
+/// is refused once two strands' start values are held.
+#[test]
+fn binding_counts_the_earlier_strands_start_values() {
+    let fixture = |strands: u32, limit: usize| {
+        Fixture::with_limits(
+            &template(
+                "",
+                &strand_loop(
+                    &t_space(&format!("\"1-{strands}\"")),
+                    &format!("    variables: [{{name: V, type: INT, initial: \"{{{{Loop.Param.T}}}}\", next: \"{{{{Loop.V}}}}\"}}]\n{UNTIL}"),
+                    "",
+                    "",
+                ),
+            ),
+            &[],
+            CallerLimits {
+                max_loop_memory_bytes: Some(limit),
+                ..Default::default()
+            },
+        )
+    };
+    // The smallest limit the loop is created within.
+    let needs = |strands: u32| {
+        let (mut lo, mut hi) = (0usize, 1 << 20);
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if fixture(strands, mid).create().is_ok() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    };
+    let (two, three) = (needs(2), needs(3));
+    // Each earlier strand's `INT` start value is 3 copies of a 64-byte slot.
+    assert_eq!(three - two, 3 * 64);
+    assert_eq!(
+        fixture(3, three - 1).create().unwrap_err().to_string(),
+        expected(&[(
+            "steps[0]",
+            &format!(
+                "Loop 'L': its loop variable and loop output values take {three} bytes of memory, counting each copy this implementation holds, over its limit of {} bytes.",
+                three - 1
+            ),
+        )])
+    );
 }
 
 /// Every strand's loop parameter values are counted at their size, once
