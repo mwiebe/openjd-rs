@@ -1984,6 +1984,16 @@ impl ServiceSession {
                 return Err(e);
             }
         };
+        let mut result = result;
+        if honor_env_messages
+            && result.state == ActionState::Success
+            && self.session.failed_daemon().is_some()
+        {
+            // RFC 0014 (§4.6 items 5 and 11): the Service's onEnter, whose
+            // end is taken once a daemon of its Session is FAILED, fails,
+            // though it ended before the daemon's owner could cancel it.
+            result.state = ActionState::Failed;
+        }
         self.lock_status().finish(result.state, result.exit_code);
         self.notify_callback();
         Ok(result)
@@ -2947,7 +2957,11 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
                     next_probe = None;
                     heartbeat = None;
                 }
-                failure = async { daemon_failure_watch.as_mut().expect("guarded").await },
+                // Polled inside `unconstrained`, like the timers: an onRun
+                // whose output floods spends the task's cooperative budget
+                // in the run's read loop, and a daemon's failure must still
+                // be seen.
+                failure = tokio::task::unconstrained(async { daemon_failure_watch.as_mut().expect("guarded").await }),
                     if daemon_failure_watch.is_some() && !end_decided.is_cancelled() && result.is_none() =>
                 {
                     daemon_failure_watch = None;

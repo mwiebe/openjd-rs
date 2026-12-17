@@ -15220,8 +15220,6 @@ steps:
     /// and the run fails within 5 s, not when the Task's 30 s sleep ends.
     #[cfg(unix)]
     #[test]
-    #[ignore = "known to fail: the daemon's failure is not acted on while the Service floods, \
-                and the run ends successfully after 30 s"]
     fn a_daemon_failed_while_its_service_floods_fails_the_service_promptly() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = dir.path().join("daemon.yaml");
