@@ -5368,8 +5368,8 @@ impl Session {
         health: &openjd_model::template::ServiceHealthCheck,
         symtab: &SymbolTable,
         lib: &Arc<FunctionLibrary>,
-    ) -> Result<crate::supervised::HealthPlan, SessionError> {
-        use crate::supervised::{HealthPlan, ProbePlan};
+    ) -> Result<crate::service_session::HealthPlan, SessionError> {
+        use crate::service_session::{HealthPlan, ProbePlan};
         use openjd_model::template::ServiceHealthCheck as Check;
         let positive = |fs: Option<&openjd_model::FormatString>,
                         field: &str|
