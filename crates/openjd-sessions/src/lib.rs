@@ -23,7 +23,6 @@ pub mod service_session;
 pub mod session;
 pub mod session_user;
 pub(crate) mod subprocess;
-pub(crate) mod supervised;
 pub mod tempdir;
 #[cfg(windows)]
 pub mod win32;
