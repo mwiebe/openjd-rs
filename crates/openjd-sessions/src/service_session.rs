@@ -366,21 +366,21 @@ pub struct ServiceRunExit {
 /// The health check to apply to a launched instance, with the
 /// `TCP_CONNECT` targets resolved against the endpoint assignment.
 #[derive(Debug, Clone)]
-struct HealthPlan {
-    probe: ProbePlan,
+pub(crate) struct HealthPlan {
+    pub(crate) probe: ProbePlan,
     /// `readinessTimeoutSeconds`, measured from launch.
-    readiness_timeout: Duration,
+    pub(crate) readiness_timeout: Duration,
     /// `healthIntervalSeconds`: the pause between the end of one probe and
     /// the start of the next after READY. `None` for a `STDOUT` check
     /// without a heartbeat: the instance is not monitored after READY.
-    health_interval: Option<Duration>,
+    pub(crate) health_interval: Option<Duration>,
     /// `failureThreshold`.
-    failure_threshold: u64,
+    pub(crate) failure_threshold: u64,
 }
 
 /// The probe mechanism of a [`HealthPlan`].
 #[derive(Debug, Clone)]
-enum ProbePlan {
+pub(crate) enum ProbePlan {
     TcpConnect {
         /// `(port name, address to connect to, port)` for each probed port.
         targets: Vec<(String, String, u16)>,
@@ -396,7 +396,7 @@ enum ProbePlan {
 }
 
 impl HealthPlan {
-    fn type_name(&self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self.probe {
             ProbePlan::TcpConnect { .. } => "TCP_CONNECT",
             ProbePlan::Stdout => "STDOUT",
@@ -406,7 +406,7 @@ impl HealthPlan {
 
     /// The pause between probes before READY; `None` for `STDOUT`, whose
     /// ready line arrives when it arrives.
-    fn readiness_interval(&self) -> Option<Duration> {
+    pub(crate) fn readiness_interval(&self) -> Option<Duration> {
         match self.probe {
             ProbePlan::TcpConnect {
                 readiness_interval, ..
@@ -417,7 +417,7 @@ impl HealthPlan {
     }
 
     /// One line describing the plan for the launch log.
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let mut s = format!(
             "Health check: {} (readinessTimeoutSeconds {}",
             self.type_name(),
@@ -542,48 +542,55 @@ struct RunDriverInputs {
 
 /// Everything the `onHealthCheck` driver owns — the second action slot of a
 /// Service Session (Template Schemas §9.7.1).
-struct CheckDriverInputs {
-    session_id: String,
-    service_name: String,
+pub(crate) struct CheckDriverInputs {
+    pub(crate) session_id: String,
+    /// How the log names the action's owner: `Service '<name>'`, or an
+    /// Environment's daemon (RFC 0014).
+    pub(crate) subject: String,
     /// The Session's log tag (`SessionConfig::log_tag`), prefixed to every
     /// process-control line of the driver ahead of the action tag.
-    session_tag: Option<String>,
+    pub(crate) session_tag: Option<String>,
     /// A runner with its own cross-user helper (when the Session is
     /// cross-user) and `action_tag` set to `action_name`, so every log
     /// record of the check is attributed to it (rule 3).
-    runner: ScriptRunnerBase,
+    pub(crate) runner: ScriptRunnerBase,
     /// `onHealthCheck`, or `onWrapServiceHealthCheck` when wrapped.
-    action_name: &'static str,
-    action: Action,
-    symtab: Box<SymbolTable>,
-    library: Arc<FunctionLibrary>,
-    env_vars: HashMap<String, Option<String>>,
+    pub(crate) action_name: &'static str,
+    pub(crate) action: Action,
+    pub(crate) symtab: Box<SymbolTable>,
+    pub(crate) library: Arc<FunctionLibrary>,
+    pub(crate) env_vars: HashMap<String, Option<String>>,
     /// The check's own cancel slot: the invocation in flight is canceled
     /// through it with the action's own cancelation method.
-    slot: ActionCancelSlot,
+    pub(crate) slot: ActionCancelSlot,
     /// The cancel-pipe writer and auth token of the check's own cross-user
     /// helper, for the slot's cancel handle.
-    handle_route: Option<(Arc<std::fs::File>, String)>,
+    pub(crate) handle_route: Option<(Arc<std::fs::File>, String)>,
     /// Parent of each invocation's cancel token (a child of the caller's
     /// external token, when one was given).
-    parent_token: CancellationToken,
+    pub(crate) parent_token: CancellationToken,
+    /// Where the values of the check's `openjd_redacted_env` lines go as
+    /// each is read: the Session's live list for a daemon's check (RFC
+    /// 0014), so later lines of every action are redacted at once; `None`
+    /// for a Service's, whose values come back in [`CheckDriverOutput`].
+    pub(crate) redaction_sink: Option<crate::action_filter::LiveRedactions>,
 }
 
 /// What the `onHealthCheck` driver hands back when it stops.
-struct CheckDriverOutput {
+pub(crate) struct CheckDriverOutput {
     /// Values from `openjd_redacted_env` lines on the check's stdout: the
     /// directive is ignored (rule 2) but the value is still redacted from
     /// every later line of the Session.
-    redacted_values: Vec<String>,
+    pub(crate) redacted_values: Vec<String>,
 }
 
 /// One probe request to the `onHealthCheck` driver: the sender the
 /// invocation's result is reported on.
-type ProbeRequest = tokio::sync::oneshot::Sender<ProbeResult>;
+pub(crate) type ProbeRequest = tokio::sync::oneshot::Sender<ProbeResult>;
 
 /// The result of one health-check probe, whichever mechanism produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ProbeResult {
+pub(crate) enum ProbeResult {
     /// The probe succeeded.
     Ok,
     /// The probe failed; the text says how, for the log and for
@@ -1353,7 +1360,7 @@ impl ServiceSession {
         runner.action_tag = Some(check.name.to_string());
         Ok(CheckDriverInputs {
             session_id: self.session.session_id().to_string(),
-            service_name: self.service.name.clone(),
+            subject: service_subject(&self.service.name),
             session_tag: self.session.log_tag().map(str::to_string),
             runner,
             action_name: check.name,
@@ -1364,6 +1371,7 @@ impl ServiceSession {
             slot,
             handle_route,
             parent_token,
+            redaction_sink: None,
         })
     }
 
@@ -1989,6 +1997,7 @@ impl ServiceSession {
         redactions_enabled: bool,
     ) {
         let sid = self.session.session_id().to_string();
+        let subject = service_subject(&self.service.name);
         match msg {
             ActionMessage::Progress(v) => self.lock_status().progress = Some(v),
             ActionMessage::Status(s) => self.lock_status().status_message = Some(s),
@@ -2001,9 +2010,10 @@ impl ServiceSession {
                     log_env_message_ignored(
                         &sid,
                         self.log_tag(),
-                        &self.service.name,
+                        &subject,
                         phase,
                         "openjd_env",
+                        SERVICE_ENV_MESSAGE_NOTE,
                     );
                 }
             }
@@ -2014,9 +2024,10 @@ impl ServiceSession {
                     log_env_message_ignored(
                         &sid,
                         self.log_tag(),
-                        &self.service.name,
+                        &subject,
                         phase,
                         "openjd_unset_env",
+                        SERVICE_ENV_MESSAGE_NOTE,
                     );
                 }
             }
@@ -2030,9 +2041,10 @@ impl ServiceSession {
                     log_env_message_ignored(
                         &sid,
                         self.log_tag(),
-                        &self.service.name,
+                        &subject,
                         phase,
                         "openjd_redacted_env",
+                        SERVICE_ENV_MESSAGE_NOTE,
                     );
                 }
                 self.session.add_redacted_values([value]);
@@ -2055,9 +2067,10 @@ impl ServiceSession {
                     log_env_message_ignored(
                         &sid,
                         self.log_tag(),
-                        &self.service.name,
+                        &subject,
                         phase,
                         "malformed openjd env",
+                        SERVICE_ENV_MESSAGE_NOTE,
                     );
                 }
             }
@@ -2091,7 +2104,17 @@ impl Drop for ServiceSession {
     }
 }
 
-fn format_exit_code(code: Option<i32>) -> String {
+/// How the log names a Service: `Service '<name>'`.
+fn service_subject(name: &str) -> String {
+    format!("Service '{name}'")
+}
+
+/// Why an environment-variable message from a Service action other than
+/// `onEnter` is ignored, for its log line.
+const SERVICE_ENV_MESSAGE_NOTE: &str =
+    "environment variable messages are honored only from onEnter";
+
+pub(crate) fn format_exit_code(code: Option<i32>) -> String {
     match code {
         Some(c) => format!("exit code: {c}"),
         None => "exit code: N/A".to_string(),
@@ -2119,19 +2142,20 @@ fn failure_reason(result: &SubprocessResult, fail_message: Option<&str>) -> Stri
     }
 }
 
-fn log_env_message_ignored(
+pub(crate) fn log_env_message_ignored(
     session_id: &str,
     tag: LogTag<'_>,
-    service: &str,
+    subject: &str,
     phase: &str,
     what: &str,
+    note: &str,
 ) {
     session_tagged_log!(
         info,
         session_id,
         tag,
         LogContent::PROCESS_CONTROL,
-        "Ignoring {what} from Service '{service}' {phase}: environment variable messages are honored only from onEnter"
+        "Ignoring {what} from {subject} {phase}: {note}"
     );
 }
 
@@ -2159,7 +2183,7 @@ fn probe_address(bind_address: &str) -> String {
 /// with a connection still pending. When several connections fail in the
 /// same poll, the first of them in `targets` order is named; when the bound
 /// passes, the first target still pending is.
-async fn tcp_probe(targets: &[(String, String, u16)], within: Duration) -> ProbeResult {
+pub(crate) async fn tcp_probe(targets: &[(String, String, u16)], within: Duration) -> ProbeResult {
     type Connect<'a> = std::pin::Pin<
         Box<dyn std::future::Future<Output = std::io::Result<tokio::net::TcpStream>> + Send + 'a>,
     >;
@@ -2224,30 +2248,42 @@ async fn tcp_probe(targets: &[(String, String, u16)], within: Duration) -> Probe
 /// and how many consecutive probes have failed in phase 2. Owned by the
 /// `onRun` driver, which also applies `onRun`'s `openjd_*` messages through
 /// it (the `STDOUT` probe *is* a message).
-struct HealthTracker<'a> {
-    session_id: &'a str,
-    service_name: &'a str,
+pub(crate) struct HealthTracker<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) subject: &'a str,
     /// The Session's log tag, for the per-probe lines.
-    tag: LogTag<'a>,
+    pub(crate) tag: LogTag<'a>,
     /// The name of the action running as `onRun` (`onRun`, or
     /// `onWrapServiceRun` when wrapped), for log lines.
-    action_name: &'a str,
+    pub(crate) action_name: &'a str,
     /// The health check type, for log lines.
-    check_type: &'static str,
+    pub(crate) check_type: &'static str,
     /// Whether `openjd_service_ready` is honored (type `STDOUT`).
-    stdout_check: bool,
-    failure_threshold: u64,
-    status: &'a Arc<Mutex<ActionStatusFields>>,
-    callback: Option<&'a SharedCallback>,
-    health_tx: &'a watch::Sender<ServiceHealth>,
-    phase: HealthPhase,
+    pub(crate) stdout_check: bool,
+    /// Whether `openjd_progress` and `openjd_status` lines update the
+    /// action status: `true` for a Service's `onRun`, `false` for a
+    /// daemon's `onDaemonRun` (RFC 0014, Template Schemas §4.6 item 7),
+    /// whose lines are logged as ignored.
+    pub(crate) honor_status_messages: bool,
+    /// Why an environment variable message is ignored, for its log line.
+    pub(crate) env_message_note: &'static str,
+    pub(crate) failure_threshold: u64,
+    pub(crate) status: &'a Arc<Mutex<ActionStatusFields>>,
+    pub(crate) callback: Option<&'a SharedCallback>,
+    pub(crate) health_tx: &'a watch::Sender<ServiceHealth>,
+    pub(crate) phase: HealthPhase,
+    /// Where an `openjd_redacted_env` value goes as its line is read: the
+    /// Session's live list for a daemon (RFC 0014), so the next line of
+    /// every action is redacted; `None` for a Service, whose values come
+    /// back in `redacted_values`.
+    pub(crate) redaction_sink: Option<&'a crate::action_filter::LiveRedactions>,
     /// Values from `openjd_redacted_env` lines; see [`RunDriverOutput`].
-    redacted_values: Vec<String>,
+    pub(crate) redacted_values: Vec<String>,
 }
 
 /// Where the health check stands for the current instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum HealthPhase {
+pub(crate) enum HealthPhase {
     /// Phase 1: no probe has succeeded yet.
     Pending,
     /// Phase 2: READY, counting consecutive failures.
@@ -2258,11 +2294,11 @@ enum HealthPhase {
 }
 
 impl HealthTracker<'_> {
-    fn lock_status(&self) -> std::sync::MutexGuard<'_, ActionStatusFields> {
+    pub(crate) fn lock_status(&self) -> std::sync::MutexGuard<'_, ActionStatusFields> {
         self.status.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         if let Some(cb) = self.callback {
             if let Some(snapshot) = self.lock_status().snapshot() {
                 cb(self.session_id, &snapshot);
@@ -2270,24 +2306,38 @@ impl HealthTracker<'_> {
         }
     }
 
-    fn is_pending(&self) -> bool {
+    pub(crate) fn is_pending(&self) -> bool {
         self.phase == HealthPhase::Pending
     }
 
-    fn is_ready(&self) -> bool {
+    /// Log one ignored `openjd_progress` or `openjd_status` line (see
+    /// [`HealthTracker::honor_status_messages`]).
+    pub(crate) fn log_status_message_ignored(&self, what: &str) {
+        session_tagged_log!(
+            info,
+            self.session_id,
+            self.tag,
+            LogContent::PROCESS_CONTROL,
+            "Ignoring {what} from {} {}: it reports no progress or status",
+            self.subject,
+            self.action_name
+        );
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
         matches!(self.phase, HealthPhase::Ready { .. })
     }
 
     /// Phase 1 → 2: the first successful probe while `onRun` runs.
-    fn set_ready(&mut self, message: Option<String>) {
+    pub(crate) fn set_ready(&mut self, message: Option<String>) {
         self.phase = HealthPhase::Ready { failed_probes: 0 };
         session_tagged_log!(
             info,
             self.session_id,
             self.tag,
             LogContent::PROCESS_CONTROL,
-            "Service '{}' is READY{}",
-            self.service_name,
+            "{} is READY{}",
+            self.subject,
             message
                 .as_deref()
                 .map(|m| format!(": {m}"))
@@ -2300,15 +2350,15 @@ impl HealthTracker<'_> {
     }
 
     /// Phase 1 ended without READY: `readinessTimeoutSeconds` elapsed.
-    fn set_timed_out(&mut self, readiness_timeout: Duration) {
+    pub(crate) fn set_timed_out(&mut self, readiness_timeout: Duration) {
         self.phase = HealthPhase::Stopped;
         session_tagged_log!(
             error,
             self.session_id,
             self.tag,
             LogContent::PROCESS_CONTROL,
-            "Service '{}' did not become READY within {}s ({} health check)",
-            self.service_name,
+            "{} did not become READY within {}s ({} health check)",
+            self.subject,
             readiness_timeout.as_secs(),
             self.check_type
         );
@@ -2316,15 +2366,15 @@ impl HealthTracker<'_> {
     }
 
     /// `onRun` exited while phase 1 was undecided.
-    fn set_exited_before_ready(&mut self) {
+    pub(crate) fn set_exited_before_ready(&mut self) {
         self.phase = HealthPhase::Stopped;
         session_tagged_log!(
             error,
             self.session_id,
             self.tag,
             LogContent::PROCESS_CONTROL,
-            "Service '{}' {} exited before becoming READY",
-            self.service_name,
+            "{} {} exited before becoming READY",
+            self.subject,
             self.action_name
         );
         let _ = self.health_tx.send(ServiceHealth::ExitedBeforeReady);
@@ -2333,7 +2383,7 @@ impl HealthTracker<'_> {
     /// `onRun` reported `openjd_fail`: probing stops and the instance is
     /// FAILED whatever its phase (published at once, so the scheduler sees
     /// it UNREADY before the canceled `onRun` has exited).
-    fn set_reported_failure(&mut self, message: String) {
+    pub(crate) fn set_reported_failure(&mut self, message: String) {
         self.phase = HealthPhase::Stopped;
         let _ = self.health_tx.send(ServiceHealth::Failed { message });
     }
@@ -2341,7 +2391,7 @@ impl HealthTracker<'_> {
     /// Apply a phase-2 probe result. Returns `Some` when the instance has
     /// just become UNHEALTHY (`failureThreshold` reached); the caller stops
     /// probing and cancels `onRun`.
-    fn apply_health_probe(&mut self, result: ProbeResult) -> Option<ServiceUnhealthy> {
+    pub(crate) fn apply_health_probe(&mut self, result: ProbeResult) -> Option<ServiceUnhealthy> {
         let HealthPhase::Ready { failed_probes } = &mut self.phase else {
             return None;
         };
@@ -2353,8 +2403,8 @@ impl HealthTracker<'_> {
                         self.session_id,
                         self.tag,
                         LogContent::PROCESS_CONTROL,
-                        "Service '{}' health probe ok; failure count reset from {}",
-                        self.service_name,
+                        "{} health probe ok; failure count reset from {}",
+                        self.subject,
                         failed_probes
                     );
                     *failed_probes = 0;
@@ -2369,8 +2419,8 @@ impl HealthTracker<'_> {
                         self.session_id,
                         self.tag,
                         LogContent::PROCESS_CONTROL,
-                        "Service '{}' health probe ok",
-                        self.service_name
+                        "{} health probe ok",
+                        self.subject
                     );
                 }
                 None
@@ -2389,8 +2439,8 @@ impl HealthTracker<'_> {
                         self.session_id,
                         self.tag,
                         LogContent::PROCESS_CONTROL,
-                        "Service '{}' is UNHEALTHY: {unhealthy}",
-                        self.service_name
+                        "{} is UNHEALTHY: {unhealthy}",
+                        self.subject
                     );
                     self.phase = HealthPhase::Stopped;
                     let _ = self
@@ -2403,8 +2453,8 @@ impl HealthTracker<'_> {
                         self.session_id,
                         self.tag,
                         LogContent::PROCESS_CONTROL,
-                        "Service '{}' health probe failed ({count} of {}): {detail}",
-                        self.service_name,
+                        "{} health probe failed ({count} of {}): {detail}",
+                        self.subject,
                         self.failure_threshold
                     );
                     self.publish_ready_count();
@@ -2415,7 +2465,7 @@ impl HealthTracker<'_> {
     }
 
     /// Re-send `Ready` with the current failure count, keeping the message.
-    fn publish_ready_count(&self) {
+    pub(crate) fn publish_ready_count(&self) {
         let HealthPhase::Ready { failed_probes } = self.phase else {
             return;
         };
@@ -2432,7 +2482,7 @@ impl HealthTracker<'_> {
 
     /// Stop probing because `onRun` exited (constraint 10): a phase-1
     /// instance has failed; a phase-2 instance is simply no longer probed.
-    fn stop_for_exit(&mut self) {
+    pub(crate) fn stop_for_exit(&mut self) {
         if self.is_pending() {
             self.set_exited_before_ready();
         } else {
@@ -2447,11 +2497,17 @@ impl HealthTracker<'_> {
     /// re-arms its timer) or a reported failure (an `openjd_fail` line —
     /// Template Schemas §9.7: an instance failure in itself, on which the
     /// driver cancels `onRun` if it still runs).
-    fn apply(&mut self, msg: ActionMessage, running: bool) -> Applied {
+    pub(crate) fn apply(&mut self, msg: ActionMessage, running: bool) -> Applied {
         let mut applied = Applied::Nothing;
         match msg {
-            ActionMessage::Progress(v) => self.lock_status().progress = Some(v),
-            ActionMessage::Status(s) => self.lock_status().status_message = Some(s),
+            ActionMessage::Progress(v) if self.honor_status_messages => {
+                self.lock_status().progress = Some(v);
+            }
+            ActionMessage::Status(s) if self.honor_status_messages => {
+                self.lock_status().status_message = Some(s);
+            }
+            ActionMessage::Progress(_) => self.log_status_message_ignored("openjd_progress"),
+            ActionMessage::Status(_) => self.log_status_message_ignored("openjd_status"),
             ActionMessage::Fail(s) => {
                 self.lock_status().fail_message = Some(s.clone());
                 // Reported whether or not onRun is still running: a line
@@ -2466,8 +2522,8 @@ impl HealthTracker<'_> {
                         self.session_id,
                         self.tag,
                         LogContent::PROCESS_CONTROL,
-                        "Ignoring openjd_service_ready from Service '{}' {}: its health check type is {}",
-                        self.service_name,
+                        "Ignoring openjd_service_ready from {} {}: its health check type is {}",
+                        self.subject,
                         self.action_name,
                         self.check_type
                     );
@@ -2487,37 +2543,45 @@ impl HealthTracker<'_> {
                 log_env_message_ignored(
                     self.session_id,
                     self.tag,
-                    self.service_name,
+                    self.subject,
                     self.action_name,
                     "openjd_env",
+                    self.env_message_note,
                 );
             }
             ActionMessage::UnsetEnv { .. } => {
                 log_env_message_ignored(
                     self.session_id,
                     self.tag,
-                    self.service_name,
+                    self.subject,
                     self.action_name,
                     "openjd_unset_env",
+                    self.env_message_note,
                 );
             }
             ActionMessage::RedactedEnv { value, .. } => {
                 log_env_message_ignored(
                     self.session_id,
                     self.tag,
-                    self.service_name,
+                    self.subject,
                     self.action_name,
                     "openjd_redacted_env",
+                    self.env_message_note,
                 );
-                self.redacted_values.push(value);
+                if let Some(sink) = self.redaction_sink {
+                    sink.lock().unwrap_or_else(|p| p.into_inner()).push(value);
+                } else {
+                    self.redacted_values.push(value);
+                }
             }
             ActionMessage::CancelMarkFailed { .. } => {
                 log_env_message_ignored(
                     self.session_id,
                     self.tag,
-                    self.service_name,
+                    self.subject,
                     self.action_name,
                     "malformed openjd env",
+                    self.env_message_note,
                 );
             }
         }
@@ -2528,7 +2592,7 @@ impl HealthTracker<'_> {
 
 /// What [`HealthTracker::apply`] saw in an `onRun` message that the driver
 /// must act on.
-enum Applied {
+pub(crate) enum Applied {
     Nothing,
     /// An honored `openjd_service_ready` line: re-arm the heartbeat timer.
     Heartbeat,
@@ -2537,7 +2601,8 @@ enum Applied {
     ReportedFailure(String),
 }
 
-type ProbeFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ProbeResult> + Send>>;
+pub(crate) type ProbeFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ProbeResult> + Send>>;
 
 /// The bound of a `TCP_CONNECT` probe of `plan` (Template Schemas §9.4 item
 /// 1): `healthIntervalSeconds` when `ready`, `readinessIntervalSeconds`
@@ -2570,7 +2635,7 @@ fn tcp_probe_bound(plan: &HealthPlan, ready: bool) -> Duration {
 /// `readinessIntervalSeconds` before (Template Schemas §9.4 item 1;
 /// [`tcp_probe_bound`]). A `COMMAND` invocation is bounded by
 /// `onHealthCheck`'s own `timeout` instead, in the check driver.
-fn start_probe(
+pub(crate) fn start_probe(
     plan: &HealthPlan,
     ready: bool,
     request_tx: Option<&mpsc::UnboundedSender<ProbeRequest>>,
@@ -2664,19 +2729,23 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
         session: session_tag.as_deref(),
         action: None,
     };
+    let subject = service_subject(&service_name);
     let mut tracker = HealthTracker {
         session_id: &session_id,
-        service_name: &service_name,
+        subject: &subject,
         tag,
         action_name,
         check_type: plan.type_name(),
         stdout_check: is_stdout,
+        honor_status_messages: true,
+        env_message_note: SERVICE_ENV_MESSAGE_NOTE,
         failure_threshold: plan.failure_threshold,
         status: &status,
         callback: callback.as_ref(),
         health_tx: &health_tx,
         phase: HealthPhase::Pending,
         redacted_values: Vec::new(),
+        redaction_sink: None,
     };
 
     // The probe schedule. For TCP_CONNECT and COMMAND: `probe` is the
@@ -3185,14 +3254,14 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
 /// the check's stdout is honored (rule 2): each is logged and ignored. Every
 /// log record of the check is tagged with the action name (rule 3) through
 /// the runner's `action_tag`.
-async fn drive_health_check(
+pub(crate) async fn drive_health_check(
     inputs: CheckDriverInputs,
     stop: CancellationToken,
     mut request_rx: mpsc::UnboundedReceiver<ProbeRequest>,
 ) -> CheckDriverOutput {
     let CheckDriverInputs {
         session_id,
-        service_name,
+        subject,
         session_tag,
         mut runner,
         action_name,
@@ -3203,6 +3272,7 @@ async fn drive_health_check(
         slot,
         handle_route,
         parent_token,
+        redaction_sink,
     } = inputs;
     let tag = LogTag {
         session: session_tag.as_deref(),
@@ -3235,7 +3305,7 @@ async fn drive_health_check(
             &session_id,
             tag,
             LogContent::PROCESS_CONTROL,
-            "Service '{service_name}' health check invocation {invocation}"
+            "{subject} health check invocation {invocation}"
         );
 
         // Each invocation gets a fresh cancel token in the check's own slot.
@@ -3278,7 +3348,7 @@ async fn drive_health_check(
                     biased;
                     msg = message_rx.recv(), if result.is_none() => {
                         let Some(msg) = msg else { continue };
-                        log_check_message_ignored(&session_id, &service_name, tag, &msg, &mut redacted_values);
+                        log_check_message_ignored(&session_id, &subject, tag, &msg, &mut redacted_values);
                     }
                     _ = stop.cancelled(), if !cancel_sent && result.is_none() => {
                         cancel_sent = true;
@@ -3300,7 +3370,7 @@ async fn drive_health_check(
                     while let Ok(msg) = message_rx.try_recv() {
                         log_check_message_ignored(
                             &session_id,
-                            &service_name,
+                            &subject,
                             tag,
                             &msg,
                             &mut redacted_values,
@@ -3312,6 +3382,11 @@ async fn drive_health_check(
             result.expect("loop guarantees result is Some")
         };
         slot.reset();
+        if let Some(sink) = &redaction_sink {
+            sink.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .extend(redacted_values.drain(..));
+        }
 
         if stop.is_cancelled() {
             // Rule 5 / constraint 10: canceled by the runtime (onRun exited,
@@ -3352,9 +3427,11 @@ async fn drive_health_check(
     }
 
     // The check's own cross-user helper (if any) is done: shut it down
-    // cleanly rather than leaving it to `Drop`'s kill.
-    if let Some(helper) = runner.helper.as_mut() {
-        helper.shutdown();
+    // cleanly rather than leaving it to `Drop`'s kill. The shutdown waits
+    // for the helper process, so it runs on a blocking thread rather than
+    // a runtime worker (as the daemon's `run_instance` does).
+    if let Some(mut helper) = runner.helper.take() {
+        tokio::task::spawn_blocking(move || helper.shutdown());
     }
     CheckDriverOutput { redacted_values }
 }
@@ -3363,9 +3440,9 @@ async fn drive_health_check(
 /// stdout and ignore it. The value of an `openjd_redacted_env` is still
 /// collected for redaction — the directive's effect is ignored, not its
 /// secrecy.
-fn log_check_message_ignored(
+pub(crate) fn log_check_message_ignored(
     session_id: &str,
-    service_name: &str,
+    subject: &str,
     tag: LogTag<'_>,
     msg: &ActionMessage,
     redacted_values: &mut Vec<String>,
@@ -3389,7 +3466,7 @@ fn log_check_message_ignored(
         session_id,
         tag,
         LogContent::PROCESS_CONTROL,
-        "Ignoring {what} from Service '{service_name}' {action_name}: messages on the health check's stdout are not honored"
+        "Ignoring {what} from {subject} {action_name}: messages on the health check's stdout are not honored"
     );
 }
 
@@ -3859,10 +3936,12 @@ mod tests {
             tcp_probe_1s(std::slice::from_ref(&open)).await,
             ProbeResult::Ok
         );
-        // A second, closed port fails the round and is named.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // A second, closed port fails the round and is named. The socket is
+        // bound but not listening, so the port refuses connections and no
+        // other test can take it while it is held.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let closed_port = closed.local_addr().unwrap().port();
-        drop(closed);
         match tcp_probe_1s(&[
             open,
             ("b".to_string(), "127.0.0.1".to_string(), closed_port),

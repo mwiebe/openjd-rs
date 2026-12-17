@@ -36,12 +36,13 @@ use crate::action::ActionState;
 use crate::action_filter::LiveRedactions;
 use crate::error::SessionError;
 use crate::logging::{LogContent, LogTag};
-use crate::service_session::{ServiceHealth, ServiceRunExit, SERVICE_DEFAULT_NOTIFY_PERIOD};
+use crate::service_session::{
+    format_exit_code, CheckDriverInputs, HealthPlan, ServiceHealth, ServiceRunExit,
+    SERVICE_DEFAULT_NOTIFY_PERIOD,
+};
 use crate::session::{ActionStatusFields, DetachedRunnerFactory, SessionCancelHandle};
 use crate::subprocess::{terminate_recorded, PidSlot};
-use crate::supervised::{
-    drive_run, format_exit_code, CheckDriverInputs, HealthPlan, RunDriverInputs,
-};
+use crate::supervised::{drive_run, RunDriverInputs};
 use crate::{session_log, session_tagged_log};
 
 /// Why an environment-variable message from a daemon is ignored, for its
@@ -842,7 +843,7 @@ async fn run_instance(
 
 /// The health check driver of an instance that has exited, handed back by
 /// its onRun driver (`RunDriverInputs::defer_check_join`).
-type CheckJoin = tokio::task::JoinHandle<crate::supervised::CheckDriverOutput>;
+type CheckJoin = tokio::task::JoinHandle<crate::service_session::CheckDriverOutput>;
 
 /// Wait for an exited instance's health check driver to end: it has been
 /// told to stop, and an invocation in flight is being canceled with its own
@@ -1028,7 +1029,7 @@ fn describe_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervised::ProbePlan;
+    use crate::service_session::ProbePlan;
     use std::time::Duration;
 
     fn plan() -> HealthPlan {
