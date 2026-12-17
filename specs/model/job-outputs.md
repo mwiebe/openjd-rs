@@ -141,7 +141,10 @@ then, given the Steps it built:
 - one that reads no `Steps.*` symbol;
 - a symbol of a Step or loop (RFC 0013) that `create_job` skipped (`null`);
 - a `TaskParam` or `TaskRawParam` symbol of a Step whose Tasks are known
-  (`job::Step::tasks_known()` is `Some`), whether it is bound or still pending.
+  (`job::Step::tasks_known()` is `Some`), whether it is bound or still pending;
+- a `TaskParam` or `TaskRawParam` symbol of a loop with a `parameterSpace` whose strands
+  are known (`job::Loop::strands_known()` is `Some(Some(_))`), a list over its strands
+  (`LoopProducerState::StrandsKnown`), whether it is bound or still pending.
 
 Any `Output`, `RawOutput` or `TaskFailed` symbol of a Step or loop that is not skipped is
 not concrete at creation (a skipped Step's `TaskFailed` is `null`), so an output that reads one stays pending with `evaluated: None`. An evaluated

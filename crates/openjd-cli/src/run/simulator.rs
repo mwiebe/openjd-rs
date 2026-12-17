@@ -482,7 +482,7 @@ pub(super) struct LoopRecord {
     blocked_strand: Option<String>,
     /// Whether its `TaskParam` lists were built into the run's inputs, once
     /// its strands were known and something that reads them needed them.
-    strands_given: bool,
+    task_params_built: bool,
     /// The iterations its ended strands ran, for a loop with a
     /// `parameterSpace`.
     strand_iterations: u32,
@@ -589,7 +589,7 @@ pub(super) struct Simulator {
     iteration_read: BTreeSet<String>,
     /// Every concrete `Steps.*` value so far, of the Steps and loops
     /// something reads, except the `TaskParam` lists of the Steps and loops
-    /// in `tasks_known_pending`.
+    /// in `task_params_pending`.
     inputs: StepInputs,
     /// Read Steps whose Tasks are known, and read loops whose strands are
     /// known, but whose `TaskParam` lists have not been built into `inputs`
@@ -598,7 +598,7 @@ pub(super) struct Simulator {
     /// evaluated, so a large parameter space is not enumerated for nothing,
     /// and a consumer of a loop's outputs alone never holds a list over its
     /// strands.
-    tasks_known_pending: BTreeSet<String>,
+    task_params_pending: BTreeSet<String>,
     read: BTreeSet<String>,
     /// Bumped on every change of a Step's or loop's state that can make
     /// `Steps.*` symbols concrete.
@@ -1322,21 +1322,21 @@ impl Simulator {
                 strand_results: None,
                 pending_strands: VecDeque::new(),
                 blocked_strand: None,
-                strands_given: false,
+                task_params_built: false,
                 strand_iterations: 0,
                 iterations_omitted: 0,
             })
             .collect::<Vec<_>>();
         let read = crate::common::read_producers(&job);
         let mut inputs = StepInputs::new();
-        let mut tasks_known_pending = BTreeSet::new();
+        let mut task_params_pending = BTreeSet::new();
         for step in job.steps.iter().filter(|s| read.contains(&s.name)) {
             if matches!(step.binding, StepBinding::Skipped) {
                 inputs
                     .add_producer(step, ProducerState::Skipped)
                     .map_err(internal)?;
             } else if step.tasks_known().is_some() {
-                tasks_known_pending.insert(step.name.clone());
+                task_params_pending.insert(step.name.clone());
             }
         }
         for l in &job.loops {
@@ -1351,7 +1351,7 @@ impl Simulator {
                 // Its strands are known at Job creation, so its TaskParam
                 // lists are concrete before it runs; they are built when
                 // something reads them.
-                tasks_known_pending.insert(l.name.clone());
+                task_params_pending.insert(l.name.clone());
             }
         }
         let mut index_of: HashMap<String, Node> = job
@@ -1385,7 +1385,7 @@ impl Simulator {
             ended_tasks: 0,
             iteration_read: BTreeSet::new(),
             inputs,
-            tasks_known_pending,
+            task_params_pending,
             read,
             generation: 0,
             changed: HashMap::new(),
@@ -1560,7 +1560,7 @@ impl Simulator {
                     // Given carries the TaskParam lists too; building
                     // them again as TasksKnown would replace the supplied
                     // outputs.
-                    self.tasks_known_pending.remove(&p);
+                    self.task_params_pending.remove(&p);
                     self.records[pi].supplied = true;
                 }
                 Node::Loop(li) => {
@@ -2059,7 +2059,7 @@ impl Simulator {
         producers: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), RunError> {
         for p in producers {
-            if self.tasks_known_pending.remove(p) {
+            if self.task_params_pending.remove(p) {
                 let limit = self.vctx.caller_limits.max_eval_memory_bytes;
                 match self.node_of(p) {
                     // A list too large for any expression to read is
@@ -2078,7 +2078,7 @@ impl Simulator {
                                 limit,
                             )
                             .map_err(internal)?;
-                        self.loop_records[li].strands_given = true;
+                        self.loop_records[li].task_params_built = true;
                     }
                     None => return Err(internal(format!("no Step or loop '{p}'"))),
                 }
@@ -2089,7 +2089,7 @@ impl Simulator {
 
     /// Whether `symbol` (`Steps.<Step>.<Member>.<Name>`) is concrete,
     /// counting the `TaskParam` and `TaskRawParam` symbols of the Steps and
-    /// loops in `tasks_known_pending`.
+    /// loops in `task_params_pending`.
     fn is_concrete(&self, symbol: &str) -> bool {
         if self.inputs.is_concrete(symbol) {
             return true;
@@ -2098,7 +2098,7 @@ impl Simulator {
         let (_, Some(p), Some(member)) = (parts.next(), parts.next(), parts.next()) else {
             return false;
         };
-        matches!(member, "TaskParam" | "TaskRawParam") && self.tasks_known_pending.contains(p)
+        matches!(member, "TaskParam" | "TaskRawParam") && self.task_params_pending.contains(p)
     }
 
     /// Build the `TaskParam` lists Step `idx` reads: of the producers whose
@@ -2199,7 +2199,7 @@ impl Simulator {
         } else {
             if fact.tasks_known {
                 if self.read.contains(&name) {
-                    self.tasks_known_pending.insert(name.clone());
+                    self.task_params_pending.insert(name.clone());
                 }
                 self.mark_changed(&name);
                 opened = true;
@@ -2290,8 +2290,8 @@ impl Simulator {
             }
             if strands_known
                 && self.read.contains(&name)
-                && !self.loop_records[li].strands_given
-                && self.tasks_known_pending.insert(name.clone())
+                && !self.loop_records[li].task_params_built
+                && self.task_params_pending.insert(name.clone())
             {
                 // Its TaskParam symbols are concrete now; the lists are
                 // built when something that reads them needs them.
@@ -2375,10 +2375,10 @@ impl Simulator {
             if !symbols.iter().all(|s| self.is_concrete(s)) {
                 continue;
             }
-            let producers: BTreeSet<String> = symbols
-                .iter()
-                .filter_map(|s| crate::common::step_of_symbol(s).map(str::to_string))
-                .collect();
+            // Only the producers whose TaskParam or TaskRawParam it reads, as
+            // for a Step: one that reads only a loop's outputs builds none of
+            // its lists.
+            let producers = task_param_producers(&symbols);
             self.ensure_task_params(producers.iter().map(String::as_str))?;
             let output = &self.job.outputs.as_ref().expect("counted")[i];
             match openjd_model::evaluate_job_output(
@@ -2834,7 +2834,7 @@ impl Simulator {
                 if self.read.contains(&step.name) {
                     // Succeeded carries the TaskParam lists too; building
                     // them again as TasksKnown would replace the outputs.
-                    self.tasks_known_pending.remove(&step.name);
+                    self.task_params_pending.remove(&step.name);
                     give(&mut self.inputs, step)?;
                     let name = step.name.clone();
                     self.mark_changed(&name);
@@ -4842,14 +4842,16 @@ steps:
 
     /// A strand loop's `TaskParam` lists are built only when something that
     /// reads them needs them: a consumer of its outputs alone builds none,
-    /// before or after the loop succeeds, and building them for a later
-    /// reader keeps the outputs.
+    /// before or after the loop succeeds or `--step-inputs` gives them, and
+    /// building them for a later reader keeps the outputs.
     #[test]
     fn a_strand_loops_task_param_lists_are_built_only_for_a_reader() {
         const STRANDS: &str = r#"
 specificationVersion: jobtemplate-2023-09
 extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
 name: J
+jobOutputDefinitions:
+- {name: J, type: INT, value: "{{len(Steps.L.Output.O)}}"}
 steps:
 - name: L
   parameterSpace:
@@ -4890,9 +4892,27 @@ steps:
         )]
         .into_iter()
         .collect();
+        // Giving its outputs with --step-inputs builds no lists either.
+        let mut given = simulator(STRANDS, None);
+        let values = serde_json::json!({"Steps.L.Output.O": [0, 0]});
+        given
+            .give_step_inputs(Node::Step(0), values.as_object())
+            .unwrap();
+        assert_eq!(lists(&given), None, "--step-inputs adds only the outputs");
+        assert_eq!(
+            given
+                .inputs
+                .get("Steps.L.Output.O")
+                .map(|v| v.to_display_string())
+                .as_deref(),
+            Some("[0, 0]")
+        );
         sim.succeed_loop(0, 1, outputs, "until").unwrap();
         assert_eq!(lists(&sim), None, "succeeding adds only the outputs");
-        assert!(!sim.loop_records[0].strands_given);
+        sim.evaluate_job_outputs().unwrap();
+        assert_eq!(lists(&sim), None, "job output J reads only the outputs");
+        assert_eq!(sim.job_outputs_json().get("J"), Some(&serde_json::json!(2)));
+        assert!(!sim.loop_records[0].task_params_built);
         let output = |sim: &Simulator| {
             sim.inputs
                 .get("Steps.L.Output.O")
@@ -4906,7 +4926,7 @@ steps:
             Some("[0, 0]"),
             "the outputs are kept"
         );
-        assert!(sim.loop_records[0].strands_given);
+        assert!(sim.loop_records[0].task_params_built);
     }
 
     /// A loop builds a dependency's `TaskParam` lists only when its groups,
