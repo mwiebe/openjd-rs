@@ -34,6 +34,23 @@ pub(super) const SLOT: usize = 64;
 /// `specs/model/job-creation.md` § Limits for the list.
 pub(super) const COPIES: usize = 12;
 
+/// The copies of each start value (`initial`) of a strand other than the
+/// running one that a loop with a `parameterSpace` and a caller like
+/// `openjd run` hold: measured as 2.0 (the bound loop's and the caller's),
+/// rounded up. See `specs/model/job-creation.md` § Loops, Limits.
+pub(super) const START_COPIES: usize = 3;
+
+/// The copies of each output value of a strand that has ended that a loop
+/// with a `parameterSpace` and a caller like `openjd run` hold while its
+/// other strands run and as its outputs are collected: measured as 5.0,
+/// rounded up. See `specs/model/job-creation.md` § Loops, Limits.
+pub(super) const ENDED_OUTPUT_COPIES: usize = 6;
+
+/// One copy of a value at RFC 0013 §Limits item 4's floor, 1 MiB as JSON:
+/// a string of 1,048,574 characters ([`held_len`]), the value the floor
+/// holds at least memory for.
+pub(super) const FLOOR_HELD_BYTES: usize = SLOT + (1_048_574_usize + 8).div_ceil(16) * 16;
+
 /// The copies of the resolved symbol table of the body Step instance whose
 /// Task is running that a caller holds, besides the instance's own: its copy
 /// of the instance, and the Session's tables built from it.
@@ -213,10 +230,54 @@ impl LoopMemory {
 
     /// The memory `values` take ([`value_len`](Self::value_len) of each).
     pub(super) fn values_len(values: &IndexMap<String, ExprValue>) -> usize {
+        Self::copies_len(values, COPIES)
+    }
+
+    /// The memory a strand's start values take while it is not the running
+    /// strand: one copy's, times [`START_COPIES`].
+    pub(super) fn start_len(values: &IndexMap<String, ExprValue>) -> usize {
+        Self::copies_len(values, START_COPIES)
+    }
+
+    /// The memory an ended strand's output values take: one copy's, times
+    /// [`ENDED_OUTPUT_COPIES`].
+    pub(super) fn ended_outputs_len(values: &IndexMap<String, ExprValue>) -> usize {
+        Self::copies_len(values, ENDED_OUTPUT_COPIES)
+    }
+
+    fn copies_len(values: &IndexMap<String, ExprValue>, copies: usize) -> usize {
         values
             .values()
-            .map(Self::value_len)
+            .map(|v| held_len(v).saturating_mul(copies))
             .fold(0, usize::saturating_add)
+    }
+
+    /// The most strands a loop may have so that every strand may hold RFC
+    /// 0013 §Limits item 4's floor, 1 MiB of loop values, within
+    /// `max_loop_memory_bytes`: the running strand's values counted as
+    /// [`COPIES`] of [`FLOOR_HELD_BYTES`], and every strand's start values
+    /// and an ended strand's outputs as [`START_COPIES`] and
+    /// [`ENDED_OUTPUT_COPIES`] of it, each strand's together. `None` when
+    /// the caller sets no limit, and when the limit cannot hold the floor
+    /// for one strand: such a limit already departs from item 4 for every
+    /// loop, as for a loop without a `parameterSpace`, so it caps nothing.
+    pub(super) fn floor_strand_cap(ctx: &ValidationContext) -> Option<u64> {
+        let limit = ctx.caller_limits.max_loop_memory_bytes?;
+        let running = FLOOR_HELD_BYTES.saturating_mul(COPIES);
+        let per_strand =
+            FLOOR_HELD_BYTES.saturating_mul(START_COPIES.saturating_add(ENDED_OUTPUT_COPIES));
+        let cap = limit.checked_sub(running)? / per_strand;
+        (cap > 0).then(|| u64::try_from(cap).unwrap_or(u64::MAX))
+    }
+
+    /// The bytes [`floor_strand_cap`](Self::floor_strand_cap) counts for
+    /// `strands` strands at the floor.
+    #[cfg(test)]
+    pub(super) fn floor_strands_len(strands: u64) -> u128 {
+        let per_strand =
+            FLOOR_HELD_BYTES.saturating_mul(START_COPIES.saturating_add(ENDED_OUTPUT_COPIES));
+        (FLOOR_HELD_BYTES.saturating_mul(COPIES) as u128)
+            .saturating_add(u128::from(strands).saturating_mul(per_strand as u128))
     }
 
     /// Fail when `total`, the memory of loop `job_loop`'s variable and
@@ -276,6 +337,40 @@ mod tests {
         assert!(std::mem::size_of::<serde_json::Value>() <= SLOT);
         assert!(std::mem::size_of::<Float64>() <= SLOT);
         assert!(std::mem::size_of::<String>() <= SLOT);
+    }
+
+    /// The floor's value is held as `held_len` holds a 1 MiB string, and
+    /// the cap at the CLI's 16 GiB is 1,818 strands.
+    #[test]
+    fn the_floor_strand_cap_counts_each_strand_at_the_floor() {
+        let floor = ExprValue::String("a".repeat(1_048_574));
+        assert_eq!(
+            serde_json::to_string(&"a".repeat(1_048_574)).unwrap().len(),
+            1_048_576
+        );
+        assert_eq!(held_len(&floor), FLOOR_HELD_BYTES);
+        assert_eq!(FLOOR_HELD_BYTES, 1_048_656);
+        let ctx = |limit| {
+            let mut ctx = ValidationContext::new(crate::types::SpecificationRevision::V2023_09);
+            ctx.caller_limits.max_loop_memory_bytes = limit;
+            ctx
+        };
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(None)), None);
+        assert_eq!(
+            LoopMemory::floor_strand_cap(&ctx(Some(16 << 30))),
+            Some(1_818)
+        );
+        assert!(LoopMemory::floor_strands_len(1_818) <= 16 << 30);
+        assert!(LoopMemory::floor_strands_len(1_819) > 16 << 30);
+        // A limit that cannot hold one strand at the floor caps nothing.
+        let one = usize::try_from(LoopMemory::floor_strands_len(1)).unwrap();
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(one))), Some(1));
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(one - 1))), None);
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(0))), None);
+        let values: IndexMap<String, ExprValue> = [("V".to_string(), floor)].into_iter().collect();
+        assert_eq!(LoopMemory::start_len(&values), 3 * FLOOR_HELD_BYTES);
+        assert_eq!(LoopMemory::ended_outputs_len(&values), 6 * FLOOR_HELD_BYTES);
+        assert_eq!(LoopMemory::values_len(&values), 12 * FLOOR_HELD_BYTES);
     }
 
     #[test]

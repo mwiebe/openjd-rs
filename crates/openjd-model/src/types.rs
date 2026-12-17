@@ -848,7 +848,10 @@ pub struct CallerLimits {
     /// exceeding it fails the loop, or job creation. The `Steps.*`
     /// values added to an instance before its Tasks run, values a Session
     /// computes as it runs an action (script-level `let` bindings), and the
-    /// growth path mapping gives a path are not counted. `None`
+    /// growth path mapping gives a path are not counted. In a loop with a
+    /// `parameterSpace` it also caps the strands, when its strand
+    /// enumeration group is evaluated, at the most that may each hold RFC
+    /// 0013 §Limits item 4's 1 MiB floor within it. `None`
     /// (default) imposes no limit. See `specs/model/job-creation.md` §
     /// Limits.
     pub max_loop_memory_bytes: Option<usize>,

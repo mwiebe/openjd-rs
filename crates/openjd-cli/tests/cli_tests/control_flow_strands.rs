@@ -879,3 +879,39 @@ steps:
         [ended, "Loop 'L' succeeded after 0 iterations (1 strand)"]
     );
 }
+
+/// At the CLI's 16 GiB `max_loop_memory_bytes`, 1,818 strands each hold
+/// RFC 0013 §Limits item 4's 1 MiB floor, and 1,819 are refused when the
+/// Job is created.
+#[test]
+fn the_cli_caps_strands_at_the_loop_memory_floor() {
+    let template = |strands: u32| {
+        format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Cap
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: T, type: INT, range: "1-{strands}"}}
+  loop:
+    until: "true"
+    maxIterations: 1
+    steps:
+    - name: W
+      script: {{actions: {{onRun: {{command: "true"}}}}}}
+"#
+        )
+    };
+    let fits = write(&template(1818));
+    let (code, stdout, stderr) = run_cli(&["summary", fits.path().to_str().unwrap()]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let over = write(&template(1819));
+    let (code, stdout, stderr) = run_cli(&["summary", over.path().to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(
+        format!("{stdout}{stderr}").contains("Loop 'L' has 1819 strands, over this implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most 1818 fit its loop memory limit of 17179869184 bytes, which the caller's max_loop_memory_bytes sets (RFC 0013 §Limits item 6)."),
+        "{stdout}\n{stderr}"
+    );
+}
