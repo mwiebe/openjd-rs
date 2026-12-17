@@ -1818,8 +1818,11 @@ impl Display for job::BindingError;
 impl std::error::Error for job::BindingError;
 
 /// BindingError::known_before_failure: a Step (or body Step instance) whose
-/// Tasks are known, or a loop whose strands are, `PendingInputs` with the
-/// failed group and those after it `Waiting`.
+/// Tasks are known, or a loop with a parameterSpace whose strands are,
+/// `PendingInputs` with the failed group `Waiting` and each other group
+/// `Known` if it evaluated before the failure (in any call). Set by
+/// advance_step_binding, advance_loop_binding and advance_body_step_binding;
+/// never by start_iteration.
 #[derive(Debug, Clone)]
 pub enum job::KnownBeforeFailure {
     Step(Box<job::Step>),
