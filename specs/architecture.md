@@ -42,8 +42,8 @@ openjd-rs/
 │   ├── openjd-sessions/        # Session runtime
 │   │   ├── build.rs            # Builds the cross-user helper and embeds it in the crate
 │   │   └── src/                # lib.rs plus modules for the session, the RFC 0009 Service Session
-│   │       │                   #   (service_session.rs) and its onRun driver (supervised.rs), actions
-│   │       │                   #   and their status, subprocesses, let bindings, limits, logging and
+│   │       │                   #   (service_session.rs), RFC 0014 daemons (daemon.rs), actions and
+│   │       │                   #   their status, subprocesses, let bindings, limits, logging and
 │   │       │                   #   action filtering, embedded files,
 │   │       │                   #   temp dirs, session users, the cross-user client, and Windows support
 │   │       ├── runner/         # Environment and step script runners

@@ -31,9 +31,9 @@ openjd-sessions
 src/
 ├── lib.rs                  # Public API re-exports
 ├── session.rs              # Session struct, state machine, lifecycle
-├── service_session.rs      # ServiceSession: RFC 0009 Service Session runtime (composes Session)
-├── supervised.rs           # The background onRun driver and its health check (drive_run, drive_health_check)
-├── daemon.rs               # RFC 0014 daemon supervisor (spawn_supervisor) and DaemonState; see daemons.md
+├── service_session.rs      # ServiceSession: RFC 0009 Service Session runtime (composes Session),
+│                           #   its onRun driver and the health check it shares with daemons
+├── daemon.rs               # RFC 0014 daemon owner (DaemonOwner, Core, effective) and DaemonState; see daemons.md
 ├── host_ports.rs           # HostPorts: the host's record of port numbers in use (RFC 0014)
 ├── action.rs               # ActionState, ActionMessage, ActionResult types
 ├── action_status.rs        # ActionStatus struct (progress, status, fail, exit_code)
