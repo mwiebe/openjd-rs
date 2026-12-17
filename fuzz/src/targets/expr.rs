@@ -2114,6 +2114,25 @@ pub fn symbol_table(data: &[u8]) {
             "set_table/get_table changed the table"
         );
     }
+    // `entries` reads the transport array `to_symtab` reads: a table
+    // without refused symbols (the generator makes none) has one entry per
+    // path, each with its name and type.
+    match ser.entries() {
+        Ok(entries) => {
+            let names: Result<Vec<String>, _> =
+                entries.map(|e| e.map(|e| e.name.to_string())).collect();
+            match names {
+                Ok(mut names) => {
+                    names.sort();
+                    let mut want = paths.clone();
+                    want.sort();
+                    oracle!(names == want, "entries() names {names:?}, all_paths {want:?}");
+                }
+                Err(e) => oracle!(false, "entries() rejects a table's own entry: {e}"),
+            }
+        }
+        Err(e) => oracle!(false, "entries() rejects a table's own transport: {e}"),
+    }
     let ser2 = SerializedSymbolTable::from_value(ser.as_value().clone());
     oracle!(
         ser2 == ser,
