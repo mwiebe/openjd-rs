@@ -992,6 +992,15 @@ fn a_start_group_failure_keeps_the_strands_known_for_job_outputs() {
             "Job output Last was not evaluated: it waits on Loop 'L', which failed",
         ],
     );
+    // The facts it gained come before the error that failed it.
+    let (_, merged) = run_cli_merged(&["run", job.path().to_str().unwrap()]);
+    assert_lines_in_order(
+        &merged,
+        &[
+            "Loop 'L': strands known (3 strands)",
+            "ERROR: Loop 'L' failed in its start group:",
+        ],
+    );
     // Only the facts it gained in the failing call are printed: its
     // enablement was known at Job creation.
     assert!(
