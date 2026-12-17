@@ -2639,12 +2639,41 @@ item 4's MUST in those templates.
   values, as RFC 0013 §Limits item 4's floor does, so a loop with `n` strands may hold `n`
   times it. Its message names the strand: `Loop 'L' strand [T=22]: the strand's loop
   variable and loop output values total 24 bytes, over the limit of 23 bytes.`
-- `max_loop_memory_bytes` counts the whole loop. At binding each `initial` is counted with
-  every strand's values so far. While a strand runs, its checks add
-  `LoopProgress::other_strands_bytes`, which `LoopProgress::for_strand` takes from the
-  loop's `LoopStrandResults::held_bytes`: every strand's start values, which the bound loop
-  holds for the whole run, and the outputs of the strands that have ended, which
-  `end_strand` adds as each ends and checks there (`LoopErrorField::ValueSize`).
+- `max_loop_memory_bytes` counts the whole loop. The running strand's values count 12
+  copies (`COPIES`), as a loop's without a `parameterSpace` do; the other strands' count
+  the copies the process holds of them, measured and rounded up: 3 of each start value
+  (`START_COPIES`; measured 2.0, the bound loop's `LoopStart` and the caller's progress) and
+  6 of each output of a strand that has ended (`ENDED_OUTPUT_COPIES`; measured 5.0, the
+  strand results, the collected lists and the caller's record). At binding each `initial`
+  is counted with the start values of the strands before it. While a strand runs, its
+  checks add `LoopProgress::other_strands_bytes`, which `LoopProgress::for_strand` takes
+  from the loop's `LoopStrandResults::held_bytes`: every strand's start values, which the
+  bound loop holds for the whole run, and the outputs of the strands that have ended, which
+  `end_strand` adds as each ends and checks there (`LoopErrorField::ValueSize`). The copies
+  were measured with 1 MiB strings (`'a' * 1048574`) and a skipped body Step, at 200 and
+  400 strands, plain and `--output json` alike: as start values 423,684 / 833,280 KB
+  (2,048 KB a strand), as `LAST` outputs 1,133,948 / 2,158,912 KB (5,125 KB a strand), and
+  as `APPEND` outputs 1,136,564 / 2,161,464 KB (5,125 KB).
+- **The floor for every strand** (RFC 0013 §Limits item 4, which holds per strand). So that
+  `max_loop_memory_bytes` never refuses a loop whose strands are each within the floor and
+  that the strand limits admit, strand enumeration also refuses more strands than fit it at
+  the floor (`LoopMemory::floor_strand_cap`), as item 6 allows: one copy of a 1 MiB value
+  held is 1,048,656 bytes (`FLOOR_HELD_BYTES`, `held_len` of a string of 1,048,574
+  characters, 1 MiB as JSON); the running strand counts 12 of it, and each strand 3 for
+  its start values and 6 for its outputs once it ends, 9 in all, since a strand may hold
+  1 MiB of start values and later 1 MiB of outputs. So `n` strands fit when 12 x 1,048,656 +
+  n x 9 x 1,048,656 is at most the limit: at the CLI's 16 GiB (17,179,869,184 bytes),
+  (17,179,869,184 - 12,583,872) / 9,437,904 = 1,818 strands. Over it the group fails,
+  finally, at `steps[i] -> parameterSpace`: `Loop 'L' has 1819 strands, over this
+  implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1
+  MiB of loop values, at most 1818 fit its loop memory limit of 17179869184 bytes, which the
+  caller's max_loop_memory_bytes sets (RFC 0013 §Limits item 6).` It is checked before the
+  strand charge below. A caller that sets no `max_loop_memory_bytes`, or one too small to
+  hold the floor for one strand (which then departs from item 4 for every loop), has no such
+  cap. At 1,818 strands a loop of 1 MiB start values runs at 3,738,616 KB peak, and one of 1
+  MiB `LAST` outputs at 9,425,836 KB. The cap counts a value held at about its JSON size, as
+  a string or path is; a value held at more bytes per JSON byte (the float lists of "Loops
+  within RFC 0013's floor" above) can still be refused within the floor, as there.
 - **The strand limit** (RFC 0013 §Limits item 6, a scheduler's limit on strands) is
   `job::strand_charge(strands, elements, value_bytes)` within the expression memory limit
   (`CallerLimits::max_eval_memory_bytes`, EXPR's default of 100,000,000 bytes when unset),
@@ -2662,8 +2691,9 @@ item 4's MUST in those templates.
   parameter values, 2128 bytes together, they are charged 50112 bytes, more than the
   expression memory limit of 50111 bytes (RFC 0013 §Limits item 6).` (two `STRING` values
   of 1,000 characters) (without the values'
-  part when the count alone is over). At the default limit a loop with one `INT` parameter
-  and one output has at most 7,659 strands, one with 16 `INT` parameters and 32 outputs at
+  part when the count alone is over). At the default expression memory limit a loop with
+  one `INT` parameter and one output has at most 7,659 strands by this charge (and 1,818 at
+  the CLI's `max_loop_memory_bytes`, by the floor cap above, which binds first), one with 16 `INT` parameters and 32 outputs at
   most 841, and one with 16 `STRING` parameters of 1,024 characters and one output at most
   396. `openjd run` also charges `strand_charge(1, 0, 0)` to its history budget for each
   strand that ends, with or without iterations ([../cli/run.md](../cli/run.md) § Loops,

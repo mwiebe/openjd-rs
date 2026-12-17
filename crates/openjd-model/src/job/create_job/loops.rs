@@ -819,7 +819,9 @@ enum StrandLimit {
     Space(ModelError),
 }
 
-/// The strand limit of RFC 0013 §Limits item 6: `strands` strands of
+/// The strand limits of RFC 0013 §Limits item 6: `strands` strands may each
+/// hold item 4's floor within `CallerLimits::max_loop_memory_bytes`
+/// ([`LoopMemory::floor_strand_cap`]), and `strands` strands of
 /// `space`, charged [`job::strand_charge`] with `l`'s loop parameters and
 /// loop outputs as the elements of each and the strands' loop parameter
 /// values at their size ([`job::strand_parameter_value_bytes`]), fit the
@@ -832,6 +834,13 @@ fn check_strand_limit(
     space: &job::StepParameterSpace,
     strands: u64,
 ) -> Result<(), StrandLimit> {
+    if let Some(cap) = LoopMemory::floor_strand_cap(ctx).filter(|cap| strands > *cap) {
+        return Err(StrandLimit::Over(format!(
+            "Loop '{}' has {strands} strands, over this implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most {cap} fit its loop memory limit of {} bytes, which the caller's max_loop_memory_bytes sets (RFC 0013 §Limits item 6).",
+            l.name,
+            ctx.caller_limits.max_loop_memory_bytes.unwrap_or(usize::MAX),
+        )));
+    }
     let limit = ctx
         .caller_limits
         .max_eval_memory_bytes
@@ -949,7 +958,10 @@ fn evaluate_start(
     let empty_len = memory
         .as_ref()
         .map_or(0, |_| LoopMemory::values_len(&empty_outputs));
-    let mut held = 0usize;
+    // The bytes the strands evaluated so far hold, counted as a strand that
+    // is not running ([`LoopMemory::start_len`]); each strand's own values
+    // are counted as the running strand's while it is evaluated.
+    let mut others = 0usize;
     let mut strands = Vec::new();
     // One table for every strand: each strand sets the same loop parameter
     // names, replacing the previous strand's values, so the job's table is
@@ -967,7 +979,7 @@ fn evaluate_start(
         };
         let label = space.map(|_| job::strand_label(&params));
         set_param_symbols(&mut strand_symtab, &params)?;
-        held = held.saturating_add(empty_len);
+        let mut held = others.saturating_add(empty_len);
         let start = evaluate_strand_start(
             cx,
             l,
@@ -978,6 +990,7 @@ fn evaluate_start(
             &empty_outputs,
             memory.as_ref().map(|m| (m, &mut held)),
         )?;
+        others = others.saturating_add(LoopMemory::start_len(&start.initial));
         strands.push(start);
     }
     Ok(strands)
@@ -2274,7 +2287,7 @@ pub fn loop_strand_results(
     let held_bytes = bound
         .strands()
         .iter()
-        .map(|s| LoopMemory::values_len(&s.initial))
+        .map(|s| LoopMemory::start_len(&s.initial))
         .fold(0, usize::saturating_add);
     Ok(LoopStrandResults {
         outputs: vec![None; bound.strands().len()],
@@ -2351,7 +2364,7 @@ pub fn end_strand(
     if let Some(memory) = LoopMemory::of(ctx) {
         let held = results
             .held_bytes
-            .saturating_add(LoopMemory::values_len(&result.outputs));
+            .saturating_add(LoopMemory::ended_outputs_len(&result.outputs));
         let label = bound
             .parameter_space()
             .and_then(|_| bound.strand_parameters(strand))

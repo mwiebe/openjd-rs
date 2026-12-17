@@ -78,7 +78,10 @@ pub const DEFAULT_MAX_JOB_OUTPUT_BYTES: usize = openjd_expr::DEFAULT_MEMORY_LIMI
 /// condition). The 64-byte slot it counts per element is more than a
 /// stored `list[int]` (8 bytes) or `list[bool]` (1 byte) element takes, so
 /// such lists are refused well before they hold 16 GiB. The limit is per loop, and a Job holds every bound loop's
-/// start values at once.
+/// start values at once. In a loop with a `parameterSpace` it also caps the
+/// strands, at 1,818, so that every strand may hold the 1 MiB floor
+/// (`specs/model/job-creation.md` § Loops, Limits, "The floor for every
+/// strand").
 /// `usize::MAX` where `usize` cannot hold 16 GiB.
 pub const DEFAULT_MAX_LOOP_MEMORY_BYTES: usize = {
     const BYTES: u64 = 16 << 30;

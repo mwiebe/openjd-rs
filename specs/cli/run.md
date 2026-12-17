@@ -664,7 +664,13 @@ A loop over it fails at the boundary or binding that measures it. The CLI also l
 memory a loop's values and its body Step instances' symbol tables take, counting each copy,
 to 16 GiB (`CallerLimits::max_loop_memory_bytes`, an openjd-rs limit; see
 [check.md § Caller-Limits Policy](check.md#caller-limits-policy)), checked as each value is
-evaluated and each instance is bound. To hold fewer copies, the run keeps one copy of the
+evaluated and each instance is bound. For a loop with a `parameterSpace` that limit also
+caps the strands at 1,818, so that each strand may hold RFC 0013 §Limits item 4's 1 MiB of
+loop values: (17,179,869,184 - 12 x 1,048,656) / (9 x 1,048,656) = 1,818, counting a 1 MiB
+value held as 1,048,656 bytes, 12 copies for the running strand, and 3 for each strand's
+start values and 6 for its outputs once it ends; a loop with more strands fails when the Job
+is created (`Loop 'L' has 1819 strands, over this implementation's limit on strands: ...`,
+[../model/job-creation.md](../model/job-creation.md) § Loops, Limits). To hold fewer copies, the run keeps one copy of the
 Job (the simulator takes it, and probes a loop's iteration 0 for `--step-inputs` with the
 loop in the Job's place rather than on a copy of the Job), a Step's Step Environments share
 one copy of its table, and once every instance of an iteration has ended their symbol
