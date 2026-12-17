@@ -161,6 +161,7 @@ impl ServiceBuilder {
                 name: name.into(),
                 description: None,
                 document: Default::default(),
+                placement: Default::default(),
                 scope: openjd_model::job::ServiceScope::AllSteps,
                 dependencies: None,
                 host_requirements: None,
@@ -276,11 +277,18 @@ fn env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> Environ
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -3314,11 +3322,18 @@ fn service_wrap_env(name: &str, hooks: [Option<Action>; 4]) -> Environment {
                 on_wrap_service_health_check: check,
                 on_wrap_service_exit: exit,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -3341,8 +3356,8 @@ async fn wrap_hooks_replace_the_service_actions_and_forward_messages() {
         "svc",
         &["main", "metrics"],
         sh(&format!(
-            "echo from-enter=$FROM_ENTER; echo openjd_service_ready: up on {{{{Service.svc.main.port}}}}; \
-             echo run >> {t}; sleep 60"
+            "echo from-enter=$FROM_ENTER; echo run >> {t}; \
+             echo openjd_service_ready: up on {{{{Service.svc.main.port}}}}; sleep 60"
         )),
     )
     .health(stdout_check(300))
@@ -3762,7 +3777,7 @@ async fn wrapping_scope_environment_wraps_inner_environments_and_the_service_act
         "svc",
         &["main", "metrics"],
         sh(&format!(
-            "echo openjd_service_ready: up; echo run >> {t}; sleep 60"
+            "echo run >> {t}; echo openjd_service_ready: up; sleep 60"
         )),
     )
     .health(stdout_check(300))
@@ -4924,4 +4939,230 @@ async fn a_verdict_with_nothing_to_read_does_not_use_up_the_hold() {
     let _ = ss.wait_exit().await;
     ss.end().await.unwrap();
     assert_eq!(health, ServiceHealth::ExitedBeforeReady);
+}
+
+/// An Environment whose daemon (RFC 0014) runs `daemon` with a `STDOUT`
+/// health check and no restarts.
+fn daemon_env(name: &str, daemon: &str) -> Environment {
+    let mut e = env(name, None, None);
+    e.script.as_mut().unwrap().actions.on_daemon_run = Some(sh(daemon));
+    e.health_check = Some(serde_json::from_value(serde_json::json!({ "type": "STDOUT" })).unwrap());
+    e
+}
+
+/// RFC 0014 (Template Schemas §4.6 item 11): the Service's onEnter waits for
+/// the daemon of an Environment the Service Session entered to be READY.
+#[tokio::test]
+async fn service_on_enter_waits_for_a_daemon() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 30"),
+    )
+    .health(stdout_check(300))
+    .on_enter(sh(
+        "test -e daemon-ready && echo seen > enter-saw-daemon.txt",
+    ))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![daemon_env(
+            "Helper",
+            "sleep 1; touch daemon-ready; echo 'openjd_service_ready: helping'; sleep 600",
+        )],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    assert!(ss.start().await.unwrap().is_ready());
+    let wd = ss.session().working_directory().to_path_buf();
+    assert_eq!(
+        std::fs::read_to_string(wd.join("enter-saw-daemon.txt"))
+            .unwrap()
+            .trim(),
+        "seen"
+    );
+    ss.cancel_run(Some(Duration::ZERO));
+    ss.wait_exit().await.unwrap();
+    ss.end().await.unwrap();
+}
+
+/// RFC 0014 (§4.6 item 11): a daemon that becomes FAILED after onRun was
+/// launched is an instance failure: the health watch reads `DaemonFailed`,
+/// the runtime cancels onRun, and the exit is not a caller's cancel.
+#[tokio::test]
+async fn a_failed_daemon_after_launch_fails_the_service_instance() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; touch run-started; sleep 600"),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![daemon_env(
+            "Helper",
+            "echo 'openjd_service_ready: helping'; while [ ! -e run-started ]; do sleep 0.1; done; exit 2",
+        )],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    let ready = ss.start().await.unwrap();
+    assert!(ready.is_ready() || matches!(ready, ServiceHealth::DaemonFailed { .. }));
+    let exit = ss.wait_exit().await.unwrap();
+    assert!(!exit.canceled, "{exit:?}");
+    assert_eq!(
+        ss.health(),
+        Some(ServiceHealth::DaemonFailed {
+            environment: "Helper".into(),
+            reason: "onDaemonRun exited (exit code: 2); 0 of 0 restart(s) used \
+                     (restartPolicy.maxRestarts)"
+                .into()
+        })
+    );
+    // The relaunch in this Service Session is refused: the daemon is FAILED.
+    match ss.launch().await {
+        Err(openjd_sessions::SessionError::EnvironmentDaemonFailed { environment, .. }) => {
+            assert_eq!(environment, "Helper")
+        }
+        other => panic!("expected EnvironmentDaemonFailed, got {other:?}"),
+    }
+    ss.end().await.unwrap();
+}
+
+/// RFC 0014 (§4.6 items 6 and 11): ending the Service Session begins the
+/// exit of its daemons before the Service's actions are canceled, so a daemon
+/// that exits during the end is no failure.
+#[tokio::test]
+async fn a_daemon_that_exits_while_the_service_session_ends_is_no_failure() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 600"),
+    )
+    .health(stdout_check(300))
+    .on_exit(sh("touch exit-now; sleep 1"))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![daemon_env(
+            "Helper",
+            "echo 'openjd_service_ready: helping'; while [ ! -e exit-now ]; do sleep 0.1; done; exit 2",
+        )],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    assert!(ss.start().await.unwrap().is_ready());
+    ss.end().await.unwrap();
+    assert_eq!(ss.state(), ServiceSessionState::Ended);
+    testing_logger::validate(|logs| {
+        assert!(
+            !logs.iter().any(|l| l.body.contains("is FAILED")),
+            "the daemon was FAILED"
+        );
+    });
+}
+
+/// RFC 0014 (§4.6 item 11): a daemon that becomes FAILED while the
+/// Service's onEnter runs cancels it, a start failure that names the daemon.
+#[tokio::test]
+async fn a_daemon_failure_during_service_on_enter_names_the_daemon() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 30"),
+    )
+    .health(stdout_check(300))
+    .on_enter(sh("touch exit-now; sleep 30"))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![daemon_env(
+            "Helper",
+            "echo 'openjd_service_ready: helping'; while [ ! -e exit-now ]; do sleep 0.1; done; exit 3",
+        )],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    match ss.enter().await {
+        Err(openjd_sessions::SessionError::ServiceScriptFailed { reason, .. }) => assert_eq!(
+            reason,
+            "canceled; the daemon of Environment 'Helper' is FAILED: onDaemonRun exited (exit \
+             code: 3); 0 of 0 restart(s) used (restartPolicy.maxRestarts)"
+        ),
+        other => panic!("got {other:?}"),
+    }
+    ss.end().await.unwrap();
+}
+
+/// RFC 0009: a Service's onRun reports progress and status, which a
+/// daemon's does not (RFC 0014, Template Schemas §4.6 item 7).
+#[tokio::test]
+async fn on_run_progress_and_status_reach_the_action_status() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_progress: 40; echo openjd_status: warming; echo openjd_service_ready: up; sleep 30"),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![],
+        endpoints("svc", &[("main", 5)]),
+        vec![],
+    );
+    assert!(ss.start().await.unwrap().is_ready());
+    let status = ss.action_status().unwrap();
+    assert_eq!(
+        (status.progress, status.status_message.as_deref()),
+        (Some(40.0), Some("warming"))
+    );
+    ss.cancel_run(Some(Duration::ZERO));
+    ss.wait_exit().await.unwrap();
+    ss.end().await.unwrap();
+}
+
+/// A Service's onRun that exits at the moment its readiness deadline is
+/// due, both ready at one poll, exited before it was READY: the onRun is
+/// polled before the deadline, as it always was.
+#[tokio::test]
+async fn an_exit_and_a_deadline_at_one_poll_is_an_exit_before_ready() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new("svc", &["main"], sh("sleep 0.5; exit 1"))
+        .health(stdout_check(1))
+        .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    // Block this (current-thread) runtime from just after the launch past
+    // both the exit and the deadline, so they are ready together.
+    let blocker = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::thread::sleep(Duration::from_millis(1500));
+    });
+    let health = tokio::time::timeout(Duration::from_secs(20), ss.start())
+        .await
+        .expect("start ended")
+        .unwrap();
+    let _ = blocker.await;
+    assert_eq!(health, ServiceHealth::ExitedBeforeReady);
+    ss.cancel_run(Some(Duration::ZERO));
+    let _ = ss.wait_exit().await;
+    ss.end().await.unwrap();
 }

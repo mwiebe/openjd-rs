@@ -543,6 +543,35 @@ impl serde_core::ser::Serialize for openjd_model::job::ServiceHealthCheck
 pub fn openjd_model::job::ServiceHealthCheck::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::ServiceHealthCheck
 pub fn openjd_model::job::ServiceHealthCheck::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub enum openjd_model::job::ServicePlacement
+pub openjd_model::job::ServicePlacement::AnyHost
+pub openjd_model::job::ServicePlacement::WithConsumers
+impl openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::as_str(&self) -> &'static str
+pub fn openjd_model::job::ServicePlacement::is_default(&self) -> bool
+impl core::clone::Clone for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::clone(&self) -> openjd_model::job::ServicePlacement
+impl core::cmp::Eq for openjd_model::job::ServicePlacement
+impl core::cmp::Ord for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::cmp(&self, &openjd_model::job::ServicePlacement) -> core::cmp::Ordering
+impl core::cmp::PartialEq for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::eq(&self, &openjd_model::job::ServicePlacement) -> bool
+impl core::cmp::PartialOrd for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::partial_cmp(&self, &openjd_model::job::ServicePlacement) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::default() -> openjd_model::job::ServicePlacement
+impl core::fmt::Debug for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::ServicePlacement
+impl core::marker::StructuralPartialEq for openjd_model::job::ServicePlacement
+impl serde_core::ser::Serialize for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum openjd_model::job::ServicePortProtocol
 pub openjd_model::job::ServicePortProtocol::Tcp
 pub openjd_model::job::ServicePortProtocol::Udp
@@ -752,11 +781,16 @@ pub fn openjd_model::job::EmbeddedFile::deserialize<__D>(__D) -> core::result::R
 pub struct openjd_model::job::Environment
 pub openjd_model::job::Environment::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Environment::description: core::option::Option<alloc::string::String>
+pub openjd_model::job::Environment::health_check: core::option::Option<openjd_model::template::ServiceHealthCheck>
 pub openjd_model::job::Environment::name: alloc::string::String
+pub openjd_model::job::Environment::ports: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentDaemonPort>>
 pub openjd_model::job::Environment::resolved_symtab: core::option::Option<openjd_expr::symbol_table::SerializedSymbolTable>
+pub openjd_model::job::Environment::restart_policy: core::option::Option<openjd_model::job::EnvironmentDaemonRestartPolicy>
 pub openjd_model::job::Environment::script: core::option::Option<openjd_model::job::EnvironmentScript>
 pub openjd_model::job::Environment::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
 impl openjd_model::job::Environment
+pub fn openjd_model::job::Environment::daemon_numeric_fields(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&'static str, &openjd_expr::format_string::FormatString)> + '_
+pub fn openjd_model::job::Environment::defines_daemon(&self) -> bool
 pub fn openjd_model::job::Environment::depends_on_service(&self, &str) -> bool
 pub fn openjd_model::job::Environment::depends_on_services(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 impl core::clone::Clone for openjd_model::job::Environment
@@ -774,8 +808,12 @@ pub fn openjd_model::job::Environment::serialize<__S>(&self, __S) -> core::resul
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::Environment
 pub fn openjd_model::job::Environment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::EnvironmentActions
+pub openjd_model::job::EnvironmentActions::on_daemon_health_check: core::option::Option<openjd_model::job::Action>
+pub openjd_model::job::EnvironmentActions::on_daemon_run: core::option::Option<openjd_model::job::Action>
 pub openjd_model::job::EnvironmentActions::on_enter: core::option::Option<openjd_model::job::Action>
 pub openjd_model::job::EnvironmentActions::on_exit: core::option::Option<openjd_model::job::Action>
+pub openjd_model::job::EnvironmentActions::on_wrap_daemon_health_check: core::option::Option<openjd_model::job::Action>
+pub openjd_model::job::EnvironmentActions::on_wrap_daemon_run: core::option::Option<openjd_model::job::Action>
 pub openjd_model::job::EnvironmentActions::on_wrap_env_enter: core::option::Option<openjd_model::job::Action>
 pub openjd_model::job::EnvironmentActions::on_wrap_env_exit: core::option::Option<openjd_model::job::Action>
 pub openjd_model::job::EnvironmentActions::on_wrap_service_enter: core::option::Option<openjd_model::job::Action>
@@ -788,8 +826,8 @@ pub fn openjd_model::job::EnvironmentActions::has_any_action(&self) -> bool
 pub fn openjd_model::job::EnvironmentActions::has_any_wrap_hook(&self) -> bool
 pub fn openjd_model::job::EnvironmentActions::iter_actions(&self) -> impl core::iter::traits::iterator::Iterator<Item = &openjd_model::job::Action>
 pub fn openjd_model::job::EnvironmentActions::iter_named(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&'static str, &openjd_model::job::Action)>
-pub fn openjd_model::job::EnvironmentActions::named_slots(&self) -> [(&'static str, &core::option::Option<openjd_model::job::Action>); 9]
-pub fn openjd_model::job::EnvironmentActions::wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::job::Action>, openjd_model::template::WrapHookScope); 7]
+pub fn openjd_model::job::EnvironmentActions::named_slots(&self) -> [(&'static str, &core::option::Option<openjd_model::job::Action>); 13]
+pub fn openjd_model::job::EnvironmentActions::wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::job::Action>, openjd_model::template::WrapHookScope); 9]
 impl openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::has_any_service_wrap_hook(&self) -> bool
 pub fn openjd_model::job::EnvironmentActions::service_wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::job::Action>); 4]
@@ -807,6 +845,43 @@ impl serde_core::ser::Serialize for openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::EnvironmentDaemonPort
+pub openjd_model::job::EnvironmentDaemonPort::name: alloc::string::String
+pub openjd_model::job::EnvironmentDaemonPort::protocol: openjd_model::job::ServicePortProtocol
+impl core::clone::Clone for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::clone(&self) -> openjd_model::job::EnvironmentDaemonPort
+impl core::cmp::Eq for openjd_model::job::EnvironmentDaemonPort
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::eq(&self, &openjd_model::job::EnvironmentDaemonPort) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentDaemonPort
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::EnvironmentDaemonRestartPolicy
+pub openjd_model::job::EnvironmentDaemonRestartPolicy::max_restarts: core::option::Option<openjd_expr::format_string::FormatString>
+impl openjd_model::job::EnvironmentDaemonRestartPolicy
+pub const openjd_model::job::EnvironmentDaemonRestartPolicy::DEFAULT_MAX_RESTARTS: i64
+impl core::clone::Clone for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::clone(&self) -> openjd_model::job::EnvironmentDaemonRestartPolicy
+impl core::cmp::Eq for openjd_model::job::EnvironmentDaemonRestartPolicy
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::eq(&self, &openjd_model::job::EnvironmentDaemonRestartPolicy) -> bool
+impl core::default::Default for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::default() -> openjd_model::job::EnvironmentDaemonRestartPolicy
+impl core::fmt::Debug for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentDaemonRestartPolicy
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::EnvironmentParameterValues
 pub openjd_model::job::EnvironmentParameterValues::document: openjd_model::job::Document
 pub openjd_model::job::EnvironmentParameterValues::environment: alloc::string::String
@@ -985,6 +1060,7 @@ pub openjd_model::job::Service::environment_statuses: core::option::Option<openj
 pub openjd_model::job::Service::health_check: openjd_model::job::ServiceHealthCheck
 pub openjd_model::job::Service::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Service::name: alloc::string::String
+pub openjd_model::job::Service::placement: openjd_model::job::ServicePlacement
 pub openjd_model::job::Service::ports: alloc::vec::Vec<openjd_model::job::ServicePort>
 pub openjd_model::job::Service::resolved_symtab: core::option::Option<openjd_expr::symbol_table::SerializedSymbolTable>
 pub openjd_model::job::Service::restart_policy: openjd_model::job::ServiceRestartPolicy
@@ -1754,12 +1830,49 @@ pub fn openjd_model::template::ServiceHealthCheck::readiness_timeout_seconds(&se
 pub fn openjd_model::template::ServiceHealthCheck::type_name(&self) -> &'static str
 impl core::clone::Clone for openjd_model::template::ServiceHealthCheck
 pub fn openjd_model::template::ServiceHealthCheck::clone(&self) -> openjd_model::template::ServiceHealthCheck
+impl core::cmp::Eq for openjd_model::template::ServiceHealthCheck
+impl core::cmp::PartialEq for openjd_model::template::ServiceHealthCheck
+pub fn openjd_model::template::ServiceHealthCheck::eq(&self, &openjd_model::template::ServiceHealthCheck) -> bool
 impl core::default::Default for openjd_model::template::ServiceHealthCheck
 pub fn openjd_model::template::ServiceHealthCheck::default() -> Self
 impl core::fmt::Debug for openjd_model::template::ServiceHealthCheck
 pub fn openjd_model::template::ServiceHealthCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::template::ServiceHealthCheck
+pub fn openjd_model::template::ServiceHealthCheck::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::template::ServiceHealthCheck
+impl serde_core::ser::Serialize for openjd_model::template::ServiceHealthCheck
+pub fn openjd_model::template::ServiceHealthCheck::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::ServiceHealthCheck
 pub fn openjd_model::template::ServiceHealthCheck::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub enum openjd_model::template::ServicePlacement
+pub openjd_model::template::ServicePlacement::AnyHost
+pub openjd_model::template::ServicePlacement::WithConsumers
+impl openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::as_str(&self) -> &'static str
+pub fn openjd_model::job::ServicePlacement::is_default(&self) -> bool
+impl core::clone::Clone for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::clone(&self) -> openjd_model::job::ServicePlacement
+impl core::cmp::Eq for openjd_model::job::ServicePlacement
+impl core::cmp::Ord for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::cmp(&self, &openjd_model::job::ServicePlacement) -> core::cmp::Ordering
+impl core::cmp::PartialEq for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::eq(&self, &openjd_model::job::ServicePlacement) -> bool
+impl core::cmp::PartialOrd for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::partial_cmp(&self, &openjd_model::job::ServicePlacement) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::default() -> openjd_model::job::ServicePlacement
+impl core::fmt::Debug for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::ServicePlacement
+impl core::marker::StructuralPartialEq for openjd_model::job::ServicePlacement
+impl serde_core::ser::Serialize for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::ServicePlacement
+pub fn openjd_model::job::ServicePlacement::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum openjd_model::template::ServicePortProtocol
 pub openjd_model::template::ServicePortProtocol::Tcp
 pub openjd_model::template::ServicePortProtocol::Udp
@@ -1881,6 +1994,7 @@ pub fn openjd_model::template::TaskParameterDefinition::fmt(&self, &mut core::fm
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::TaskParameterDefinition
 pub fn openjd_model::template::TaskParameterDefinition::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub enum openjd_model::template::WrapHookScope
+pub openjd_model::template::WrapHookScope::Daemon
 pub openjd_model::template::WrapHookScope::EnvName
 pub openjd_model::template::WrapHookScope::Service
 pub openjd_model::template::WrapHookScope::StepName
@@ -2034,12 +2148,17 @@ pub openjd_model::template::Environment::description: core::option::Option<openj
 pub openjd_model::template::Environment::enable_if: core::option::Option<openjd_model::template::ExprField>
 pub openjd_model::template::Environment::env_parameter_definitions: core::option::Option<alloc::vec::Vec<openjd_model::template::EnvironmentParameterDefinition>>
 pub openjd_model::template::Environment::exclusive_group: core::option::Option<alloc::string::String>
+pub openjd_model::template::Environment::health_check: core::option::Option<openjd_model::template::ServiceHealthCheck>
 pub openjd_model::template::Environment::host_requirements: core::option::Option<openjd_model::template::HostRequirements>
 pub openjd_model::template::Environment::name: alloc::string::String
+pub openjd_model::template::Environment::ports: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentDaemonPort>>
+pub openjd_model::template::Environment::restart_policy: core::option::Option<openjd_model::job::EnvironmentDaemonRestartPolicy>
 pub openjd_model::template::Environment::script: core::option::Option<openjd_model::template::EnvironmentScript>
 pub openjd_model::template::Environment::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
 impl openjd_model::template::Environment
 pub fn openjd_model::template::Environment::activation(&self) -> openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::Environment::daemon_tcp_port_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
+pub fn openjd_model::template::Environment::defines_daemon(&self) -> bool
 pub fn openjd_model::template::Environment::depends_on_service(&self) -> bool
 pub fn openjd_model::template::Environment::listed_services(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str> + '_
 pub fn openjd_model::template::Environment::references_service(&self) -> bool
@@ -2050,8 +2169,12 @@ pub fn openjd_model::template::Environment::fmt(&self, &mut core::fmt::Formatter
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::Environment
 pub fn openjd_model::template::Environment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::EnvironmentActions
+pub openjd_model::template::EnvironmentActions::on_daemon_health_check: core::option::Option<openjd_model::template::Action>
+pub openjd_model::template::EnvironmentActions::on_daemon_run: core::option::Option<openjd_model::template::Action>
 pub openjd_model::template::EnvironmentActions::on_enter: core::option::Option<openjd_model::template::Action>
 pub openjd_model::template::EnvironmentActions::on_exit: core::option::Option<openjd_model::template::Action>
+pub openjd_model::template::EnvironmentActions::on_wrap_daemon_health_check: core::option::Option<openjd_model::template::Action>
+pub openjd_model::template::EnvironmentActions::on_wrap_daemon_run: core::option::Option<openjd_model::template::Action>
 pub openjd_model::template::EnvironmentActions::on_wrap_env_enter: core::option::Option<openjd_model::template::Action>
 pub openjd_model::template::EnvironmentActions::on_wrap_env_exit: core::option::Option<openjd_model::template::Action>
 pub openjd_model::template::EnvironmentActions::on_wrap_service_enter: core::option::Option<openjd_model::template::Action>
@@ -2060,8 +2183,10 @@ pub openjd_model::template::EnvironmentActions::on_wrap_service_health_check: co
 pub openjd_model::template::EnvironmentActions::on_wrap_service_run: core::option::Option<openjd_model::template::Action>
 pub openjd_model::template::EnvironmentActions::on_wrap_task_run: core::option::Option<openjd_model::template::Action>
 impl openjd_model::template::EnvironmentActions
+pub const openjd_model::template::EnvironmentActions::ON_DAEMON_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64
 pub const openjd_model::template::EnvironmentActions::ON_EXIT_DEFAULT_TIMEOUT_SECONDS: u64
 pub const openjd_model::template::EnvironmentActions::ON_WRAP_SERVICE_HEALTH_CHECK_DEFAULT_TIMEOUT_SECONDS: u64
+pub fn openjd_model::template::EnvironmentActions::daemon_wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::template::Action>); 2]
 pub fn openjd_model::template::EnvironmentActions::default_timeout_seconds(&str) -> core::option::Option<u64>
 pub fn openjd_model::template::EnvironmentActions::has_any_service_wrap_hook(&self) -> bool
 pub fn openjd_model::template::EnvironmentActions::service_wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::template::Action>); 4]
@@ -2070,14 +2195,51 @@ pub fn openjd_model::template::EnvironmentActions::has_any_action(&self) -> bool
 pub fn openjd_model::template::EnvironmentActions::has_any_wrap_hook(&self) -> bool
 pub fn openjd_model::template::EnvironmentActions::iter_actions(&self) -> impl core::iter::traits::iterator::Iterator<Item = &openjd_model::template::Action>
 pub fn openjd_model::template::EnvironmentActions::iter_named(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&'static str, &openjd_model::template::Action)>
-pub fn openjd_model::template::EnvironmentActions::named_slots(&self) -> [(&'static str, &core::option::Option<openjd_model::template::Action>); 9]
-pub fn openjd_model::template::EnvironmentActions::wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::template::Action>, openjd_model::template::WrapHookScope); 7]
+pub fn openjd_model::template::EnvironmentActions::named_slots(&self) -> [(&'static str, &core::option::Option<openjd_model::template::Action>); 13]
+pub fn openjd_model::template::EnvironmentActions::wrap_hooks(&self) -> [(&'static str, &core::option::Option<openjd_model::template::Action>, openjd_model::template::WrapHookScope); 9]
 impl core::clone::Clone for openjd_model::template::EnvironmentActions
 pub fn openjd_model::template::EnvironmentActions::clone(&self) -> openjd_model::template::EnvironmentActions
 impl core::fmt::Debug for openjd_model::template::EnvironmentActions
 pub fn openjd_model::template::EnvironmentActions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EnvironmentActions
 pub fn openjd_model::template::EnvironmentActions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::template::EnvironmentDaemonPort
+pub openjd_model::template::EnvironmentDaemonPort::name: alloc::string::String
+pub openjd_model::template::EnvironmentDaemonPort::protocol: openjd_model::job::ServicePortProtocol
+impl core::clone::Clone for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::clone(&self) -> openjd_model::job::EnvironmentDaemonPort
+impl core::cmp::Eq for openjd_model::job::EnvironmentDaemonPort
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::eq(&self, &openjd_model::job::EnvironmentDaemonPort) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentDaemonPort
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentDaemonPort
+pub fn openjd_model::job::EnvironmentDaemonPort::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::template::EnvironmentDaemonRestartPolicy
+pub openjd_model::template::EnvironmentDaemonRestartPolicy::max_restarts: core::option::Option<openjd_expr::format_string::FormatString>
+impl openjd_model::job::EnvironmentDaemonRestartPolicy
+pub const openjd_model::job::EnvironmentDaemonRestartPolicy::DEFAULT_MAX_RESTARTS: i64
+impl core::clone::Clone for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::clone(&self) -> openjd_model::job::EnvironmentDaemonRestartPolicy
+impl core::cmp::Eq for openjd_model::job::EnvironmentDaemonRestartPolicy
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::eq(&self, &openjd_model::job::EnvironmentDaemonRestartPolicy) -> bool
+impl core::default::Default for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::default() -> openjd_model::job::EnvironmentDaemonRestartPolicy
+impl core::fmt::Debug for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentDaemonRestartPolicy
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentDaemonRestartPolicy
+pub fn openjd_model::job::EnvironmentDaemonRestartPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::EnvironmentParameterDefinition
 pub openjd_model::template::EnvironmentParameterDefinition::default: core::option::Option<openjd_model::template::EnvironmentParameterValue>
 pub openjd_model::template::EnvironmentParameterDefinition::definition: openjd_model::template::JobParameterDefinition
@@ -2550,12 +2712,14 @@ pub openjd_model::template::Service::health_check: core::option::Option<openjd_m
 pub openjd_model::template::Service::host_requirements: core::option::Option<openjd_model::template::HostRequirements>
 pub openjd_model::template::Service::let_bindings: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub openjd_model::template::Service::name: alloc::string::String
+pub openjd_model::template::Service::placement: core::option::Option<openjd_model::job::ServicePlacement>
 pub openjd_model::template::Service::ports: alloc::vec::Vec<openjd_model::template::ServicePort>
 pub openjd_model::template::Service::restart_policy: core::option::Option<openjd_model::template::ServiceRestartPolicy>
 pub openjd_model::template::Service::script: openjd_model::template::ServiceScript
 pub openjd_model::template::Service::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
 impl openjd_model::template::Service
 pub fn openjd_model::template::Service::health_check(&self) -> openjd_model::template::ServiceHealthCheck
+pub fn openjd_model::template::Service::placement(&self) -> openjd_model::job::ServicePlacement
 pub fn openjd_model::template::Service::port_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn openjd_model::template::Service::restart_policy(&self) -> openjd_model::template::ServiceRestartPolicy
 pub fn openjd_model::template::Service::tcp_port_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
@@ -2883,6 +3047,8 @@ impl core::marker::StructuralPartialEq for openjd_model::types::JobParameterType
 impl serde_core::ser::Serialize for openjd_model::types::JobParameterType
 pub fn openjd_model::types::JobParameterType::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 #[non_exhaustive] pub enum openjd_model::types::ModelExtension
+pub openjd_model::types::ModelExtension::ColocatedService
+pub openjd_model::types::ModelExtension::EnvDaemon
 pub openjd_model::types::ModelExtension::EnvParams
 pub openjd_model::types::ModelExtension::Expr
 pub openjd_model::types::ModelExtension::FeatureBundle1
@@ -3192,6 +3358,8 @@ pub fn openjd_model::error::ModelError::fmt(&self, &mut core::fmt::Formatter<'_>
 impl core::fmt::Display for openjd_model::error::ModelError
 pub fn openjd_model::error::ModelError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum openjd_model::ModelExtension
+pub openjd_model::ModelExtension::ColocatedService
+pub openjd_model::ModelExtension::EnvDaemon
 pub openjd_model::ModelExtension::EnvParams
 pub openjd_model::ModelExtension::Expr
 pub openjd_model::ModelExtension::FeatureBundle1

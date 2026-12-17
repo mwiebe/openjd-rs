@@ -189,6 +189,13 @@ nothing, up to the hold's cap). A Service's `onRun` driver uses it to tell an
 Lines longer than 64KB are truncated. This prevents a misbehaving subprocess from
 consuming unbounded memory. The Python library has the same limit.
 
+The cap applies while the line is read (`read_line_capped`): at most
+`LINE_READ_MAX_LENGTH` (64KB + 4) bytes of a line are kept, and the rest up to its newline
+is discarded as it arrives, so a process that writes without a newline, such as a daemon's
+`\r` progress output for the whole Session, does not grow the buffer. The 4 extra bytes let
+a character cut at the end decode past the 64KB point, so the truncated line is the same as
+if the whole line had been kept.
+
 ### Decoding Undecodable Output Bytes
 
 A subprocess can write bytes that are not valid UTF-8. The common case is a Windows
@@ -279,6 +286,52 @@ Immediate SIGKILL to the process group. Used for actions with `TerminateCancelMe
 
 The `cancel_info.json` file allows the action script to read the deadline and perform
 graceful shutdown (save state, flush buffers, etc.).
+
+After a cancel the read loop drains the output for `STDOUT_DRAIN_AFTER_KILL` (1 s) after
+the kill: after the cancel itself for a `Terminate` (or an urgent cancel), and after the
+notify period for `NotifyThenTerminate`, so a process that keeps its output open while it
+shuts down has its whole notify period. After a cancel the loop also waits for the
+process, so one that exits in response is done 1 s later, even when a descendant that left
+its process group holds the output; and one that closes its output while it shuts down is
+waited for rather than given the 5-second grace and killed. A later cancel with a shorter time limit (an urgent
+cancel, `Some(Duration::ZERO)`) still applies: the loop watches the time limit after the
+first cancel, and a shorter one kills at once, or schedules an earlier kill and drain.
+
+Each line the loop reads also charges the task's cooperative budget
+(`tokio::task::consume_budget`). A line taken from the reader's buffer does not touch the
+pipe, so without the charge an action that floods its output with short lines would poll
+for up to 1 MB of output (128 buffer refills) without yielding, holding up the runtime's
+timers, process reaping and the Session's other actions, such as a daemon beside a Task, on
+a current-thread runtime. An action whose output does not flood never exhausts the budget, so
+it is unaffected.
+
+### Daemon processes (`daemon_process`)
+
+A daemon's actions (RFC 0014, [daemons.md](daemons.md)) set `SubprocessConfig::daemon_process`.
+The loop then waits for the process alongside reading its output, so:
+
+1. its exit is seen while a child it started still holds its output open;
+2. at the end of its output it waits for the process, still honoring a cancel and the
+   timeout, instead of applying the 5-second grace and the kill: a daemon may redirect its
+   output and go on running;
+3. once the process has exited, the rest of its process group is killed (POSIX), so a child
+   it left in the background does not outlive it, and the run returns (below). A line read
+   after the exit is logged, but its message is not honored (Template Schemas §4.6 item 2),
+   except that an `openjd_redacted_env` value is still redacted. The group is signaled by
+   the reaped leader's pid; a pid is not reused while a group with that id has members.
+
+For a daemon process `run_subprocess` returns at the exit. What was written by the time the
+exit is seen, the bytes in the reader's buffer and in the pipe (`FIONREAD` on POSIX), is read
+as output from before it, up to `READY_AT_EXIT_LINES` (65536) lines and ending at a newline (a line the counted bytes end inside goes to the drain whole), each read without waiting,
+so neither a flood nor a child that keeps writing can hold the return (where the pipe's bytes
+cannot be known, only lines that complete at once, at most 32); if a child still holds the
+output, a drain task (`drain_after_exit`, its handle in `SubprocessConfig::after_exit_drain`
+when the caller gives a slot) reads the rest for at most `STDOUT_DRAIN_AFTER_KILL`, logging and
+redacting each line under the action's tags with a fork of the filter, and putting an
+`openjd_redacted_env` value on the Session's live list; it honors no other message, and logs
+a partial last line when it ends. This is a
+second way `run_subprocess` ends, for daemon processes only: every other action returns after
+its output has ended or its drain has expired, as described above.
 
 ## Cross-User Subprocess Launch
 

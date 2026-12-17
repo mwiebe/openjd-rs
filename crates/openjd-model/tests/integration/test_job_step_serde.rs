@@ -126,6 +126,10 @@ fn environment_script_serializes_let_key() {
             on_wrap_service_health_check: None,
             on_wrap_service_exit: None,
             on_exit: None,
+            on_daemon_run: None,
+            on_daemon_health_check: None,
+            on_wrap_daemon_run: None,
+            on_wrap_daemon_health_check: None,
         },
         embedded_files: None,
     };

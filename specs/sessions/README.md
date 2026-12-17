@@ -19,6 +19,7 @@ replaces all of that with async/await, channels, and cancellation tokens.
 | [public-api.txt](public-api.txt), [public-api.windows.txt](public-api.windows.txt) | Generated listings of every public item and signature on Unix and on Windows, checked by CI (`scripts/check_public_api.sh`) |
 | [session.md](session.md) | Session struct, state machine, lifecycle, environment tracking, symbol table construction |
 | [service-session.md](service-session.md) | ServiceSession (RFC 0009): Service lifecycle, `Service.*` scope, the two-phase health check (`TCP_CONNECT`, `STDOUT` with its optional heartbeat, `COMMAND` with the concurrent `onHealthCheck`; readiness, then health until UNHEALTHY), background `onRun`, the two action slots, log attribution, `onWrapService*` hooks, relaunch, constraint-7 teardown |
+| [daemons.md](daemons.md) | Environment daemons (RFC 0014): ports and `HostPorts`, the supervisor, the READY gate, relaunch and re-entry, failure, the exit, daemons in Service Sessions |
 | [subprocess.md](subprocess.md) | Async subprocess execution, stdout streaming, signal delivery, process group isolation |
 | [action-filter.md](action-filter.md) | Parsing `openjd_*` directives from stdout, redaction, malformed command detection |
 | [action-messages.md](action-messages.md) | Real-time ActionMessage streaming via tokio mpsc channels |
@@ -75,3 +76,8 @@ Currently implements `2023-09` with extensions:
   onHealthCheck with onRun"), and the `onWrapService*` hooks of a `SERVICE`-scoped
   wrapping Environment. A Service Session enters its Environments with the caller's
   `ServiceSessionConfig::environment_parameters` (`ENV_PARAMS`)
+- `ENV_DAEMON` (RFC 0014) — a Session runs the daemon of each Environment it enters: ports on
+  `127.0.0.1` from a shared `HostPorts` record, the READY gate before the next Environment and
+  Task, relaunch in place and re-entry, the failure of the Session when no restarts are left,
+  the stop before `onExit`, the `onWrapDaemon*` hooks, and daemons in Service Sessions (see
+  [daemons.md](daemons.md))

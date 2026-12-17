@@ -23,7 +23,11 @@ use std::borrow::Cow;
 /// discarded.
 ///
 /// Mirrors `subprocess.rs`'s `LOG_LINE_MAX_LENGTH` (duplicated because the
-/// helper is a separate crate); the two must stay in sync.
+/// helper is a separate crate); the two must stay in sync. The same-user
+/// read loop caps a line while it reads it too (`read_line_capped`), but
+/// keeps 4 bytes more and truncates the decoded line on a character
+/// boundary, where this framer cuts the raw bytes; an equivalence test in
+/// `subprocess.rs` pins both caps and that difference.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// Max bytes of a serialized JSON response line the parent accepts.

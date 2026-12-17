@@ -308,9 +308,11 @@ pub(super) struct Candidate<'a> {
     /// conversion of an attached one ([`Submission::env_names_scope`]), so
     /// the cost of those does not grow with the number of Environments
     /// times the length of the list, as for a Job Environment's
-    /// carried-forward checks. A field reads the symbol only by naming it,
-    /// so the test may bind it for an Environment that does not read it,
-    /// never the other way.
+    /// carried-forward checks, which decide by the exact form of this test,
+    /// `instantiate::reads_symbol` (`tests::reads_env_names_implies_mentions_env_names`
+    /// pins that this one holds wherever that one does). A field reads the symbol only by naming
+    /// it, so the test may bind it for an Environment that does not read
+    /// it, never the other way.
     pub(super) mentions_env_names: bool,
     /// The index of the attached Environment Template that defines it;
     /// `None` for a Job Environment.
@@ -706,7 +708,8 @@ impl<'a> Submission<'a> {
     /// ([`Candidate::ctx`]: its profile, so its own extensions, with the
     /// caller's limits), whatever extensions that document lists, so that
     /// a value Template Schemas §7.4 says is known at job creation, such as
-    /// a `FEATURE_BUNDLE_1` `timeout` that resolves to `0`, fails at
+    /// a `FEATURE_BUNDLE_1` `timeout` that resolves to `0`, or with
+    /// `ENV_DAEMON` one of its daemon's format string numbers, fails at
     /// submission as it does in a Job Environment, not on the worker. Its
     /// base table is [`default_symtab`](Self::default_symtab), the merged
     /// Job Parameters and `Job.Name`, which an attachment's TEMPLATE scope
@@ -1021,5 +1024,79 @@ mod tests {
         let base =
             carried_forward_base(does_not.environment().unwrap(), &with_names, &without_names);
         assert!(std::ptr::eq(base, &without_names));
+    }
+
+    /// `instantiate::reads_symbol(env, "Job.EnvNames")`, which decides a Job
+    /// Environment's carried-forward checks, implies
+    /// [`mentions_env_names`], which decides the other places the list is
+    /// bound: so the two never disagree on an Environment that reads it.
+    /// One Environment per field that can read it, and one that does not.
+    #[test]
+    fn reads_env_names_implies_mentions_env_names() {
+        let daemon = |name: &str, field: serde_json::Value| {
+            let mut env = serde_json::json!({
+                "name": name,
+                "healthCheck": { "type": "STDOUT" },
+                "script": { "actions": { "onDaemonRun": { "command": "s" } } }
+            });
+            for (k, v) in field.as_object().unwrap() {
+                env[k] = v.clone();
+            }
+            env
+        };
+        let reads = "{{ len(Job.EnvNames) }}";
+        let envs = vec![
+            daemon(
+                "R",
+                serde_json::json!({ "restartPolicy": { "maxRestarts": reads } }),
+            ),
+            daemon(
+                "RT",
+                serde_json::json!({
+                    "healthCheck": { "type": "STDOUT", "readinessTimeoutSeconds": reads }
+                }),
+            ),
+            daemon(
+                "HI",
+                serde_json::json!({
+                    "healthCheck": { "type": "STDOUT", "healthIntervalSeconds": reads }
+                }),
+            ),
+            serde_json::json!({ "name": "V", "variables": { "N": reads } }),
+            serde_json::json!({
+                "name": "A",
+                "script": { "actions": { "onEnter": { "command": "s", "args": [reads] } } }
+            }),
+            serde_json::json!({
+                "name": "T",
+                "script": { "actions": { "onEnter": { "command": "s", "timeout": reads } } }
+            }),
+            daemon("None", serde_json::json!({})),
+        ];
+        let template = serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["EXPR", "ENV_DAEMON", "ENV_PARAMS", "FEATURE_BUNDLE_1"],
+            "name": "J",
+            "jobEnvironments": envs,
+            "steps": [{ "name": "S", "script": { "actions": { "onRun": { "command": "run" } } } }]
+        });
+        let jt = crate::decode_job_template(
+            template,
+            Some(&["EXPR", "ENV_DAEMON", "ENV_PARAMS", "FEATURE_BUNDLE_1"]),
+            &crate::CallerLimits::default(),
+        )
+        .unwrap();
+        let envs = jt.job_environments.as_ref().unwrap();
+        let (last, reading) = envs.split_last().unwrap();
+        for env in reading {
+            assert!(
+                instantiate::reads_symbol(env, "Job.EnvNames"),
+                "{} reads it",
+                env.name
+            );
+            assert!(mentions_env_names(env), "{} mentions it", env.name);
+        }
+        assert!(!instantiate::reads_symbol(last, "Job.EnvNames"));
+        assert!(!mentions_env_names(last));
     }
 }

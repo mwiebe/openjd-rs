@@ -124,7 +124,7 @@ use crate::types::{ModelExtension, ValidationContext};
 /// §1.1 items 8–9 / §1.2 / §9 item 6 / §9.8 item 2: maximum elements in a
 /// Service list, a requirement list, and a `ports` list.
 const MAX_SERVICES: usize = 10;
-const MAX_PORTS: usize = 10;
+pub(super) const MAX_PORTS: usize = 10;
 
 /// §9.2 / §9.3: the name reserved for `Service.File.*` references.
 const RESERVED_FILE_NAME: &str = "File";
@@ -1332,13 +1332,16 @@ fn validate_service(
 }
 
 /// The checks of a `<ServiceHealthCheck>` given as `declared` at
-/// `hc_path` that depend only on it and its Service's `ports` (each name
-/// and protocol): every literal numeric field is a `<posinteger>` (§9.4
+/// `hc_path` that depend only on it and its owner's `ports` (each name and
+/// protocol): every literal numeric field is a `<posinteger>` (§9.4
 /// items 3–6); a `TCP_CONNECT` check's `ports`, when given, has 1–10
 /// entries, names no port twice, and names only declared TCP ports (§9.4
 /// item 2); and a `STDOUT` check gives `failureThreshold` only together
-/// with `healthIntervalSeconds` (§9.4 item 6).
-fn check_declared_health_check(
+/// with `healthIntervalSeconds` (§9.4 item 6). A Service's (§9 item 7)
+/// and, with `ENV_DAEMON`, an Environment's daemon's health check
+/// (Template Schemas §4 item 13 constraint 2, §4.6 constraint 4) are both
+/// checked here; `MAX_PORTS` is the limit on both owners' `ports`.
+pub(super) fn check_declared_health_check(
     declared: &ServiceHealthCheck,
     ports: &[(&str, ServicePortProtocol)],
     hc_path: &[PathElement],
@@ -1465,7 +1468,7 @@ const MAX_REPORTED_LIST_ERRORS: usize = 10;
 /// [`finish`](Self::finish) counts the rest in one error at the list, so an
 /// oversized list cannot make the output grow with it (Q14).
 #[derive(Default)]
-struct CappedReports {
+pub(super) struct CappedReports {
     reported: usize,
     unreported: usize,
 }
@@ -1473,7 +1476,7 @@ struct CappedReports {
 impl CappedReports {
     /// Report `message()` at `path`, or count it once the cap is reached;
     /// `message` is built only when it is reported.
-    fn add(
+    pub(super) fn add(
         &mut self,
         errors: &mut ValidationErrors,
         path: &[PathElement],
@@ -1488,7 +1491,12 @@ impl CappedReports {
     }
 
     /// `and N more <what>.` at `list_path`, when any were counted.
-    fn finish(self, errors: &mut ValidationErrors, list_path: &[PathElement], what: &str) {
+    pub(super) fn finish(
+        self,
+        errors: &mut ValidationErrors,
+        list_path: &[PathElement],
+        what: &str,
+    ) {
         if self.unreported > 0 {
             errors.add(list_path, format!("and {} more {what}.", self.unreported));
         }
@@ -1564,7 +1572,7 @@ fn literal_int(value: &openjd_expr::FormatString) -> Option<i64> {
 /// `range` ([`int_in_range`]). A value containing an expression is
 /// resolved and range-checked at job creation instead, with the same
 /// function.
-fn check_literal_int(
+pub(super) fn check_literal_int(
     value: &openjd_expr::FormatString,
     path: &[PathElement],
     range: std::ops::RangeInclusive<i64>,

@@ -36,11 +36,18 @@ fn make_env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> En
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -142,6 +149,9 @@ async fn test_env_no_script() {
         script: None,
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     assert!(session
         .enter_environment(&env, None, None, None)
@@ -181,6 +191,10 @@ async fn test_env_with_embedded_files() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: Some(vec![EmbeddedFile {
                 name: "Script".to_string(),
@@ -193,6 +207,9 @@ async fn test_env_with_embedded_files() {
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
@@ -222,11 +239,18 @@ async fn test_env_with_variables() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars),
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
@@ -247,6 +271,9 @@ async fn test_env_exit_removes_variables() {
         script: None,
         variables: Some(vars),
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     session
         .enter_environment(&env, None, None, None)
@@ -521,11 +548,18 @@ async fn test_env_with_resolved_variables() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: Some(vars),
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
@@ -565,11 +599,18 @@ async fn test_env_let_bindings_respect_lowered_memory_budget() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let err = session
         .enter_environment(&env, None, None, None)
@@ -609,6 +650,10 @@ async fn test_env_with_let_bindings_and_embedded_files() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: Some(vec![EmbeddedFile {
                 name: "Config".to_string(),
@@ -621,6 +666,9 @@ async fn test_env_with_let_bindings_and_embedded_files() {
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());

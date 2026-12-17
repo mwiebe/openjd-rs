@@ -124,6 +124,34 @@ fn add_files(symtab: &mut SymbolTable, prefix: &str, files: Option<&[EmbeddedFil
     }
 }
 
+/// Add `Env.Port.<name>`, `unresolved[int]`, for each of `env`'s daemon
+/// `ports` (`ENV_DAEMON`, Template Schemas §4 scope item 10): the runtime
+/// allocates the numbers when a Session enters the Environment, before it
+/// resolves the format strings that may read them. Only the declaring
+/// Environment's session scope has them, so a reference from another
+/// Environment, a Step, a Service, or a field resolved at job creation is
+/// an undefined variable. Pass 8 and job creation's check table
+/// (`build_env_check_symtab`) both add them here. Only a name that is an
+/// `<Identifier>` is added: pass 13 reports any other (§4.6 constraint 3),
+/// and one such as `a.b` would collide with the port `a` in the table.
+pub(crate) fn add_unresolved_daemon_ports(symtab: &mut SymbolTable, env: &Environment) {
+    for port in env
+        .ports
+        .iter()
+        .flatten()
+        .filter(|p| crate::template::is_identifier(&p.name))
+    {
+        // Two identifiers never collide, and a duplicate name sets the same
+        // value again.
+        symtab
+            .set(
+                &format!("Env.Port.{}", port.name),
+                ExprValue::unresolved(ExprType::INT),
+            )
+            .expect("an identifier port name is a valid symbol table key");
+    }
+}
+
 /// Copy the values of `step`'s `let` bindings from `step_scope`, its
 /// template scope, into `symtab`. They are copied last: a binding named like
 /// a scope root (`Session`, an error pass 8 reports) collides with it and is
@@ -478,7 +506,8 @@ impl<'a> FsCtx<'a> {
     }
 
     /// `env`'s session scope: the host scope, the Environment's `Env.File.*`,
-    /// and its own `Env.Param.*` and `Env.RawParam.*` (`ENV_PARAMS`, §7.3.1),
+    /// its own `Env.Param.*` and `Env.RawParam.*` (`ENV_PARAMS`, §7.3.1),
+    /// its own `Env.Port.*` (`ENV_DAEMON`, §4 scope item 10),
     /// and for a Step Environment, with `EXPR`, `Step.Name` and the Step's
     /// `let` values from `step`, the Step and its template scope. Only the
     /// Environment's own parameters are added, so a reference to another
@@ -507,6 +536,7 @@ impl<'a> FsCtx<'a> {
                 .and_then(|s| s.embedded_files.as_deref()),
         );
         add_params(&mut symtab, "Env.", env_param_names_and_types(env), true);
+        add_unresolved_daemon_ports(&mut symtab, env);
         if let (true, Some((step, step_scope))) = (self.expr, step) {
             copy_step_lets(&mut symtab, step, step_scope);
         }
@@ -647,7 +677,8 @@ pub(super) fn add_wrapped_action_scope(symtab: &mut SymbolTable) {
 }
 
 /// Augment with `WrappedEnv.Name`, available only in `onWrapEnvEnter` and
-/// `onWrapEnvExit` (RFC 0008).
+/// `onWrapEnvExit` (RFC 0008), and in `onWrapDaemonRun` and
+/// `onWrapDaemonHealthCheck` (RFC 0014).
 fn add_wrapped_env_name_scope(symtab: &mut SymbolTable) {
     symtab
         .set("WrappedEnv.Name", ExprValue::unresolved(ExprType::STRING))
@@ -676,6 +707,7 @@ pub(super) fn add_wrap_hook_scope(symtab: &mut SymbolTable, scope: WrapHookScope
         WrapHookScope::EnvName => add_wrapped_env_name_scope(symtab),
         WrapHookScope::StepName => add_wrapped_step_name_scope(symtab),
         WrapHookScope::Service => add_wrapped_service_scope(symtab),
+        WrapHookScope::Daemon => add_wrapped_env_name_scope(symtab),
     }
 }
 

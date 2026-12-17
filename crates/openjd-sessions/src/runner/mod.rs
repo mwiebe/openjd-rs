@@ -109,9 +109,6 @@ pub(crate) struct ScriptRunnerBase {
     pub redactions_enabled: bool,
     pub initial_redacted_values: Vec<String>,
     pub debug_collect_stdout: bool,
-    /// See `SubprocessConfig::pid_slot`; `None` except for a Service's
-    /// `onRun`, whose driver sets it for the run.
-    pub pid_slot: Option<crate::subprocess::PidSlot>,
     /// Whether to echo `openjd_*` directive lines to the log. See
     /// [`crate::session::SessionConfig::echo_openjd_directives`]. Defaults
     /// to `true` to match the Python reference implementation.
@@ -139,6 +136,23 @@ pub(crate) struct ScriptRunnerBase {
     /// copied onto every runner the Session builds. Precedes the action
     /// tag: `[Service Files] [onHealthCheck] …`.
     pub session_tag: Option<String>,
+    /// Whether a `NOTIFY_THEN_TERMINATE` cancel of this runner's actions
+    /// writes `cancel_info.json` (see `SubprocessConfig::write_cancel_info`).
+    /// `true` except for a daemon's actions (RFC 0014).
+    pub write_cancel_info: bool,
+    /// See `SubprocessConfig::pid_slot`; `None` except for a Service's
+    /// `onRun`, whose driver sets it for the run, and a daemon's actions
+    /// (RFC 0014).
+    pub pid_slot: Option<crate::subprocess::PidSlot>,
+    /// See `SubprocessConfig::daemon_process`; false except for a daemon's
+    /// actions (RFC 0014).
+    pub daemon_process: bool,
+    /// See `SubprocessConfig::after_exit_drain`; `None` except for a
+    /// daemon's actions (RFC 0014).
+    pub after_exit_drain: Option<crate::subprocess::DrainSlot>,
+    /// The Session's list of values its daemons ask to redact, read as each
+    /// line is filtered (see `ActionFilter::set_live_redactions`).
+    pub live_redactions: Option<crate::action_filter::LiveRedactions>,
 }
 
 impl ScriptRunnerBase {
@@ -160,13 +174,17 @@ impl ScriptRunnerBase {
             redactions_enabled: false,
             initial_redacted_values: Vec::new(),
             debug_collect_stdout: false,
-            pid_slot: None,
             echo_openjd_directives: true,
             limits: crate::limits::SessionLimits::default(),
             helper: None,
             helper_run_gate: None,
             action_tag: None,
             session_tag: None,
+            write_cancel_info: true,
+            pid_slot: None,
+            daemon_process: false,
+            after_exit_drain: None,
+            live_redactions: None,
         }
     }
 
@@ -226,7 +244,10 @@ impl ScriptRunnerBase {
             cancel_method,
             cancel_request_rx: self.cancel_request_rx.clone(),
             debug_collect_stdout: self.debug_collect_stdout,
+            write_cancel_info: self.write_cancel_info,
             pid_slot: self.pid_slot.clone(),
+            daemon_process: self.daemon_process,
+            after_exit_drain: self.after_exit_drain.clone(),
         };
         let mut filter = ActionFilter::new(
             &self.session_id,
@@ -234,6 +255,9 @@ impl ScriptRunnerBase {
             self.redactions_enabled,
         );
         filter.add_redacted_values(&self.initial_redacted_values);
+        if let Some(live) = &self.live_redactions {
+            filter.set_live_redactions(live.clone());
+        }
         filter.set_action_tag(self.action_tag.clone());
         filter.set_session_tag(self.session_tag.clone());
 
@@ -446,57 +470,89 @@ pub(crate) fn resolve_action_timeout(
     default: Option<Duration>,
 ) -> Result<Option<Duration>, SessionError> {
     match &action.timeout {
-        Some(fmt) => {
-            let target = nullable(openjd_expr::ExprType::INT);
-            let value = fmt
-                .resolve_with(
-                    symtab,
-                    &crate::limits::fs_options(library, limits).with_target_type(&target),
-                )
-                .map_err(|e| SessionError::FormatString {
-                    context: "timeout".into(),
-                    reason: e.to_string(),
-                })?;
-            let secs: u64 = match value {
-                // Whole-field expression resolved to null (e.g. forwarding
-                // `timeout: "{{WrappedAction.Timeout}}"` when the wrapped
-                // action specified no timeout): the field is treated as
-                // not provided, so the positional default applies.
-                openjd_expr::ExprValue::Null => return Ok(default),
-                openjd_expr::ExprValue::Int(n) => {
-                    // The `int?` target guarantees an integer, but not a
-                    // positive one; reject non-positive values with the
-                    // interpolated value, not a Debug rendering.
-                    if n <= 0 {
-                        return Err(SessionError::FormatString {
-                            context: "timeout".into(),
-                            reason: format!("timeout must be a positive integer, got '{n}'"),
-                        });
-                    }
-                    n as u64
-                }
-                // Multi-segment format strings concatenate to a string.
-                openjd_expr::ExprValue::String(ref s) => match s.trim().parse::<u64>() {
-                    Ok(n) if n > 0 => n,
-                    _ => {
-                        return Err(SessionError::FormatString {
-                            context: "timeout".into(),
-                            reason: format!("timeout must be a positive integer, got '{s}'"),
-                        })
-                    }
-                },
-                // Unreachable under the `int?` target; kept as a
-                // defensive arm for unexpected internal states.
-                other => {
-                    return Err(SessionError::FormatString {
-                        context: "timeout".into(),
-                        reason: format!("timeout must be a positive integer, got {other:?}"),
-                    })
-                }
-            };
-            Ok(Some(Duration::from_secs(secs)))
-        }
+        Some(fmt) => Ok(resolve_numeric_field(
+            fmt,
+            symtab,
+            library,
+            limits,
+            "timeout",
+            1..=u64::MAX,
+            "a positive integer",
+        )?
+        .map(Duration::from_secs)
+        // Whole-field expression resolved to null (e.g. forwarding
+        // `timeout: "{{WrappedAction.Timeout}}"` when the wrapped
+        // action specified no timeout): the field is treated as
+        // not provided, so the positional default applies.
+        .or(default)),
         None => Ok(default),
+    }
+}
+
+/// Resolve a numeric `@fmtstring` field — an action's `timeout`, or a
+/// daemon's `healthCheck` number or `restartPolicy.maxRestarts` (RFC 0014,
+/// Template Schemas §4.6.2) — to a whole number of at least `minimum`.
+///
+/// A single whole-field expression resolves with target type `int?` per
+/// Template Schemas §5: `Ok(None)` for a `null` result, which means "not
+/// provided", and values like `{{ 120.0 }}` or `{{ '120' }}` coerce to the
+/// int they denote. A multi-segment format string concatenates to a string
+/// and is parsed as a whole number. A value outside `range`, or one that is
+/// not a whole number, is an error naming `field` and what it must be
+/// (`requirement`, such as "a positive integer").
+///
+/// For a daemon's fields, job creation applies the same ranges where it
+/// can resolve them (openjd-model, `create_job`: at least 1, or 0 for
+/// `maxRestarts`, and at most `i64::MAX`), so the Session passes
+/// [`DAEMON_NUMBER_RANGE_MAX`] as the upper end, and this is the run-time
+/// copy of that check, for the values only the Session resolves and for a
+/// caller that did not create the Job. An action's `timeout` has no upper
+/// end here (`u64::MAX`).
+/// The upper end of a daemon's `healthCheck` numbers and `maxRestarts` at
+/// run time, as at job creation (`i64::MAX`; see [`resolve_numeric_field`]).
+pub(crate) const DAEMON_NUMBER_RANGE_MAX: u64 = i64::MAX as u64;
+
+pub(crate) fn resolve_numeric_field(
+    fmt: &openjd_model::FormatString,
+    symtab: &SymbolTable,
+    library: Option<&FunctionLibrary>,
+    limits: &crate::limits::SessionLimits,
+    field: &str,
+    range: std::ops::RangeInclusive<u64>,
+    requirement: &str,
+) -> Result<Option<u64>, SessionError> {
+    let target = nullable(openjd_expr::ExprType::INT);
+    let value = fmt
+        .resolve_with(
+            symtab,
+            &crate::limits::fs_options(library, limits).with_target_type(&target),
+        )
+        .map_err(|e| SessionError::FormatString {
+            context: field.into(),
+            reason: e.to_string(),
+        })?;
+    let invalid = |got: String| SessionError::FormatString {
+        context: field.into(),
+        reason: format!("{field} must be {requirement}, got {got}"),
+    };
+    match value {
+        openjd_expr::ExprValue::Null => Ok(None),
+        openjd_expr::ExprValue::Int(n) => {
+            // The `int?` target guarantees an integer, but not one in range;
+            // reject it with the interpolated value, not a Debug rendering.
+            match u64::try_from(n) {
+                Ok(n) if range.contains(&n) => Ok(Some(n)),
+                _ => Err(invalid(format!("'{n}'"))),
+            }
+        }
+        // Multi-segment format strings concatenate to a string.
+        openjd_expr::ExprValue::String(ref s) => match s.trim().parse::<u64>() {
+            Ok(n) if range.contains(&n) => Ok(Some(n)),
+            _ => Err(invalid(format!("'{s}'"))),
+        },
+        // Unreachable under the `int?` target; kept as a defensive arm for
+        // unexpected internal states.
+        other => Err(invalid(format!("{other:?}"))),
     }
 }
 

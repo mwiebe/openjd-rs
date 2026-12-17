@@ -352,7 +352,11 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
    `enter_environment_with_parameters` only) checks the Environment parameter values and
    builds this environment's `Env.Param.*` / `Env.RawParam.*` symbols (see below). A call
    that fails these is rejected and changes nothing (see
-   [Failures before an action starts](#failures-before-an-action-starts))
+   [Failures before an action starts](#failures-before-an-action-starts)). Once a daemon
+   of an entered Environment is FAILED (RFC 0014), the call returns
+   `EnvironmentDaemonFailed` instead and the session is ending-only. Then (RFC 0014) waits
+   until every daemon of an entered Environment is READY, re-entering one whose daemon
+   failed before it was READY; see [daemons.md](daemons.md#the-wait)
 2. Stores the environment, folding the `resolved_symtab` argument onto the stored copy's
    `Environment::resolved_symtab` field. A caller may supply an environment's resolved
    symbol table either way, and the two are equivalent: this call and the readers that
@@ -365,9 +369,11 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
 3. Pushes the environment onto `environments_entered` (LIFO stack). From here on, a
    failure fails the action and leaves the environment on the stack
 4. Builds the symbol table from the stored copy's `resolved_symtab`, or from scratch when
-   it has none (see [Symbol Table Construction](#symbol-table-construction))
+   it has none (see [Symbol Table Construction](#symbol-table-construction)), and
+   (RFC 0014) allocates the numbers of the environment's daemon `ports` as its
+   `Env.Port.*` ([daemons.md](daemons.md#entering-an-environment-with-a-daemon))
 5. Resolves environment `variables` format strings against that symbol table plus this
-   environment's `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS),
+   environment's `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS) and `Env.Port.*`,
    with target type `string` for whole-field expressions (Expression Language §1.3.2),
    and rejects a resolved value that contains a NUL byte or exceeds 2048 characters
    (Template Schemas §4.4.2 — the session is the enforcement stage for values that
@@ -380,7 +386,9 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
    `onEnter` action, or an outer environment's `onWrapEnvEnter` in its place)
 7. Processes `ActionMessage` values via `drive_action()` — env var changes from
    `openjd_env`/`openjd_unset_env` are applied to the environment's change set
-8. On success: state → `Ready` (or `ReadyEnding` if `ending_only`)
+8. On success: state → `Ready` (or `ReadyEnding` if `ending_only`). For an environment
+   that defines `onDaemonRun` (RFC 0014), resolves the daemon and starts supervising it
+   before returning; a failure to resolve it fails the action
 9. On failure the session is ending-only and the call returns the error: a failure
    before the subprocess starts records a `Failed` action with the error's message,
    while an `onEnter` that runs and ends non-`Success` leaves the action in its own
@@ -507,7 +515,10 @@ Task's `onRun` always does (a Task belongs to the Job Template).
    rejected and changes nothing
 2. Evaluates the action's environment variables, which still include the exiting
    environment's own
-3. Sets `ending_only = true` unless `keep_session_running` is true
+3. Unless `keep_session_running` is true, sets `ending_only = true` and (RFC 0014) begins
+   the exit of every daemon; then cancels this environment's daemon, if it has one, and
+   waits for it to stop, a wait that a cancel with a time limit through the cancel slot or a
+   `SessionCancelHandle` ends by killing the daemon ([daemons.md](daemons.md#exit))
 4. Pops the environment from `environments_entered` and removes it, with its stored
    Environment parameter values (ENV_PARAMS), so its variable changes no longer apply.
    This happens before anything that can fail, so a failed exit still counts as an exit
@@ -529,8 +540,9 @@ Task's `onRun` always does (a Task belongs to the Job Template).
    fallback: it fails the action on an undeserializable table
 6. Runs the `onExit` action (or an outer environment's `onWrapEnvExit` in its place) via
    `EnvironmentScriptRunner::exit()`, if there is one, with the `Env.Param.*` /
-   `Env.RawParam.*` values the environment was entered with (ENV_PARAMS; see above),
-   built from the stored values before step 4
+   `Env.RawParam.*` values the environment was entered with (ENV_PARAMS; see above) and
+   its daemon's `Env.Port.*`, built from the stored values before step 4. The daemon's
+   port numbers are released afterwards, whatever the `onExit` did
 7. On completion: state → `Ready` or `ReadyEnding` as for any other action. With
    `keep_session_running` true, the state is `Ready` only if the session wasn't already
    ending-only; `keep_session_running` never clears ending-only mode, and only
@@ -546,8 +558,12 @@ in an inconsistent state. The Python library enforces this, and the Rust crate m
 
 `run_task(script, task_parameter_values, resolved_symtab, os_env_vars)`:
 
-1. Validates state is `Ready`; otherwise the call is rejected and changes nothing
-2. Sets state to `Running`
+1. Validates state is `Ready`; otherwise the call is rejected and changes nothing. Once a
+   daemon is FAILED (RFC 0014), returns `EnvironmentDaemonFailed` instead. Then waits for
+   every daemon of an entered Environment to be READY
+   ([daemons.md](daemons.md#the-wait)); a cancel during the wait returns a `Canceled`
+   (or `Failed`) result without running the Task
+2. Sets state to `Running`. The Task is an action a FAILED daemon cancels
 3. Builds the symbol table, including `Task.Param.*` and `Task.RawParam.*`. A failure
    here, or anywhere before the subprocess starts, fails the action (see
    [Failures before an action starts](#failures-before-an-action-starts))
@@ -937,6 +953,15 @@ After each message, the user callback is invoked with the updated `ActionStatus`
 
 After constructing a `Session` via `with_config`, several builder methods configure
 optional features before the first action:
+
+### with_host_ports
+
+```rust
+pub fn with_host_ports(self, ports: HostPorts) -> Self
+```
+
+RFC 0014: allocates the daemons' ports from `ports`, the host's shared record, instead of
+a record of the session's own. See [daemons.md](daemons.md#ports-and-hostports).
 
 ### with_path_mapping
 

@@ -1705,7 +1705,7 @@ describe("SymbolTable dotted-key surface (F6)", () => {
 describe("getSupportedExtensions (F8)", () => {
   it("returns the full default allowlist", () => {
     const exts = mod.getSupportedExtensions();
-    expect(exts.length).toBe(7);
+    expect(exts.length).toBe(9);
     expect(exts).toContain("TASK_CHUNKING");
     expect(exts).toContain("REDACTED_ENV_VARS");
     expect(exts).toContain("FEATURE_BUNDLE_1");
@@ -1713,6 +1713,8 @@ describe("getSupportedExtensions (F8)", () => {
     expect(exts).toContain("WRAP_ACTIONS");
     expect(exts).toContain("ENV_PARAMS");
     expect(exts).toContain("SERVICE");
+    expect(exts).toContain("ENV_DAEMON");
+    expect(exts).toContain("COLOCATED_SERVICE");
   });
 });
 

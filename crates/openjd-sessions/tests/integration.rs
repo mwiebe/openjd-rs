@@ -18,6 +18,10 @@ mod test_brittle_session;
 mod test_cross_user;
 #[path = "integration/test_cross_user_windows.rs"]
 mod test_cross_user_windows;
+#[path = "integration/test_daemon_ordering.rs"]
+mod test_daemon_ordering;
+#[path = "integration/test_daemons.rs"]
+mod test_daemons;
 #[path = "integration/test_embedded_files.rs"]
 mod test_embedded_files;
 #[path = "integration/test_env_params_portable.rs"]

@@ -120,6 +120,9 @@ execute(args).await
   │   ├── Determine step execution order (the Step entries of Step dependencies,
   │   │   plus the Step entries of a Service's `dependencies` folded into the
   │   │   Steps in its scope; `service` entries are the readiness gate's)
+  │   ├── Refuse a run that may start a WITH_CONSUMERS Service
+  │   │   (COLOCATED_SERVICE, RFC 0014; see "Services placed with their
+  │   │   consumers" below)
   │   └── (RFC 0008's single-wrap-layer rule needs no preflight: job creation
   │       has checked every Step's and every used Service's Environment set)
   │
@@ -391,6 +394,31 @@ The RFC requires rejection "before entering any Environment", so this happens be
 first wrapper's own `onEnter` can run. The session's enter-time check
 (`SessionError::MultipleWrapEnvironments`) remains as defense in depth for library callers.
 
+**Environment daemons (RFC 0014).** The Sessions run the daemons of the Environments they
+enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds three things:
+
+- One `openjd_sessions::HostPorts` record for the run, given to every Task Session
+  (`SessionSettings::host_ports`) and every Service Session (`ServiceSession::with_host_ports`),
+  in which the Service port allocator (`service_ports.rs`, `PortAllocator::with_host_ports`)
+  reserves every number it hands out. A daemon is never given a Service's number, held or
+  released, and a requested Service port that a daemon holds is refused as a start failure
+  ("... which a daemon of this run holds").
+- `exit_environments_down_to(baseline)` first calls `Session::begin_environment_exit` for the
+  Environment at `baseline`, so the daemons of the Environments it exits are not supervised
+  while the later ones exit (Template Schemas §4.6 item 6). A Job Environment's daemon stays
+  supervised when only Step Environments are exited between Steps.
+- A daemon failure is a Session failure: `run_task` or `enter_environment` returns
+  `SessionError::EnvironmentDaemonFailed`, which ends the run with that error after the
+  Environments are exited. A daemon that fails while a Task runs cancels the Task (§4.6 item
+  5); the run then names each FAILED daemon of the Environments it entered, from the
+  Session's `daemon_state` rather than the Task's message (`ERROR: Step '<name>': The daemon
+  of Environment '<env>' is FAILED: <reason>`). In a Service Session it is a failure of the
+  Service (§4.6 item 11): a start failure before `onRun` is launched there; `FailureKind::DaemonFailed`,
+  from `ServiceHealth::DaemonFailed`, after it, which relaunches in a new Service Session; and
+  `FailureKind::DaemonFailedAfterFailure` when a relaunch in the same Service Session after a
+  failed instance finds a daemon FAILED, which uses no restart and begins a new Service
+  Session.
+
 Every entered environment — template, job, and step scoped — is tracked in an
 `entered_envs` list of `EnteredEnvironment` values containing its identifier,
 name, symbol table, and, for a Job Environment, its index in the combined Job's
@@ -522,6 +550,19 @@ below are the CLI's, in `run/services.rs` (`ServiceManager`) and
 Run* § Services, including "Service lifecycle" (constraints 1–10) and "Service
 failure and restart", and Template Schemas §1.2.2 "Services from Environment
 Templates".
+
+### Services placed with their consumers (COLOCATED_SERVICE)
+
+`openjd run` does not run a Service whose placement is `WITH_CONSUMERS` (RFC 0014, Template
+Schemas §9.10). Job creation validates it as any other, and then, before the Session is
+created, `refuse_with_consumers_services` fails the run if it may start one: `ERROR: openjd run
+does not run a Service whose placement is WITH_CONSUMERS (COLOCATED_SERVICE, RFC 0014) yet; this
+run would start Service 'Cache'. Nothing was run.`, naming the first ten such Services, an
+attached one with its document, and counting the rest (`… and 2 more.`), and exit status 1. The Services it may start are the ones the readiness gate
+could activate (`services_that_may_start`, which `reserve_requested_ports` uses too): one whose
+scope is every Step, or holds a selected Step, when a selected Step in its scope runs a Task. So
+an attached `WITH_CONSUMERS` Service whose scope is empty, one outside the `--step` selection,
+and one whose Steps a `--tasks '[]'` selection gives no Task, do not stop the run.
 
 ### Submission
 
@@ -1295,7 +1336,9 @@ becomes `Service '<name>' (scope: <scope>) failed: <reason>`), and as `failed_se
 `reason`) in the JSON/YAML result. It is not echoed to stderr and not restated before
 `Session ended with errors.` The exit code is 1.
 
-**Before any Service starts**, the Services the selection may start are checked for two
+**Before any Service starts**, the Services the selection may start (`services_that_may_start`:
+see [Services placed with their consumers](#services-placed-with-their-consumers-colocated_service);
+a Service none of whose selected Steps runs a Task is not one) are checked for two
 that pin the same `(protocol, port)` number (`PortAllocator::reserve_requested`, through
 `ServiceManager::reserve_requested_ports`):
 template validation accepts the template (the two could be placed on different hosts),
@@ -1442,6 +1485,12 @@ CLI alone). An interruption observed between actions also marks the run
 failed, so stopping between environment entries cannot produce a successful
 zero-task result. The run prints "Interruption signal received.", reports the
 session as failed, and exits with code 1.
+
+The cancel carries no time limit, so each action is canceled with its own
+cancelation method: a `NOTIFY_THEN_TERMINATE` action, and an ENV_DAEMON daemon
+with that method, has its whole notify period to exit before it is killed
+(Template Schemas §5.3.2; [subprocess.md](../sessions/subprocess.md)). A process
+that ignores the notify signal keeps the run waiting that long.
 
 Setup errors (file not found, parse failure, invalid parameters) return immediately
 via `Result::Err`, which `main()` prints to stderr before exiting with code 1.

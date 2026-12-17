@@ -705,6 +705,9 @@ pub(super) fn instantiate_service<'s>(
         // A Service of the Job Template until job creation stamps an
         // external Service with its attachment.
         document: job::Document::JobTemplate,
+        // Template validation rejects `placement` in a document that does
+        // not list COLOCATED_SERVICE, so it is ANY_HOST there.
+        placement: svc.placement(),
         scope,
         // Step and Service entries; an `environment:` entry (ENV_PARAMS)
         // orders nothing (§3.2 constraint 12), so it has no place here, as
@@ -1066,8 +1069,9 @@ fn build_task_check_symtab<'a>(
 /// environments): the base symtab (concrete `Param.*` / `RawParam.*` /
 /// `Job.Name`, plus `Step.Name` and step-level `let` bindings when
 /// `base` is a step's table) with `Unresolved` placeholders for
-/// `Session.*`, PATH `Param.*`, this environment's `Env.File.*` and its
-/// `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS), and step-level bindings
+/// `Session.*`, PATH `Param.*`, this environment's `Env.File.*`, its
+/// `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS) and its `Env.Port.*`
+/// (ENV_DAEMON), and step-level bindings
 /// holding a path (see [`build_task_check_symtab`]),
 /// and the environment's script-level `let` bindings evaluated in —
 /// mirroring what the session runtime binds when it resolves the
@@ -1111,6 +1115,9 @@ pub(super) fn build_env_check_symtab<'a>(
             tvfs::env_param_names_and_types(env),
             true,
         );
+        // `Env.Port.*` (ENV_DAEMON) are allocated only when a Session
+        // enters the Environment.
+        tvfs::add_unresolved_daemon_ports(&mut symtab, env);
     }
     crate::job::service_symbols::add_unresolved_service_symbols(
         &mut symtab,
@@ -1231,6 +1238,18 @@ pub fn convert_environment_with_symtab(
                     .map(convert_action),
                 on_wrap_service_exit: s.actions.on_wrap_service_exit.as_ref().map(convert_action),
                 on_exit: s.actions.on_exit.as_ref().map(convert_action),
+                on_daemon_run: s.actions.on_daemon_run.as_ref().map(convert_action),
+                on_daemon_health_check: s
+                    .actions
+                    .on_daemon_health_check
+                    .as_ref()
+                    .map(convert_action),
+                on_wrap_daemon_run: s.actions.on_wrap_daemon_run.as_ref().map(convert_action),
+                on_wrap_daemon_health_check: s
+                    .actions
+                    .on_wrap_daemon_health_check
+                    .as_ref()
+                    .map(convert_action),
             },
             embedded_files: s
                 .embedded_files
@@ -1238,6 +1257,9 @@ pub fn convert_environment_with_symtab(
                 .map(|files| files.iter().map(convert_embedded_file).collect()),
         }),
         variables: env.variables.clone(),
+        ports: env.ports.clone(),
+        health_check: env.health_check.clone(),
+        restart_policy: env.restart_policy.clone(),
         resolved_symtab: None,
     };
     match symtab {
@@ -1578,6 +1600,15 @@ fn copy_env_refs(env: &job::Environment, full: &SymbolTable, filtered: &mut Symb
             collect_let_binding_refs(bindings, full, filtered);
         }
     }
+    // RFC 0014: the daemon's numbers resolve on the worker too, in the
+    // template scope of the action `timeout`s, which has no PATH `Param.*`
+    // for them to read (pass 8's validate_daemon_numbers_fs rejects one,
+    // pinned by test_env_daemon's daemon_numbers_cannot_read_path_parameters),
+    // so they need no `RawParam.*` fallback and
+    // collect_env_accessed_symbols leaves them out.
+    for (_, fs) in env.daemon_numeric_fields() {
+        fs.copy_used_symtab_values(full, filtered);
+    }
 }
 
 fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> SymbolTable {
@@ -1589,9 +1620,21 @@ fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> 
 }
 
 /// Whether a format string or `let` binding of `env` that job creation
-/// carries forward reads the symbol `name`.
+/// carries forward, or one of its daemon's numbers, reads the symbol
+/// `name`. The daemon's numbers are outside
+/// [`collect_env_accessed_symbols`] (see [`filter_symtab_for_environment`])
+/// but are checked with the rest. For `Job.EnvNames` this is the exact
+/// test; `Candidate::mentions_env_names` in `create_job/mod.rs` is a cheap
+/// superset of it that decides the other places the list is bound. Any
+/// field that this function finds reading the symbol names `EnvNames` in
+/// its source text, so the superset holds wherever this test does (pinned by
+/// `create_job::tests::reads_env_names_implies_mentions_env_names`).
 pub(super) fn reads_symbol(env: &template::Environment, name: &str) -> bool {
-    collect_env_accessed_symbols(&convert_environment(env)).contains(name)
+    let env = convert_environment(env);
+    collect_env_accessed_symbols(&env).contains(name)
+        || env
+            .daemon_numeric_fields()
+            .any(|(_, fs)| fs.accessed_symbols().contains(name))
 }
 
 /// The Service counterpart of [`filter_symtab_for_environment`]: the

@@ -20,6 +20,15 @@
 "openjd_sessions::Session::enter_environment_with_output" = "runs an onEnter subprocess; covered by session integration tests"
 "openjd_sessions::Session::exit_environment" = "runs an onExit subprocess; covered by session integration tests"
 "openjd_sessions::Session::run_task" = "runs an onRun subprocess; covered by session integration tests"
+"openjd_sessions::Session::with_host_ports" = "needs a Session, which creates a working directory (see Session::with_config); covered by tests/integration/test_daemons.rs"
+"openjd_sessions::Session::daemon_state" = "reports a daemon that a Session runs as a subprocess; covered by tests/integration/test_daemons.rs"
+"openjd_sessions::Session::begin_environment_exit" = "needs a Session with entered Environments, which run subprocesses; covered by tests/integration/test_daemons.rs"
+"openjd_sessions::ServiceSession::with_host_ports" = "needs a ServiceSession (see ServiceSession::with_config); covered by openjd-cli's env_daemon tests and the ENV_DAEMON conformance fixtures"
+"openjd_sessions::DaemonState::<Display>::fmt" = "reported by a running Session's daemon, which no target creates; covered by src/daemon.rs unit tests"
+"openjd_sessions::HostPorts::new" = "a port record with no input; covered by src/host_ports.rs unit tests"
+"openjd_sessions::HostPorts::reserve" = "a port record keyed by a protocol and a u16, no parsed input; covered by src/host_ports.rs unit tests"
+"openjd_sessions::HostPorts::contains" = "a port record keyed by a protocol and a u16, no parsed input; covered by src/host_ports.rs unit tests"
+"openjd_sessions::HostPorts::release" = "a port record keyed by a protocol and a u16, no parsed input; covered by src/host_ports.rs unit tests"
 "openjd_sessions::Session::run_subprocess" = "spawns a process; covered by session integration tests"
 "openjd_sessions::Session::cancel_action" = "signals a running subprocess"
 "openjd_sessions::Session::cancel_handle" = "signals a running subprocess"
@@ -165,6 +174,13 @@
 "openjd_model::job::service_symbols::build_service_symbol_table" = "builds the Service.* symbols from the endpoints a Service Session is assigned at run time, which no target assigns (fuzz/README.md, Known gaps); covered by the model test_service_job_creation tests and the Service Session tests"
 "openjd_model::job::service_symbols::service_file_key" = "builds the Service.* symbols from the endpoints a Service Session is assigned at run time, which no target assigns (fuzz/README.md, Known gaps); covered by the model test_service_job_creation tests and the Service Session tests"
 "openjd_model::template::ServiceDependencyCycle::<Display>::fmt" = "compute_service_scopes returns a cycle only for a template that template validation rejects first, and the targets call it only on a decoded template; covered by the service_scope unit test cycles_are_reported_with_their_path"
+# --- openjd-model: ENV_DAEMON (RFC 0014) ---------------------------------
+"openjd_model::job::Environment::defines_daemon" = "called by the RFC 0014 refusal in Session::enter_environment and in openjd run, neither of which the fuzz targets run; covered by openjd-sessions' test_session_early_errors.rs and the CLI's env_daemon tests"
+# --- openjd-model: COLOCATED_SERVICE (RFC 0014) --------------------------
+"openjd_model::job::ServicePlacement::<Display>::fmt" = "a placement is displayed only in openjd run's refusal and in messages that print it as a constant; no target formats one; covered by the model test_colocated_service tests"
+"openjd_model::job::ServicePlacement::as_str" = "a placement is displayed only in openjd run's refusal and in messages that print it as a constant; no target formats one; covered by the model test_colocated_service tests"
+"openjd_model::job::ServicePlacement::is_default" = "called only when a job::Service is serialized, which no target does; covered by the model test_colocated_service test the_placement_reaches_the_job"
+
 # --- unreachable through the public API ------------------------------------
 "openjd_expr::ExprProfile::has_extension" = "the fuzz targets build expression profiles without extensions, so that adding an extension does not change what committed inputs generate (fuzz/README.md, Known gaps)"
 "openjd_expr::functions::conversion::int_from_bool" = "not registered in the default library (dead public helper)"

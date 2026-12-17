@@ -100,6 +100,10 @@ fn env(
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
@@ -110,6 +114,9 @@ fn env(
                 .collect(),
         ),
         resolved_symtab,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -511,6 +518,7 @@ fn service(name: &str, on_run: Action) -> Service {
         name: name.into(),
         description: None,
         document: Default::default(),
+        placement: Default::default(),
         scope: openjd_model::job::ServiceScope::AllSteps,
         dependencies: None,
         host_requirements: None,

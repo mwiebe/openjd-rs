@@ -63,7 +63,7 @@ pub(crate) fn located_message(path: &serde_path_to_error::Path, message: &str) -
 /// rest of the message; `ports[i]: ` adds the entry's index too. Any other
 /// message is returned unchanged.
 fn health_check_field<'m>(path: &mut Vec<PathElement>, message: &'m str) -> &'m str {
-    if !within_service(path, 1, Some("healthCheck")) {
+    if !within_health_check_owner(path, 1, Some("healthCheck")) {
         return message;
     }
     for field in crate::template::service::HEALTH_CHECK_FIELDS {
@@ -136,6 +136,37 @@ fn within_service(path: &[PathElement], depth: usize, property: Option<&str>) ->
     }
 }
 
+/// [`within_service`], or inside an Environment, whose `healthCheck` (a
+/// daemon's, with `ENV_DAEMON`) is the same `<ServiceHealthCheck>` (RFC
+/// 0014, Template Schemas §4 item 13): `jobEnvironments[k]`,
+/// `steps[i] -> stepEnvironments[k]`, or an Environment Template's
+/// `environment`. Only the path's shape is checked; the extension is
+/// checked after decode, as it is for a Service. Used only for the health
+/// check's error locations and rename hints, so that a daemon's read as a
+/// Service's do.
+fn within_health_check_owner(path: &[PathElement], depth: usize, property: Option<&str>) -> bool {
+    if within_service(path, depth, property) {
+        return true;
+    }
+    let n = path.len();
+    if n < 1 + depth {
+        return false;
+    }
+    let base = &path[..n - depth];
+    let owner = match base {
+        [PathElement::Field(env)] => env == "environment",
+        [.., PathElement::Field(list), PathElement::Index(_)] => {
+            list == "jobEnvironments" || list == "stepEnvironments"
+        }
+        _ => false,
+    };
+    owner
+        && match property {
+            Some(property) => matches!(&path[n - depth], PathElement::Field(f) if f == property),
+            None => true,
+        }
+}
+
 /// The rename hint for the serde failure `message` at `path`, if any.
 fn hint(path: &[PathElement], message: &str) -> Option<String> {
     let last_field = path.iter().rev().find_map(|e| match e {
@@ -157,9 +188,9 @@ fn hint(path: &[PathElement], message: &str) -> Option<String> {
     }
     // An unknown field of a struct is reported at `…-> <field>`; of an
     // internally tagged enum (`healthCheck`) at the enum's own path.
-    let in_health_check = within_service(path, 1, Some("healthCheck"))
-        || (last_field == Some("healthCheck") && within_service(path, 0, None))
-        || (last_field == Some(field) && within_service(path, 2, Some("healthCheck")));
+    let in_health_check = within_health_check_owner(path, 1, Some("healthCheck"))
+        || (last_field == Some("healthCheck") && within_health_check_owner(path, 0, None))
+        || (last_field == Some(field) && within_health_check_owner(path, 2, Some("healthCheck")));
     let at_root = path.len() == 1;
     let on_step = matches!(path, [PathElement::Field(f), PathElement::Index(_), PathElement::Field(g)] if f == "steps" && g == field);
     let on_service = within_service(path, 1, Some(field));
@@ -246,10 +277,10 @@ mod tests {
             .collect()
     }
 
-    /// Only a message at a Service's `healthCheck` that starts with one of
-    /// its fields has the field moved into the path.
+    /// Only a message at a Service's or an Environment's `healthCheck` that
+    /// starts with one of its fields has the field moved into the path.
     #[test]
-    fn health_check_field_moves_only_at_a_services_health_check() {
+    fn health_check_field_moves_only_at_a_health_check() {
         let mut path = p(&["services", "0", "healthCheck"]);
         assert_eq!(
             health_check_field(
@@ -267,6 +298,19 @@ mod tests {
         let mut path = p(&["services", "0", "healthCheck"]);
         assert_eq!(health_check_field(&mut path, "ports[12]: x"), "x");
         assert_eq!(path, p(&["services", "0", "healthCheck", "ports", "12"]));
+        // An Environment's daemon (ENV_DAEMON) has the same health check.
+        for owner in [
+            &["jobEnvironments", "2"][..],
+            &["steps", "0", "stepEnvironments", "1"][..],
+            &["environment"][..],
+        ] {
+            let mut path = p(owner);
+            path.push(PathElement::Field("healthCheck".to_string()));
+            let mut moved = path.clone();
+            assert_eq!(health_check_field(&mut moved, "failureThreshold: x"), "x");
+            path.push(PathElement::Field("failureThreshold".to_string()));
+            assert_eq!(moved, path);
+        }
         for (path, message) in [
             // An index only on `ports`, and only a number.
             (
@@ -283,8 +327,24 @@ mod tests {
                 p(&["services", "0", "healthCheck"]),
                 "unknown field `ports`",
             ),
-            // Not at a Service's health check.
+            // Not at a Service's or an Environment's health check.
             (p(&["steps", "0", "healthCheck"]), "ports: x"),
+            (p(&["parameterDefinitions", "0", "healthCheck"]), "ports: x"),
+            (
+                p(&[
+                    "steps",
+                    "0",
+                    "dependencies",
+                    "0",
+                    "environment",
+                    "healthCheck",
+                ]),
+                "ports: x",
+            ),
+            (
+                p(&["jobEnvironments", "0", "variables", "healthCheck"]),
+                "ports: x",
+            ),
             (p(&["services", "0", "ports"]), "ports: x"),
             (p(&["services", "0", "healthCheck", "ports"]), "ports: x"),
         ] {

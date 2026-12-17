@@ -72,7 +72,7 @@ use super::environment::{
 };
 use super::environment_template::EnvironmentTemplate;
 use super::job_template::JobTemplate;
-use super::service::{Service, ServiceRequirement};
+use super::service::{Service, ServicePlacement, ServiceRequirement};
 use super::step::{listed_service_names, listed_step_names, StepDependency, StepTemplate};
 use crate::format_string::FormatString;
 use crate::template::validate_v2023_09::format_strings::KnownEnableIfs;
@@ -590,6 +590,100 @@ fn static_edges(
     out
 }
 
+/// What [`known_job_template_graph`] builds.
+pub(crate) struct KnownGraph<'t> {
+    /// The Steps (`Step X`), then the inline Services (`Service X`), with
+    /// the edges known at template validation.
+    pub(crate) graph: DependencyGraph,
+    /// The node of each inline Service's name; a duplicated name keeps
+    /// the first.
+    pub(crate) service_index: HashMap<&'t str, usize>,
+    /// The inline Services each Job Environment lists, by node index.
+    pub(crate) env_lists: Vec<Vec<usize>>,
+    /// The edges that may exist but are not known, `(from, to)`: an
+    /// entity's entering of a Job Environment that lists a Service,
+    /// decided at job creation.
+    pub(crate) possible: Vec<(usize, usize)>,
+}
+
+/// The dependency graph of `jt` (§3.2 constraint 12) with the edges known
+/// at template validation: each entity's `dependsOn` / `step` / `service`
+/// entries, and an edge from each Step and Service whose Sessions are
+/// known to enter a Job Environment (`entrances`) to each inline Service
+/// that Environment lists, labeled with the Environment. A `service`
+/// entry naming an `externalServices` requirement is not an edge.
+pub(crate) fn known_job_template_graph<'t>(
+    jt: &'t JobTemplate,
+    entrances: &Entrances,
+) -> KnownGraph<'t> {
+    let services = jt.services();
+    let envs = jt.job_environments.as_deref().unwrap_or(&[]);
+    let n_steps = jt.steps.len();
+
+    let mut graph = DependencyGraph::default();
+    let mut step_index: HashMap<&str, usize> = HashMap::new();
+    for step in &jt.steps {
+        let i = graph.node(format!("Step {}", step.name));
+        step_index.entry(step.name.as_str()).or_insert(i);
+    }
+    let mut service_index: HashMap<&str, usize> = HashMap::new();
+    for svc in services {
+        let i = graph.node(format!("Service {}", svc.name));
+        service_index.entry(svc.name.as_str()).or_insert(i);
+    }
+    let deps_of = |i: usize| {
+        if i < n_steps {
+            jt.steps[i].dependencies.as_deref()
+        } else {
+            services[i - n_steps].dependencies.as_deref()
+        }
+    };
+    let entrance_of = |i: usize, e: usize| {
+        if i < n_steps {
+            entrances.steps[i][e]
+        } else {
+            entrances.services[i - n_steps][e]
+        }
+    };
+    let env_lists: Vec<Vec<usize>> = envs
+        .iter()
+        .map(|env| {
+            let mut v: Vec<usize> = Vec::new();
+            for name in env.listed_services() {
+                if let Some(&k) = service_index.get(name) {
+                    if !v.contains(&k) {
+                        v.push(k);
+                    }
+                }
+            }
+            v
+        })
+        .collect();
+    let mut possible: Vec<(usize, usize)> = Vec::new();
+    for i in 0..graph.labels.len() {
+        for to in static_edges(deps_of(i), i, &step_index, &service_index) {
+            graph.edge(i, to, None);
+        }
+        for (e, listed) in env_lists.iter().enumerate() {
+            for &to in listed {
+                match entrance_of(i, e) {
+                    Entrance::Enters => {
+                        graph.edge(i, to, Some(format!("Job Environment '{}'", envs[e].name)));
+                    }
+                    Entrance::NotKnown => possible.push((i, to)),
+                    Entrance::DoesNotEnter => {}
+                }
+            }
+        }
+    }
+    KnownGraph {
+        graph,
+        service_index,
+        env_lists,
+        possible,
+    }
+}
+
 /// Compute the scope of every Service of `jt` (§9.1), or report the first
 /// cycle in the combined dependency graph of its Steps, Services, and Job
 /// Environments, with what is known at template validation.
@@ -627,17 +721,12 @@ pub(crate) fn compute_service_scopes_with(
     let envs = jt.job_environments.as_deref().unwrap_or(&[]);
     let n_steps = jt.steps.len();
 
-    let mut graph = DependencyGraph::default();
-    let mut step_index: HashMap<&str, usize> = HashMap::new();
-    for step in &jt.steps {
-        let i = graph.node(format!("Step {}", step.name));
-        step_index.entry(step.name.as_str()).or_insert(i);
-    }
-    let mut service_index: HashMap<&str, usize> = HashMap::new();
-    for svc in services {
-        let i = graph.node(format!("Service {}", svc.name));
-        service_index.entry(svc.name.as_str()).or_insert(i);
-    }
+    let KnownGraph {
+        graph,
+        service_index,
+        env_lists,
+        possible,
+    } = known_job_template_graph(jt, entrances);
     let deps_of = |i: usize| {
         if i < n_steps {
             jt.steps[i].dependencies.as_deref()
@@ -652,39 +741,6 @@ pub(crate) fn compute_service_scopes_with(
             entrances.services[i - n_steps][e]
         }
     };
-    // The inline Services each Job Environment lists, by node index.
-    let env_lists: Vec<Vec<usize>> = envs
-        .iter()
-        .map(|env| {
-            let mut v: Vec<usize> = Vec::new();
-            for name in env.listed_services() {
-                if let Some(&k) = service_index.get(name) {
-                    if !v.contains(&k) {
-                        v.push(k);
-                    }
-                }
-            }
-            v
-        })
-        .collect();
-    // Edges that may exist but are not known: (from, to).
-    let mut possible: Vec<(usize, usize)> = Vec::new();
-    for i in 0..graph.labels.len() {
-        for to in static_edges(deps_of(i), i, &step_index, &service_index) {
-            graph.edge(i, to, None);
-        }
-        for (e, listed) in env_lists.iter().enumerate() {
-            for &to in listed {
-                match entrance_of(i, e) {
-                    Entrance::Enters => {
-                        graph.edge(i, to, Some(format!("Job Environment '{}'", envs[e].name)));
-                    }
-                    Entrance::NotKnown => possible.push((i, to)),
-                    Entrance::DoesNotEnter => {}
-                }
-            }
-        }
-    }
     if let Some(cycle) = graph.find_cycle() {
         return Err(cycle);
     }
@@ -921,6 +977,17 @@ pub(crate) fn environment_template_service_cycle_with(
     et: &EnvironmentTemplate,
     known: &KnownEnableIfs,
 ) -> Option<ServiceDependencyCycle> {
+    environment_template_graph(et, known).find_cycle()
+}
+
+/// The dependency graph of an Environment Template's Services (§1.2 item 6
+/// constraint 4), one node per Service (`Service X`), with the edges known
+/// when the template is validated, as
+/// [`environment_template_service_cycle`] describes them.
+pub(crate) fn environment_template_graph(
+    et: &EnvironmentTemplate,
+    known: &KnownEnableIfs,
+) -> DependencyGraph {
     let services = et.services();
     let mut graph = DependencyGraph::default();
     let mut index: HashMap<&str, usize> = HashMap::new();
@@ -959,7 +1026,89 @@ pub(crate) fn environment_template_service_cycle_with(
             }
         }
     }
-    graph.find_cycle()
+    graph
+}
+
+/// The most errors [`any_host_on_with_consumers`] gives for one depending
+/// Service; the rest are counted in one more.
+pub(crate) const MAX_REPORTED_PLACEMENT_ERRORS: usize = 10;
+
+/// Template Schemas §9.10 constraint 1 over `graph`: for each node `from`
+/// that `checked` admits, whose placement is `ANY_HOST`, the errors for its
+/// edges to Services whose placement is `WITH_CONSUMERS`, as `(from,
+/// message)`, in node and edge order. `placement_of` gives each node's
+/// placement, `None` for a Step. The dependency is the edge itself:
+/// listing the Service, or entering an Environment that lists it
+/// (`via_environment`). After [`MAX_REPORTED_PLACEMENT_ERRORS`] errors for
+/// one `from`, its other edges are counted in one error (Q14), so the
+/// errors grow with the number of Services, not with the number of edges.
+/// Template validation passes the edges it knows, job creation those of
+/// the combined Job, and `check_environment_templates` the certain ones.
+pub(crate) fn any_host_on_with_consumers(
+    graph: &DependencyGraph,
+    placement_of: impl Fn(usize) -> Option<ServicePlacement>,
+    checked: impl Fn(usize) -> bool,
+) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (from, edges) in graph.edges.iter().enumerate() {
+        if placement_of(from) != Some(ServicePlacement::AnyHost) || !checked(from) {
+            continue;
+        }
+        let mut unreported = 0usize;
+        let mut reported = 0usize;
+        for edge in edges {
+            if placement_of(edge.to) != Some(ServicePlacement::WithConsumers) {
+                continue;
+            }
+            if reported == MAX_REPORTED_PLACEMENT_ERRORS {
+                unreported += 1;
+            } else {
+                out.push((from, any_host_on_with_consumers_message(graph, from, edge)));
+                reported += 1;
+            }
+        }
+        if unreported > 0 {
+            out.push((
+                from,
+                format!(
+                    "{}, whose placement is ANY_HOST, depends on {unreported} more {} whose \
+                     placement is WITH_CONSUMERS (Template Schemas §9.10 constraint 1).",
+                    graph.labels[from],
+                    if unreported == 1 {
+                        "Service"
+                    } else {
+                        "Services"
+                    }
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// The error for one dependency [`any_host_on_with_consumers`] finds, from
+/// the `from` node to the edge's: both Services by their graph labels
+/// (`Service X`, with the document for an attached one), and the
+/// Environment for one entering it added (Template Schemas §9.10
+/// constraint 1).
+fn any_host_on_with_consumers_message(
+    graph: &DependencyGraph,
+    from: usize,
+    edge: &GraphEdge,
+) -> String {
+    let (from, to) = (&graph.labels[from], &graph.labels[edge.to]);
+    let how = match &edge.via_environment {
+        None => format!("lists {to}, whose placement is WITH_CONSUMERS, in its dependencies"),
+        Some(env) => format!(
+            "depends on {to}, whose placement is WITH_CONSUMERS, because its Sessions enter {env}, \
+             which lists it"
+        ),
+    };
+    format!(
+        "{from}, whose placement is ANY_HOST, {how}: the host the scheduler chooses for an ANY_HOST \
+         Service need run no instance of a WITH_CONSUMERS Service (Template Schemas §9.10 \
+         constraint 1)."
+    )
 }
 
 /// The Services of `services` that `dependencies` lists with the `service`

@@ -30,12 +30,18 @@
 //! no stale endpoint can point elsewhere. TCP and UDP numbers are separate
 //! spaces (§9.3 item 3): the table is kept per protocol, so a TCP port and a
 //! UDP port of the same number are independent allocations.
+//!
+//! Every number is also recorded in the run's [`HostPorts`], the record the
+//! Task Sessions allocate their daemons' ports from (RFC 0014, Template
+//! Schemas §4.6.1), so a daemon is never given a Service's number, held or
+//! released; and a number a daemon holds is never given to a Service.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 
 use openjd_model::job::service_symbols::{ServiceEndpoint, ServiceEndpoints};
 use openjd_model::job::{Document, Service, ServicePortProtocol};
+use openjd_sessions::HostPorts;
 
 /// The loopback address every Service of a local run binds to and is
 /// reached at.
@@ -52,9 +58,22 @@ pub(super) struct PortAllocator {
     /// never handed out again — except a requested one, to the same Service
     /// in a new Session.
     allocated: BTreeMap<(ServicePortProtocol, u16), Owner>,
+    /// The host's record, shared with the run's Task Sessions: every number
+    /// in `allocated` is reserved in it, and the numbers it holds besides
+    /// are daemons' (RFC 0014).
+    host: HostPorts,
 }
 
 impl PortAllocator {
+    /// An allocator that records its numbers in, and avoids the daemons'
+    /// numbers of, `host`.
+    pub(super) fn with_host_ports(host: HostPorts) -> Self {
+        Self {
+            allocated: BTreeMap::new(),
+            host,
+        }
+    }
+
     /// Allocate an endpoint for every declared port of `service`, in
     /// declaration order.
     ///
@@ -90,8 +109,41 @@ impl PortAllocator {
         // Allocate into a local set first so a failure part-way through
         // does not leave the earlier ports of this Service marked as taken.
         let mut taken: Vec<(ServicePortProtocol, u16)> = Vec::new();
+        // The numbers this call recorded in the host's record, released
+        // again if it fails part-way. A number is recorded the moment it is
+        // chosen, so a daemon allocating at the same time cannot be given it
+        // too.
+        let mut recorded: Vec<(ServicePortProtocol, u16)> = Vec::new();
+        let result =
+            self.allocate_ports(service, &owner, bind, &mut taken, &mut recorded, &mut ports);
+        if let Err(e) = result {
+            for (protocol, port) in recorded {
+                self.host.release(protocol, port);
+            }
+            return Err(e);
+        }
+        self.allocated
+            .extend(taken.into_iter().map(|k| (k, owner.clone())));
+        Ok(ServiceEndpoints::new(service.name.clone(), ports))
+    }
+
+    /// The loop of [`allocate_with`](Self::allocate_with): choose a number
+    /// for each declared port of `service`, push it to `taken` and its
+    /// endpoint to `ports`, and push to `recorded` each number newly recorded
+    /// in the host's record.
+    fn allocate_ports(
+        &self,
+        service: &Service,
+        owner: &Owner,
+        bind: &mut dyn FnMut(ServicePortProtocol, u16) -> std::io::Result<u16>,
+        taken: &mut Vec<(ServicePortProtocol, u16)>,
+        recorded: &mut Vec<(ServicePortProtocol, u16)>,
+        ports: &mut Vec<(String, ServiceEndpoint)>,
+    ) -> Result<(), String> {
         for declared in &service.ports {
             let protocol = declared.protocol;
+            // A number a daemon holds is in the host's record, so
+            // recording it below fails and another is tried.
             let is_used = |port: u16, taken: &[(ServicePortProtocol, u16)]| {
                 self.allocated.contains_key(&(protocol, port)) || taken.contains(&(protocol, port))
             };
@@ -99,16 +151,24 @@ impl PortAllocator {
                 Some(requested) => {
                     // A number this Service received before (an earlier
                     // Session of it) is its own to request again.
-                    let other_owner = self
-                        .allocated
-                        .get(&(protocol, requested))
-                        .is_some_and(|o| *o != owner);
+                    let previous = self.allocated.get(&(protocol, requested));
+                    let other_owner = previous.is_some_and(|o| o != owner);
                     if other_owner || taken.contains(&(protocol, requested)) {
                         return Err(format!(
                             "Service '{}' port '{}' requests {protocol} port {requested}, which is \
                              already allocated to another Service of this run",
                             service.name, declared.name
                         ));
+                    }
+                    if previous.is_none() {
+                        if !self.host.reserve(protocol, requested) {
+                            return Err(format!(
+                                "Service '{}' port '{}' requests {protocol} port {requested}, \
+                                 which a daemon of this run holds",
+                                service.name, declared.name
+                            ));
+                        }
+                        recorded.push((protocol, requested));
                     }
                     bind(protocol, requested).map_err(|e| {
                         format!(
@@ -131,9 +191,10 @@ impl PortAllocator {
                     let mut candidate = bind_free()?;
                     // The OS hands out ephemeral ports it believes free; it
                     // may return one this run already allocated and
-                    // released. Try again until the number is new.
+                    // released, or one a daemon has just been given. Try
+                    // again until the number is new and recorded.
                     let mut tries = 0;
-                    while is_used(candidate, &taken) {
+                    while is_used(candidate, taken) || !self.host.reserve(protocol, candidate) {
                         tries += 1;
                         if tries > 64 {
                             return Err(format!(
@@ -144,6 +205,7 @@ impl PortAllocator {
                         }
                         candidate = bind_free()?;
                     }
+                    recorded.push((protocol, candidate));
                     candidate
                 }
             };
@@ -158,9 +220,7 @@ impl PortAllocator {
                 },
             ));
         }
-        self.allocated
-            .extend(taken.into_iter().map(|k| (k, owner.clone())));
-        Ok(ServiceEndpoints::new(service.name.clone(), ports))
+        Ok(())
     }
 
     /// Before any Service starts: check the requested ports of `services`
@@ -204,7 +264,11 @@ impl PortAllocator {
                 requested.insert((protocol, port), (owner.clone(), label(&declared.name)));
             }
         }
+        // This runs before any Session of the run, so no daemon holds a
+        // number yet and every pin is recorded; a pin the record already
+        // holds, from an earlier call, is this run's own.
         for (key, (owner, _)) in requested {
+            let _newly_recorded = self.host.reserve(key.0, key.1);
             self.allocated.entry(key).or_insert(owner);
         }
         Ok(())
@@ -265,6 +329,7 @@ mod tests {
             name: name.into(),
             description: None,
             document: Default::default(),
+            placement: Default::default(),
             scope: openjd_model::job::ServiceScope::AllSteps,
             dependencies: None,
             host_requirements: None,
@@ -400,6 +465,57 @@ mod tests {
             "40001 was offered again and must be skipped"
         );
         assert!(offers.is_empty());
+    }
+
+    /// RFC 0014 (Template Schemas §4.6.1): the run's daemons and Services
+    /// share one record. A number a daemon holds is skipped by free
+    /// allocation and refused to a request; every number handed out is
+    /// recorded at once; and a failure part-way releases what this call
+    /// recorded.
+    #[test]
+    fn the_host_record_is_shared_with_the_daemons() {
+        let host = HostPorts::new();
+        let mut alloc = PortAllocator::with_host_ports(host.clone());
+        // A daemon holds 40001.
+        assert!(host.reserve(ServicePortProtocol::Tcp, 40001));
+        let mut offers = vec![40002u16, 40001];
+        let mut bind = |_: ServicePortProtocol, port: u16| -> std::io::Result<u16> {
+            Ok(if port == 0 {
+                offers.pop().unwrap()
+            } else {
+                port
+            })
+        };
+        let a = alloc
+            .allocate_with(&service("A", &[("main", None)]), &mut bind)
+            .unwrap();
+        assert_eq!(a.ports[0].1.port, 40002);
+        assert!(host.contains(ServicePortProtocol::Tcp, 40002));
+        let err = alloc
+            .allocate_with(&service("B", &[("main", Some(40001))]), &mut bind)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "Service 'B' port 'main' requests TCP port 40001, which a daemon of this run holds"
+        );
+        // A failure on the second port releases the first one's number.
+        let mut failing = |_: ServicePortProtocol, port: u16| -> std::io::Result<u16> {
+            if port == 0 {
+                Ok(40010)
+            } else {
+                Err(std::io::Error::other("in use"))
+            }
+        };
+        assert!(alloc
+            .allocate_with(
+                &service("C", &[("free", None), ("pinned", Some(40011))]),
+                &mut failing
+            )
+            .is_err());
+        assert!(!host.contains(ServicePortProtocol::Tcp, 40010));
+        assert!(!host.contains(ServicePortProtocol::Tcp, 40011));
+        // The daemon's number is untouched.
+        assert!(host.contains(ServicePortProtocol::Tcp, 40001));
     }
 
     /// A pinned number is reserved up front, so free allocation never

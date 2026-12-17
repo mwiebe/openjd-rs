@@ -108,6 +108,42 @@ static ENVVAR_SET_REGEX: LazyLock<Regex> =
 static ENVVAR_UNSET_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
 
+/// A Session's values to redact, shared with every action it runs, which
+/// grows while they run (RFC 0014: a daemon runs alongside the Session's
+/// other actions, and either may ask to redact a value the other prints).
+/// Only ever appended to.
+pub(crate) type LiveRedactions = std::sync::Arc<std::sync::Mutex<RedactionLog>>;
+
+/// The values of a [`LiveRedactions`], each once, in the order first
+/// recorded: a daemon whose health check prints the same value on every
+/// invocation adds it once.
+#[derive(Debug, Default)]
+pub(crate) struct RedactionLog {
+    values: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl RedactionLog {
+    /// Record `value`, unless it is empty or already recorded.
+    pub(crate) fn push(&mut self, value: String) {
+        if !value.is_empty() && self.seen.insert(value.clone()) {
+            self.values.push(value);
+        }
+    }
+
+    /// Record each of `values`.
+    pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = String>) {
+        for value in values {
+            self.push(value);
+        }
+    }
+
+    /// The recorded values, in the order first recorded.
+    pub(crate) fn values(&self) -> &[String] {
+        &self.values
+    }
+}
+
 /// Action monitoring filter that parses openjd directives from output lines.
 ///
 /// Mirrors Python's `ActionMonitoringFilter`.
@@ -126,6 +162,9 @@ pub struct ActionFilter {
     /// Session's log is merged with others' (see
     /// [`LogTag::session`](crate::logging::LogTag::session)).
     session_tag: Option<String>,
+    /// A list to take new redacted values from before each line, and how
+    /// many of its entries were taken.
+    live_redactions: Option<(LiveRedactions, usize)>,
 }
 
 impl ActionFilter {
@@ -143,7 +182,58 @@ impl ActionFilter {
             log_level: 20, // INFO
             action_tag: None,
             session_tag: None,
+            live_redactions: None,
         }
+    }
+
+    /// Redact, from every line filtered from now on, each value `live`
+    /// holds when the line is filtered.
+    pub(crate) fn set_live_redactions(&mut self, live: LiveRedactions) {
+        self.live_redactions = Some((live, 0));
+        self.take_live_redactions();
+    }
+
+    /// A filter for the same action's output read after its process
+    /// exited (a daemon's drain, `subprocess::drain_after_exit`): the same
+    /// settings, values to redact and live list.
+    pub(crate) fn fork(&self) -> ActionFilter {
+        ActionFilter {
+            session_id: self.session_id.clone(),
+            echo_openjd_directives: self.echo_openjd_directives,
+            redactions_enabled: self.redactions_enabled,
+            redacted_values: self.redacted_values.clone(),
+            redacted_lines: self.redacted_lines.clone(),
+            log_level: self.log_level,
+            action_tag: self.action_tag.clone(),
+            session_tag: self.session_tag.clone(),
+            live_redactions: self.live_redactions.clone(),
+        }
+    }
+
+    /// Put `value` on the live list of values to redact, so every action
+    /// that reads the list redacts it from its next line; without a live
+    /// list, redact it from this filter's own later lines.
+    pub(crate) fn push_live_redaction(&mut self, value: String) {
+        match &self.live_redactions {
+            Some((live, _)) => live.lock().unwrap_or_else(|p| p.into_inner()).push(value),
+            None => {
+                if !value.is_empty() {
+                    self.redacted_values.insert(value);
+                }
+            }
+        }
+    }
+
+    fn take_live_redactions(&mut self) {
+        let Some((live, taken)) = &mut self.live_redactions else {
+            return;
+        };
+        let log = live.lock().unwrap_or_else(|p| p.into_inner());
+        let values = log.values();
+        if let Some(new) = values.get(*taken..) {
+            self.redacted_values.extend(new.iter().cloned());
+        }
+        *taken = values.len();
     }
 
     /// Attribute this action's log records to `tag` (Template Schemas
@@ -204,6 +294,7 @@ impl ActionFilter {
         if session_id != self.session_id {
             return (vec![], true, message.to_string());
         }
+        self.take_live_redactions();
 
         let mut callbacks = Vec::new();
         let mut msg = message.to_string();
@@ -492,6 +583,17 @@ impl ActionFilter {
                 // Add value to redaction set
                 if !value.is_empty() {
                     self.redacted_values.insert(value.clone());
+                    // Put it on the Session's live list now, as the line is
+                    // filtered, so an action running beside this one (a
+                    // daemon) redacts it from its next line; the message
+                    // that also carries it reaches the Session later.
+                    if self.redactions_enabled {
+                        if let Some((live, _)) = &self.live_redactions {
+                            live.lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .push(value.clone());
+                        }
+                    }
                     // Handle multiline values
                     let parts: Vec<&str> = value.split('\n').collect();
                     for (i, part) in parts.iter().enumerate() {
@@ -618,6 +720,50 @@ pub fn redact_openjd_redacted_env_requests(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A value recorded twice, or empty, is kept once, or not at all, in
+    /// the order first recorded.
+    #[test]
+    fn a_redaction_log_keeps_each_value_once() {
+        let mut log = RedactionLog::default();
+        log.push("b".into());
+        log.extend(["a".to_string(), "b".to_string(), String::new()]);
+        log.push("a".into());
+        assert_eq!(log.values(), ["b".to_string(), "a".to_string()]);
+    }
+
+    /// A filter given a live list redacts a value appended to it after the
+    /// filter was made, from the next line.
+    #[test]
+    fn a_live_list_redacts_values_appended_later() {
+        let live = LiveRedactions::default();
+        let mut f = ActionFilter::new("s", false, true);
+        f.set_live_redactions(live.clone());
+        assert_eq!(f.filter_message("x hush1", "s").2, "x hush1");
+        live.lock().unwrap().push("hush1".into());
+        assert_eq!(f.filter_message("x hush1", "s").2, "x ********");
+    }
+
+    /// A value an action asks to redact is on the live list as soon as its
+    /// line is filtered, so another action's filter redacts it from its next
+    /// line, before the message carrying it reaches the Session; not when
+    /// redactions are off.
+    #[test]
+    fn a_redacted_env_line_puts_its_value_on_the_live_list_at_once() {
+        let live = LiveRedactions::default();
+        let mut task = ActionFilter::new("s", false, true);
+        task.set_live_redactions(live.clone());
+        let mut daemon = ActionFilter::new("s", false, true);
+        daemon.set_live_redactions(live.clone());
+        task.filter_message("openjd_redacted_env: K=sekrit5", "s");
+        assert_eq!(daemon.filter_message("x sekrit5", "s").2, "x ********");
+
+        let off = LiveRedactions::default();
+        let mut task = ActionFilter::new("s", false, false);
+        task.set_live_redactions(off.clone());
+        task.filter_message("openjd_redacted_env: K=sekrit6", "s");
+        assert!(off.lock().unwrap().values().is_empty());
+    }
+
     use super::*;
 
     #[test]

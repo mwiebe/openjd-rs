@@ -109,6 +109,10 @@ pub(crate) struct Composition {
     /// Each Service's scope, index for index with `job.services`; empty
     /// when there is a cycle.
     pub(crate) scopes: Vec<ServiceScope>,
+    /// The combined graph: the Steps (`Step X`), then `job.services`
+    /// (`Service X`, `Service X (<document>)`), index for index, with
+    /// every edge.
+    pub(crate) graph: DependencyGraph,
 }
 
 /// Build the combined graph of `job` and compute every Service's scope.
@@ -207,6 +211,7 @@ pub(crate) fn analyze(
             cycle: Some(cycle),
             cycle_document,
             scopes: Vec::new(),
+            graph,
         };
     }
 
@@ -284,5 +289,6 @@ pub(crate) fn analyze(
         cycle: None,
         cycle_document: None,
         scopes,
+        graph,
     }
 }

@@ -98,6 +98,16 @@ impl EnvironmentScriptRunner {
         self
     }
 
+    /// Redact the values the Session's daemons ask to redact, as they
+    /// arrive (RFC 0014).
+    pub(crate) fn with_live_redactions(
+        mut self,
+        live: crate::action_filter::LiveRedactions,
+    ) -> Self {
+        self.base.live_redactions = Some(live);
+        self
+    }
+
     /// The Session-wide log tag every record of this runner's actions
     /// carries. See [`crate::session::SessionConfig::log_tag`].
     pub fn with_session_tag(mut self, tag: Option<String>) -> Self {

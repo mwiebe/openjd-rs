@@ -67,6 +67,10 @@ fn env_actions(on_enter: Option<Action>, on_exit: Option<Action>) -> Environment
         on_wrap_service_health_check: None,
         on_wrap_service_exit: None,
         on_exit,
+        on_daemon_run: None,
+        on_daemon_health_check: None,
+        on_wrap_daemon_run: None,
+        on_wrap_daemon_health_check: None,
     }
 }
 
@@ -82,6 +86,9 @@ fn env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> Environ
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 

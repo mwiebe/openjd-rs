@@ -922,6 +922,101 @@ pub(super) fn combine_step_host_requirements(
     }
 }
 
+/// The citation that ends a conflict [`check_with_consumers_attributes`]
+/// reports.
+const WITH_CONSUMERS_ATTRIBUTES_CITE: &str = "Template Schemas §9.10: the host instances of a \
+     WITH_CONSUMERS Service run on the hosts of the Steps in its scope, so their attribute \
+     requirements are checked together, as §3.3.3 combines one entity's.";
+
+/// One Step's §9.10 attribute check: `step` (its label and its combined
+/// host requirements) and each `WITH_CONSUMERS` Service whose scope
+/// includes it (each label and combined requirements), checked together,
+/// attributes only, as [`combine`] checks one entity's items 2.1 and 2.2.
+/// Each conflict is added to `errors` at `step_path`, naming the Step and
+/// every Service whose requirements name the attribute. Amounts are not
+/// combined: the Step's Sessions and each host instance reserve their own.
+/// Nothing is checked when no Service is given.
+fn check_with_consumers_attribute_sources(
+    step: (&str, Option<&job::HostRequirements>),
+    step_path: &[PathElement],
+    services: &[(&str, Option<&job::HostRequirements>)],
+    errors: &mut ValidationErrors,
+) {
+    if services.is_empty() {
+        return;
+    }
+    let source = |(label, hr): (&str, Option<&job::HostRequirements>)| Source {
+        label: label.to_string(),
+        requirements: job::HostRequirements {
+            amounts: None,
+            attributes: hr.and_then(|hr| hr.attributes.clone()),
+        },
+    };
+    let sources: Vec<Source> = std::iter::once(step)
+        .chain(services.iter().copied())
+        .map(source)
+        .collect();
+    combine_citing(
+        step.0,
+        step_path,
+        &sources,
+        WITH_CONSUMERS_ATTRIBUTES_CITE,
+        errors,
+    );
+}
+
+/// Template Schemas §9.10 (`COLOCATED_SERVICE`), after step 8: for each
+/// Step of `job`, its combined host requirements and those of every used
+/// (`used`, index for index with `states`) `WITH_CONSUMERS` Service whose
+/// scope includes it are checked together
+/// ([`check_with_consumers_attribute_sources`]), each conflict filed under
+/// step 8 at the Step's path. A conflict within one entity's own
+/// combination was reported by [`combine_step_host_requirements`], which
+/// leaves the attribute out of its combined set, so it is not reported
+/// again. Runs only once the scopes over the combined Job are known.
+pub(super) fn check_with_consumers_attributes(
+    job: &job::Job,
+    states: &[super::env_params::EntityState<'_>],
+    used: &[bool],
+    staged: &mut super::staged::StagedErrors,
+) {
+    use super::staged::{Stage, NO_SINGLE_INDEX};
+    let n_steps = job.steps.len();
+    // The used WITH_CONSUMERS Services, with their labels.
+    let colocated: Vec<(&job::Service, &str)> = (0..states.len())
+        .filter(|t| used[*t])
+        .filter_map(|t| match job_object(n_steps, states, t) {
+            JobObject::Service(k) => job
+                .services
+                .as_ref()
+                .and_then(|svcs| svcs.get(k))
+                .filter(|svc| svc.placement == job::ServicePlacement::WithConsumers)
+                .map(|svc| (svc, states[t].label.as_str())),
+            JobObject::Step(_) => None,
+        })
+        .collect();
+    if colocated.is_empty() {
+        return;
+    }
+    for t in 0..states.len() {
+        let JobObject::Step(s) = job_object(n_steps, states, t) else {
+            continue;
+        };
+        let step = &job.steps[s];
+        let services: Vec<(&str, Option<&job::HostRequirements>)> = colocated
+            .iter()
+            .filter(|(svc, _)| svc.scope.contains(&step.name))
+            .map(|(svc, label)| (*label, svc.host_requirements.as_ref()))
+            .collect();
+        check_with_consumers_attribute_sources(
+            (&states[t].label, step.host_requirements.as_ref()),
+            &states[t].path,
+            &services,
+            staged.at(Stage::Step8, states[t].index, NO_SINGLE_INDEX),
+        );
+    }
+}
+
 /// Environment `source`'s requirements `hr`, at `hr_path`, checked with
 /// the concrete values `values` and the parameters `unresolved` (name and
 /// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,
@@ -1545,12 +1640,24 @@ fn combine(
     sources: &[Source],
     errors: &mut ValidationErrors,
 ) -> job::HostRequirements {
+    combine_citing(who, step_path, sources, "Template Schemas §3.3.3.", errors)
+}
+
+/// [`combine`], with `cite` ending each conflict's message in place of
+/// its citation of §3.3.3.
+fn combine_citing(
+    who: &str,
+    step_path: &[PathElement],
+    sources: &[Source],
+    cite: &str,
+    errors: &mut ValidationErrors,
+) -> job::HostRequirements {
     let mut conflict = |what: String, detail: String| {
         errors.add(
             step_path,
             format!(
                 "{who}: no host can satisfy the combined host requirements for {what}: \
-                 {detail}. Template Schemas §3.3.3."
+                 {detail}. {cite}"
             ),
         );
     };

@@ -230,6 +230,9 @@ fn environment_variables_order_insensitive_eq_and_hash() {
         script: None,
         variables: Some(vars),
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let a = env(vars_ab);
     let b = env(vars_ba);
@@ -246,10 +249,54 @@ fn environment_no_variables_distinct_from_empty() {
         script: None,
         variables: vars,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let none = env(None);
     let empty = env(Some(HashMap::new()));
     assert_ne!(none, empty);
+}
+
+/// The daemon's fields (RFC 0014) take part in equality and in the hash, so
+/// two Environments that differ only in them are distinct keys.
+#[test]
+fn environment_daemon_fields_take_part_in_eq_and_hash() {
+    use openjd_model::job::{EnvironmentDaemonPort, EnvironmentDaemonRestartPolicy};
+    use openjd_model::template::ServiceHealthCheck;
+    let base = Environment {
+        name: "E".into(),
+        description: None,
+        dependencies: None,
+        script: None,
+        variables: None,
+        resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
+    };
+    let ports = Environment {
+        ports: Some(vec![EnvironmentDaemonPort {
+            name: "main".into(),
+            protocol: Default::default(),
+        }]),
+        ..base.clone()
+    };
+    let check = Environment {
+        health_check: Some(ServiceHealthCheck::default()),
+        ..base.clone()
+    };
+    let policy = Environment {
+        restart_policy: Some(EnvironmentDaemonRestartPolicy {
+            max_restarts: Some(FormatString::new("1").unwrap()),
+        }),
+        ..base.clone()
+    };
+    for other in [&ports, &check, &policy] {
+        assert_ne!(&base, other);
+        assert_ne!(hash_of(&base), hash_of(other), "{other:?}");
+    }
+    assert_eq!(hash_of(&ports), hash_of(&ports.clone()));
 }
 
 // ══════════════════════════════════════════════════════════════

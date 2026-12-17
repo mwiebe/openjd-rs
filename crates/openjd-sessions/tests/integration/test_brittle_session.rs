@@ -64,11 +64,18 @@ fn env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> Environ
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
             embedded_files: None,
         }),
         variables: None,
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -589,6 +596,9 @@ fn env_with_var(name: &str, value: &str) -> Environment {
         script: None,
         variables: Some(HashMap::from([("CLEAR_TEST_VAR".into(), fs(value))])),
         resolved_symtab: None,
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 

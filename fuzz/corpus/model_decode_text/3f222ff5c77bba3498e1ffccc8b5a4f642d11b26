@@ -1,0 +1,29 @@
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: ColocatedPlacements
+jobEnvironments:
+- name: Client
+  dependencies: [{ service: Local }]
+  variables: { LOCAL: "{{ Service.Local.main.port }}" }
+services:
+- name: Local
+  placement: WITH_CONSUMERS
+  dependencies: [{ environment: Client, enableIf: false }]
+  ports: [{ name: main }]
+  hostRequirements: { attributes: [{ name: attr.worker.os.family, anyOf: [linux] }] }
+  script: { actions: { onRun: { command: serve, args: ["{{ Service.Local.main.port }}"] } } }
+- name: Near
+  placement: WITH_CONSUMERS
+  dependencies: [{ environment: Client, enableIf: false }, { service: Local }]
+  ports: [{ name: main }]
+  script: { actions: { onRun: { command: serve, args: ["{{ Service.Near.main.port }}"] } } }
+- name: Central
+  placement: ANY_HOST
+  dependencies: [{ environment: Client, enableIf: false }]
+  ports: [{ name: main, port: 8080 }]
+  script: { actions: { onRun: { command: serve } } }
+steps:
+- name: Use
+  dependencies: [{ service: Near }, { service: Central }]
+  hostRequirements: { attributes: [{ name: attr.worker.os.family, anyOf: [linux, windows] }] }
+  script: { actions: { onRun: { command: run } } }

@@ -58,6 +58,9 @@ pub enum SessionError {
 
     #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
     InvalidEnvironmentParameters { environment: String, reason: String },
+
+    #[error("The daemon of Environment '{environment}' is FAILED: {reason}")]
+    EnvironmentDaemonFailed { environment: String, reason: String },
 }
 ```
 
@@ -171,6 +174,18 @@ recorded, so it is a rejection and the session stays `Ready`. It is a distinct v
 not `Runtime`, because it reports a caller error in the values rather than a failure of the
 session.
 
+### EnvironmentDaemonFailed
+
+RFC 0014 (`ENV_DAEMON`): the daemon of an entered Environment failed with no restarts left
+(Template Schemas §4.6 item 5), so the Environment and the Session have failed. Returned by
+`enter_environment`, `run_task`, and `clear_ending_only` once that has happened, and by
+`ServiceSession::enter` and `launch` (a start failure of the Service). The Session is made
+ending-only and stays failed, even once the daemon's Environment is exited: only
+`exit_environment` and `cleanup` remain. `environment` is the Environment's name and `reason`
+why its last instance failed, with the restarts it used, for example `onDaemonRun exited
+(exit code: 3); 0 of 0 restart(s) used (restartPolicy.maxRestarts)`. See
+[daemons.md](daemons.md#failure).
+
 ## Error Propagation Patterns
 
 ### Runner → Session
@@ -191,7 +206,8 @@ An error from `enter_environment`, `exit_environment`, `run_task` or `run_subpro
 one of two kinds:
 
 - **A rejection**, from the up-front checks: `InvalidState`, `DuplicateEnvironment`,
-  `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, `run_subprocess`'s
+  `MultipleWrapEnvironments`, `UnknownEnvironment`,
+  `LifoViolation`, `run_subprocess`'s
   `Runtime` argument checks, and, from `enter_environment_with_parameters` (ENV_PARAMS),
   `InvalidEnvironmentParameters` and `Runtime` for a PATH value over the path mapping
   limit. It changes nothing: the state, the entered environments and

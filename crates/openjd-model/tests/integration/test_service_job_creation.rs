@@ -1303,8 +1303,10 @@ steps:
     let actions = &envs[1].script.as_ref().unwrap().actions;
     assert!(actions.has_any_service_wrap_hook());
     assert!(actions.has_any_wrap_hook());
-    assert_eq!(actions.named_slots().len(), 9);
-    assert_eq!(actions.wrap_hooks().len(), 7);
+    // Nine slots and seven hooks of RFC 0008 and RFC 0009, and RFC 0014's
+    // two daemon actions and two daemon hooks.
+    assert_eq!(actions.named_slots().len(), 13);
+    assert_eq!(actions.wrap_hooks().len(), 9);
     assert_eq!(
         actions
             .service_wrap_hooks()
@@ -1495,6 +1497,10 @@ fn environment_without_service_fields_serializes_as_before() {
         on_wrap_service_health_check: None,
         on_wrap_service_exit: None,
         on_exit: None,
+        on_daemon_run: None,
+        on_daemon_health_check: None,
+        on_wrap_daemon_run: None,
+        on_wrap_daemon_health_check: None,
     };
     let json = serde_json::to_value(&actions).unwrap();
     assert_eq!(json, serde_json::json!({ "onEnter": null, "onExit": null }));

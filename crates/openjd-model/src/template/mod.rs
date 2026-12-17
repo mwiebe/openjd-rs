@@ -73,7 +73,10 @@ pub use step::{
 };
 // environment
 pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
-pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
+pub use environment::{
+    EmbeddedFile, Environment, EnvironmentActivation, EnvironmentDaemonPort,
+    EnvironmentDaemonRestartPolicy, EnvironmentScript,
+};
 // env_parameters (ENV_PARAMS extension)
 pub use env_parameters::{
     EnvironmentParameterDefinition, EnvironmentParameterValue, EnvironmentParameterValueMap,
@@ -82,9 +85,9 @@ pub use env_parameters::{
 pub use expr_field::ExprField;
 // service (SERVICE extension, RFC 0009)
 pub use service::{
-    CompletedTasksPolicy, Service, ServiceActions, ServiceHealthCheck, ServicePort,
-    ServicePortProtocol, ServiceRequirement, ServiceRequirementPort, ServiceRestartPolicy,
-    ServiceScript, SERVICE_HEALTH_CHECK_NUMERIC_FIELDS,
+    CompletedTasksPolicy, Service, ServiceActions, ServiceHealthCheck, ServicePlacement,
+    ServicePort, ServicePortProtocol, ServiceRequirement, ServiceRequirementPort,
+    ServiceRestartPolicy, ServiceScript, SERVICE_HEALTH_CHECK_NUMERIC_FIELDS,
 };
 pub use service_scope::{
     compute_service_scopes, environment_template_service_cycle, listed_requirements,

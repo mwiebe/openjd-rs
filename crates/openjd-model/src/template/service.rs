@@ -81,9 +81,21 @@ pub struct Service {
     pub variables: Option<HashMap<String, FormatString>>,
     /// §9.6 The actions the Service runs on its host.
     pub script: ServiceScript,
+    /// §9 item 11, §9.10 (`COLOCATED_SERVICE`, RFC 0014): where the
+    /// scheduler runs the Service, as written. `None` means `ANY_HOST`; see
+    /// [`placement`](Self::placement). Template validation rejects it in a
+    /// document that does not list `COLOCATED_SERVICE`.
+    pub placement: Option<ServicePlacement>,
 }
 
 impl Service {
+    /// The effective placement: the declared one, or the §9.10 default
+    /// [`ServicePlacement::AnyHost`].
+    #[must_use]
+    pub fn placement(&self) -> ServicePlacement {
+        self.placement.unwrap_or_default()
+    }
+
     /// The effective health check: the declared one, or the §9 default
     /// `{ type: TCP_CONNECT }` applied to every declared TCP port.
     pub fn health_check(&self) -> ServiceHealthCheck {
@@ -110,6 +122,53 @@ impl Service {
             .iter()
             .filter(|p| p.protocol == ServicePortProtocol::Tcp)
             .map(|p| p.name.as_str())
+    }
+}
+
+/// §9.10 `<ServicePlacement>` (`COLOCATED_SERVICE`, RFC 0014) — where the
+/// scheduler runs a Service. The values are case-sensitive, and any other
+/// is rejected when the template is decoded.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ServicePlacement {
+    /// One instance at a time, in one Service Session, on a host the
+    /// scheduler chooses: RFC 0009's behavior. The default, and the
+    /// placement of every Service of a document that does not list
+    /// `COLOCATED_SERVICE`.
+    #[default]
+    AnyHost,
+    /// A separate instance, the Service's *host instance*, on each Worker
+    /// Host that runs a Task of a Step in the Service's scope, beside the
+    /// Sessions that run those Tasks (§9.10). It may not fix a port number
+    /// (§9.10 constraint 3), and an `ANY_HOST` Service may not depend on it
+    /// (§9.10 constraints 1 and 2).
+    WithConsumers,
+}
+
+impl ServicePlacement {
+    /// The schema spelling of this value (`"ANY_HOST"` /
+    /// `"WITH_CONSUMERS"`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AnyHost => "ANY_HOST",
+            Self::WithConsumers => "WITH_CONSUMERS",
+        }
+    }
+
+    /// Whether this is the default placement, for
+    /// `#[serde(skip_serializing_if)]` on a serialized Job.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl std::fmt::Display for ServicePlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -245,34 +304,49 @@ pub struct ServiceRequirementPort {
 /// that a field whose value is not valid is reported at the field's own
 /// path, such as `healthCheck -> readinessTimeoutSeconds`, and an unknown
 /// `type` at `healthCheck -> type`.
-#[derive(Debug, Clone)]
+///
+/// Serialize, written by derive, uses the same shape: the `type` tag and
+/// camelCase field names, each optional field omitted when unset.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum ServiceHealthCheck {
     /// A probe succeeds when a TCP connection to each listed port succeeds.
     /// `ports` may name only TCP ports and defaults to every declared TCP
     /// port.
+    #[serde(rename = "TCP_CONNECT")]
     TcpConnect {
         /// The TCP ports to probe; every declared TCP port when omitted.
+        #[serde(skip_serializing_if = "Option::is_none")]
         ports: Option<Vec<String>>,
         /// Default [`Self::DEFAULT_TCP_CONNECT_READINESS_INTERVAL_SECONDS`].
+        #[serde(skip_serializing_if = "Option::is_none")]
         readiness_interval_seconds: Option<FormatString>,
         /// Default [`DEFAULT_READY_TIMEOUT_SECONDS`](Self::DEFAULT_READY_TIMEOUT_SECONDS).
+        #[serde(skip_serializing_if = "Option::is_none")]
         readiness_timeout_seconds: Option<FormatString>,
         /// Default [`DEFAULT_HEALTH_INTERVAL_SECONDS`](Self::DEFAULT_HEALTH_INTERVAL_SECONDS).
+        #[serde(skip_serializing_if = "Option::is_none")]
         health_interval_seconds: Option<FormatString>,
         /// Default [`DEFAULT_FAILURE_THRESHOLD`](Self::DEFAULT_FAILURE_THRESHOLD).
+        #[serde(skip_serializing_if = "Option::is_none")]
         failure_threshold: Option<FormatString>,
     },
     /// A probe is one invocation of `<ServiceActions>.onHealthCheck`, and
     /// succeeds when it exits 0 while `onRun` is running. Each interval
     /// separates the end of one invocation from the start of the next.
+    #[serde(rename = "COMMAND")]
     Command {
         /// Default [`Self::DEFAULT_COMMAND_READINESS_INTERVAL_SECONDS`].
+        #[serde(skip_serializing_if = "Option::is_none")]
         readiness_interval_seconds: Option<FormatString>,
         /// Default [`DEFAULT_READY_TIMEOUT_SECONDS`](Self::DEFAULT_READY_TIMEOUT_SECONDS).
+        #[serde(skip_serializing_if = "Option::is_none")]
         readiness_timeout_seconds: Option<FormatString>,
         /// Default [`DEFAULT_HEALTH_INTERVAL_SECONDS`](Self::DEFAULT_HEALTH_INTERVAL_SECONDS).
+        #[serde(skip_serializing_if = "Option::is_none")]
         health_interval_seconds: Option<FormatString>,
         /// Default [`DEFAULT_FAILURE_THRESHOLD`](Self::DEFAULT_FAILURE_THRESHOLD).
+        #[serde(skip_serializing_if = "Option::is_none")]
         failure_threshold: Option<FormatString>,
     },
     /// A probe is an `openjd_service_ready: <message>` line on `onRun`'s
@@ -280,13 +354,17 @@ pub enum ServiceHealthCheck {
     /// a heartbeat only when `healthIntervalSeconds` is given (no default),
     /// each interval without one being a failed probe. `failureThreshold`
     /// is permitted only together with `healthIntervalSeconds` (§9.4 item 6).
+    #[serde(rename = "STDOUT")]
     Stdout {
         /// Default [`DEFAULT_READY_TIMEOUT_SECONDS`](Self::DEFAULT_READY_TIMEOUT_SECONDS).
+        #[serde(skip_serializing_if = "Option::is_none")]
         readiness_timeout_seconds: Option<FormatString>,
         /// No default: `None` means no heartbeat is expected.
+        #[serde(skip_serializing_if = "Option::is_none")]
         health_interval_seconds: Option<FormatString>,
         /// Default [`DEFAULT_FAILURE_THRESHOLD`](Self::DEFAULT_FAILURE_THRESHOLD);
         /// meaningful only with `health_interval_seconds`.
+        #[serde(skip_serializing_if = "Option::is_none")]
         failure_threshold: Option<FormatString>,
     },
 }

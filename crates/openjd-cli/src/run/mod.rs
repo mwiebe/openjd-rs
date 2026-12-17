@@ -498,6 +498,15 @@ impl RunContext {
     }
 
     async fn exit_environments_down_to(&mut self, baseline: usize) {
+        // RFC 0014 (Template Schemas §4.6 item 6): the Session has begun to
+        // exit every Environment from `baseline` on, so none of their
+        // daemons is supervised while the later ones exit.
+        if let Some(first) = self.entered_envs.get(baseline) {
+            if let Err(e) = self.session.begin_environment_exit(&first.identifier) {
+                eprintln!("ERROR: Environment teardown failed: {e}");
+                self.session_failed = true;
+            }
+        }
         while self.entered_envs.len() > baseline {
             let entered = self
                 .entered_envs
@@ -1024,6 +1033,20 @@ impl RunContext {
         self.tasks_run += 1;
         if result.state != ActionState::Success {
             self.session_failed = true;
+            // RFC 0014 §4.6 item 5: a daemon that became FAILED canceled
+            // the Task; say which daemon and why, as a daemon that fails
+            // before a Task is reported. Taken from the Session's state,
+            // not the Task's message, which the Task itself may have set.
+            for entered in &self.entered_envs {
+                if let Some(openjd_sessions::DaemonState::Failed { reason }) =
+                    self.session.daemon_state(&entered.identifier)
+                {
+                    eprintln!(
+                        "ERROR: Step '{}': The daemon of Environment '{}' is FAILED: {reason}",
+                        step.name, entered.env.name
+                    );
+                }
+            }
         }
         Ok(TaskRun::Completed(task_duration))
     }
@@ -1287,6 +1310,7 @@ mod tests {
                 attached_profiles: Vec::new(),
                 requirement_bindings: Vec::new(),
                 base_symtab: SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new()),
+                host_ports: openjd_sessions::HostPorts::new(),
                 cancel_token: CancellationToken::new(),
                 limits: Default::default(),
             }),
@@ -1297,6 +1321,7 @@ mod tests {
                 preserve: false,
                 profile: openjd_model::ModelProfile::default(),
                 cancel_token: CancellationToken::new(),
+                host_ports: openjd_sessions::HostPorts::new(),
             },
             base_symtab: SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new()),
             preserved_working_dirs: Vec::new(),

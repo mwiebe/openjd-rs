@@ -116,3 +116,26 @@ Currently implements `2023-09` with extensions:
   which calls `create_job_with_environment_templates`), which passes each Service's own
   `job::Service::environment_parameters` (one per entered Environment) as
   `ServiceSessionConfig::environment_parameters`.
+- `ENV_DAEMON` (RFC 0014, unreleased) — decode, template validation and job creation; no runtime.
+  The schema: `ports`, `healthCheck` and `restartPolicy` on `<Environment>`
+  (`EnvironmentDaemonPort`, `ServiceHealthCheck`, `EnvironmentDaemonRestartPolicy`), and
+  `onDaemonRun`, `onDaemonHealthCheck`, `onWrapDaemonRun` and `onWrapDaemonHealthCheck` on
+  `<EnvironmentActions>` (`WrapHookScope::Daemon`). Template validation: the `EXPR` prerequisite,
+  the gating of each field, Template Schemas §4.6 constraints 2 to 7 (pass 13 and pass 10), the
+  `Env.Port.*` scope (pass 8), and the §4.6.3 rules on wrapped daemons for the Sessions known to
+  enter both Environments. Job creation carries the daemon's fields on `job::Environment`, checks
+  its format string numbers with the submitted values, and checks §4.6.3 over the combined Job.
+  `openjd-sessions` runs the daemon of an Environment a Session enters
+  ([../sessions/daemons.md](../sessions/daemons.md)), resolving those numbers with the Session's
+  table. See [template-types.md](template-types.md),
+  [validation.md](validation.md#pass-13-env_daemon-rfc-0014), and
+  [job-creation.md](job-creation.md).
+- `COLOCATED_SERVICE` (RFC 0014, unreleased) — decode, template validation and job creation; no
+  runtime. The schema: `placement` on `<Service>` (`ServicePlacement`, `ANY_HOST` or
+  `WITH_CONSUMERS`), kept on `job::Service::placement`. Template validation: the `SERVICE`
+  prerequisite, the gating of `placement`, and Template Schemas §9.10 constraints 1 and 3 (pass
+  14). Job creation checks constraint 1 over the combined Job (constraint 2) and the combined
+  attribute check of §9.10, and `check_environment_templates` makes the first with what is
+  certain before the values are known. `openjd run` refuses a run that would start a `WITH_CONSUMERS`
+  Service. See [validation.md](validation.md#pass-14-colocated_service-rfc-0014) and
+  [job-creation.md](job-creation.md#placement-colocated_service).

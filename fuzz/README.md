@@ -202,6 +202,18 @@ Each check below is executable, and each was verified to fail when broken:
   Template whose Services read `Service.*` but whose Steps do not. The
   Service Session and the endpoint symbol builders (`job::service_symbols`)
   are not fuzzed.
+- `ENV_DAEMON` (RFC 0014) is reached only through the `model_decode_text`
+  corpus, which seeds it with one Job Template: a daemon with `ports`, a
+  `TCP_CONNECT` check and `Env.Port.*` references entered before a wrapper
+  that defines the `onWrapDaemon*` hooks, and a Step Environment daemon with
+  a `COMMAND` check after it. No generator writes the daemon's fields, and
+  no target runs a Session, so `Env.Port.*` is never bound.
+- `COLOCATED_SERVICE` (RFC 0014) is reached only through the
+  `model_decode_text` corpus, which seeds it with one Job Template: a
+  `WITH_CONSUMERS` Service listed by a Job Environment, which an `ANY_HOST`
+  Service declines and a `WITH_CONSUMERS` one depends on. No generator
+  writes `placement`, and no target attaches an Environment Template, so the
+  checks across documents are not fuzzed.
 
 ## Known issues
 
