@@ -229,12 +229,13 @@ more Tasks start, as a failed Task does. A Step whose Tasks were known before th
 failed keeps them (RFC 0011 §How a Step is bound, item 3): the simulator swaps in the Step
 the error carries (`BindingError::known_before_failure`), first printing the facts it
 gained in that call, such as `Step 'C': Tasks known (2 tasks)` when the Task enumeration
-group evaluated right before the failing one. Its `TaskParam` symbols stay concrete, so a
-job output that reads only them is evaluated, and the `--output` result gives the failed
+group evaluated right before the failing one. Its `TaskParam` and `TaskRawParam` symbols
+stay concrete, so a job output that reads only them is evaluated, and the `--output` result gives the failed
 Step its `task_count`. A dependent whose groups read them is advanced with them, as
-after any other fact: its Tasks may become known and be reported, though it is blocked
+after any other fact: its Tasks may become known and its facts be reported (`Step 'D':
+Tasks known (2 tasks)`, and `Step 'D' is ready` once it is bound), though it is blocked
 and never runs, or one of its own groups may fail it. A job output that reads them and
-the outputs of another failed producer names only that producer as what it waits on. A
+something not concrete names only the other producers as what it waits on. A
 body Step instance keeps its Tasks the same way (`advance_body_step_binding`), which only
 the log and the result show, since nothing reads an instance of a loop that has failed;
 one that fails the loop memory limit, or in `start_iteration`, does not. The pass still advances the other pending Steps
@@ -738,9 +739,11 @@ reaching `maxIterations`, and a `minLength` violation print the model's error on
 and its first line on stdout (`Loop 'Refine' failed at the boundary of iteration 1, in
 maxIterations`), and fail the loop. A loop's own group that fails at binding prints its `BindingError` on stderr and
 `Loop 'L' failed in its start group` (or `enablement`, `bound`, `strand enumeration`) on
-stdout. A failed loop stops the run, and its dependents are blocked with `its dependency
-'L' failed`; a job output that reads its outputs waits on `Loop 'L', which failed`. A
-job output that reads only its `TaskParam` waits on it too when its strands were never
+stdout. A failed loop stops the run. Its dependents are blocked with `its dependency 'L'
+failed`, except a dependent that one of its own groups fails first, which can happen once
+the loop's kept `TaskParam` is advanced into it, as for a Step (**Settling** above). A
+job output that reads the loop's outputs waits on `Loop 'L', which failed`. A job output
+that reads only its `TaskParam` waits on it too when its strands were never
 known (it failed in its enablement, bound, or strand enumeration group). Every later
 failure, in its start group, a body Step instance, an iteration boundary, `maxIterations`
 or `minLength`, comes after its strands are known, and they stay known, so such a job

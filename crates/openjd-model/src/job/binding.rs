@@ -110,7 +110,8 @@ pub struct BindingError {
     /// `None` when the Tasks or strands were not known by then (always so for
     /// a failure of the enablement group or of the Task or strand enumeration
     /// group itself), for a loop without a `parameterSpace`, for a body Step
-    /// instance over the loop memory limit or with an internal error (the
+    /// instance over the loop memory limit or with an internal error storing
+    /// its `Loop.*` path values (the
     /// limit is checked once the instance's groups have all evaluated, so
     /// there is no partly bound instance to give, and nothing reads an
     /// instance of a loop that has failed), from
