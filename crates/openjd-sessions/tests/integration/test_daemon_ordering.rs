@@ -73,7 +73,7 @@ use openjd_model::job::Environment;
 use openjd_model::types::JobParameterValues;
 use openjd_sessions::action::ActionState;
 use openjd_sessions::session::{Session, SessionConfig, SessionState};
-use openjd_sessions::DaemonState;
+use openjd_sessions::{DaemonState, SessionError};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -200,6 +200,23 @@ async fn failure_reason(s: &Session, id: &str) -> String {
     match s.daemon_state(id) {
         Some(DaemonState::Failed { reason }) => reason,
         other => panic!("the daemon is not FAILED: {other:?}"),
+    }
+}
+
+/// The reason a Task is refused with once a daemon is FAILED.
+async fn refused_reason(s: &mut Session) -> String {
+    match s
+        .run_task(
+            "Task",
+            &step("true"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
+        .await
+    {
+        Err(SessionError::EnvironmentDaemonFailed { reason, .. }) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
@@ -475,7 +492,12 @@ async fn openjd_fail_line(order: Order) {
     let t0 = start_time(&s).await;
     until(t0 + BLOCK_FROM).await;
     block_until(t0 + BLOCK_TO);
+    // A Task asked for at once, before the daemon's tasks have run, is
+    // refused and makes the Session record the failure with its reason
+    // then; the reason is refined later, and a later refusal names it.
+    let _ = refused_reason(&mut s).await;
     let reason = failure_reason(&s, &id).await;
+    assert_eq!(refused_reason(&mut s).await, reason, "{order:?}");
     match order {
         Order::ExitFirst => assert!(
             reason.contains("(exit code: 3)") && !reason.contains("late"),
@@ -729,7 +751,9 @@ async fn a_probe_success_and_the_readiness_deadline_at_one_poll_make_it_ready() 
                 "readinessIntervalSeconds": 1
             }),
         ),
-        |a| a.on_daemon_health_check = Some(action("sleep 0.9")),
+        // Succeeds about 0.8 s after the launch, inside the block, before the
+        // deadline at 1 s.
+        |a| a.on_daemon_health_check = Some(action("sleep 0.8")),
     );
     let id = s
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -1129,4 +1153,630 @@ async fn a_flood_of_ready_lines_does_not_starve_the_timeout_current_thread() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flood_of_ready_lines_does_not_starve_the_timeout_multi_thread() {
     a_flood_of_ready_lines_does_not_starve_the_timeout().await;
+}
+
+// ── 6. The owner and its readers ────────────────────────────────────
+
+/// The processes whose command line holds `marker` (from `/proc`), so a
+/// test can find its own daemon's and check that none is left.
+fn processes_with(marker: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in dir.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) {
+            if String::from_utf8_lossy(&cmdline).contains(marker) {
+                found.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// Whether process `pid` has exited: gone, or a zombie not yet reaped.
+fn has_exited(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // The state follows the command's closing parenthesis.
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+        Err(_) => true,
+    }
+}
+
+/// A unique marker for this test's processes.
+fn marker(name: &str) -> String {
+    format!(
+        "{name}{}{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos()
+    )
+}
+
+/// On a multi-thread runtime, a reader that asks for the daemon's state in
+/// a loop while it exits never sees READY once the kernel says the
+/// process has exited, nor a FAILED for an instance with restarts left
+/// (`effective`, `specs/sessions/daemons.md` "Readers").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_never_sees_ready_after_the_exit() {
+    for round in 0..5 {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let mark = marker("rd");
+        // Each instance prints its ready line, then exits a little later,
+        // through `exec`, so the process the marker names is the daemon's.
+        let env = with_max_restarts(
+            daemon_env(
+                "Brief",
+                &format!(
+                    "echo 'openjd_service_ready: up'; exec sh -c 'sleep 0.{}; exit 1' {mark}",
+                    3 + round % 3
+                ),
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            // Restarts to spare, so whichever instance the marker finds,
+            // its exit is no FAILED.
+            "20",
+        );
+        let id = s
+            .enter_environment(&env, &env.resolved_symtab, None, None)
+            .await
+            .unwrap();
+        assert_eq!(settle(&s, &id, is_ready).await, Some(DaemonState::Ready));
+        let pid = loop {
+            if let Some(pid) = processes_with(&mark).first().copied() {
+                break pid;
+            }
+            tokio::task::yield_now().await;
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen_exit = false;
+        let mut states = Vec::new();
+        while Instant::now() < deadline {
+            let exited = has_exited(pid);
+            let state = s.daemon_state(&id);
+            if seen_exit {
+                assert_ne!(
+                    state,
+                    Some(DaemonState::Ready),
+                    "round {round}: after {} reads",
+                    states.len()
+                );
+                states.push(state.clone());
+                if states.len() > 200 {
+                    break;
+                }
+            }
+            seen_exit |= exited;
+        }
+        assert!(seen_exit, "round {round}: the daemon did not exit");
+        // The instance failed with restarts left: never FAILED.
+        let failed = states
+            .iter()
+            .find(|st| matches!(st, Some(DaemonState::Failed { .. })));
+        assert!(failed.is_none(), "round {round}: {failed:?}");
+        s.cleanup();
+    }
+}
+
+/// `cleanup` (`kill_now`) racing the end of the pause before a relaunch,
+/// from the test's own task while the owner runs on another worker, leaves
+/// no process of the daemon's behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleanup_racing_a_relaunch_leaves_no_process() {
+    for round in 0..12u64 {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let mark = marker("rl");
+        let env = with_max_restarts(
+            daemon_env(
+                "Restless",
+                &format!("exec sh -c 'sleep 0.1; exit 1; : {mark}'"),
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            "50",
+        );
+        let root_dir = root.path().to_path_buf();
+        let entering = s.enter_environment(&env, &env.resolved_symtab, None, None);
+        // The Environment is never READY; stop waiting for it after a
+        // time that falls in a different place of the relaunch cycle
+        // (0.1 s run, 0.25 s pause) each round.
+        let wait = Duration::from_millis(400 + round * 37);
+        let _ = tokio::time::timeout(wait, entering).await;
+        s.cleanup();
+        drop(s);
+        // Give a process recorded in a killed slot the moment it needs to
+        // be killed.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let left = processes_with(&mark);
+        assert!(
+            left.is_empty(),
+            "round {round}: left {left:?} in {}",
+            root_dir.display()
+        );
+    }
+}
+
+/// `cleanup` between two invocations of a `COMMAND` health check, and
+/// during one, leaves neither the daemon nor a check running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleanup_between_probes_leaves_no_process() {
+    for round in 0..8u64 {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let mark = marker("pr");
+        let env = with_actions(
+            daemon_env(
+                "Probed",
+                &format!("exec sh -c 'sleep 600; : {mark}'"),
+                serde_json::json!({
+                    "type": "COMMAND",
+                    "readinessTimeoutSeconds": 30,
+                    "readinessIntervalSeconds": 1
+                }),
+            ),
+            |a| a.on_daemon_health_check = Some(action(&format!("sleep 0.3; exit 1; : {mark}"))),
+        );
+        let entering = s.enter_environment(&env, &env.resolved_symtab, None, None);
+        let wait = Duration::from_millis(500 + round * 160);
+        let _ = tokio::time::timeout(wait, entering).await;
+        s.cleanup();
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let left = processes_with(&mark);
+        assert!(left.is_empty(), "round {round}: left {left:?}");
+    }
+}
+
+/// Item 6: a start of the exit asked for before the owner's first launch
+/// drops that launch: the daemon never runs.
+#[tokio::test]
+async fn a_start_of_the_exit_before_the_first_launch_launches_nothing() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let env = daemon_env(
+        "Never",
+        "echo launch >> launches.txt; echo 'openjd_service_ready: up'; sleep 600",
+        serde_json::json!({ "type": "STDOUT" }),
+    );
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    // No await between: the owner has not run its launch test yet.
+    s.begin_environment_exit(&id).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(lines(&s, "launches.txt"), 0);
+    assert_eq!(s.daemon_state(&id), Some(DaemonState::Stopping));
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+    // Not even started and canceled at once: the owner logs each launch.
+    testing_logger::validate(|logs| {
+        assert!(
+            !logs
+                .iter()
+                .any(|l| l.body.contains("Launching onDaemonRun")),
+            "a launch was started"
+        );
+    });
+}
+
+/// A READY daemon whose heartbeat stops while it floods other lines
+/// becomes UNHEALTHY and, with no restarts, FAILED (§9.4 read for a
+/// daemon); and one whose `COMMAND` probe starts failing after READY.
+async fn a_daemon_becomes_unhealthy_after_ready() {
+    for check in ["heartbeat", "command"] {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let env = match check {
+            "heartbeat" => daemon_env(
+                "Quiet",
+                "echo 'openjd_service_ready: up'; \
+                 exec python3 -c \"import sys; w = sys.stdout.buffer.write; \
+                 [w(b'openjd_progress: 1\\\\n' * 256) for _ in iter(int, 1)]\"",
+                serde_json::json!({
+                    "type": "STDOUT",
+                    "healthIntervalSeconds": 1,
+                    "failureThreshold": 1
+                }),
+            ),
+            _ => with_actions(
+                daemon_env(
+                    "Sick",
+                    "sleep 600",
+                    serde_json::json!({
+                        "type": "COMMAND",
+                        "readinessIntervalSeconds": 1,
+                        "healthIntervalSeconds": 1,
+                        "failureThreshold": 1
+                    }),
+                ),
+                |a| {
+                    a.on_daemon_health_check =
+                        Some(action("test -e probed && exit 1; touch probed"))
+                },
+            ),
+        };
+        let id = s
+            .enter_environment(&env, &env.resolved_symtab, None, None)
+            .await
+            .unwrap();
+        let reason = failure_reason(&s, &id).await;
+        assert!(
+            reason.starts_with("it became UNHEALTHY: 1 consecutive health probes failed"),
+            "{check}: {reason}"
+        );
+        let _ = s.exit_environment(&id, None, false, None).await;
+        s.cleanup();
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_becomes_unhealthy_after_ready_current_thread() {
+    a_daemon_becomes_unhealthy_after_ready().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_becomes_unhealthy_after_ready_multi_thread() {
+    a_daemon_becomes_unhealthy_after_ready().await;
+}
+
+/// A daemon that exits after writing more lines than the reader takes in
+/// one turn (20,000 two-byte lines, which fit a 64 KiB pipe, so the write
+/// does not block), as its readiness deadline comes due, both during a
+/// block, is failed by its exit, not by the deadline. (The reader takes the
+/// lines waiting at the exit in the turn it sees the exit, before the
+/// owner takes the deadline, so this does not single out the owner's own
+/// kernel check.)
+#[tokio::test]
+async fn an_exit_behind_a_flood_is_taken_before_the_deadline() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let env = daemon_env(
+        "Wordy",
+        &first_then(
+            "sleep 0.9; python3 -c \"import sys; sys.stdout.write('.\\\\n' * 20000)\"; exit 3",
+            "sleep 600",
+        ),
+        serde_json::json!({ "type": "STDOUT", "readinessTimeoutSeconds": 1 }),
+    );
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    let t0 = start_time(&s).await;
+    until(t0 + BLOCK_FROM).await;
+    block_until(t0 + BLOCK_TO);
+    let reason = failure_reason(&s, &id).await;
+    assert!(
+        reason.starts_with("onDaemonRun exited before it was READY (exit code: 3)"),
+        "{reason}"
+    );
+    let _ = s.exit_environment(&id, None, false, None).await;
+    s.cleanup();
+}
+
+/// Item 6: a Session-wide cancel before the owner's first launch drops that
+/// launch: the daemon never runs.
+#[tokio::test]
+async fn a_session_cancel_before_the_first_launch_launches_nothing() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let token = CancellationToken::new();
+    let mut s = session_with_token(&root, token.clone());
+    let env = daemon_env(
+        "Never",
+        "echo launch >> launches.txt; echo 'openjd_service_ready: up'; sleep 600",
+        serde_json::json!({ "type": "STDOUT" }),
+    );
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    // No await between: the owner has not run its launch test yet.
+    token.cancel();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(lines(&s, "launches.txt"), 0);
+    assert_eq!(s.daemon_state(&id), Some(DaemonState::Stopping));
+    s.cleanup();
+    testing_logger::validate(|logs| {
+        assert!(
+            !logs
+                .iter()
+                .any(|l| l.body.contains("Launching onDaemonRun")),
+            "a launch was started"
+        );
+    });
+}
+
+/// Item 5: a FAILED daemon fails the Session for good, even when the
+/// `exit_environment` future that stops it is dropped before the daemon's
+/// owner ends (here, a daemon that ignores its cancel's notify signal).
+#[tokio::test]
+async fn a_dropped_exit_keeps_the_sessions_failure() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let mut env = daemon_env(
+        "Stubborn",
+        "trap '' TERM; sleep 600",
+        serde_json::json!({ "type": "STDOUT", "readinessTimeoutSeconds": 1 }),
+    );
+    env.script
+        .as_mut()
+        .unwrap()
+        .actions
+        .on_daemon_run
+        .as_mut()
+        .unwrap()
+        .cancelation = Some(notify_cancel(30));
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
+    assert!(id.is_ok() || matches!(id, Err(SessionError::EnvironmentDaemonFailed { .. })));
+    let id = s.environments_entered().last().unwrap().clone();
+    assert!(is_failed(&settle(&s, &id, is_failed).await));
+    let exit = tokio::time::timeout(
+        Duration::from_secs(1),
+        s.exit_environment(&id, None, false, None),
+    )
+    .await;
+    assert!(exit.is_err(), "the exit should still be waiting");
+    assert_eq!(s.state(), SessionState::ReadyEnding);
+    assert!(matches!(
+        s.run_task(
+            "Task",
+            &step("true"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None
+        )
+        .await,
+        Err(SessionError::EnvironmentDaemonFailed { .. })
+    ));
+    s.cleanup();
+}
+
+/// A Task canceled by its daemon's failure that exits 0 in its TERM trap
+/// says it was canceled; one that ends `Success` once the daemon is
+/// FAILED says only that the daemon is.
+#[tokio::test]
+async fn an_on_enter_canceled_by_a_failed_daemon_says_so() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let first = s
+        .enter_environment(
+            &daemon_env(
+                "Fragile",
+                "echo 'openjd_service_ready: up'; while [ ! -e exit-now ]; do sleep 0.05; done; exit 4",
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut later = daemon_env("Later", "true", serde_json::json!({ "type": "STDOUT" }));
+    later.health_check = None;
+    let actions = &mut later.script.as_mut().unwrap().actions;
+    actions.on_daemon_run = None;
+    let mut enter = action("trap 'exit 0' TERM; touch exit-now; sleep 30 & wait");
+    enter.cancelation = Some(notify_cancel(5));
+    actions.on_enter = Some(enter);
+    match s
+        .enter_environment(&later, &later.resolved_symtab, None, None)
+        .await
+    {
+        Err(e @ SessionError::EnvironmentScriptFailed { .. }) => {
+            assert!(
+                e.to_string()
+                    .contains("; canceled: Environment 'Fragile' daemon is FAILED"),
+                "{e}"
+            )
+        }
+        other => panic!("got {other:?}"),
+    }
+    let _ = s.exit_environment(&first, None, false, None).await;
+    s.cleanup();
+}
+
+/// Item 4, across two instances of one entry: the first instance's ready
+/// line, waiting at its exit, means the daemon has been READY since the
+/// Session entered the Environment, so the second instance's exit before
+/// READY is relaunched in place too, not re-entered.
+#[tokio::test]
+async fn a_ready_line_read_with_one_exit_counts_for_the_next_instance() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let env = counting_entries(with_ports(
+        with_max_restarts(
+            daemon_env(
+                "Twice",
+                &format!(
+                    "n=$(cat launches.txt 2>/dev/null | wc -l); echo launch >> launches.txt; \\
+                     if [ \"$n\" -ge 2 ]; then {READY}; sleep 600; fi; \\
+                     if [ \"$n\" -eq 1 ]; then exit 4; fi; \\
+                     date +%s.%N > t0; sleep {X_AT}; {READY}; sleep 0.1; exit 3"
+                ),
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            "3",
+        ),
+        serde_json::json!([{ "name": "main" }]),
+    ));
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    let t0 = start_time(&s).await;
+    until(t0 + BLOCK_FROM).await;
+    block_until(t0 + BLOCK_TO);
+    assert_eq!(settle(&s, &id, is_ready).await, Some(DaemonState::Ready));
+    assert_eq!(lines(&s, "launches.txt"), 3);
+    assert_eq!(lines(&s, "enters.txt"), 1, "re-entered");
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+}
+
+/// On a multi-thread runtime the reader runs on another worker than the
+/// owner. A daemon that floods messages for 10 s, then prints `openjd_fail`:
+/// the owner keeps up (the reader's channel is bounded, so the daemon's
+/// pipe holds it back), so the daemon is FAILED within a second of the
+/// line, a Task started once the line is written fails or is refused, and
+/// the exit is prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_does_not_put_the_owner_behind_the_output() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let env = daemon_env(
+        "Chatty",
+        "echo 'openjd_service_ready: up'; \
+         python3 -c \"import sys, time; w = sys.stdout.buffer.write; end = time.time() + 10\n\
+while time.time() < end: w(b'openjd_progress: 1\\n' * 512)\n\
+sys.stdout.write('openjd_fail: broken\\n'); sys.stdout.flush(); open('failed_at', 'w').close()\n\
+time.sleep(600)\"",
+        serde_json::json!({ "type": "STDOUT" }),
+    );
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    assert_eq!(settle(&s, &id, is_ready).await, Some(DaemonState::Ready));
+    assert!(appears(&s, "failed_at", Duration::from_secs(60)).await);
+    let line_at = Instant::now();
+    // Refused, if the daemon is FAILED by the time it is asked, or failed.
+    match s
+        .run_task(
+            "Task",
+            &step("sleep 0.5"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
+        .await
+    {
+        Err(SessionError::EnvironmentDaemonFailed { .. }) => {}
+        Ok(r) => assert_eq!(
+            r.state,
+            ActionState::Failed,
+            "the Task ran beside a FAILED daemon"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let _ = settle(&s, &id, is_failed).await;
+    assert!(
+        line_at.elapsed() < Duration::from_secs(2),
+        "FAILED {:?} after the line",
+        line_at.elapsed()
+    );
+    let started = Instant::now();
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    s.cleanup();
+}
+
+/// A start of the exit asked for while the owner catches up on the
+/// reader's events before a readiness deadline is taken first: the daemon
+/// stops, and the deadline is no failure (item 6).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_of_the_exit_during_the_deadline_catch_up_comes_first() {
+    for offset_ms in [0u64, 5, 10, 20, 40] {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let env = daemon_env(
+            "Busy",
+            "exec python3 -c \"import sys; w = sys.stdout.buffer.write\nwhile True: w(b'openjd_progress: 1\\n' * 512)\"",
+            serde_json::json!({ "type": "STDOUT", "readinessTimeoutSeconds": 1 }),
+        );
+        let id = s
+            .enter_environment(&env, &env.resolved_symtab, None, None)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1000 + offset_ms)).await;
+        s.begin_environment_exit(&id).unwrap();
+        // What a reader sees at once is what the owner then keeps: taken
+        // before the deadline, the daemon reads Stopping and stays so;
+        // taken after, it was FAILED first.
+        let first = s.daemon_state(&id);
+        assert!(
+            matches!(
+                first,
+                Some(DaemonState::Stopping) | Some(DaemonState::Failed { .. })
+            ),
+            "{offset_ms} ms: {first:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(s.daemon_state(&id), first, "{offset_ms} ms");
+        let _ = s.exit_environment(&id, None, false, None).await;
+        s.cleanup();
+    }
+}
+
+/// Item 4: a ready line that an instance canceled for its readiness
+/// timeout prints in its TERM trap counts for the re-entry test whether the
+/// runtime reads it while the instance runs or with its exit: the next
+/// instance's exit before READY is relaunched in place either way.
+#[tokio::test]
+async fn a_ready_line_while_canceled_counts_however_late_it_is_read() {
+    for blocked in [false, true] {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let mut env = counting_entries(with_ports(
+            with_max_restarts(
+                daemon_env(
+                    "Late",
+                    "n=$(cat launches.txt 2>/dev/null | wc -l); echo launch >> launches.txt; \
+                     if [ \"$n\" -ge 2 ]; then echo 'openjd_service_ready: up'; sleep 600; fi; \
+                     if [ \"$n\" -eq 1 ]; then exit 4; fi; \
+                     date +%s.%N > t0; \
+                     trap 'sleep 0.25; echo openjd_service_ready: late; exit 0' TERM; \
+                     while true; do sleep 0.05; done",
+                    serde_json::json!({ "type": "STDOUT", "readinessTimeoutSeconds": 1 }),
+                ),
+                "3",
+            ),
+            serde_json::json!([{ "name": "main" }]),
+        ));
+        env.script
+            .as_mut()
+            .unwrap()
+            .actions
+            .on_daemon_run
+            .as_mut()
+            .unwrap()
+            .cancelation = Some(notify_cancel(5));
+        let id = s
+            .enter_environment(&env, &env.resolved_symtab, None, None)
+            .await
+            .unwrap();
+        if blocked {
+            let t0 = start_time(&s).await;
+            until(t0 + 1.1).await;
+            block_until(t0 + 1.7);
+        }
+        assert_eq!(
+            settle(&s, &id, is_ready).await,
+            Some(DaemonState::Ready),
+            "blocked {blocked}"
+        );
+        assert_eq!(lines(&s, "launches.txt"), 3, "blocked {blocked}");
+        assert_eq!(lines(&s, "enters.txt"), 1, "blocked {blocked}: re-entered");
+        s.exit_environment(&id, None, false, None).await.unwrap();
+        s.cleanup();
+    }
 }

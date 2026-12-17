@@ -2264,6 +2264,7 @@ dependencies = [
  "openjd-expr",
  "openjd-model",
  "openjd-sessions",
+ "proptest",
  "regex",
  "serde",
  "serde-saphyr",
