@@ -580,8 +580,9 @@ read, so its outputs are kept for the loop's body (`common::read_producers`).
 **Binding.** A pending loop is advanced in settling, after a producer it reads changes, with
 `advance_loop_binding`. Its facts are printed: `Loop 'L': enabled (enableIf is true)`,
 `Loop 'L': maxIterations 6`, `Loop 'L': strands known (3 strands)`, `Loop 'L': the first
-while is false, so it has 0 iterations` (`... in 1 of its 3 strands, so they have 0
-iterations` with a `parameterSpace`), `Loop 'L' is ready`, or `Loop 'L' skipped (enableIf is
+while is false, so it has 0 iterations` (`... in 2 of its 3 strands, so they have 0
+iterations` with a `parameterSpace`, and `... in 1 of its 3 strands, so it has 0 iterations`
+for one), `Loop 'L' is ready`, or `Loop 'L' skipped (enableIf is
 false)`. Before the first Step, a pending loop is reported as `Loop 'L' is pending inputs:`
 with one line per group (`common::loop_binding_lines`: `Enabled:`, `maxIterations:`,
 `Strands:` for a loop with a `parameterSpace`, and `Start (initial values and first
@@ -666,11 +667,16 @@ to 16 GiB (`CallerLimits::max_loop_memory_bytes`, an openjd-rs limit; see
 [check.md § Caller-Limits Policy](check.md#caller-limits-policy)), checked as each value is
 evaluated and each instance is bound. For a loop with a `parameterSpace` that limit also
 caps the strands at 1,818, so that each strand may hold RFC 0013 §Limits item 4's 1 MiB of
-loop values: (17,179,869,184 - 12 x 1,048,656) / (9 x 1,048,656) = 1,818, counting a 1 MiB
-value held as 1,048,656 bytes, 12 copies for the running strand, and 3 for each strand's
-start values and 6 for its outputs once it ends; a loop with more strands fails when the Job
-is created (`Loop 'L' has 1819 strands, over this implementation's limit on strands: ...`,
-[../model/job-creation.md](../model/job-creation.md) § Loops, Limits). To hold fewer copies, the run keeps one copy of the
+loop values: (17,179,869,184 - 12 x 1,048,664) / (9 x 1,048,664) = 1,818 for a loop with one
+loop variable or output (1,809 with 64), counting 1 MiB of values held as 1,048,576 bytes and
+88 a value, 12 copies for the running strand, and 3 for each strand's start values and 6 for
+its outputs once it ends (453 on a 32-bit build, whose limit is 4 GiB). A loop with more
+strands fails when its strand enumeration group is evaluated, at Job creation or, for a space
+computed from a dependency, at run time (`Loop 'L' has 1819 strands, over this
+implementation's limit on strands: ...`, [../model/job-creation.md](../model/job-creation.md)
+§ Loops, Limits). The cap keeps the floor for values held at about their JSON size; a loop
+whose strands each hold 1 MiB of a list can still be refused past fewer strands (about 55
+for a `LIST[INT]`), as that section says. To hold fewer copies, the run keeps one copy of the
 Job (the simulator takes it, and probes a loop's iteration 0 for `--step-inputs` with the
 loop in the Job's place rather than on a copy of the Job), a Step's Step Environments share
 one copy of its table, and once every instance of an iteration has ended their symbol

@@ -42,14 +42,27 @@ pub(super) const START_COPIES: usize = 3;
 
 /// The copies of each output value of a strand that has ended that a loop
 /// with a `parameterSpace` and a caller like `openjd run` hold while its
-/// other strands run and as its outputs are collected: measured as 5.0,
-/// rounded up. See `specs/model/job-creation.md` § Loops, Limits.
+/// other strands run and as its outputs are collected: measured as 5.0
+/// with plain output and 6.0 with `--output json|yaml`, rounded up. See
+/// `specs/model/job-creation.md` § Loops, Limits.
 pub(super) const ENDED_OUTPUT_COPIES: usize = 6;
 
-/// One copy of a value at RFC 0013 §Limits item 4's floor, 1 MiB as JSON:
-/// a string of 1,048,574 characters ([`held_len`]), the value the floor
-/// holds at least memory for.
-pub(super) const FLOOR_HELD_BYTES: usize = SLOT + (1_048_574_usize + 8).div_ceil(16) * 16;
+/// RFC 0013 §Limits item 4's floor: 1 MiB of loop values as JSON.
+pub(super) const FLOOR_JSON_BYTES: usize = 1 << 20;
+
+/// The most [`held_len`] adds to a scalar loop value beyond its JSON size:
+/// its [`SLOT`], and an allocation's header and rounding ([`block`], at most
+/// 8 + 15 bytes), less nothing for its quotes (a string's two JSON quotes
+/// are not held, which only lowers it), rounded up. With it, values that
+/// total `n` bytes as JSON in `k` scalars are held in at most `n + k x 88`.
+pub(super) const FLOOR_VALUE_OVERHEAD: usize = 88;
+
+/// One copy of a strand's values at the floor, in a loop with `values` loop
+/// variables and loop outputs together: [`FLOOR_JSON_BYTES`] and
+/// [`FLOOR_VALUE_OVERHEAD`] for each value.
+pub(super) fn floor_held_len(values: usize) -> usize {
+    FLOOR_JSON_BYTES.saturating_add(values.saturating_mul(FLOOR_VALUE_OVERHEAD))
+}
 
 /// The copies of the resolved symbol table of the body Step instance whose
 /// Task is running that a caller holds, besides the instance's own: its copy
@@ -113,19 +126,25 @@ fn heap_len(value: &ExprValue) -> usize {
     }
 }
 
-/// Shrink every list buffer in `value` to its list's length, so the value
-/// holds no more than [`held_len`] counts. A list EXPR builds by `+` keeps a
-/// buffer of about twice its length (the `ExprValue` buffer of the
-/// concatenation, which a typed list is collected into in place), and the
-/// loop stores what it evaluates for the rest of an iteration or longer. A
-/// `list[bool]` is left as it is: its 1-byte elements cannot reuse the
-/// `ExprValue` buffer (their alignment differs), so it is collected into a
-/// buffer of its own, far under a slot an element.
+/// Shrink every list buffer and every string buffer in `value` to its
+/// length, so the value holds no more than [`held_len`] counts. A list EXPR
+/// builds by `+` keeps a buffer of about twice its length (the `ExprValue`
+/// buffer of the concatenation, which a typed list is collected into in
+/// place), a string built from a format string's pieces or by `+` keeps
+/// spare capacity too (up to about twice its length), and the loop stores
+/// what it evaluates for the rest of an iteration or longer. A `list[bool]`
+/// is left as it is: its 1-byte elements cannot reuse the `ExprValue`
+/// buffer (their alignment differs), so it is collected into a buffer of
+/// its own, far under a slot an element.
 pub(super) fn shrink_lists(value: &mut ExprValue) {
     match value {
+        ExprValue::String(s) | ExprValue::Path { value: s, .. } => s.shrink_to_fit(),
         ExprValue::ListInt(v) => v.shrink_to_fit(),
         ExprValue::ListFloat(v) => v.shrink_to_fit(),
-        ExprValue::ListString(v, _) | ExprValue::ListPath(v, _, _) => v.shrink_to_fit(),
+        ExprValue::ListString(v, _) | ExprValue::ListPath(v, _, _) => {
+            v.shrink_to_fit();
+            v.iter_mut().for_each(String::shrink_to_fit);
+        }
         ExprValue::ListList(v, _, _) => {
             v.shrink_to_fit();
             v.iter_mut().for_each(shrink_lists);
@@ -252,31 +271,38 @@ impl LoopMemory {
             .fold(0, usize::saturating_add)
     }
 
-    /// The most strands a loop may have so that every strand may hold RFC
-    /// 0013 §Limits item 4's floor, 1 MiB of loop values, within
-    /// `max_loop_memory_bytes`: the running strand's values counted as
-    /// [`COPIES`] of [`FLOOR_HELD_BYTES`], and every strand's start values
-    /// and an ended strand's outputs as [`START_COPIES`] and
-    /// [`ENDED_OUTPUT_COPIES`] of it, each strand's together. `None` when
-    /// the caller sets no limit, and when the limit cannot hold the floor
-    /// for one strand: such a limit already departs from item 4 for every
-    /// loop, as for a loop without a `parameterSpace`, so it caps nothing.
-    pub(super) fn floor_strand_cap(ctx: &ValidationContext) -> Option<u64> {
+    /// The most strands a loop with `values` loop variables and loop outputs
+    /// may have so that every strand may hold RFC 0013 §Limits item 4's
+    /// floor, 1 MiB of loop values as JSON, within `max_loop_memory_bytes`:
+    /// the running strand's values counted as [`COPIES`] of
+    /// [`floor_held_len`], and every strand's start values and an ended
+    /// strand's outputs as [`START_COPIES`] and [`ENDED_OUTPUT_COPIES`] of
+    /// it, each strand's together. It holds for values held at about their
+    /// JSON size (strings, paths, scalars), not for every shape: see
+    /// `specs/model/job-creation.md` § Loops, Limits. `None` when the
+    /// caller sets no limit, when the loop has no values, and when the limit
+    /// cannot hold the floor for one strand: such a limit already departs
+    /// from item 4 for every loop, as for a loop without a
+    /// `parameterSpace`, so it caps nothing.
+    pub(super) fn floor_strand_cap(ctx: &ValidationContext, values: usize) -> Option<u64> {
         let limit = ctx.caller_limits.max_loop_memory_bytes?;
-        let running = FLOOR_HELD_BYTES.saturating_mul(COPIES);
-        let per_strand =
-            FLOOR_HELD_BYTES.saturating_mul(START_COPIES.saturating_add(ENDED_OUTPUT_COPIES));
+        if values == 0 {
+            return None;
+        }
+        let floor = floor_held_len(values);
+        let running = floor.saturating_mul(COPIES);
+        let per_strand = floor.saturating_mul(START_COPIES.saturating_add(ENDED_OUTPUT_COPIES));
         let cap = limit.checked_sub(running)? / per_strand;
         (cap > 0).then(|| u64::try_from(cap).unwrap_or(u64::MAX))
     }
 
     /// The bytes [`floor_strand_cap`](Self::floor_strand_cap) counts for
-    /// `strands` strands at the floor.
+    /// `strands` strands at the floor with `values` values.
     #[cfg(test)]
-    pub(super) fn floor_strands_len(strands: u64) -> u128 {
-        let per_strand =
-            FLOOR_HELD_BYTES.saturating_mul(START_COPIES.saturating_add(ENDED_OUTPUT_COPIES));
-        (FLOOR_HELD_BYTES.saturating_mul(COPIES) as u128)
+    pub(super) fn floor_strands_len(strands: u64, values: usize) -> u128 {
+        let floor = floor_held_len(values);
+        let per_strand = floor.saturating_mul(START_COPIES.saturating_add(ENDED_OUTPUT_COPIES));
+        (floor.saturating_mul(COPIES) as u128)
             .saturating_add(u128::from(strands).saturating_mul(per_strand as u128))
     }
 
@@ -339,38 +365,78 @@ mod tests {
         assert!(std::mem::size_of::<String>() <= SLOT);
     }
 
-    /// The floor's value is held as `held_len` holds a 1 MiB string, and
-    /// the cap at the CLI's 16 GiB is 1,818 strands.
+    /// A strand's values at the floor are held in at most
+    /// `floor_held_len`, for one 1 MiB string or for 64 values that total
+    /// 1 MiB as JSON; and the cap at the CLI's 16 GiB is 1,818 strands for
+    /// one value and 1,809 for 64.
     #[test]
     fn the_floor_strand_cap_counts_each_strand_at_the_floor() {
-        let floor = ExprValue::String("a".repeat(1_048_574));
+        let one = ExprValue::String("a".repeat(1_048_574));
         assert_eq!(
             serde_json::to_string(&"a".repeat(1_048_574)).unwrap().len(),
-            1_048_576
+            1 << 20
         );
-        assert_eq!(held_len(&floor), FLOOR_HELD_BYTES);
-        assert_eq!(FLOOR_HELD_BYTES, 1_048_656);
+        assert!(held_len(&one) <= floor_held_len(1));
+        // 64 strings of 16,382 characters: 64 x 16,384 = 1 MiB as JSON.
+        let piece = ExprValue::String("a".repeat(16_382));
+        assert!(
+            64 * held_len(&piece) <= floor_held_len(64),
+            "{}",
+            64 * held_len(&piece)
+        );
+        // 64 scalars, each 1 JSON byte but a slot held, within the bound too.
+        assert!(64 * held_len(&ExprValue::Int(0)) <= floor_held_len(64) - FLOOR_JSON_BYTES + 64);
         let ctx = |limit| {
             let mut ctx = ValidationContext::new(crate::types::SpecificationRevision::V2023_09);
             ctx.caller_limits.max_loop_memory_bytes = limit;
             ctx
         };
-        assert_eq!(LoopMemory::floor_strand_cap(&ctx(None)), None);
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(None), 1), None);
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(16 << 30)), 0), None);
         assert_eq!(
-            LoopMemory::floor_strand_cap(&ctx(Some(16 << 30))),
+            LoopMemory::floor_strand_cap(&ctx(Some(16 << 30)), 1),
             Some(1_818)
         );
-        assert!(LoopMemory::floor_strands_len(1_818) <= 16 << 30);
-        assert!(LoopMemory::floor_strands_len(1_819) > 16 << 30);
+        assert_eq!(
+            LoopMemory::floor_strand_cap(&ctx(Some(16 << 30)), 64),
+            Some(1_809)
+        );
+        assert!(LoopMemory::floor_strands_len(1_818, 1) <= 16 << 30);
+        assert!(LoopMemory::floor_strands_len(1_819, 1) > 16 << 30);
+        assert!(LoopMemory::floor_strands_len(1_809, 64) <= 16 << 30);
+        assert!(LoopMemory::floor_strands_len(1_810, 64) > 16 << 30);
         // A limit that cannot hold one strand at the floor caps nothing.
-        let one = usize::try_from(LoopMemory::floor_strands_len(1)).unwrap();
-        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(one))), Some(1));
-        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(one - 1))), None);
-        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(0))), None);
-        let values: IndexMap<String, ExprValue> = [("V".to_string(), floor)].into_iter().collect();
-        assert_eq!(LoopMemory::start_len(&values), 3 * FLOOR_HELD_BYTES);
-        assert_eq!(LoopMemory::ended_outputs_len(&values), 6 * FLOOR_HELD_BYTES);
-        assert_eq!(LoopMemory::values_len(&values), 12 * FLOOR_HELD_BYTES);
+        let one = usize::try_from(LoopMemory::floor_strands_len(1, 1)).unwrap();
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(one)), 1), Some(1));
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(one - 1)), 1), None);
+        assert_eq!(LoopMemory::floor_strand_cap(&ctx(Some(0)), 1), None);
+        let floor = ExprValue::String("a".repeat(1_048_574));
+        let values: IndexMap<String, ExprValue> =
+            [("V".to_string(), floor.clone())].into_iter().collect();
+        assert_eq!(LoopMemory::start_len(&values), 3 * held_len(&floor));
+        assert_eq!(LoopMemory::ended_outputs_len(&values), 6 * held_len(&floor));
+        assert_eq!(LoopMemory::values_len(&values), 12 * held_len(&floor));
+    }
+
+    /// A string built with spare capacity is shrunk to its length, so it
+    /// is counted at its size.
+    #[test]
+    fn shrinking_drops_a_strings_spare_capacity() {
+        let mut s = String::with_capacity(4096);
+        s.push_str("abc");
+        let mut value = ExprValue::String(s);
+        shrink_lists(&mut value);
+        assert_eq!(held_len(&value), SLOT + block(3));
+        let mut list = ExprValue::ListString(
+            vec![{
+                let mut s = String::with_capacity(4096);
+                s.push('x');
+                s
+            }],
+            0,
+        );
+        shrink_lists(&mut list);
+        assert_eq!(held_len(&list), SLOT + block(SLOT) + block(1));
     }
 
     #[test]

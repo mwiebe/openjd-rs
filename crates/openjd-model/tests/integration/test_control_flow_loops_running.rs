@@ -2291,10 +2291,12 @@ fn loop_memory_limit_counts_each_boundary_value_in_place_of_the_one_it_replaces(
     assert_eq!(run.result().iterations, 2);
 }
 
+/// Concatenating gives the element a 48-byte buffer for its 25 bytes; the
+/// loop shrinks it to its text before storing it, so it is counted as a
+/// 48-byte block (the 25 bytes, a header and rounding), not the 64 its
+/// spare capacity took.
 #[test]
 fn loop_memory_limit_counts_a_list_strings_buffer() {
-    // Concatenating gives the element a 48-byte buffer for its 25 bytes:
-    // a 64-byte block, not the 48 its text would take.
     let tpl = template(
         "",
         &single_loop(
@@ -2307,7 +2309,7 @@ fn loop_memory_limit_counts_a_list_strings_buffer() {
             "",
         ),
     );
-    let total = 12 * (64 + 80 + 64);
+    let total = 12 * (64 + 80 + 48);
     let err = Fixture::with_limits(&tpl, &[], memory_limit(total - 1))
         .create()
         .unwrap_err();

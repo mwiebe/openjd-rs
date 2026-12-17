@@ -446,7 +446,7 @@ steps:
         &stdout,
         &[
             "Loop 'L': strands known (2 strands)",
-            "Loop 'L': the first while is false in 1 of its 2 strands, so they have 0 iterations",
+            "Loop 'L': the first while is false in 1 of its 2 strands, so it has 0 iterations",
             "Loop 'L' is ready",
         ],
     );
@@ -901,6 +901,7 @@ steps:
     steps:
     - name: W
       script: {{actions: {{onRun: {{command: "true"}}}}}}
+  outputVariables: [{{name: O, type: INT, collect: LAST, value: "1"}}]
 "#
         )
     };

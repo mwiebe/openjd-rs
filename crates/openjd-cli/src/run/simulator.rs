@@ -2280,9 +2280,14 @@ impl Simulator {
                         "Loop '{name}': the first while is false, so it has 0 iterations"
                     ));
                 } else if zero > 0 {
+                    let n = bound.strands().len();
+                    let (strands, they) = match (n, zero) {
+                        (1, _) => ("strand", "it has"),
+                        (_, 1) => ("strands", "it has"),
+                        _ => ("strands", "they have"),
+                    };
                     say(&format!(
-                        "Loop '{name}': the first while is false in {zero} of its {} strands, so they have 0 iterations",
-                        bound.strands().len()
+                        "Loop '{name}': the first while is false in {zero} of its {n} {strands}, so {they} 0 iterations"
                     ));
                 }
                 say(&format!("Loop '{name}' is ready"));

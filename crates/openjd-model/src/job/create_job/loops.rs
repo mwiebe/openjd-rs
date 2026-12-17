@@ -834,7 +834,11 @@ fn check_strand_limit(
     space: &job::StepParameterSpace,
     strands: u64,
 ) -> Result<(), StrandLimit> {
-    if let Some(cap) = LoopMemory::floor_strand_cap(ctx).filter(|cap| strands > *cap) {
+    let values = l
+        .variables()
+        .len()
+        .saturating_add(l.output_variables_list().len());
+    if let Some(cap) = LoopMemory::floor_strand_cap(ctx, values).filter(|cap| strands > *cap) {
         return Err(StrandLimit::Over(format!(
             "Loop '{}' has {strands} strands, over this implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most {cap} fit its loop memory limit of {} bytes, which the caller's max_loop_memory_bytes sets (RFC 0013 §Limits item 6).",
             l.name,
@@ -967,6 +971,13 @@ fn evaluate_start(
     // names, replacing the previous strand's values, so the job's table is
     // copied once, not once per strand.
     let mut strand_symtab = symtab.clone();
+    // And, for a `while` loop, one table for every strand's first `while`,
+    // which also reads the strand's `Loop.*` values.
+    let mut while_symtab = l
+        .loop_definition
+        .while_condition
+        .as_ref()
+        .map(|_| symtab.clone());
     for strand in 0..count {
         let params = match &iter {
             Some(it) => it.get(strand as u64).ok_or_else(|| {
@@ -979,6 +990,9 @@ fn evaluate_start(
         };
         let label = space.map(|_| job::strand_label(&params));
         set_param_symbols(&mut strand_symtab, &params)?;
+        if let Some(t) = while_symtab.as_mut() {
+            set_param_symbols(t, &params)?;
+        }
         let mut held = others.saturating_add(empty_len);
         let start = evaluate_strand_start(
             cx,
@@ -987,6 +1001,7 @@ fn evaluate_start(
             job_loop,
             label.as_deref(),
             &strand_symtab,
+            while_symtab.as_mut(),
             &empty_outputs,
             memory.as_ref().map(|m| (m, &mut held)),
         )?;
@@ -997,8 +1012,11 @@ fn evaluate_start(
 }
 
 /// The start group of one strand, labeled `label` in a loop with a
-/// `parameterSpace`, in `symtab`, which holds its loop parameters. `memory`
-/// is the memory limit with the bytes every strand's values so far take.
+/// `parameterSpace`, in `symtab`, which holds its loop parameters. A `while`
+/// loop's first `while` is evaluated in `while_symtab`, which also holds
+/// them, with the strand's `Loop.*` values set in it (replacing those of
+/// the strand before). `memory` is the memory limit with the bytes every
+/// strand's values so far take.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_strand_start(
     cx: &BindContext<'_>,
@@ -1007,6 +1025,7 @@ fn evaluate_strand_start(
     job_loop: &job::Loop,
     label: Option<&str>,
     symtab: &SymbolTable,
+    while_symtab: Option<&mut SymbolTable>,
     empty_outputs: &IndexMap<String, ExprValue>,
     mut memory: Option<(&LoopMemory, &mut usize)>,
 ) -> Result<LoopStart, ModelError> {
@@ -1049,13 +1068,18 @@ fn evaluate_strand_start(
     let first_while = match &l.loop_definition.while_condition {
         None => None,
         Some(condition) => {
-            let mut symtab = symtab.clone();
-            set_loop_symbols(&mut symtab, l, 0, &initial)?;
+            // A caller that keeps no table for the first `while` gets a copy.
+            let mut own = None;
+            let symtab = match while_symtab {
+                Some(t) => t,
+                None => own.insert(symtab.clone()),
+            };
+            set_loop_symbols(symtab, l, 0, &initial)?;
             Some(
                 evaluate_condition(
                     cx.jt,
                     Some(condition),
-                    &symtab,
+                    symtab,
                     cx.budgets,
                     &loop_field_path(entry, "while"),
                 )

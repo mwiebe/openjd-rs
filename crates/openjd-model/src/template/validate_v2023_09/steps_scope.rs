@@ -823,10 +823,21 @@ fn reader_error(
                     Some(body_step_outside_loop(sym, p, &step_loop.name))
                 }
                 (Some(_), Named::Body { .. }) => (!reads_own).then(not_direct),
-                (Some(l), Named::TopLevel { entry, .. }) if *entry == loc.entry => Some(format!(
-                    "'{sym}': Step '{}' is in the body of loop '{}', which cannot read the loop's own outputs: they are available only after the loop ends.",
-                    reader.name, l.name
-                )),
+                (Some(l), Named::TopLevel { entry, .. }) if *entry == loc.entry => Some(
+                    if sym.contains(".TaskParam.") || sym.contains(".TaskRawParam.") {
+                        // RFC 0013 §The `Loop.*` scope: a body Step reads its
+                        // strand's loop parameters as `Loop.Param.*`.
+                        format!(
+                            "'{sym}': Step '{}' is in the body of loop '{}', which cannot read the loop's own Steps.* symbols: a body Step reads its strand's loop parameters as Loop.Param.* and RawLoop.Param.*.",
+                            reader.name, l.name
+                        )
+                    } else {
+                        format!(
+                            "'{sym}': Step '{}' is in the body of loop '{}', which cannot read the loop's own outputs: they are available only after the loop ends.",
+                            reader.name, l.name
+                        )
+                    },
+                ),
                 (Some(l), Named::TopLevel { .. }) => {
                     (!names_dependency(l.dependencies.as_deref(), p)).then(|| {
                         format!(

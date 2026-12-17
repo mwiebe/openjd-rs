@@ -79,9 +79,11 @@ pub const DEFAULT_MAX_JOB_OUTPUT_BYTES: usize = openjd_expr::DEFAULT_MEMORY_LIMI
 /// stored `list[int]` (8 bytes) or `list[bool]` (1 byte) element takes, so
 /// such lists are refused well before they hold 16 GiB. The limit is per loop, and a Job holds every bound loop's
 /// start values at once. In a loop with a `parameterSpace` it also caps the
-/// strands, at 1,818, so that every strand may hold the 1 MiB floor
-/// (`specs/model/job-creation.md` § Loops, Limits, "The floor for every
-/// strand").
+/// strands, at 1,818 for a loop with one loop variable or output (453 on a
+/// 32-bit build), so that every strand may hold the 1 MiB floor in values
+/// held at about their JSON size (`specs/model/job-creation.md` § Loops,
+/// Limits, "The floor for every strand", which gives the shapes, such as
+/// lists, it can still refuse within the floor).
 /// `usize::MAX` where `usize` cannot hold 16 GiB.
 pub const DEFAULT_MAX_LOOP_MEMORY_BYTES: usize = {
     const BYTES: u64 = 16 << 30;
