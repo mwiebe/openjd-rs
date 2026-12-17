@@ -686,8 +686,8 @@ pub(super) fn bind_step(
     // (RFC 0011 §How a Step is bound, item 3): `keep_tasks!(failure,
     // host_requirements)` gives the failure the Step as bound so far, with
     // its Task enumeration group known, its host selection group in the
-    // given state, and its remaining group known if an earlier call
-    // evaluated it and waiting otherwise.
+    // given state, and its remaining group waiting if it is the one that
+    // failed, and otherwise known if an earlier call evaluated it.
     macro_rules! keep_tasks {
         ($failure:expr, $host_requirements:expr) => {{
             let failure: GroupFailure = $failure;
@@ -698,7 +698,9 @@ pub(super) fn bind_step(
                         enablement: GroupState::Known(()),
                         tasks: GroupState::Known(space.clone()),
                         host_requirements: $host_requirements,
-                        remaining: if prior_pending.is_some_and(|p| p.remaining.is_known()) {
+                        remaining: if failure.group != Remaining
+                            && prior_pending.is_some_and(|p| p.remaining.is_known())
+                        {
                             GroupState::Known(())
                         } else {
                             GroupState::Waiting {
