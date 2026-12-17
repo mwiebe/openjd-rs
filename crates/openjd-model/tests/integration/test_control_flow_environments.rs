@@ -4685,28 +4685,41 @@ fn a_selection_with_an_unknown_key_is_rejected_when_read() {
     );
 }
 
-/// The caller limits measure the Job Template's own Environments with
+/// The caller limits measure every Environment of the Job with
 /// `CONTROL_FLOW`, as without it: an attached Environment larger than
-/// `max_environment_size` is accepted, and the Job Template's own is
-/// checked.
+/// `max_environment_size` is rejected, named with its document, and the
+/// Job Template's own is measured too.
 #[test]
-fn the_environment_size_limit_measures_the_job_templates_own_environments() {
+fn the_environment_size_limit_measures_every_environment_of_the_job() {
     let big = env_ok(&format!(
         "specificationVersion: environment-2023-09\nenvironment:\n  name: Big\n  variables: {{V: {}}}\n",
         "x".repeat(200)
     ));
     let body = "jobEnvironments:\n- name: Own\n  variables: {W: w}\nsteps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n";
-    for header in [HEADER] {
+    for header in [
+        HEADER,
+        "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR, ENV_PARAMS]\nname: J\n",
+    ] {
         let jt = jt_ok(body, header);
         let values = params_with_templates(&jt, &[], std::slice::from_ref(&big));
         let attached = [AttachedEnvironmentTemplate::new(&big)];
         let mut ctx = template_ctx(&jt);
-        ctx.caller_limits.max_environment_size = Some(100);
+        ctx.caller_limits.max_environment_size = Some(288);
         create_job(&jt, &attached, &values, &ctx).unwrap_or_else(|e| panic!("{header}: {e}"));
-        ctx.caller_limits.max_environment_size = Some(1);
+        ctx.caller_limits.max_environment_size = Some(287);
         let err = create_job(&jt, &attached, &values, &ctx)
             .unwrap_err()
             .to_string();
+        assert_eq!(
+            err,
+            "Model validation error: 1 validation error for Template\nTemplate: Environment \
+             'Big' (EnvironmentTemplate[0]) size (288 bytes) exceeds caller limit of 287 bytes.",
+            "{header}"
+        );
+        // Without the attachment, the Job Template's own is measured.
+        ctx.caller_limits.max_environment_size = Some(1);
+        let own = params_with_templates(&jt, &[], &[]);
+        let err = create_job(&jt, &[], &own, &ctx).unwrap_err().to_string();
         assert_eq!(
             err,
             "Model validation error: 1 validation error for Template\nTemplate: Environment \
