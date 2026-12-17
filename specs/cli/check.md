@@ -225,7 +225,10 @@ RFC 0013 §Limits item 6 is the strands' `job::strand_charge` within EXPR's memo
 `max_eval_memory_bytes` (`specs/model/job-creation.md` § Loops, Limits), which charges the
 strands' loop parameter values at their size: at the CLI's default, 7,659 strands for a loop
 with one `INT` loop parameter and one loop output, and 396 for one with 16 `STRING` loop
-parameters of 1,024 characters.
+parameters of 1,024 characters. The CLI's `max_loop_memory_bytes` (16 GiB) also caps every
+loop at 1,818 strands, so that each strand may hold RFC 0013 §Limits item 4's 1 MiB of
+loop values (`specs/model/job-creation.md` § Loops, Limits, "The floor for every strand"):
+a loop with one `INT` parameter has at most 1,818.
 
 It sets `max_job_output_bytes` to `common::DEFAULT_MAX_JOB_OUTPUT_BYTES`, the same
 100,000,000 bytes, for `CONTROL_FLOW` job outputs (RFC 0011 §Job outputs item 7 requires

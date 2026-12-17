@@ -813,6 +813,58 @@ fn the_strand_limit_is_the_strand_charge_within_the_memory_limit() {
     ));
 }
 
+/// So that every strand may hold RFC 0013 §Limits item 4's 1 MiB floor
+/// within `max_loop_memory_bytes`, strand enumeration refuses more strands
+/// than fit it at the floor: 12 copies of a 1 MiB string's 1,048,656 bytes
+/// held for the running strand, and 3 for each strand's start values and 6
+/// for its outputs once it ends.
+#[test]
+fn the_strand_limit_keeps_the_loop_memory_floor_for_every_strand() {
+    const FLOOR: usize = 1_048_656;
+    let at_floor = |strands: usize| 12 * FLOOR + strands * 9 * FLOOR;
+    let fixture = |strands: u32| {
+        Fixture::with_limits(
+            &template(
+                "",
+                &strand_loop(&t_space(&format!("\"1-{strands}\"")), UNTIL, "", ""),
+            ),
+            &[],
+            CallerLimits {
+                max_loop_memory_bytes: Some(at_floor(3)),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(matches!(
+        fixture(3).job().loops[0].binding,
+        LoopBinding::Bound(_)
+    ));
+    assert_eq!(
+        fixture(4).create().unwrap_err().to_string(),
+        expected(&[(
+            "steps[0] -> parameterSpace",
+            &format!(
+                "Loop 'L' has 4 strands, over this implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most 3 fit its loop memory limit of {} bytes, which the caller's max_loop_memory_bytes sets (RFC 0013 §Limits item 6).",
+                at_floor(3)
+            ),
+        )])
+    );
+    // One byte less fits one strand fewer.
+    let fx = Fixture::with_limits(
+        &template("", &strand_loop(&t_space("\"1-3\""), UNTIL, "", "")),
+        &[],
+        CallerLimits {
+            max_loop_memory_bytes: Some(at_floor(3) - 1),
+            ..Default::default()
+        },
+    );
+    assert!(fx
+        .create()
+        .unwrap_err()
+        .to_string()
+        .contains("Loop 'L' has 3 strands, over this implementation's limit on strands: for every strand to hold RFC 0013 §Limits item 4's 1 MiB of loop values, at most 2 fit"));
+}
+
 /// Every strand's loop parameter values are counted at their size, once
 /// for each strand that has them.
 #[test]
@@ -1368,8 +1420,8 @@ fn a_loops_task_param_lists_are_bounded_by_the_memory_limit() {
 }
 
 /// `LoopStrandResults::held_bytes` counts every strand's start values as
-/// `max_loop_memory_bytes` does (12 copies of a 64-byte slot for an `INT`),
-/// and a strand's progress carries it.
+/// `max_loop_memory_bytes` counts a strand that is not running (3 copies of
+/// a 64-byte slot for an `INT`), and a strand's progress carries it.
 #[test]
 fn strand_results_count_every_strands_start_values() {
     let fx = Fixture::new(
@@ -1386,9 +1438,9 @@ fn strand_results_count_every_strands_start_values() {
     );
     let job = fx.job();
     let results = loop_strand_results(&job, 0).unwrap();
-    assert_eq!(results.held_bytes(), 3 * 12 * 64);
+    assert_eq!(results.held_bytes(), 3 * 3 * 64);
     let progress = LoopProgress::for_strand(&job.loops[0], 2, Some(&results)).unwrap();
-    assert_eq!(progress.other_strands_bytes, 3 * 12 * 64);
+    assert_eq!(progress.other_strands_bytes, 3 * 3 * 64);
     assert_eq!(progress.values["V"], ExprValue::Int(3));
     assert_eq!(
         LoopProgress::new(&job.loops[0])
@@ -1753,11 +1805,11 @@ fn end_strand_refuses_outputs_that_are_not_the_loops() {
 
 /// `end_strand` adds each ended strand's outputs to what
 /// `max_loop_memory_bytes` counts, so the outputs of strands that ended
-/// earlier count toward a later one's check (an `INT` output is 12 copies
-/// of a 64-byte slot).
+/// earlier count toward a later one's check (an ended strand's `INT`
+/// output is 6 copies of a 64-byte slot).
 #[test]
 fn ended_strands_outputs_count_toward_the_memory_limit() {
-    let one_output = 12 * 64;
+    let one_output = 6 * 64;
     let fx = Fixture::with_limits(
         &template(
             "",
