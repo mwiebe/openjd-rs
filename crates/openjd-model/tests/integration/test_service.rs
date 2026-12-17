@@ -559,8 +559,8 @@ fn renamed_service_keys_get_a_path_and_a_hint() {
             ),
             "services[0] -> readinessCheck:\n\tunknown field `readinessCheck`, expected one of \
              `name`, `description`, `let`, `dependencies`, `hostRequirements`, `ports`, \
-             `healthCheck`, `restartPolicy`, `variables`, `script`. 'readinessCheck' is not a \
-             property; the health check is 'healthCheck'.",
+             `healthCheck`, `restartPolicy`, `variables`, `script`, `placement`. 'readinessCheck' \
+             is not a property; the health check is 'healthCheck'.",
         ),
         (
             service_with_health("      type: TCP_CONNECT\n      timeoutSeconds: 60\n", ""),

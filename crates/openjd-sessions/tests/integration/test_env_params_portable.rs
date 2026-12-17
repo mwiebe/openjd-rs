@@ -29,6 +29,9 @@ fn env_with_variables(vars: &[(&str, &str)]) -> Environment {
                 .collect(),
         ),
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 

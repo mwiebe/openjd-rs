@@ -343,6 +343,9 @@ fn env(name: &str, actions: EnvironmentActions) -> Environment {
         }),
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     }
 }
 
@@ -357,6 +360,10 @@ fn on_enter(action: Action) -> EnvironmentActions {
         on_wrap_service_health_check: None,
         on_wrap_service_exit: None,
         on_exit: None,
+        on_daemon_run: None,
+        on_daemon_health_check: None,
+        on_wrap_daemon_run: None,
+        on_wrap_daemon_health_check: None,
     }
 }
 
@@ -558,6 +565,10 @@ fn actions(
         on_wrap_service_health_check: None,
         on_wrap_service_exit: None,
         on_exit,
+        on_daemon_run: None,
+        on_daemon_health_check: None,
+        on_wrap_daemon_run: None,
+        on_wrap_daemon_health_check: None,
     }
 }
 

@@ -536,6 +536,21 @@ pub enum ModelExtension {
     /// `<Service>` entity. Requires `EXPR` and [`EnvParams`](Self::EnvParams).
     /// See RFC 0009.
     Service,
+    /// `ENV_DAEMON` — enables an Environment's daemon: the `onDaemonRun`
+    /// and `onDaemonHealthCheck` actions, the `ports`, `healthCheck` and
+    /// `restartPolicy` fields of `<Environment>`, the `Env.Port.*` value
+    /// references, and, with [`WrapActions`](Self::WrapActions), the
+    /// `onWrapDaemonRun` and `onWrapDaemonHealthCheck` hooks. A document
+    /// that lists it must also list [`Expr`](Self::Expr) (Template Schemas
+    /// §4.6 constraint 1). See RFC 0014.
+    EnvDaemon,
+    /// `COLOCATED_SERVICE` — enables `placement` on `<Service>`
+    /// (Template Schemas §9 item 11, §9.10): `ANY_HOST`, RFC 0009's
+    /// behavior and the default, or `WITH_CONSUMERS`, an instance on each
+    /// Worker Host that runs Tasks in the Service's scope. A document that
+    /// lists it must also list [`Service`](Self::Service), and so `EXPR`
+    /// and `ENV_PARAMS` (Template Schemas §1.1 item 3). See RFC 0014.
+    ColocatedService,
 }
 
 impl ModelExtension {
@@ -550,6 +565,8 @@ impl ModelExtension {
         Self::WrapActions,
         Self::EnvParams,
         Self::Service,
+        Self::EnvDaemon,
+        Self::ColocatedService,
     ];
 
     #[allow(
@@ -565,6 +582,8 @@ impl ModelExtension {
             Self::WrapActions => "WRAP_ACTIONS",
             Self::EnvParams => "ENV_PARAMS",
             Self::Service => "SERVICE",
+            Self::EnvDaemon => "ENV_DAEMON",
+            Self::ColocatedService => "COLOCATED_SERVICE",
         }
     }
 }
@@ -580,6 +599,8 @@ impl std::str::FromStr for ModelExtension {
             "WRAP_ACTIONS" => Ok(Self::WrapActions),
             "ENV_PARAMS" => Ok(Self::EnvParams),
             "SERVICE" => Ok(Self::Service),
+            "ENV_DAEMON" => Ok(Self::EnvDaemon),
+            "COLOCATED_SERVICE" => Ok(Self::ColocatedService),
             _ => Err(format!("Unknown extension: {s}")),
         }
     }

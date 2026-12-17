@@ -1,0 +1,41 @@
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, WRAP_ACTIONS, EXPR]
+name: DaemonBeforeWrapper
+jobEnvironments:
+- name: Cache
+  ports:
+  - name: main
+  - name: stats
+    protocol: UDP
+  variables:
+    CACHE_PORT: "{{ Env.Port.main }}"
+  healthCheck:
+    type: TCP_CONNECT
+    readinessTimeoutSeconds: 30
+  restartPolicy:
+    maxRestarts: 2
+  script:
+    actions:
+      onDaemonRun:
+        command: cache-server
+        args: ["{{ Env.Port.main }}"]
+- name: Wrapper
+  script:
+    actions:
+      onWrapEnvEnter: { command: wrap, args: ["{{ WrappedEnv.Name }}"] }
+      onWrapTaskRun: { command: wrap, args: ["{{ WrappedStep.Name }}"] }
+      onWrapEnvExit: { command: wrap, args: ["{{ WrappedEnv.Name }}"] }
+      onWrapDaemonRun: { command: wrap, args: ["{{ WrappedEnv.Name }}", "{{ WrappedAction.Command }}"] }
+      onWrapDaemonHealthCheck: { command: wrap, args: ["{{ WrappedEnv.Name }}"] }
+steps:
+- name: Render
+  stepEnvironments:
+  - name: Proxy
+    healthCheck: { type: COMMAND }
+    script:
+      actions:
+        onDaemonRun: { command: proxy }
+        onDaemonHealthCheck: { command: probe }
+  script:
+    actions:
+      onRun: { command: render }

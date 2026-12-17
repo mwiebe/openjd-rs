@@ -844,8 +844,15 @@ async fn test_cross_user_external_token_cancels_on_enter() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: None,
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
         }),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
 
     let started = std::time::Instant::now();
@@ -1295,8 +1302,15 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
                 on_wrap_service_health_check: None,
                 on_wrap_service_exit: None,
                 on_exit: (!on_enter).then(sleep_action),
+                on_daemon_run: None,
+                on_daemon_health_check: None,
+                on_wrap_daemon_run: None,
+                on_wrap_daemon_health_check: None,
             },
         }),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
 
     // onEnter
@@ -1445,8 +1459,15 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
                     on_wrap_service_health_check: None,
                     on_wrap_service_exit: None,
                     on_exit: (!on_enter).then(action),
+                    on_daemon_run: None,
+                    on_daemon_health_check: None,
+                    on_wrap_daemon_run: None,
+                    on_wrap_daemon_health_check: None,
                 },
             }),
+            ports: None,
+            health_check: None,
+            restart_policy: None,
         }
     };
     let mut session = make_session(require_target_user());
@@ -1649,6 +1670,9 @@ async fn test_cross_user_failed_helper_subprocess_makes_session_ending_only() {
         script: None,
         variables: None,
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        ports: None,
+        health_check: None,
+        restart_policy: None,
     };
     let id = session
         .enter_environment(&env, &env.resolved_symtab, None, None)
@@ -2094,6 +2118,7 @@ mod service {
             name: "svc".into(),
             description: None,
             document: Default::default(),
+            placement: Default::default(),
             scope: ServiceScope::AllSteps,
             dependencies: None,
             host_requirements: None,

@@ -125,6 +125,20 @@ pub enum SessionError {
     )]
     MultipleWrapEnvironments { existing: String, entering: String },
 
+    /// RFC 0014 (`ENV_DAEMON`): the daemon of an entered Environment failed
+    /// with no restarts left (Template Schemas §4.6 item 5), so the
+    /// Environment, and the Session, have failed. Returned by a call that
+    /// would start something once that has happened; the Session is then
+    /// ending-only for good, and only `exit_environment` and `cleanup`
+    /// remain.
+    #[error("The daemon of Environment '{environment}' is FAILED: {reason}")]
+    EnvironmentDaemonFailed {
+        /// The Environment whose daemon failed.
+        environment: String,
+        /// Why its last instance failed, and how many restarts it used.
+        reason: String,
+    },
+
     /// A path mapping rule is invalid (its source path is not absolute for
     /// its format, or a path is longer than
     /// [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN) bytes), or

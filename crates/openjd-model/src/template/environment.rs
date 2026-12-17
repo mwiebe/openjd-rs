@@ -9,6 +9,7 @@ use super::constrained_strings::Description;
 use super::env_parameters::EnvironmentParameterDefinition;
 use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
+use super::service::{ServiceHealthCheck, ServicePortProtocol};
 use super::step::{listed_service_names, StepDependency};
 use crate::format_string::FormatString;
 use crate::job::EnvironmentStatus;
@@ -100,6 +101,70 @@ pub struct Environment {
     pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
+    /// §4 item 12 `ports` (`ENV_DAEMON` extension, RFC 0014): the named
+    /// ports of the Environment's daemon, each allocated by the runtime on
+    /// `127.0.0.1` and read as `Env.Port.<name>` within this Environment.
+    /// Template validation rejects the field without `ENV_DAEMON` and on an
+    /// Environment whose script defines no `onDaemonRun`, and checks the
+    /// count (1 to 10) and that the names are distinct identifiers (§4.6
+    /// constraints 2 and 3).
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub ports: Option<Vec<EnvironmentDaemonPort>>,
+    /// §4 item 13 `healthCheck` (`ENV_DAEMON` extension): how the runtime
+    /// probes the daemon, a §9.4 `<ServiceHealthCheck>` read as §4.6 item 2
+    /// says. Required on an Environment whose script defines `onDaemonRun`,
+    /// with no default, and permitted only there (§4.6 constraints 2 and
+    /// 4).
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub health_check: Option<ServiceHealthCheck>,
+    /// §4 item 14 `restartPolicy` (`ENV_DAEMON` extension): how many times
+    /// the runtime relaunches the daemon after a failure, each time a
+    /// Session enters the Environment (§4.6.2). Absent means
+    /// `{ maxRestarts: 0 }`. Permitted only on an Environment whose script
+    /// defines `onDaemonRun`.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    pub restart_policy: Option<EnvironmentDaemonRestartPolicy>,
+}
+
+/// §4.6.1 `<EnvironmentDaemonPort>` (`ENV_DAEMON` extension): one named
+/// port of an Environment's daemon. It has no number: the runtime
+/// allocates one on `127.0.0.1` when a Session enters the Environment, so
+/// a `port` key is an unknown field.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentDaemonPort {
+    /// The port's `<Identifier>`, read as `Env.Port.<name>`.
+    pub name: String,
+    /// `TCP` (the default) or `UDP`.
+    #[serde(default)]
+    pub protocol: ServicePortProtocol,
+}
+
+/// §4.6.2 `<EnvironmentDaemonRestartPolicy>` (`ENV_DAEMON` extension). It
+/// has only `maxRestarts`: a daemon serves the Tasks of one Session, so
+/// `completedTasks` is an unknown field.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentDaemonRestartPolicy {
+    /// `<integer> | <intstring>` (`@fmtstring`), `>= 0`: how many times the
+    /// runtime relaunches the daemon, or re-enters its Environment (§4.6
+    /// item 4), after a failure, from the time a Session enters the
+    /// Environment. The initial launch is not counted. Default
+    /// [`DEFAULT_MAX_RESTARTS`](Self::DEFAULT_MAX_RESTARTS). A format string
+    /// is resolved at job creation.
+    #[serde(
+        default,
+        deserialize_with = "super::numeric_format_string::deserialize_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_restarts: Option<FormatString>,
+}
+
+impl EnvironmentDaemonRestartPolicy {
+    /// §4.6.2 default for `maxRestarts`: the daemon is not relaunched, and
+    /// its failure fails the Session. An `i64`, as
+    /// [`ServiceRestartPolicy::DEFAULT_MAX_RESTARTS`](super::ServiceRestartPolicy::DEFAULT_MAX_RESTARTS) is.
+    pub const DEFAULT_MAX_RESTARTS: i64 = 0;
 }
 
 impl Environment {
@@ -114,6 +179,26 @@ impl Environment {
     /// item 8).
     pub fn depends_on_service(&self) -> bool {
         self.listed_services().next().is_some()
+    }
+
+    /// True when this Environment's script defines `onDaemonRun`, so that it
+    /// runs a daemon (`ENV_DAEMON`, Template Schemas §4.6).
+    #[must_use]
+    pub fn defines_daemon(&self) -> bool {
+        self.script
+            .as_ref()
+            .is_some_and(|s| s.actions.on_daemon_run.is_some())
+    }
+
+    /// The names of the daemon's `ports` whose protocol is TCP, in order:
+    /// the ports a `TCP_CONNECT` health check probes when it names none
+    /// (§4 item 13 constraint 1).
+    pub fn daemon_tcp_port_names(&self) -> impl Iterator<Item = &str> {
+        self.ports
+            .iter()
+            .flatten()
+            .filter(|p| p.protocol == ServicePortProtocol::Tcp)
+            .map(|p| p.name.as_str())
     }
 
     /// True when any format string of this Environment (`variables`,
@@ -617,6 +702,9 @@ mod tests {
             exclusive_group: None,
             script: None,
             variables: None,
+            ports: None,
+            health_check: None,
+            restart_policy: None,
         }
     }
 

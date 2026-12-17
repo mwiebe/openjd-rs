@@ -113,6 +113,7 @@ Local job execution runtime. Manages session lifecycle, runs actions via subproc
 
 - **Session** (`src/session.rs`) — Session state machine: enter environments, run task actions, cleanup.
 - **ServiceSession** (`src/service_session.rs`) — RFC 0009 `SERVICE`: runs one Service's `onEnter` / `onRun` / `onHealthCheck` / `onExit` inside the Job's Environments, with `TCP_CONNECT`, `COMMAND`, and `STDOUT` readiness and health probes and per-action log attribution.
+- **Daemons** (`src/daemon.rs`, `src/host_ports.rs`) — RFC 0014 `ENV_DAEMON`: a supervisor per Environment daemon that a Session enters (launch after `onEnter`, readiness gate, relaunch, stop before `onExit`), sharing the onRun driver of `src/supervised.rs` with `ServiceSession`, and `HostPorts`, the host's record of port numbers in use.
 - **Subprocess** (`src/subprocess.rs`) — Process spawning, I/O streaming, signal handling (SIGTERM/SIGKILL), process tree management.
 - **Action filter** (`src/action_filter.rs`) — Real-time stdout/stderr message parsing, redaction, and annotation.
 - **Cross-user** (`src/cross_user_helper.rs`) — Subprocess execution as a different OS user via an embedded helper binary.
@@ -390,9 +391,11 @@ PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2
 PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2023-09/EXPR/jobs/expr1.1.3--keyword-attrs-in-exprs.test.yaml'
 ```
 
-CI does not run the `SERVICE` (RFC 0009) suite. Its tests are only on the RFC 0009 branch of
-openjd-specifications, and the runner skips them, as an unreleased extension's, unless it is given
-`--include-unreleased`. To run them, check out that branch and run:
+CI does not run the `SERVICE` (RFC 0009), `ENV_DAEMON` or `COLOCATED_SERVICE` (RFC 0014) suites.
+The `SERVICE` tests are only on the RFC 0009 branch of openjd-specifications, and the `ENV_DAEMON`
+and `COLOCATED_SERVICE` tests only on the RFC 0014 branch, which is stacked on it. The runner skips
+them, as an unreleased extension's, unless it is given `--include-unreleased`. To run them, check
+out that branch and run:
 
 ```bash
 cd /path/to/openjd-specifications/conformance-tests

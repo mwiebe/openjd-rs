@@ -29,6 +29,14 @@ validation, and job creation for OpenJD templates. Part of the
   `SERVICE` requires `ENV_PARAMS` (and so `EXPR`) in every document that
   lists it; a Service enters Environments, supplies their parameters with
   `environment:` entries, and gets combined host requirements as a Step does.
+  The `ENV_DAEMON` extension (RFC 0014, an Environment's daemon), which
+  requires `EXPR`, is decoded, validated, and checked at job creation; it is
+  in `ModelExtension::ALL`. The openjd-sessions runtime does not run
+  daemons, and refuses an Environment that defines `onDaemonRun`.
+  The `COLOCATED_SERVICE` extension (RFC 0014, a Service's `placement`),
+  which requires `SERVICE`, is decoded, validated, and checked at job
+  creation; it is in `ModelExtension::ALL`. `openjd run` does not run a
+  `WITH_CONSUMERS` Service.
 
 The crate passes 100% of the upstream [OpenJD conformance test suite] —
 over 700 template validation and environment-template tests on Linux,

@@ -68,7 +68,7 @@ pub const SERVICE_HEALTH_CHECK_DEFAULT_TIMEOUT: Duration = Duration::from_secs(3
 
 /// Default `notifyPeriodInSeconds` for every Service action (Template
 /// Schemas §5.3.2: 120 for a `<StepActions>` `onRun`, 30 otherwise).
-const SERVICE_DEFAULT_NOTIFY_PERIOD: Duration = Duration::from_secs(30);
+pub(crate) const SERVICE_DEFAULT_NOTIFY_PERIOD: Duration = Duration::from_secs(30);
 
 /// The least bound of a `TCP_CONNECT` probe: one second, the least
 /// `readinessIntervalSeconds` or `healthIntervalSeconds` Template Schemas
@@ -254,6 +254,21 @@ pub enum ServiceHealth {
     Failed {
         /// The `openjd_fail` message: the failure's reason.
         message: String,
+    },
+    /// RFC 0014 (`ENV_DAEMON`, Template Schemas §4.6 item 11): the daemon
+    /// of an Environment the Service Session entered became FAILED after
+    /// `onRun` was launched: an instance failure of the Service, after
+    /// which a relaunch begins a new Service Session. Published at once,
+    /// and the runtime has canceled `onRun` with its cancelation method;
+    /// the caller awaits the exit. A daemon that fails before `onRun` is
+    /// launched fails [`ServiceSession::enter`] or
+    /// [`ServiceSession::launch`] instead, with
+    /// [`SessionError::EnvironmentDaemonFailed`]: a start failure.
+    DaemonFailed {
+        /// The Environment whose daemon failed.
+        environment: String,
+        /// Why its last instance failed, and how many restarts it used.
+        reason: String,
     },
 }
 
@@ -516,6 +531,13 @@ struct RunDriverInputs {
     /// once canceled, nothing the driver observes decides the instance
     /// (service-session.md, invariant E).
     end_decided: CancellationToken,
+    /// RFC 0014 (Template Schemas §4.6 item 11): the Session's first daemon
+    /// failure, `(Environment, reason)`. When it is set while `onRun` runs,
+    /// the instance fails: the driver publishes
+    /// [`ServiceHealth::DaemonFailed`], stops probing and cancels `onRun`
+    /// with its cancelation method. `None` when the Session runs no daemon
+    /// that could fail.
+    daemon_failure: Option<watch::Receiver<Option<(String, String)>>>,
 }
 
 /// Everything the `onHealthCheck` driver owns — the second action slot of a
@@ -802,6 +824,16 @@ impl ServiceSession {
         })
     }
 
+    /// Allocate the ports of the daemons this Service Session runs (RFC
+    /// 0014) from `ports`, the record of the numbers in use on the host,
+    /// as [`Session::with_host_ports`] does. Call it before
+    /// [`enter`](Self::enter).
+    #[must_use]
+    pub fn with_host_ports(mut self, ports: crate::HostPorts) -> Self {
+        self.session.set_host_ports(ports);
+        self
+    }
+
     // --- Accessors ---
 
     /// The underlying Session (working directory, entered Environments,
@@ -916,6 +948,18 @@ impl ServiceSession {
         self.end_decided.is_cancelled()
     }
 
+    /// `launch`'s refusal once the end is decided ([`decide_end`](Self::decide_end)).
+    fn refuse_if_end_decided(&self) -> Result<(), SessionError> {
+        if self.end_is_decided() {
+            return Err(SessionError::Runtime(format!(
+                "Service '{}': the end of its Service Session has been decided; onRun is not \
+                 launched again",
+                self.service.name
+            )));
+        }
+        Ok(())
+    }
+
     // --- Lifecycle ---
 
     /// Enter the Job Environments the Service's Sessions enter
@@ -1025,6 +1069,10 @@ impl ServiceSession {
             }
         }
         self.environments = environments;
+        // RFC 0014 (§4.6 items 2 and 11): the Service's own onEnter waits
+        // for the daemons of the Environments entered to be READY; a daemon
+        // that fails first is a start failure.
+        self.session.wait_for_daemons_ready().await?;
 
         // The Service's symbol table: Param.*/RawParam.*/Job.Name
         // (from its resolved_symtab), Session.WorkingDirectory, the
@@ -1094,10 +1142,18 @@ impl ServiceSession {
             let result = self.run_foreground_action(&on_enter, None, true).await?;
             if result.state != ActionState::Success {
                 let fail_message = self.lock_status().fail_message.clone();
+                let mut reason = failure_reason(&result, fail_message.as_deref());
+                // RFC 0014 (§4.6 item 11): a daemon that became FAILED
+                // canceled this onEnter; say so.
+                if let Some((environment, daemon_reason)) = self.session.failed_daemon() {
+                    reason.push_str(&format!(
+                        "; the daemon of Environment '{environment}' is FAILED: {daemon_reason}"
+                    ));
+                }
                 return Err(SessionError::ServiceScriptFailed {
                     name: self.service.name.clone(),
                     action: "onEnter".into(),
-                    reason: failure_reason(&result, fail_message.as_deref()),
+                    reason,
                 });
             }
         }
@@ -1156,13 +1212,18 @@ impl ServiceSession {
         // public API documents.
         self.reclaim_run().await;
         self.require_state(&[ServiceSessionState::Entered, ServiceSessionState::Exited])?;
-        if self.end_is_decided() {
-            return Err(SessionError::Runtime(format!(
-                "Service '{}': the end of its Service Session has been decided; onRun is not \
-                 launched again",
-                self.service.name
-            )));
+        self.refuse_if_end_decided()?;
+        // RFC 0014 (§4.6 items 2 and 11): onRun, launched or relaunched,
+        // waits for the Session's daemons to be READY, and a daemon that
+        // fails first fails the launch, using no restart of the Service.
+        // An end decided meanwhile refuses the launch, as one decided
+        // before it.
+        tokio::select! {
+            biased;
+            () = self.end_decided.cancelled() => {}
+            r = self.session.wait_for_daemons_ready() => r?,
         }
+        self.refuse_if_end_decided()?;
 
         self.check_action(ServiceAction::OnRun, &self.service.name)?;
         let sid = self.session.session_id().to_string();
@@ -1250,6 +1311,7 @@ impl ServiceSession {
             check,
             check_stop: check_stop.clone(),
             end_decided: self.end_decided.clone(),
+            daemon_failure: Some(self.session.daemon_failure_watch()),
         };
         let join = tokio::spawn(drive_run(inputs));
         self.run = Some(RunInstance {
@@ -1444,6 +1506,11 @@ impl ServiceSession {
         // during its cancelation (a probe, a heartbeat deadline, an
         // openjd_fail line) is taken as a verdict (invariant E).
         self.decide_end();
+        // RFC 0014 (§4.6 items 6 and 11): the Service Session then begins
+        // to exit every Environment it entered before the Service's own
+        // actions are canceled, so nothing its daemons do from now on is a
+        // failure.
+        self.session.begin_exit_of_every_daemon();
         let mut first_error: Option<SessionError> = None;
 
         if self.state == ServiceSessionState::Running {
@@ -1824,6 +1891,11 @@ impl ServiceSession {
             .session
             .cancel_fields()
             .set_action(cancel_token.clone(), cancel_tx);
+        if honor_env_messages {
+            // RFC 0014 (§4.6 items 5 and 11): a daemon that becomes FAILED
+            // cancels the Service's onEnter, which fails: a start failure.
+            self.session.cancel_on_daemon_failure();
+        }
         self.session.cancel_fields().set_cancel_method(
             crate::runner::cancel_method_for_action(
                 &action.cancelation,
@@ -2527,6 +2599,11 @@ fn start_probe(
     }
 }
 
+/// Resolves with the first daemon failure of the Session, `(Environment,
+/// reason)`, or `None` once no failure can come (see
+/// [`RunDriverInputs::daemon_failure`]).
+type DaemonFailureFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>>;
 /// The background driver of one `onRun` instance: runs the action, applies
 /// its `openjd_*` messages, runs the health check against it in both
 /// phases (spawning and stopping the `onHealthCheck` driver for a `COMMAND`
@@ -2555,6 +2632,7 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
         check,
         check_stop,
         end_decided,
+        daemon_failure,
     } = inputs;
     let lock_status = || status.lock().unwrap_or_else(|p| p.into_inner());
     let notify = || {
@@ -2614,6 +2692,21 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
         (!is_stdout).then(|| start_probe(&plan, false, request_tx));
     let mut next_probe: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
     let mut heartbeat: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    // RFC 0014: the first daemon failure of the Session, which fails this
+    // instance (§4.6 item 11); one already recorded counts at once.
+    let mut daemon_failed: Option<(String, String)> = None;
+    let mut daemon_failure_watch: Option<DaemonFailureFuture> = daemon_failure.map(|mut rx| {
+        Box::pin(async move {
+            loop {
+                if let Some(failure) = rx.borrow_and_update().clone() {
+                    return Some(failure);
+                }
+                if rx.changed().await.is_err() {
+                    return None;
+                }
+            }
+        }) as DaemonFailureFuture
+    });
     let mut unhealthy: Option<ServiceUnhealthy> = None;
     let mut reported_failure: Option<String> = None;
 
@@ -2784,6 +2877,43 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
                     probe = None;
                     next_probe = None;
                     heartbeat = None;
+                }
+                failure = async { daemon_failure_watch.as_mut().expect("guarded").await },
+                    if daemon_failure_watch.is_some() && !end_decided.is_cancelled() && result.is_none() =>
+                {
+                    daemon_failure_watch = None;
+                    // A daemon of the Service Session is FAILED: an instance
+                    // failure (§4.6 item 11), unless something else already
+                    // decided this instance, as for `openjd_fail`, or the end
+                    // of the Service Session is decided (invariant E).
+                    if let Some((environment, reason)) = failure {
+                        if reported_failure.is_none()
+                            && !end_decided.is_cancelled()
+                            && unhealthy.is_none()
+                            && !cancel_requested.load(Ordering::SeqCst)
+                            && !matches!(*tracker.health_tx.borrow(), ServiceHealth::TimedOut)
+                        {
+                            check_stop.cancel();
+                            drop(probe.take());
+                            drop(next_probe.take());
+                            drop(heartbeat.take());
+                            tracker.phase = HealthPhase::Stopped;
+                            session_tagged_log!(
+                                info,
+                                &session_id,
+                                tag,
+                                LogContent::PROCESS_CONTROL,
+                                "Canceling Service '{}' {action_name}: the daemon of Environment '{environment}' is FAILED",
+                                service_name
+                            );
+                            let _ = tracker.health_tx.send(ServiceHealth::DaemonFailed {
+                                environment: environment.clone(),
+                                reason: reason.clone(),
+                            });
+                            daemon_failed = Some((environment, reason));
+                            cancel_handle.cancel(None, false);
+                        }
+                    }
                 }
                 outcome = tokio::task::unconstrained(async { probe.as_mut().expect("guarded").await }), if probe.is_some() && !held_for_exit && !end_decided.is_cancelled() && result.is_none() => {
                     if end_decided.is_cancelled() {
@@ -2957,7 +3087,8 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
         Ok(r) => {
             // A cancel the runtime itself issued (UNHEALTHY, or a reported
             // failure) is an instance failure, not the caller's cancel.
-            let runtime_canceled = unhealthy.is_some() || reported_failure.is_some();
+            let runtime_canceled =
+                unhealthy.is_some() || reported_failure.is_some() || daemon_failed.is_some();
             let canceled = cancel_requested.load(Ordering::SeqCst)
                 || (r.state == ActionState::Canceled && !runtime_canceled);
             let fail_message = lock_status().fail_message.clone();

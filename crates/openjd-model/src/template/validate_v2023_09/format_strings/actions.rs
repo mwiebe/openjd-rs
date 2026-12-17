@@ -7,7 +7,12 @@ use openjd_expr::symbol_table::SymbolTable;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::*;
 
-use super::constraints::{ResolvedConstraint, NOTIFY_PERIOD_CONSTRAINT, TIMEOUT_CONSTRAINT};
+use openjd_expr::FormatString;
+
+use super::constraints::{
+    ResolvedConstraint, NOTIFY_PERIOD_CONSTRAINT, SERVICE_MAX_RESTARTS_CONSTRAINT,
+    SERVICE_SECONDS_CONSTRAINT, TIMEOUT_CONSTRAINT,
+};
 use super::eval::{validate_fs_with, FsEval};
 use super::lets::let_names;
 use super::scope::{add_wrap_hook_scope, add_wrapped_action_scope, FsCtx};
@@ -293,7 +298,9 @@ fn check_embedded_files_data(
 /// values and every action's `command` and `args` in `symtab`, its session
 /// scope; every action's `timeout` and `cancelation` in `template_symtab`
 /// (the wrap hooks with their `WrappedAction.*` scope); each embedded
-/// file's `data` in `symtab`. Pass 8 and job creation's re-check
+/// file's `data` in `symtab`; and the numbers of a daemon's `healthCheck`
+/// and `restartPolicy` in `template_symtab` (RFC 0014). Pass 8 and job
+/// creation's re-check
 /// ([`check_carried_forward_environment`](super::carried_forward::check_carried_forward_environment)) both run it.
 pub(super) fn validate_env_body(
     f: &FsCtx<'_>,
@@ -349,7 +356,22 @@ pub(super) fn validate_env_body(
         let action_path = path_field(&actions_path, "onExit");
         validate_action_fs(action, symtab, &f.host, &action_path, max_arg_len, errors);
     }
+    // RFC 0014: the daemon and its probe run with the Environment active,
+    // in its session scope (Template Schemas §4.6 item 1).
+    for (name, action) in [
+        ("onDaemonRun", &script.actions.on_daemon_run),
+        (
+            "onDaemonHealthCheck",
+            &script.actions.on_daemon_health_check,
+        ),
+    ] {
+        if let Some(action) = action {
+            let action_path = path_field(&actions_path, name);
+            validate_action_fs(action, symtab, &f.host, &action_path, max_arg_len, errors);
+        }
+    }
     validate_env_actions_timing_fs(script, template_symtab, &f.template, &actions_path, errors);
+    validate_daemon_numbers_fs(f, env, template_symtab, path, errors);
     check_embedded_files_data(
         f,
         script.embedded_files.as_deref(),
@@ -357,6 +379,72 @@ pub(super) fn validate_env_body(
         &script_path,
         errors,
     );
+}
+
+/// The numeric `@fmtstring` fields of `env`'s daemon (RFC 0014), in
+/// `template_symtab`, the scope of the Environment's action `timeout`s,
+/// since they are resolved when the Job is created, as a Service's are
+/// (Template Schemas §4.6.2, §9.5.1). So `Env.Port.*`, which is bound only
+/// when a Session enters the Environment, is an undefined variable there.
+/// Pass 8 and job creation's re-check both run it, through
+/// [`validate_env_body`].
+fn validate_daemon_numbers_fs(
+    f: &FsCtx<'_>,
+    env: &Environment,
+    template_symtab: &SymbolTable,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    validate_health_and_restart_numbers_fs(
+        f,
+        env.health_check.as_ref(),
+        env.restart_policy
+            .as_ref()
+            .and_then(|p| p.max_restarts.as_ref()),
+        template_symtab,
+        path,
+        errors,
+    );
+}
+
+/// The numeric `@fmtstring` fields of a `<ServiceHealthCheck>` and of a
+/// restart policy's `maxRestarts`, of a Service (§9.5.1) or of an
+/// Environment's daemon (§4.6.2), at `path` (the owner's): each health
+/// check number a `<posinteger>`, `maxRestarts` 0 or greater, in `symtab`,
+/// the owner's job-creation scope, with the template library.
+pub(super) fn validate_health_and_restart_numbers_fs(
+    f: &FsCtx<'_>,
+    health_check: Option<&ServiceHealthCheck>,
+    max_restarts: Option<&FormatString>,
+    symtab: &SymbolTable,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if let Some(declared) = health_check {
+        let hc_path = path_field(path, "healthCheck");
+        for (name, value) in declared.numeric_fields() {
+            if let Some(value) = value {
+                validate_fs_with(
+                    value,
+                    symtab,
+                    &f.template,
+                    &path_field(&hc_path, name),
+                    Some(&SERVICE_SECONDS_CONSTRAINT),
+                    errors,
+                );
+            }
+        }
+    }
+    if let Some(attempts) = max_restarts {
+        validate_fs_with(
+            attempts,
+            symtab,
+            &f.template,
+            &path_field(&path_field(path, "restartPolicy"), "maxRestarts"),
+            Some(&SERVICE_MAX_RESTARTS_CONSTRAINT),
+            errors,
+        );
+    }
 }
 
 /// The format strings of a Service's body at `path`: its `variables`

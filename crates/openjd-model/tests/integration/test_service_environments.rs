@@ -510,15 +510,20 @@ fn all_seven_wrap_hooks_accepted() {
 
     let names: Vec<&str> = actions.iter_named().map(|(n, _)| n).collect();
     assert_eq!(names, all_seven());
+    // The wrap hooks also include the two RFC 0014 daemon hooks, which this
+    // wrapper does not define.
     let hook_names: Vec<&str> = actions.wrap_hooks().iter().map(|(n, _, _)| *n).collect();
-    assert_eq!(hook_names, all_seven());
+    let mut expected_hooks = all_seven();
+    expected_hooks.extend(["onWrapDaemonRun", "onWrapDaemonHealthCheck"]);
+    assert_eq!(hook_names, expected_hooks);
     let service_names: Vec<&str> = actions
         .service_wrap_hooks()
         .iter()
         .map(|(n, _)| *n)
         .collect();
     assert_eq!(service_names, SERVICE_HOOKS);
-    assert_eq!(actions.named_slots().len(), 9);
+    // RFC 0008's and RFC 0009's nine slots, and RFC 0014's four.
+    assert_eq!(actions.named_slots().len(), 13);
 }
 
 #[test]

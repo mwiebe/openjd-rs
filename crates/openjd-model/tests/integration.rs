@@ -25,12 +25,16 @@ mod test_capabilities;
 mod test_chunk_int;
 #[path = "integration/test_chunk_scaling.rs"]
 mod test_chunk_scaling;
+#[path = "integration/test_colocated_service.rs"]
+mod test_colocated_service;
 #[path = "integration/test_combination_expr.rs"]
 mod test_combination_expr;
 #[path = "integration/test_create_job.rs"]
 mod test_create_job;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
+#[path = "integration/test_env_daemon.rs"]
+mod test_env_daemon;
 #[path = "integration/test_env_params_always_evaluated.rs"]
 mod test_env_params_always_evaluated;
 #[path = "integration/test_env_params_as_written.rs"]
