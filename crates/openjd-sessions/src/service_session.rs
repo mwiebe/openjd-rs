@@ -1516,8 +1516,8 @@ impl ServiceSession {
         self.decide_end();
         // RFC 0014 (§4.6 items 6 and 11): the Service Session then begins
         // to exit every Environment it entered before the Service's own
-        // actions are canceled, so nothing its daemons do from now on is a
-        // failure.
+        // actions are canceled, so nothing its daemons do that the runtime
+        // learns of from now on is a failure.
         self.session.begin_exit_of_every_daemon();
         let mut first_error: Option<SessionError> = None;
 

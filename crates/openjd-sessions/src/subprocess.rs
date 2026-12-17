@@ -486,7 +486,7 @@ fn pipe_bytes_waiting(fd: Option<std::os::fd::RawFd>) -> Option<usize> {
 /// whether it has collected the exit ([`exited_watch`](Self::exited_watch)),
 /// or that may have to kill the process tree synchronously: a Session
 /// cleaned up or dropped with a daemon still running (RFC 0014).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct PidSlot {
     state: std::sync::Arc<std::sync::Mutex<PidState>>,
     /// Set to `true`, and never back, once `run_subprocess` has collected
@@ -522,62 +522,48 @@ pub(crate) enum PidState {
     Idle,
     /// This process runs, and has not been waited for.
     Running(i32),
-    /// The process has exited and been waited for, and the run is reading
-    /// what is left of its output ([`SubprocessConfig::end_at_exit`]).
-    Exited,
     /// The owner killed the slot ([`terminate_recorded`]): a process
     /// recorded in it from now on is killed at once. A spawn that raced the
     /// kill therefore does not survive it.
     Killed,
+    /// The process recorded last has been waited for, with this exit code
+    /// (`None` when it was ended by a signal): set as soon as the run has
+    /// waited for it, while it may still read what is left of the output
+    /// ([`SubprocessConfig::end_at_exit`]), and kept until another process
+    /// is recorded, so a caller that asks after the run has reaped the
+    /// process still learns that it exited ([`recorded_exit`]).
+    Exited(Option<i32>),
 }
 
 fn lock_slot(slot: &PidSlot) -> std::sync::MutexGuard<'_, PidState> {
     slot.state.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Whether the process recorded in `slot` has exited, asked of the kernel
-/// without reaping it (POSIX `waitid` with `WNOWAIT`), so the read loop
-/// still reaps it and reports its status. For a decision that must know
-/// whether a daemon's action was still running at the moment it is taken
-/// (RFC 0014: a readiness deadline, a probe result, the start of the
-/// exit), rather than infer it from the order in which the loop sees two
-/// events that are ready together. `false` when nothing is recorded (the
-/// cross-user helper path records no pid) and on platforms without
-/// `waitid`: the caller then keeps the order it sees.
-pub(crate) fn recorded_process_has_exited(slot: &PidSlot) -> bool {
-    match *lock_slot(slot) {
-        PidState::Running(pid) => process_has_exited(pid),
-        PidState::Exited => true,
-        PidState::Idle | PidState::Killed => false,
+/// Whether the process recorded in `slot` has exited, and its exit code if
+/// it has (`Some(None)` when the code is not known: ended by a signal, or
+/// reaped before the kernel was asked), without reaping it: a non-reaping
+/// `waitid(WNOWAIT)` on POSIX, so `run_subprocess` still collects the exit.
+/// For a decision that must know whether a daemon's action was still
+/// running at the moment it is taken (RFC 0014), rather than infer it from
+/// the order in which two events that are ready together are seen. A slot
+/// whose process has been waited for keeps its exit ([`PidState::Exited`]),
+/// and a recorded process the kernel no longer knows as a child (`ECHILD`:
+/// reaped between the two reads) reads as exited, so once any caller has
+/// seen the exit every later one does too. `None` when no process is
+/// recorded (the cross-user helper path records none) or the slot was
+/// killed. Unlike [`recorded_process_exited`], which a Service's driver
+/// uses while its run is the only waiter.
+pub(crate) fn recorded_exit(slot: &PidSlot) -> Option<Option<i32>> {
+    let state = *lock_slot(slot);
+    match state {
+        PidState::Running(pid) => match wait_nowait(pid) {
+            NoWait::Running => None,
+            NoWait::Exited(code) => Some(code),
+            NoWait::NoChild => Some(None),
+        },
+        PidState::Exited(code) => Some(code),
+        PidState::Idle | PidState::Killed => None,
     }
-}
-
-#[cfg(unix)]
-fn process_has_exited(pid: i32) -> bool {
-    // SAFETY: an all-zero siginfo_t is a valid value; waitid writes it.
-    let mut info: nix::libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // SAFETY: `info` is valid for the call; WNOWAIT leaves the child to be
-    // reaped by its own wait.
-    let r = unsafe {
-        nix::libc::waitid(
-            nix::libc::P_PID,
-            pid as nix::libc::id_t,
-            &mut info,
-            nix::libc::WEXITED | nix::libc::WNOHANG | nix::libc::WNOWAIT,
-        )
-    };
-    if r == -1 {
-        // ECHILD: already reaped, which only an exit allows.
-        return std::io::Error::last_os_error().raw_os_error() == Some(nix::libc::ECHILD);
-    }
-    // SAFETY: waitid succeeded, so `info` is initialized; si_pid is 0 when
-    // the child has not changed state (WNOHANG).
-    unsafe { info.si_pid() != 0 }
-}
-
-#[cfg(not(unix))]
-fn process_has_exited(_pid: i32) -> bool {
-    false
 }
 
 /// Kill the process tree recorded in `slot`, if any, at once, and mark the
@@ -594,14 +580,28 @@ pub(crate) fn terminate_recorded(slot: &PidSlot) {
 /// Records a running process in a [`PidSlot`] and clears it when the run
 /// ends. A slot already killed kills the process at once. Dropped before
 /// [`PidGuard::finished`] — the run's future was dropped with the process
-/// still running — it kills the process tree.
+/// still running — it leaves the slot `Idle`, and for a daemon process
+/// ([`SubprocessConfig::daemon_process`]) it kills the process tree: a
+/// Service's `onRun` is left running, as a dropped `ServiceSession`
+/// documents.
 struct PidGuard {
     slot: Option<PidSlot>,
+    kill_on_drop: bool,
     root_identity: RootIdentity,
 }
 
 impl PidGuard {
+    #[cfg(test)]
     fn new(slot: Option<PidSlot>, pid: i32, root_identity: RootIdentity) -> Self {
+        Self::with_kill_on_drop(slot, pid, root_identity, true)
+    }
+
+    fn with_kill_on_drop(
+        slot: Option<PidSlot>,
+        pid: i32,
+        root_identity: RootIdentity,
+        kill_on_drop: bool,
+    ) -> Self {
         if let Some(slot) = &slot {
             let mut state = lock_slot(slot);
             if *state == PidState::Killed {
@@ -613,26 +613,34 @@ impl PidGuard {
         }
         Self {
             slot,
+            kill_on_drop,
             root_identity,
         }
     }
 
-    /// The process has been waited for: nothing to kill, and the slot is
-    /// free again.
-    fn finished(mut self) {
+    /// The process has been waited for, and exited with `code`: nothing to
+    /// kill, and the slot keeps the exit ([`PidState::Exited`]) and shows it
+    /// collected ([`PidSlot::exited_watch`]).
+    fn finished(mut self, code: Option<i32>) {
         if let Some(slot) = self.slot.take() {
             let mut state = lock_slot(&slot);
-            if matches!(*state, PidState::Running(_) | PidState::Exited) {
-                *state = PidState::Idle;
+            if matches!(*state, PidState::Running(_) | PidState::Exited(_)) {
+                *state = PidState::Exited(code);
             }
+            drop(state);
+            slot.exited.send_replace(true);
         }
     }
 
-    /// The process has exited and been waited for, while the run reads
-    /// what is left of its output.
-    fn exited(&self) {
+    /// The process has exited with `code` and been waited for, while the
+    /// run reads what is left of its output.
+    fn exited(&self, code: Option<i32>) {
         if let Some(slot) = &self.slot {
-            *lock_slot(slot) = PidState::Exited;
+            let mut state = lock_slot(slot);
+            if matches!(*state, PidState::Running(_)) {
+                *state = PidState::Exited(code);
+            }
+            drop(state);
             slot.exited.send_replace(true);
         }
     }
@@ -653,7 +661,9 @@ impl Drop for PidGuard {
             if let PidState::Running(pid) = *state {
                 *state = PidState::Idle;
                 drop(state);
-                send_terminate(pid, self.root_identity);
+                if self.kill_on_drop {
+                    send_terminate(pid, self.root_identity);
+                }
             }
         }
     }
@@ -669,9 +679,21 @@ impl Drop for PidGuard {
 pub(crate) fn recorded_process_exited(slot: &PidSlot) -> bool {
     match *lock_slot(slot) {
         PidState::Running(pid) => process_exited(pid),
-        PidState::Exited => true,
+        PidState::Exited(_) => true,
         PidState::Idle | PidState::Killed => false,
     }
+}
+
+/// What the kernel says of a recorded child, asked without reaping it
+/// (`platform::wait_nowait`).
+pub(crate) enum NoWait {
+    /// It runs.
+    Running,
+    /// It has exited, with this exit code (`None` when ended by a signal,
+    /// or not known on this platform).
+    Exited(Option<i32>),
+    /// The kernel knows no such child: it has been reaped.
+    NoChild,
 }
 
 // ---------------------------------------------------------------------------
@@ -722,10 +744,17 @@ mod platform {
         process_exited(pid)
     }
 
-    /// Whether child `pid` has exited, without reaping it.
+    /// Whether child `pid` has exited, without reaping it. An error (no
+    /// such child) reads as running: a recorded process is waited for only
+    /// by `run_subprocess`, which marks the slot before it returns.
     pub fn process_exited(pid: i32) -> bool {
+        matches!(wait_nowait(pid), NoWait::Exited(_))
+    }
+
+    /// Ask the kernel whether child `pid` has exited, without reaping it.
+    pub fn wait_nowait(pid: i32) -> NoWait {
         let Ok(id) = nix::libc::id_t::try_from(pid) else {
-            return false;
+            return NoWait::Running;
         };
         // SAFETY: `info` is a zeroed, writable `siginfo_t`; `waitid` writes
         // it and reads nothing else. WNOWAIT leaves the child waitable, so
@@ -738,11 +767,15 @@ mod platform {
                 &mut info,
                 nix::libc::WEXITED | nix::libc::WNOHANG | nix::libc::WNOWAIT,
             );
-            // WNOHANG with no exited child leaves `info` zeroed. An error
-            // (no such child) reads as running: a recorded process is
-            // waited for only by `run_subprocess`, which clears the slot
-            // before it returns.
-            rc == 0 && info.si_signo != 0
+            if rc != 0 {
+                return NoWait::NoChild;
+            }
+            // WNOHANG with no exited child leaves `info` zeroed.
+            if info.si_signo == 0 {
+                return NoWait::Running;
+            }
+            let code = (info.si_code == nix::libc::CLD_EXITED).then(|| info.si_status());
+            NoWait::Exited(code)
         }
     }
 
@@ -851,6 +884,15 @@ mod platform {
             let read = GetExitCodeProcess(h, &mut code).is_ok();
             let _ = CloseHandle(h);
             read && code != STILL_ACTIVE.0 as u32
+        }
+    }
+
+    /// As on POSIX; the exit code is not read here.
+    pub fn wait_nowait(pid: i32) -> NoWait {
+        if process_exited(pid) {
+            NoWait::Exited(None)
+        } else {
+            NoWait::Running
         }
     }
 
@@ -1222,7 +1264,12 @@ pub async fn run_subprocess(
         (Some(c), p, stdout)
     };
     let root_identity = pin_root_identity(pid);
-    let pid_guard = PidGuard::new(config.pid_slot.clone(), pid, root_identity);
+    let pid_guard = PidGuard::with_kill_on_drop(
+        config.pid_slot.clone(),
+        pid,
+        root_identity,
+        config.daemon_process,
+    );
 
     crate::session_tagged_log!(
         info,
@@ -1454,9 +1501,9 @@ pub async fn run_subprocess(
                     match status {
                         Ok(status) => {
                             command_exit_status = Some(status);
-                            pid_guard.exited();
-                            // With `end_at_exit`, from the exit on a cancel is
-                            // not acted on; the timeout still is.
+                            pid_guard.exited(status.code());
+                            // With `end_at_exit`, from the exit on a cancel or
+                            // a timeout is not acted on.
                             if config.end_at_exit {
                                 exited_at_end = true;
                             }
@@ -1627,7 +1674,7 @@ pub async fn run_subprocess(
         // child (cross-user execution was rejected before it).
         None
     };
-    pid_guard.finished();
+    pid_guard.finished(exit_status.and_then(|s| s.code()));
 
     let exit_code = exit_status.and_then(|s| s.code());
     crate::session_tagged_log!(
@@ -2048,8 +2095,26 @@ mod tests {
             assert_eq!(state(&slot), PidState::Idle);
         }
 
-        /// A finished guard leaves the slot idle and kills nothing, even
-        /// when it is dropped afterwards.
+        /// A guard that does not kill on drop (a Service's `onRun`) leaves
+        /// the process running and the slot idle.
+        #[test]
+        fn a_guard_without_kill_on_drop_leaves_the_process() {
+            let mut child = spawn_group();
+            let slot = PidSlot::default();
+            drop(PidGuard::with_kill_on_drop(
+                Some(slot.clone()),
+                child.id() as i32,
+                crate::subprocess::platform::pin_root_identity(child.id() as i32),
+                false,
+            ));
+            assert_eq!(state(&slot), PidState::Idle);
+            assert!(!exits_within(&mut child, Duration::from_millis(300)));
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+
+        /// A finished guard leaves the slot with the exit and kills
+        /// nothing, even when it is dropped afterwards.
         #[test]
         fn a_finished_guard_kills_nothing() {
             let mut child = spawn_group();
@@ -2059,8 +2124,9 @@ mod tests {
                 child.id() as i32,
                 crate::subprocess::platform::pin_root_identity(child.id() as i32),
             )
-            .finished();
-            assert_eq!(state(&slot), PidState::Idle);
+            .finished(Some(3));
+            assert_eq!(state(&slot), PidState::Exited(Some(3)));
+            assert_eq!(super::super::recorded_exit(&slot), Some(Some(3)));
             assert!(!exits_within(&mut child, Duration::from_millis(300)));
             child.kill().unwrap();
             child.wait().unwrap();
@@ -2081,7 +2147,7 @@ mod tests {
             terminate_recorded(&slot);
             assert!(exits_within(&mut first, Duration::from_secs(2)));
             assert_eq!(state(&slot), PidState::Killed);
-            guard.finished();
+            guard.finished(None);
             assert_eq!(state(&slot), PidState::Killed);
 
             let mut late = spawn_group();
@@ -5082,10 +5148,21 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(20), "never exited");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        #[cfg(unix)]
+        assert_eq!(recorded_exit(&slot), Some(Some(7)));
         // Still waitable: the check did not reap it.
         assert_eq!(child.wait().await.unwrap().code(), Some(7));
-        guard.finished();
-        assert_eq!(*lock_slot(&slot), PidState::Idle);
-        assert!(!recorded_process_exited(&slot));
+        // Reaped and still recorded as running: the kernel no longer knows
+        // the child, which the daemon's check reads as an exit and a
+        // Service's as running.
+        #[cfg(unix)]
+        {
+            assert_eq!(recorded_exit(&slot), Some(None));
+            assert!(!recorded_process_exited(&slot));
+        }
+        guard.finished(Some(7));
+        assert_eq!(*lock_slot(&slot), PidState::Exited(Some(7)));
+        assert!(recorded_process_exited(&slot));
+        assert_eq!(recorded_exit(&slot), Some(Some(7)));
     }
 }
