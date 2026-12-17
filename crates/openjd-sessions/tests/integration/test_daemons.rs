@@ -120,7 +120,35 @@ pub(super) fn with_actions(
     env
 }
 
+/// With `OPENJD_DAEMON_TEST_JITTER` set, a task that blocks the thread it
+/// runs on for a random 0 to 50 ms every 10 ms, so every test of a daemon
+/// runs on a runtime that keeps stalling (a stress run of these tests;
+/// unset in CI). One per Session; it ends with the test's runtime.
+fn start_jitter() {
+    if std::env::var_os("OPENJD_DAEMON_TEST_JITTER").is_none() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let mut state = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64 | 1)
+        .unwrap_or(1);
+    handle.spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // xorshift64: a test-only source of pauses.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            std::thread::sleep(Duration::from_millis(state % 51));
+        }
+    });
+}
+
 pub(super) fn session(root: &TempDir) -> Session {
+    start_jitter();
     Session::with_config(SessionConfig {
         limits: Default::default(),
         session_id: "daemons".into(),

@@ -7222,6 +7222,126 @@ async fn a_daemon_failure_during_service_on_enter_names_the_daemon() {
     ss.end().await.unwrap();
 }
 
+/// RFC 0014 (Template Schemas §4.6 items 5 and 11): a Service's onEnter
+/// whose end is taken once a daemon of its Session is FAILED fails, though
+/// it ended before the daemon's owner could cancel it. The daemon (no
+/// restarts) exits at 0.9 s, the onEnter ends at 1.0 s, and the
+/// current-thread runtime is blocked from 0.7 s to 1.4 s, so the Service
+/// Session takes the onEnter's end before the owner has run.
+#[tokio::test]
+async fn a_service_on_enter_that_ends_after_its_daemon_exited_fails() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 30"),
+    )
+    .health(stdout_check(300))
+    .on_enter(sh(
+        "t0=$(cat t0); python3 -c \"import time; time.sleep(max(0, $t0 + 1.0 - time.time()))\"",
+    ))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![daemon_env(
+            "Helper",
+            "python3 -c \"import time; print(repr(time.time()))\" > t0; \
+             echo 'openjd_service_ready: helping'; t0=$(cat t0); \
+             python3 -c \"import time; time.sleep(max(0, $t0 + 0.9 - time.time()))\"; exit 3",
+        )],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    let wd = ss.session().working_directory().to_path_buf();
+    let blocker = tokio::spawn(async move {
+        let t0 = loop {
+            if let Ok(t) = std::fs::read_to_string(wd.join("t0")) {
+                if let Ok(t) = t.trim().parse::<f64>() {
+                    break t;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64()
+        };
+        tokio::time::sleep(Duration::from_secs_f64((t0 + 0.7 - now()).max(0.0))).await;
+        std::thread::sleep(Duration::from_secs_f64((t0 + 1.4 - now()).max(0.0)));
+    });
+    let entered = ss.enter().await;
+    blocker.await.unwrap();
+    match entered {
+        Err(openjd_sessions::SessionError::ServiceScriptFailed { reason, .. }) => assert!(
+            reason.contains("the daemon of Environment 'Helper' is FAILED"),
+            "{reason}"
+        ),
+        other => panic!("got {other:?}"),
+    }
+    ss.end().await.unwrap();
+}
+
+/// A `ServiceSession` dropped without `end()` leaves a running `onRun`
+/// running (its driver is aborted, its process is not killed), as before
+/// the daemon runtime shared the process id slot's guard.
+#[tokio::test]
+async fn a_dropped_service_session_leaves_on_run_running() {
+    let root = TempDir::new().unwrap();
+    let marker = format!("svcdrop{}", std::process::id());
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh(&format!(
+            "echo openjd_service_ready: up; exec sh -c 'sleep 30; : {marker}'"
+        )),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    assert!(ss.start().await.unwrap().is_ready());
+    let running = || {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+            .filter(|c| String::from_utf8_lossy(c).contains(&marker))
+            .count()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while running() == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(running(), 1);
+    drop(ss);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let left = running();
+    // Clean up the process group this test left running: the onRun's
+    // leader (the marked process) and its `sleep`, by the leader's pid.
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        if let (Ok(pid), Ok(c)) = (
+            e.file_name().to_string_lossy().parse::<i32>(),
+            std::fs::read(e.path().join("cmdline")),
+        ) {
+            if String::from_utf8_lossy(&c).contains(&marker) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(-pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        }
+    }
+    assert_eq!(left, 1, "onRun was killed by the drop");
+}
+
 /// RFC 0009: a Service's onRun reports progress and status, which a
 /// daemon's does not (RFC 0014, Template Schemas §4.6 item 7).
 #[tokio::test]
