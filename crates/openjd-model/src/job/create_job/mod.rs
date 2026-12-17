@@ -633,6 +633,7 @@ fn instantiate_steps_with_binding(
                         group,
                         failure: binding::Failure::Collected(errors),
                         evaluated,
+                        ..
                     }) => {
                         applied[i] = true;
                         remaining_failed[i] =

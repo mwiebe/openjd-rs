@@ -1800,6 +1800,10 @@ pub struct job::BindingError {
     pub subject: BindingSubject,
     pub group: MaterializationGroup,
     pub errors: Vec<ModelError>,
+    /// The Step or loop as bound before the failure, when its Tasks or
+    /// strands were known by then (RFC 0011 §How a Step is bound, item 3);
+    /// the caller swaps it in so its TaskParam symbols stay concrete.
+    pub known_before_failure: Option<KnownBeforeFailure>,
 }
 impl job::BindingError {
     /// Every error is a ModelError::Compatibility: a caller error, which
@@ -1812,6 +1816,15 @@ impl job::BindingError {
 /// "Binding loop '<step>' was refused ..."
 impl Display for job::BindingError;
 impl std::error::Error for job::BindingError;
+
+/// BindingError::known_before_failure: a Step (or body Step instance) whose
+/// Tasks are known, or a loop whose strands are, `PendingInputs` with the
+/// failed group and those after it `Waiting`.
+#[derive(Debug, Clone)]
+pub enum job::KnownBeforeFailure {
+    Step(Box<job::Step>),
+    Loop(Box<job::Loop>),
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum job::ProducerState<'a> {

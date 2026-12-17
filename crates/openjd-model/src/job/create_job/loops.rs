@@ -47,9 +47,9 @@ use super::EvalBudgets;
 use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
 use crate::job::{
     self, binding::steps_key, BindingError, BindingSubject, BoundLoop, BoundaryOutcome, GroupState,
-    LoopBinding, LoopCondition, LoopEnd, LoopError, LoopErrorField, LoopExpression, LoopIteration,
-    LoopProgress, LoopResult, LoopStart, LoopStrandResults, MaterializationGroup, OutputVariable,
-    PendingLoopBinding, StepBinding, StepInputs,
+    KnownBeforeFailure, LoopBinding, LoopCondition, LoopEnd, LoopError, LoopErrorField,
+    LoopExpression, LoopIteration, LoopProgress, LoopResult, LoopStart, LoopStrandResults,
+    MaterializationGroup, OutputVariable, PendingLoopBinding, StepBinding, StepInputs,
 };
 use crate::template::expr_field;
 use crate::template::validate_v2023_09::steps_scope::StepLocation;
@@ -761,8 +761,23 @@ pub(super) fn bind_loop(
         );
         return Ok(job_loop);
     }
-    let strands = evaluate_start(cx, l, entry, &job_loop, space.as_ref(), &symtab)
-        .map_err(|e| GroupFailure::abort(Start, e))?;
+    let strands = match evaluate_start(cx, l, entry, &job_loop, space.as_ref(), &symtab) {
+        Ok(strands) => strands,
+        Err(e) => {
+            let failure = GroupFailure::abort(Start, e);
+            if space.is_none() {
+                return Err(failure);
+            }
+            // A start group that fails once the strands are known keeps
+            // them known (RFC 0013 §Loop binding): the failure carries the
+            // loop as bound so far, its start group waiting.
+            job_loop.binding = pending(
+                GroupState::Known(space),
+                GroupState::Waiting { on: waiting },
+            );
+            return Err(failure.keeping(KnownBeforeFailure::Loop(Box::new(job_loop))));
+        }
+    };
     job_loop.binding = LoopBinding::Bound(
         BoundLoop::new(max_iterations, space, strands)
             .map_err(|e| GroupFailure::abort(Start, e))?,
@@ -1161,6 +1176,7 @@ fn misuse_of(name: &str, subject: BindingSubject, e: ModelError) -> BindingError
         subject,
         group: MaterializationGroup::Enablement,
         errors: vec![e],
+        known_before_failure: None,
     }
 }
 
@@ -1793,6 +1809,7 @@ fn memory_failure(
             error,
             binding::has_attachments(jt, job),
         )],
+        known_before_failure: None,
     }
 }
 

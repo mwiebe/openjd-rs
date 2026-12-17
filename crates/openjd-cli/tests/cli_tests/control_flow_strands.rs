@@ -916,3 +916,121 @@ steps:
         "{stdout}\n{stderr}"
     );
 }
+
+/// A loop `L` after `P`, whose strands come from `P`'s `R`, `[1, 2, 3]`, with
+/// `fields` under `loop:` and a body Step `W` that runs `w`; and job outputs
+/// `Strands`, which reads only the loop's `TaskParam`, and `Last`, which
+/// reads its output.
+fn after_producer(fields: &str, w: &str) -> String {
+    format!(
+        r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Kept
+jobOutputDefinitions:
+- {{name: Strands, type: "LIST[INT]", value: "{{{{Steps.L.TaskParam.T}}}}"}}
+- {{name: Last, type: "LIST[INT]", value: "{{{{Steps.L.Output.O}}}}"}}
+steps:
+- name: P
+  outputVariables: [{{name: R, type: "LIST[INT]"}}]
+  script: {{actions: {{onRun: {{command: echo, args: ["openjd_output_var: R=[1, 2, 3]"]}}}}}}
+- name: L
+  dependencies: [{{dependsOn: P}}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: T, type: INT, range: "{{{{Steps.P.Output.R}}}}"}}
+  loop:
+{fields}    until: "true"
+    maxIterations: 1
+    steps:
+    - name: W
+      script: {{actions: {{onRun: {{command: python, args: [-c, "{w}"]}}}}}}
+  outputVariables: [{{name: O, type: INT, collect: LAST, value: "{{{{Loop.Iteration}}}}"}}]
+"#
+    )
+}
+
+/// RFC 0013 §Loop binding: a start group that fails for one strand, right
+/// after strand enumeration once `P` succeeds, keeps the strands known, so
+/// the job output that reads only the loop's `TaskParam` is evaluated, and
+/// the one that reads its output is not (RFC 0011 §Job outputs, item 4).
+#[test]
+fn a_start_group_failure_keeps_the_strands_known_for_job_outputs() {
+    let job = write(&after_producer(
+        "    variables: [{name: V, type: INT, initial: \"{{fail('bad T') if Loop.Param.T == 2 else Loop.Param.T}}\", next: \"{{Loop.V}}\"}]\n",
+        "pass",
+    ));
+    let (code, stdout, stderr) =
+        run_cli(&["run", job.path().to_str().unwrap(), "--output", "json"]);
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        stderr.trim_end(),
+        "ERROR: Loop 'L' failed in its start group:\n\
+         Model validation error: 1 validation error for JobTemplate\n\
+         steps[1] -> loop -> variables[0] -> initial:\n\
+         \tLoop variable 'V', in strand [T=2]: bad T\n  \
+         fail('bad T') if Loop.Param.T == 2 else Loop.Param.T\n  \
+         ^~~~~~~~~~~~~"
+    );
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Output R = [1, 2, 3]",
+            "Loop 'L': strands known (3 strands)",
+            "Loop 'L' failed in its start group",
+            "Job output Strands = [1, 2, 3]",
+            "Job output Last was not evaluated: it waits on Loop 'L', which failed",
+        ],
+    );
+    // Only the facts it gained in the failing call are printed: its
+    // enablement was known at Job creation.
+    assert!(
+        !has(&stdout, "Loop 'L': enabled (enableIf is true)"),
+        "{stdout}"
+    );
+    let result = json(&stdout);
+    assert_eq!(
+        result["job_outputs"],
+        serde_json::json!({"Strands": [1, 2, 3]})
+    );
+    assert_eq!(
+        result["job_outputs_not_evaluated"],
+        serde_json::json!([{"name": "Last", "waits_on": ["Loop 'L', which failed"]}])
+    );
+    let l = &result["steps"][1];
+    assert_eq!(l["name"], "L");
+    assert_eq!(l["state"], "FAILED");
+    assert_eq!(l["strands"], 3);
+}
+
+/// RFC 0013 §Failure, Recovery: a loop failed by a body Task, a failure a
+/// scheduler could recover, has known strands, so the job output that reads
+/// only its `TaskParam` is evaluated and the one that reads its output is
+/// not.
+#[test]
+fn a_loop_failed_by_a_body_task_keeps_its_task_param_job_output() {
+    let job = write(&after_producer(
+        "",
+        "raise SystemExit({{Loop.Param.T}} == 2)",
+    ));
+    let (code, stdout, stderr) =
+        run_cli(&["run", job.path().to_str().unwrap(), "--output", "json"]);
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Loop 'L': strands known (3 strands)",
+            "Job output Strands = [1, 2, 3]",
+            "Loop 'L' failed: its body Step instance 'L[T=2][0].W' failed",
+            "Job output Last was not evaluated: it waits on Loop 'L', which failed",
+        ],
+    );
+    let result = json(&stdout);
+    assert_eq!(
+        result["job_outputs"],
+        serde_json::json!({"Strands": [1, 2, 3]})
+    );
+    assert_eq!(
+        result["job_outputs_not_evaluated"],
+        serde_json::json!([{"name": "Last", "waits_on": ["Loop 'L', which failed"]}])
+    );
+}
