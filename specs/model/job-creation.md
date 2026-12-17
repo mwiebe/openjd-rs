@@ -1476,8 +1476,11 @@ reads only what is known (a literal reads nothing) is evaluated by job creation'
 resolver, with job creation's message and path; a field that reads anything else, a Job Parameter
 or `Job.Name` or a value that reads one, is left to job creation, except that an `enableIf` there
 takes what template validation knows of it (§7.6 rule 5), with the list known. With
-`CONTROL_FLOW`, the per-Step checks below are made only for a Step known to be enabled (see
-[validation.md](validation.md#known-to-be-enabled-control_flow)); the attachment-level errors are
+`CONTROL_FLOW`, the per-Step checks of Environment selection below (RFC 0011 `<Environment>`
+item 3) are made only for a Step known to be enabled (see
+[validation.md](validation.md#known-to-be-enabled-control_flow)), while the errors in a Step's
+own fields (its carried-forward fields, `hostRequirements` and `parameterSpace`) are reported
+whatever its `enableIf` and its loop's (RFC 0011 Validation item 10); the attachment-level errors are
 reported for every Step, except an ambiguous attachment's parameters that no Step can supply,
 which are reported, in their per-Step form, for each Step known to be enabled that the attachment
 applies to. An enabled entry's ambiguous name is a per-Step check too, since Template Schemas
@@ -1909,7 +1912,8 @@ neither is reported (see [Error order](#error-order)).
 The checks that depend on whether a Step runs are made before job creation only for a Step
 known to be enabled (see [validation.md](validation.md#known-to-be-enabled-control_flow)):
 the error for a disabled entry of an `ALWAYS` Environment, constraints 5–7, the
-single-wrap-layer rule, and literal combined host requirements. Job creation makes them for
+single-wrap-layer rule, and the combined host requirements as known before job creation. Job
+creation makes them for
 every Step whose selection is applied.
 
 After the selections and groups it makes, job creation makes ENV_PARAMS's evaluation once for

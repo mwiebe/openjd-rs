@@ -158,9 +158,11 @@ does not repeat an earlier one, and it does not start with `EnvironmentTemplate[
 it is named by its position, `EnvironmentTemplate[i]`, so any path works and one file may be
 given twice (as for `openjd run`, see [run.md](run.md)), and a file that does not parse or
 validate is named in the error (`Environment Template '<path>': ...`). With `CONTROL_FLOW`,
-the per-Step checks are made only for a Step known to be enabled
+the per-Step checks of Environment selection are made only for a Step known to be enabled
 ([validation.md](../model/validation.md#known-to-be-enabled-control_flow)); for any other
-Step they are left to `openjd run`, except the attachment-level errors. An enabled entry's
+Step they are left to `openjd run`, except the attachment-level errors. The errors in a Step's
+own fields that the attachments make through `Job.EnvNames` are reported whatever its
+`enableIf` and, for a body Step, its loop's `enableIf` and `while` (RFC 0011 Validation item 10). An enabled entry's
 ambiguous name is one of the per-Step checks, since Template Schemas §3.2.1 item 3 makes it an
 error only for an enabled entry, and so is an ambiguous attachment's parameter that no Step
 can supply, a constraint 7 error of each Step it applies to. `check` then:
