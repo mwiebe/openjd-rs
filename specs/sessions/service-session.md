@@ -392,6 +392,7 @@ loop select! {
     msg   = message_rx.recv()                        → apply (status/progress/fail; service_ready = STDOUT probe; env lines ignored)
     r     = onRun future                             → exit observed; stop everything
     ()    = end decided (decide_end), once           → stop the check, drop the probe and the timers
+    f     = the Session's first daemon failure       → DaemonFailed: stop probing, cancel onRun (RFC 0014)
     res   = probe in flight, if any                  → Pending: Ok → READY, arm next after healthIntervalSeconds (or Stopped if none);
                                                        Failed → "not yet READY: why", arm next after readinessIntervalSeconds
                                                        Ready: apply_health_probe → reset / "failed (n of t)" / UNHEALTHY → cancel onRun, stop the check
@@ -402,8 +403,8 @@ loop select! {
 }
 ```
 
-The probe, next-probe, heartbeat and ready-deadline branches are off once the end is decided
-(invariant E, below), and the two timer branches drain the lines the run has read before they
+The probe, next-probe, heartbeat, ready-deadline and daemon-failure branches are off once the end
+is decided (invariant E, below), and the two timer branches drain the lines the run has read before they
 decide (invariant D, below).
 
 Once `onRun`'s process has exited and a verdict is held for the exit (below),
@@ -1361,14 +1362,18 @@ by the rules of [daemons.md](daemons.md) (Template Schemas §4.6 item 11):
   with `SessionError::EnvironmentDaemonFailed`: before `onRun` has been launched in the
   Service Session, a start failure; on a relaunch after a failed instance, the caller's to
   classify (`openjd run` counts it as no further failure, and begins a new Service Session).
-  The Service's `onEnter` is an action a FAILED daemon cancels.
+  The Service's `onEnter` is an action a FAILED daemon cancels, and one that ends `Success` once
+  a daemon of the Session reads as FAILED fails too ([daemons.md](daemons.md#readers)).
 - After `onRun` is launched, the driver watches the Session's first daemon failure
-  (`RunDriverInputs::daemon_failure`). When a daemon becomes FAILED it publishes
+  (`RunDriverInputs::daemon_failure`), polled after the run and inside
+  `tokio::task::unconstrained`, as the timers are, so an `onRun` that floods its output does
+  not hide it. When a daemon becomes FAILED it publishes
   `ServiceHealth::DaemonFailed`, stops probing, and cancels `onRun` with its cancelation
   method, as on UNHEALTHY; the exit is not a caller's cancel (`canceled: false`). A daemon
   relaunched in place does not touch `onRun` or its health check.
 - `end()` begins the exit of every daemon (`Session::begin_exit_of_every_daemon`) before it
-  cancels `onRun`, so nothing a daemon does from then on is a failure, and the Session's
+  cancels `onRun`, so nothing a daemon does that the runtime learns of from then on is a
+  failure (an exit taken first with that start still is; [daemons.md](daemons.md#exit-timing)), and the Session's
   `exit_environment` stops each daemon before its Environment's `onExit`.
 - `with_host_ports` gives the Session the host's port record, as for a Task Session.
 

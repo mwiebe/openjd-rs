@@ -3443,7 +3443,7 @@ pub(crate) async fn drive_health_check(
     // The check's own cross-user helper (if any) is done: shut it down
     // cleanly rather than leaving it to `Drop`'s kill. The shutdown waits
     // for the helper process, so it runs on a blocking thread rather than
-    // a runtime worker (as the daemon's `run_instance` does).
+    // a runtime worker (as a daemon's reader does).
     if let Some(mut helper) = runner.helper.take() {
         tokio::task::spawn_blocking(move || helper.shutdown());
     }

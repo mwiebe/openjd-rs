@@ -208,15 +208,26 @@ and health checks ([service-session.md](service-session.md)), on a current-threa
 units) is spent, so an action that writes little output never yields because of it.
 
 When `SubprocessConfig::pid_slot` is set, the process's id is recorded in it (`PidSlot`,
-`PidState::Running`) from the spawn until the process has been waited for, or the future is
-dropped. `recorded_process_exited` then tells whether that process has exited without
-waiting for it: on POSIX a `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`, which leaves the
-exit for this loop's own wait to collect; on Windows its exit code is not `STILL_ACTIVE` (a
-process that cannot be opened or queried reads as exited, which at worst holds a verdict for
-the exit a little early). It also reads as exited once the loop has collected the exit and
-reads what is left (`PidState::Exited`). A Service's `onRun` driver uses it
-to hold a verdict that comes due once `onRun`'s process has exited for that exit
-([service-session.md](service-session.md) invariant H; `a_recorded_exit_is_seen_without_reaping_it`).
+`PidState::Running`) from the spawn until the process has been waited for; then the slot keeps
+the exit and its code (`PidState::Exited`) until another process is recorded in it. The loop
+records the exit as soon as it has waited for the process, for every action, while it may still
+read what is left of the output. A future
+dropped before the wait kills the process tree of a daemon process and leaves the slot `Idle`. A slot marked
+`Killed` (`terminate_recorded`) kills a process recorded in it at once. Two functions ask
+whether the recorded process has exited without waiting for it, both through one kernel call
+(`wait_nowait`: on POSIX a `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`, which leaves the exit
+for this loop's own wait to collect, with the exit code from `si_status`; on Windows its exit
+code is not `STILL_ACTIVE`, a process that cannot be opened or queried reading as exited, and
+the code not read):
+
+- `recorded_process_exited`, which a Service's `onRun` driver uses to hold a verdict that comes
+  due once `onRun`'s process has exited for that exit ([service-session.md](service-session.md)
+  invariant H; `a_recorded_exit_is_seen_without_reaping_it`). A child the kernel no longer knows
+  reads as running: the run is its only waiter, and its slot says `Exited` once it has waited.
+- `recorded_exit`, which a daemon's owner and every reader of a daemon's state use
+  ([daemons.md](daemons.md#the-state-machine)): a recorded child the kernel no longer knows
+  reads as exited, with its code unknown, since only an exit lets it be reaped. With the slot's
+  kept exit, once any caller has seen the exit every later one does too.
 
 When `SubprocessConfig::timeout_disarm` is set and canceled before `timeout` elapses, the
 timeout no longer fires, and the process runs until it exits or is canceled; a timeout that
