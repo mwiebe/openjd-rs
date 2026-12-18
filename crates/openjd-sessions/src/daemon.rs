@@ -1164,6 +1164,21 @@ struct DaemonOwner {
     stopped_probe: Option<ProbeResult>,
 }
 
+/// The probe's result if it is ready now, taking the probe; `None`, and the
+/// probe left in place, if it is still running. The probe is polled outside
+/// the owner task's cooperative budget: a `COMMAND` probe's `oneshot` and a
+/// `TCP_CONNECT` probe's connect return `Pending` once the budget is spent,
+/// even when they have completed, and the owner may have spent it on a run
+/// of reader events in the same poll (as `next_raw` polls the probe inside
+/// `unconstrained` too). Used where the owner looks at a probe outside
+/// `next_raw`: before a readiness or heartbeat deadline, and when it stops
+/// probing ([`Act::StopProbing`]).
+fn take_ready_probe(probe: &mut Option<ProbeFuture>) -> Option<ProbeResult> {
+    let outcome = tokio::task::unconstrained(probe.as_mut()?).now_or_never()?;
+    *probe = None;
+    Some(outcome)
+}
+
 /// An instance made before the step that launches it.
 struct Prepared {
     runner: crate::runner::ScriptRunnerBase,
@@ -1266,11 +1281,8 @@ impl DaemonOwner {
                     let raw = self.reader_raw(ev);
                     self.step(&tx, raw);
                 }
-                if let Some(probe) = self.probe.as_mut() {
-                    if let std::task::Poll::Ready(outcome) = futures_util::poll!(probe) {
-                        self.probe = None;
-                        self.step(&tx, Raw::Probe(outcome));
-                    }
+                if let Some(outcome) = take_ready_probe(&mut self.probe) {
+                    self.step(&tx, Raw::Probe(outcome));
                 }
                 self.take_controls(&tx);
             }
@@ -1907,9 +1919,8 @@ impl DaemonOwner {
                 // so a success counts for item 4's re-entry test though the
                 // exit or an `openjd_fail` was taken before it. One still
                 // running is dropped (its `COMMAND` invocation canceled).
-                if let Some(outcome) = self.probe.take().and_then(|p| p.now_or_never()) {
-                    self.stopped_probe = Some(outcome);
-                }
+                self.stopped_probe = take_ready_probe(&mut self.probe);
+                self.probe = None;
                 self.check_stop.cancel();
                 self.next_probe = None;
                 self.heartbeat = None;
@@ -2991,23 +3002,65 @@ mod tests {
             assert_eq!(exit(&mut owner, &tx, 1), Phase::Reenter);
         }
 
+        /// The probe had succeeded when the owner, which had spent its
+        /// task's cooperative budget on the events of the same poll, took an
+        /// `openjd_fail`: the success is still taken.
+        #[tokio::test]
+        async fn a_completed_probe_counts_when_the_budget_is_spent() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            let (sent, result) = tokio::sync::oneshot::channel();
+            sent.send(ProbeResult::Ok).unwrap();
+            owner.probe = Some(Box::pin(async move { result.await.unwrap() }));
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::consume_budget().await;
+            }
+            owner.step(
+                &tx,
+                Raw::Messages(vec![ActionMessage::Fail("broken".into())]),
+            );
+            assert!(owner.core.ready_since_entry);
+        }
+
+        /// An event the owner takes while the instance runs, which changes
+        /// nothing before READY: a progress message (taken through the
+        /// health tracker, which a daemon's does not honor) or a heartbeat
+        /// timer.
+        fn other(n: u8) -> Raw {
+            if n.is_multiple_of(2) {
+                Raw::Messages(vec![ActionMessage::Progress(f64::from(n))])
+            } else {
+                Raw::HeartbeatDue
+            }
+        }
+
+        /// How the first instance ends: its exit; an `openjd_fail`, then its
+        /// exit; or its readiness deadline, then its exit.
+        #[derive(Debug, Clone, Copy)]
+        enum End {
+            Exit,
+            FailLine,
+            Deadline,
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(256))]
 
             /// Item 4's re-entry decision, for the instance whose probe
             /// succeeded and for a later instance that exits before it is
-            /// READY, does not depend on where the success falls before the
-            /// instance's end: taken alone after `before` other events, or
-            /// waiting when its end (the exit, or an `openjd_fail` and then
-            /// the exit) is taken in the same poll.
+            /// READY, does not depend on where the success falls: taken
+            /// alone after `at` of the `others` events; waiting (`at` =
+            /// `others.len()`) when the first event of the instance's end
+            /// is taken in the same poll; or taken after that event
+            /// (`at` = `others.len() + 1`), once probing has stopped.
             #[test]
             fn the_reentry_decision_does_not_depend_on_where_a_probe_success_falls(
-                others in 0usize..4,
-                before in 0usize..4,
-                waiting: bool,
-                fail_line: bool,
+                others in proptest::collection::vec(any::<u8>(), 0..4),
+                at in 0usize..6,
+                end in prop_oneof![Just(End::Exit), Just(End::FailLine), Just(End::Deadline)],
             ) {
-                let before = before.min(others);
+                let at = at.min(others.len() + 1);
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -3016,26 +3069,41 @@ mod tests {
                     let dir = tempfile::tempdir().unwrap();
                     let session = crate::Session::new_for_test(dir.path().to_path_buf());
                     let (mut owner, tx) = probing_owner(&session, 2);
-                    // The probe's success at `before`, or with the end when
-                    // it waits.
-                    let alone = !waiting || before < others;
-                    for i in 0..=others {
-                        if i == before {
-                            if alone {
-                                owner.step(&tx, Raw::Probe(ProbeResult::Ok));
-                            } else {
-                                completed_probe(&mut owner);
-                            }
+                    for (i, n) in others.iter().enumerate() {
+                        if i == at {
+                            owner.step(&tx, Raw::Probe(ProbeResult::Ok));
                         }
-                        if i < others {
-                            owner.step(&tx, Raw::Event(Event::Nothing));
-                        }
+                        owner.step(&tx, other(*n));
                     }
-                    if fail_line {
-                        owner.step(&tx, Raw::Messages(vec![ActionMessage::Fail("broken".into())]));
+                    if at == others.len() {
+                        completed_probe(&mut owner);
                     }
-                    let first = exit(&mut owner, &tx, 1);
-                    prop_assert_eq!(first, Phase::Paused, "the instance whose probe succeeded");
+                    let ended = Raw::Reader(ReaderEvent::Ended(ReaderEnd {
+                        exit_code: Some(1),
+                        failed_to_run: None,
+                    }));
+                    let first = match end {
+                        End::Exit => ended,
+                        End::FailLine => Raw::Messages(vec![ActionMessage::Fail("broken".into())]),
+                        End::Deadline => Raw::Deadline,
+                    };
+                    let exits_later = !matches!(end, End::Exit);
+                    owner.step(&tx, first);
+                    if at > others.len() {
+                        owner.step(&tx, Raw::Probe(ProbeResult::Ok));
+                    }
+                    if exits_later {
+                        owner.step(
+                            &tx,
+                            Raw::Reader(ReaderEvent::Ended(ReaderEnd {
+                                exit_code: Some(1),
+                                failed_to_run: None,
+                            })),
+                        );
+                    }
+                    owner.step(&tx, Raw::Event(Event::CheckEnded));
+                    owner.step(&tx, Raw::Event(Event::DrainEnded));
+                    prop_assert_eq!(owner.core.phase, Phase::Paused, "the instance whose probe succeeded");
                     owner.step(&tx, Raw::Event(Event::PauseEnded));
                     launch_by_hand(&mut owner);
                     let second = exit(&mut owner, &tx, 1);
