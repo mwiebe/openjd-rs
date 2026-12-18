@@ -177,11 +177,15 @@ The rules:
    decision does not depend on when the runtime read the line (Template Schemas §4.6 item 4).
    A probe's success counts too when its result is waiting at the step that stops probing,
    such as the exit or an `openjd_fail` taken in the same poll (the owner polls the reader's
-   channel before the probe): `Act::StopProbing` polls the probe once before it drops it, and
-   the owner takes a result that is ready in a step of its own right after, through the same
-   translation as any probe result, so a success is a ready signal. A probe still running then
-   is dropped, and its `COMMAND` invocation canceled: the owner has not learned of a success
-   that comes later.
+   channel before the probe): `Act::StopProbing` polls the probe once before it drops it,
+   outside the task's cooperative budget (`take_ready_probe`, which the look at the probe
+   before a deadline uses too), and the owner takes a result that is ready in a step of its
+   own right after, through the same translation as any probe result, so a success is a ready
+   signal. A probe whose result has not reached the owner by then is dropped, and its
+   `COMMAND` invocation canceled, including one whose `onDaemonHealthCheck` process has
+   exited but whose driver has not yet sent the result: probing stops when the owner decides a
+   failure (rule F), takes the exit, or begins to stop the daemon, and a success counts once
+   the owner has learned of it.
 3. **Failure rule F**, for a failure decided while the instance runs (`openjd_fail`, the
    readiness timeout, `onDaemonRun`'s own timeout, UNHEALTHY): record the cause, cancel the
    instance with its cancelation method, stop probing; with no restarts left `Failed`, else a
@@ -443,8 +447,8 @@ at the production cap and against the helper's framer) and `src/action_filter.rs
 tests for the owner's state machine (one per rule, and a `proptest` property over random event
 sequences that checks its invariants and that `effective` agrees with the owner's next step),
 the owner stepped by hand with no process and no blocked runtime (a probe that has completed
-when the exit, or an `openjd_fail`, is taken in the same poll, and a `proptest` property that
-item 4's re-entry decision does not depend on where a probe's success falls before the
-instance's end),
+when the exit, or an `openjd_fail`, is taken in the same poll, also with the task's
+cooperative budget spent, and a `proptest` property that item 4's re-entry decision does not
+depend on where a probe's success falls: before the instance's end, at it, or after it),
 the states, the allocation, the pid slot, the line cap and the live redaction list. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
 the README's job-run list through `openjd run` on every platform.
