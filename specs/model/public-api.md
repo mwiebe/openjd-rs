@@ -606,9 +606,11 @@ resolvers. It rejects only a submission job creation rejects for every Job
 Parameter value, unless `ctx`'s evaluation budgets are exceeded only because
 an evaluation with a value unresolved counts both branches of an
 `if`/`else`, or, with `CONTROL_FLOW`, for an error that RFC 0011 Validation
-item 10 or RFC 0013 Validation item 11 has template validation report in a
-loop's body Step or its own expressions, such as its `until`, which job
-creation does not evaluate. Beyond that it is best effort: its errors are job
+item 10 or RFC 0013 Validation item 11 has template validation report
+whatever skips the field: in a Step's own fields whatever its `enableIf`, in
+a loop's body Steps, and in a loop's own expressions, such as its `until`,
+which job creation evaluates only for a Step it runs, or never at Job
+creation. Beyond that it is best effort: its errors are job
 creation's, with its messages and paths, where it can know them, and it
 may report fewer, name fewer Steps, or miss a check job creation makes. A
 known gap: a Step `let` binding or an aborting field that reads a Job

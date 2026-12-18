@@ -381,3 +381,263 @@ steps:
         ),
     );
 }
+
+/// A two-error report for `Submission`: `first` and `second`, each a whole
+/// `JobTemplate -> path:\n\tmessage`.
+fn two(first: &str, second: &str) -> String {
+    format!("Model validation error: 2 validation errors for Submission\n{first}\n{second}")
+}
+
+/// One error's `JobTemplate -> path:\n\tmessage` text.
+fn at(path: &str, message: &str) -> String {
+    format!("JobTemplate -> {path}:\n\t{message}")
+}
+
+/// `enableIf: "Job.EnvNames[<i>] == 'x'"`'s error at `path`.
+fn enable_if_error(path: &str, i: usize, len: usize) -> String {
+    at(
+        path,
+        &format!(
+            "could not be evaluated: {}",
+            out_of_bounds(i, len, &format!("Job.EnvNames[{i}] == 'x'"))
+        ),
+    )
+}
+
+/// A STRING range `[Job.EnvNames[<i>]]`'s error in Step `step`.
+fn range_error(step: usize, i: usize) -> String {
+    at(
+        &format!("steps[{step}] -> parameterSpace -> taskParameterDefinitions[0] -> range"),
+        &format!(
+            "String range expression: Index {i} out of bounds for list of length 1\n  \
+             [Job.EnvNames[{i}]]\n   ~~~~~~~~~~~~^~~"
+        ),
+    )
+}
+
+/// `let a = Job.EnvNames[5]`'s error in Step 0, with one attachment.
+fn let_a_error() -> String {
+    at(
+        "steps[0] -> let[0]",
+        "Invalid expression in let binding 'a': Index 5 out of bounds for list of length 1\n  \
+         a = Job.EnvNames[5]\n      ~~~~~~~~~~~~^~~",
+    )
+}
+
+/// The body of a Step `name` that aborts Job creation on a STRING range
+/// `[Job.EnvNames[<i>]]`, after `fields`.
+fn ranged(name: &str, fields: &str, i: usize) -> String {
+    format!(
+        "- name: {name}\n{fields}  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: T, \
+         type: STRING, range: \"{{{{ [Job.EnvNames[{i}]] }}}}\"}}\n  {RUN}\n"
+    )
+}
+
+/// Job creation stops at the first entry whose group fails, in dependency
+/// order, and reports that abort with every error it found before it: the
+/// Environments' errors, and the errors of the entries bound before it,
+/// their `let` bindings' and their Environment selections'. A Step whose
+/// Environment selection has an error fails at its enablement group, before
+/// its Task enumeration group, so its `parameterSpace` does not abort. A
+/// Step's `parameterSpace` that reads no failed `let` binding is evaluated
+/// before the binding is, and aborts. `Step.Name` in an entry's `enableIf`
+/// is the entry's name. A `parameterSpace` that reads a Job Parameter is
+/// left to job creation. `check_environment_templates` reports each the
+/// way `create_job` does.
+#[test]
+fn an_abort_is_reported_with_the_errors_job_creation_finds_before_it() {
+    let let_a = "  let: [\"a = Job.EnvNames[5]\"]\n  script: {actions: {onRun: {command: x, args: \
+                 [\"{{a}}\"]}}}\n";
+    let b_enable_if = "- name: B\n  enableIf: \"Job.EnvNames[6] == 'x'\"\n  script: {actions: \
+                       {onRun: {command: x}}}\n";
+    let rows: Vec<(String, String)> = vec![
+        // A failed `let` binding of an earlier entry.
+        (
+            format!("steps:\n- name: A\n{let_a}{b_enable_if}"),
+            two(
+                &let_a_error(),
+                &enable_if_error("steps[1] -> enableIf", 6, 1),
+            ),
+        ),
+        (
+            format!("steps:\n- name: A\n{let_a}{}", ranged("B", "", 6)),
+            two(&let_a_error(), &range_error(1, 6)),
+        ),
+        // A Job Environment's error.
+        (
+            format!(
+                "jobEnvironments:\n- name: JE\n  variables: {{V: \"{{{{ Job.EnvNames[9] }}}}\"}}\n\
+                 steps:\n{b_enable_if}"
+            ),
+            two(
+                &at(
+                    "jobEnvironments[0] -> variables -> V",
+                    "Failed to parse interpolation expression at [0, 21]. Index 9 out of \
+                     bounds for list of length 2\n  Job.EnvNames[9]\n  ~~~~~~~~~~~~^~~",
+                ),
+                &enable_if_error("steps[0] -> enableIf", 6, 2),
+            ),
+        ),
+        // An earlier entry's Step Environment `enableIf`.
+        (
+            format!(
+                "steps:\n- name: A\n  stepEnvironments:\n  - {{name: SE, enableIf: \
+                 \"Job.EnvNames[5] == 'x'\", variables: {{V: v}}}}\n  {RUN}\n{b_enable_if}"
+            ),
+            two(
+                &enable_if_error("steps[0] -> stepEnvironments[0] -> enableIf", 5, 1),
+                &enable_if_error("steps[1] -> enableIf", 6, 1),
+            ),
+        ),
+        // `A` depends on `B`, so `B` is bound first and A's `let` binding is
+        // never evaluated.
+        (
+            format!("steps:\n- name: A\n  dependencies: [{{dependsOn: B}}]\n{let_a}{b_enable_if}"),
+            one(
+                "steps[1] -> enableIf",
+                &format!(
+                    "could not be evaluated: {}",
+                    out_of_bounds(6, 1, "Job.EnvNames[6] == 'x'")
+                ),
+            ),
+        ),
+        (
+            format!(
+                "steps:\n- name: A\n  dependencies: [{{dependsOn: B}}]\n  hostRequirements:\n    \
+                 amounts: [{{name: amount.worker.gpu, min: \"{{{{ Job.EnvNames[5] }}}}\"}}]\n  \
+                 {RUN}\n{}",
+                ranged("B", "", 6)
+            ),
+            format!(
+                "Model validation error: 1 validation error for Submission\n{}",
+                range_error(1, 6)
+            ),
+        ),
+        // A's Environment selection fails it, so B aborts.
+        (
+            format!(
+                "steps:\n{}{}",
+                ranged("A", "  dependencies: [{environment: Nope}]\n", 6),
+                ranged("B", "", 7)
+            ),
+            two(
+                &at(
+                    "steps[0] -> dependencies[0] -> environment",
+                    "names Environment 'Nope', which is not a jobEnvironments entry of the Job \
+                     Template, and none of the attached Environment Templates \
+                     (EnvironmentTemplate[0]) defines it. The entry is required; set 'required: \
+                     false' if the Step can run without the Environment (Template Schemas \
+                     §3.2.1 item 2).",
+                ),
+                &range_error(1, 7),
+            ),
+        ),
+        // The range reads no `let` binding, so it aborts first.
+        (
+            format!(
+                "steps:\n{}",
+                ranged("A", "  let: [\"a = Job.EnvNames[5]\"]\n", 6)
+            ),
+            format!(
+                "Model validation error: 1 validation error for Submission\n{}",
+                range_error(0, 6)
+            ),
+        ),
+        (
+            format!("steps:\n- name: A\n  enableIf: \"Job.EnvNames[5] == Step.Name\"\n  {RUN}\n"),
+            one(
+                "steps[0] -> enableIf",
+                &format!(
+                    "could not be evaluated: {}",
+                    out_of_bounds(5, 1, "Job.EnvNames[5] == Step.Name")
+                ),
+            ),
+        ),
+        (
+            format!(
+                "parameterDefinitions:\n- {{name: X, type: INT, default: 3}}\nsteps:\n- name: A\n  \
+                 parameterSpace:\n    taskParameterDefinitions:\n    - {{name: T, type: INT, \
+                 range: \"1-{{{{Param.X}}}}\"}}\n  {RUN}\n- name: L\n  parameterSpace:\n    \
+                 taskParameterDefinitions:\n    - {{name: T, type: INT, range: \
+                 \"1-{{{{Param.X}}}}\"}}\n  loop:\n    maxIterations: 1\n    until: \
+                 \"Loop.Iteration >= 0\"\n    steps:\n    - name: S\n      {RUN}\n"
+            ),
+            "Ok []".to_string(),
+        ),
+    ];
+    for (body, expected) in &rows {
+        both_report(body, expected);
+    }
+}
+
+/// Job creation evaluates a top-level Step's Step Environments' `enableIf`s
+/// once for the Job when it does not evaluate the Step's group of
+/// `stepEnvironments` and `script` fields: when its `enableIf` is `false`,
+/// or reads a `Steps.*` value not known then.
+#[test]
+fn a_step_environments_enable_if_of_a_step_not_known_to_be_enabled_is_evaluated_once_for_the_job() {
+    let error = |step: usize| {
+        one(
+            &format!("steps[{step}] -> stepEnvironments[0] -> enableIf"),
+            "could not be evaluated: Index 5 out of bounds for list of length 1. Evaluated once \
+             for the Job, since the Step's stepEnvironments and script fields are not evaluated \
+             at Job creation, with the Step's let bindings and its Steps.*, Loop.* and RawLoop.* \
+             values unresolved.\n  Job.EnvNames[5] == 'x'\n  ~~~~~~~~~~~~^~~",
+        )
+    };
+    let step_environment =
+        "  stepEnvironments:\n  - {name: SE, enableIf: \"Job.EnvNames[5] == 'x'\", variables: \
+         {V: v}}\n";
+    both_report(
+        &format!(
+            "steps:\n- name: A\n  enableIf: \"len(Job.EnvNames) == 0\"\n{step_environment}  {RUN}\n"
+        ),
+        &error(0),
+    );
+    both_report(
+        &format!(
+            "steps:\n- name: P\n  outputVariables: [{{name: Go, type: BOOL}}]\n  {RUN}\n- name: \
+             A\n  dependencies: [{{dependsOn: P}}]\n  enableIf: \"Steps.P.Output.Go\"\n\
+             {step_environment}  {RUN}\n"
+        ),
+        &error(1),
+    );
+}
+
+/// Without an attached Environment Template, `Job.EnvNames` is `[]`, and
+/// both stages report for `JobTemplate`, with paths relative to it.
+#[test]
+fn without_attachments_both_stages_report_for_the_job_template() {
+    for (body, expected) in [
+        (
+            format!("steps:\n- name: A\n  enableIf: \"Job.EnvNames[0] == 'x'\"\n  {RUN}\n"),
+            format!(
+                "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> \
+                 enableIf:\n\tcould not be evaluated: {}",
+                out_of_bounds(0, 0, "Job.EnvNames[0] == 'x'")
+            ),
+        ),
+        (
+            format!(
+                "jobOutputDefinitions:\n- {{name: O, type: STRING, value: \"{{{{ Job.EnvNames[0] \
+                 }}}}\"}}\nsteps:\n- name: S\n  {RUN}\n"
+            ),
+            format!(
+                "Model validation error: 1 validation error for JobTemplate\n\
+                 jobOutputDefinitions[0] -> value:\n\tJob output 'O': {}",
+                out_of_bounds(0, 0, "Job.EnvNames[0]")
+            ),
+        ),
+    ] {
+        let jt = decode(&body);
+        let check = check_environment_templates(&jt, &[], &template_ctx(&jt)).unwrap_err();
+        assert_eq!(
+            check.to_string(),
+            expected,
+            "check_environment_templates, for:\n{body}"
+        );
+        let values = job_params_with(&jt, &[], &[]);
+        let created = create_job(&jt, &[], &values, &template_ctx(&jt)).unwrap_err();
+        assert_eq!(created.to_string(), expected, "create_job, for:\n{body}");
+    }
+}
