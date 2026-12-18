@@ -271,6 +271,33 @@ fn a_loop_without_control_flow_is_an_error_at_its_loop_field() {
     );
 }
 
+/// Without `CONTROL_FLOW` a loop's own expressions are not checked, so a
+/// loop whose `until` reads `Loop.Iteration` gets the one error at its
+/// `loop` field and none for the symbol, which only `CONTROL_FLOW` defines.
+#[test]
+fn a_loop_without_control_flow_gets_no_error_for_its_expressions() {
+    assert_errs(
+        &template_with(
+            "[EXPR]",
+            "",
+            &format!(
+                "- name: L
+  loop:
+    until: \"Loop.Iteration >= 1\"
+    maxIterations: 2
+    steps:
+      - name: W
+        {SCRIPT}
+"
+            ),
+        ),
+        &[(
+            "steps[0] -> loop",
+            "loop requires the CONTROL_FLOW extension (RFC 0013).",
+        )],
+    );
+}
+
 #[test]
 fn a_loop_has_no_step_fields() {
     for (field, value) in [
