@@ -59,7 +59,9 @@
 //! 3. **A Task that ends after its daemon exited** with no restarts left
 //!    fails, though the runtime was blocked across both.
 //! 4. **A probe result and a heartbeat deadline** ready at the same poll as
-//!    the exit, after a longer block.
+//!    the exit, after a longer block: a probe's success waiting when the
+//!    exit, or an `openjd_fail`, is taken still counts for item 4's
+//!    re-entry test.
 //! 5. **Floods** on both runtimes, beside `test_daemons`'s flood tests.
 //!
 //! The rule they test is in `specs/sessions/daemons.md` "Exit timing":
@@ -319,36 +321,34 @@ matrix_row!(readiness_deadline:
     readiness_deadline_x_first, readiness_deadline_exit_first, readiness_deadline_together);
 
 /// X = a `COMMAND` probe's success (the first probe, launched with the
-/// daemon, takes 1 s), for a daemon with a port and a restart. Exit first:
-/// the daemon was never READY, so the Environment is re-entered (two
-/// entries), not relaunched in place. The probe's result comes from the
-/// check's own task, which in `exit_first` ends after the daemon's exit
-/// and is woken after it, so that case does not put the two events at one
-/// poll of the task that decides; it is a control.
+/// daemon, takes 1 s), for a daemon with no restarts. Exit first: the
+/// daemon was never READY, so it is FAILED for an exit "before it was
+/// READY". (Whether the success then counts for item 4's re-entry test is
+/// the subject of section 4.) The probe's result comes from the check's
+/// own task, which in `exit_first` ends after the daemon's exit and is
+/// woken after it, so that case does not put the two events at one poll of
+/// the task that decides; it is a control.
 async fn command_probe_success(order: Order) {
     let root = TempDir::new().unwrap();
     let mut s = session(&root);
-    let env = with_max_restarts(
-        counting_entries(with_ports(
-            with_actions(
-                daemon_env(
-                    "Cache",
-                    &first_then(&format!("sleep {}; exit 3", order.exit_at()), "sleep 600"),
-                    serde_json::json!({ "type": "COMMAND", "readinessIntervalSeconds": 1 }),
-                ),
-                |a| a.on_daemon_health_check = Some(action(&format!("sleep {X_AT}"))),
-            ),
-            serde_json::json!([{ "name": "main" }]),
-        )),
-        "1",
+    let env = with_actions(
+        daemon_env(
+            "Cache",
+            &first_then(&format!("sleep {}; exit 3", order.exit_at()), "sleep 600"),
+            serde_json::json!({ "type": "COMMAND", "readinessIntervalSeconds": 1 }),
+        ),
+        |a| a.on_daemon_health_check = Some(action(&format!("sleep {X_AT}"))),
     );
     let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let t0 = start_time(&s).await;
     until(t0 + BLOCK_FROM).await;
     block_until(t0 + BLOCK_TO);
-    assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
-    assert_eq!(lines(&s, "enters.txt"), 2, "{order:?}: entries");
-    s.exit_environment(&id, None, false, None).await.unwrap();
+    let reason = failure_reason(&s, &id).await;
+    assert!(
+        reason.starts_with("onDaemonRun exited before it was READY (exit code: 3)"),
+        "{order:?}: {reason}"
+    );
+    let _ = s.exit_environment(&id, None, false, None).await;
     s.cleanup();
 }
 
@@ -968,11 +968,13 @@ async fn a_task_that_ends_after_its_daemon_exited_fails() {
 // ── 4. A probe result and a heartbeat deadline with the exit ────────
 
 /// A `COMMAND` probe's success (a 0.3 s check launched with the
-/// daemon) and the daemon's exit (at 0.5 s) are both taken after a 1.6 s
-/// block: the exit decides, so the daemon, which has a port and a restart
-/// and was never READY, is re-entered.
+/// daemon) and the daemon's exit (at 0.5 s) are both waiting after a 1.6 s
+/// block. The exit is taken first, so the daemon, which has a port and a
+/// restart, is not READY; but the probe of it succeeded, which counts for
+/// item 4's re-entry test whenever the runtime takes it, so the daemon is
+/// relaunched in place (one entry, two launches), not re-entered.
 #[tokio::test]
-async fn a_probe_result_ready_with_the_exit_is_not_taken() {
+async fn a_probe_success_waiting_at_the_exit_makes_it_a_relaunch() {
     let root = TempDir::new().unwrap();
     let mut s = session(&root);
     let env = with_max_restarts(
@@ -997,7 +999,54 @@ async fn a_probe_result_ready_with_the_exit_is_not_taken() {
     let t0 = start_time(&s).await;
     block_until(t0 + 1.6);
     assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
-    assert_eq!(lines(&s, "enters.txt"), 2);
+    assert_eq!(lines(&s, "enters.txt"), 1);
+    assert_eq!(lines(&s, "launches.txt"), 2);
+    let id = s.environments_entered()[0].clone();
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+}
+
+/// A `COMMAND` probe's success (a 0.3 s check launched with the daemon)
+/// and an `openjd_fail` the daemon prints at 0.5 s are both waiting after
+/// a 1.6 s block. The line is taken first and that instance is relaunched
+/// in place, as after any `openjd_fail`. The probe of it succeeded, so the
+/// next instance, which exits at once, before it is READY, is relaunched
+/// in place too (item 4), not re-entered: one entry, three launches.
+#[tokio::test]
+async fn a_probe_success_waiting_at_an_openjd_fail_counts_for_the_next_instance() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let daemon = "n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; \
+                  echo launch >> launches.txt; \
+                  case $n in \
+                    1) date +%s.%N > t0; sleep 0.5; echo 'openjd_fail: broken'; sleep 600;; \
+                    2) exit 1;; \
+                    *) sleep 600;; \
+                  esac";
+    let env = with_max_restarts(
+        counting_entries(with_ports(
+            with_actions(
+                daemon_env(
+                    "Cache",
+                    daemon,
+                    serde_json::json!({
+                        "type": "COMMAND",
+                        "readinessTimeoutSeconds": 30,
+                        "readinessIntervalSeconds": 1
+                    }),
+                ),
+                |a| a.on_daemon_health_check = Some(action("sleep 0.3")),
+            ),
+            serde_json::json!([{ "name": "main" }]),
+        )),
+        "2",
+    );
+    s.enter_environment(&env, None, None, None).await.unwrap();
+    let t0 = start_time(&s).await;
+    block_until(t0 + 1.6);
+    assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
+    assert_eq!(lines(&s, "enters.txt"), 1);
+    assert_eq!(lines(&s, "launches.txt"), 3);
     let id = s.environments_entered()[0].clone();
     s.exit_environment(&id, None, false, None).await.unwrap();
     s.cleanup();

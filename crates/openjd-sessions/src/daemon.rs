@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use openjd_expr::function_library::FunctionLibrary;
 use openjd_model::job::Action;
 use openjd_model::symbol_table::SymbolTable;
@@ -308,6 +309,8 @@ pub(crate) enum Act {
     StartProbing,
     /// Stop probing: stop the check driver (an invocation in flight is
     /// canceled with its own cancelation method) and drop the probe timers.
+    /// A probe whose result is already waiting is taken by the step that
+    /// follows instead of being dropped.
     StopProbing,
     /// Cancel `onDaemonRun` with its cancelation method.
     CancelInstance,
@@ -1156,6 +1159,9 @@ struct DaemonOwner {
     drain_ended_due: bool,
     /// Reader events taken in a row (see [`READER_STREAK`]).
     reader_streak: u32,
+    /// The result of a probe that had completed when probing stopped,
+    /// taken by the next step (see [`Act::StopProbing`]).
+    stopped_probe: Option<ProbeResult>,
 }
 
 /// An instance made before the step that launches it.
@@ -1218,6 +1224,7 @@ impl DaemonOwner {
             drain_ended_due: false,
             reader_streak: 0,
             held_event: None,
+            stopped_probe: None,
         }
     }
 
@@ -1667,6 +1674,12 @@ impl DaemonOwner {
         for act in acts {
             self.act(act);
         }
+        // A probe that had completed when this step stopped probing is
+        // taken now, before any other event: a success still counts for
+        // item 4's re-entry test, whatever else this step took.
+        if let Some(outcome) = self.stopped_probe.take() {
+            self.step(tx, Raw::Probe(outcome));
+        }
     }
 
     /// Turn a raw event into the core's, through the health check where it
@@ -1872,9 +1885,8 @@ impl DaemonOwner {
                 }
             }
             // A result taken outside Probing and Ready decides nothing; a
-            // success still counts for item 4's re-entry test. (A result
-            // still waiting when probing stops is dropped with the probe:
-            // open, see specs/sessions/daemons.md.)
+            // success still counts for item 4's re-entry test, also one
+            // that had completed when probing stopped (`Act::StopProbing`).
             _ if outcome == ProbeResult::Ok => Event::ReadySignal,
             _ => Event::Nothing,
         }
@@ -1890,8 +1902,15 @@ impl DaemonOwner {
                 }
             }
             Act::StopProbing => {
+                // A probe that has already completed is not dropped with
+                // the rest: its result is taken by the step that follows,
+                // so a success counts for item 4's re-entry test though the
+                // exit or an `openjd_fail` was taken before it. One still
+                // running is dropped (its `COMMAND` invocation canceled).
+                if let Some(outcome) = self.probe.take().and_then(|p| p.now_or_never()) {
+                    self.stopped_probe = Some(outcome);
+                }
                 self.check_stop.cancel();
-                self.probe = None;
                 self.next_probe = None;
                 self.heartbeat = None;
                 self.deadline = None;
@@ -2776,6 +2795,255 @@ mod tests {
             Supervision::Stopping
         );
         assert_eq!(effective(&snap, false, true, None), Supervision::Stopping);
+    }
+
+    /// The owner itself, stepped by hand with no process behind it and
+    /// nothing blocking the runtime: a probe that has completed but not yet
+    /// been taken when the owner takes the exit, or an `openjd_fail`, in the
+    /// same poll (the reader's branch of `next_raw` is polled before the
+    /// probe's). Item 4: its success still counts for the re-entry test.
+    mod owner {
+        use super::*;
+        use openjd_model::FormatString;
+        use proptest::prelude::*;
+
+        /// An owner of a daemon with a port, a `COMMAND` check and
+        /// `max_restarts` restarts, whose instance has been launched with no
+        /// process id (so the reader's end is its exit) and has spawned. The
+        /// Session lends its runner factory and cancel slot, and must outlive
+        /// the owner.
+        fn probing_owner(
+            session: &crate::Session,
+            max_restarts: u64,
+        ) -> (DaemonOwner, watch::Sender<DaemonSnapshot>) {
+            let spec = DaemonSpec {
+                environment: "Cache".into(),
+                run: ResolvedDaemonAction {
+                    name: RUN,
+                    action: Action {
+                        command: FormatString::new("true").unwrap(),
+                        args: None,
+                        timeout: None,
+                        cancelation: None,
+                    },
+                    symtab: Box::new(SymbolTable::new()),
+                    library: Arc::new(FunctionLibrary::new()),
+                },
+                check: None,
+                env_vars: HashMap::new(),
+                plan: HealthPlan {
+                    probe: ProbePlan::Command {
+                        readiness_interval: Duration::from_secs(1),
+                    },
+                    readiness_timeout: Duration::from_secs(30),
+                    health_interval: None,
+                    failure_threshold: 1,
+                },
+                max_restarts,
+                declares_ports: true,
+            };
+            let ctx = SupervisorContext {
+                session_id: "owner".into(),
+                session_tag: None,
+                runners: session.detached_runner_factory(),
+                parent_token: None,
+                earlier: Vec::new(),
+                changes: Arc::new(watch::channel(0).0),
+                failed: Arc::new(watch::channel(None).0),
+                main_cancel: session.cancel_handle(),
+                restarts_used: 0,
+                redactions: LiveRedactions::default(),
+            };
+            let core = Core::new(RUN, max_restarts, true, 0);
+            let (tx, _) = watch::channel(DaemonSnapshot {
+                epoch: 0,
+                core: core.clone(),
+                pid: None,
+            });
+            let (_kill_tx, kill_rx) = mpsc::unbounded_channel();
+            let mut owner = DaemonOwner::new(
+                spec,
+                ctx,
+                core,
+                Controls {
+                    exiting: CancellationToken::new(),
+                    stop: CancellationToken::new(),
+                    parent: CancellationToken::new(),
+                    kill_rx,
+                },
+                Arc::new(Mutex::new(DaemonSlots::default())),
+                Arc::new(AtomicBool::new(false)),
+            );
+            launch_by_hand(&mut owner);
+            (owner, tx)
+        }
+
+        /// Launch the next instance in the core only (the owner's
+        /// `SpawnReader` would start a process), and let it spawn.
+        fn launch_by_hand(owner: &mut DaemonOwner) {
+            assert_eq!(owner.core.phase, Phase::Pending);
+            owner.core.step(
+                Event::Launch {
+                    has_pid: false,
+                    has_check: true,
+                },
+                None,
+            );
+            owner.core.step(Event::Spawned, None);
+            assert_eq!(owner.core.phase, Phase::Probing);
+        }
+
+        /// A probe of the current instance that has succeeded and waits to
+        /// be taken.
+        fn completed_probe(owner: &mut DaemonOwner) {
+            owner.probe = Some(Box::pin(std::future::ready(ProbeResult::Ok)));
+        }
+
+        /// The reader's end with `code`, then the ends of the check and the
+        /// drain: the instance is then re-entered or paused for a relaunch.
+        fn exit(owner: &mut DaemonOwner, tx: &watch::Sender<DaemonSnapshot>, code: i32) -> Phase {
+            owner.step(
+                tx,
+                Raw::Reader(ReaderEvent::Ended(ReaderEnd {
+                    exit_code: Some(code),
+                    failed_to_run: None,
+                })),
+            );
+            owner.step(tx, Raw::Event(Event::CheckEnded));
+            owner.step(tx, Raw::Event(Event::DrainEnded));
+            owner.core.phase
+        }
+
+        /// The probe had succeeded when the exit was taken: relaunched in
+        /// place, not re-entered, and the probe is not taken twice.
+        #[tokio::test]
+        async fn a_completed_probe_taken_with_the_exit_counts() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            completed_probe(&mut owner);
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Paused);
+            assert!(owner.core.ready_since_entry && owner.core.was_ready);
+            assert!(owner.probe.is_none() && owner.stopped_probe.is_none());
+        }
+
+        /// The probe had succeeded when an `openjd_fail` was taken: that
+        /// instance is relaunched in place in any case, and the success
+        /// makes the next one, which exits before it is READY, a relaunch
+        /// in place too.
+        #[tokio::test]
+        async fn a_completed_probe_taken_with_an_openjd_fail_counts_for_the_next_instance() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 2);
+            completed_probe(&mut owner);
+            owner.step(
+                &tx,
+                Raw::Messages(vec![ActionMessage::Fail("broken".into())]),
+            );
+            assert_eq!(owner.core.phase, Phase::Failing);
+            assert!(owner.core.ready_since_entry);
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Paused);
+            owner.step(&tx, Raw::Event(Event::PauseEnded));
+            launch_by_hand(&mut owner);
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Paused);
+        }
+
+        /// A probe still running when probing stops is dropped: the
+        /// instance, never READY, is re-entered.
+        #[tokio::test]
+        async fn a_probe_still_running_at_the_exit_is_dropped() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            owner.probe = Some(Box::pin(std::future::pending()));
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Reenter);
+            assert!(owner.probe.is_none() && !owner.core.ready_since_entry);
+        }
+
+        /// A probe success taken after probing stopped (here, once an
+        /// `openjd_fail` canceled the instance) makes nothing READY and
+        /// counts for item 4's re-entry test.
+        #[tokio::test]
+        async fn a_late_probe_success_is_a_ready_signal() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            owner.step(
+                &tx,
+                Raw::Messages(vec![ActionMessage::Fail("broken".into())]),
+            );
+            assert!(!owner.core.ready_since_entry);
+            owner.step(&tx, Raw::Probe(ProbeResult::Ok));
+            assert_eq!(owner.core.phase, Phase::Failing);
+            assert!(owner.core.ready_since_entry && !owner.core.was_ready);
+        }
+
+        /// A failed probe taken at the exit decides nothing.
+        #[tokio::test]
+        async fn a_completed_failed_probe_at_the_exit_decides_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            owner.probe = Some(Box::pin(std::future::ready(ProbeResult::Failed(
+                "no".into(),
+            ))));
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Reenter);
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(256))]
+
+            /// Item 4's re-entry decision, for the instance whose probe
+            /// succeeded and for a later instance that exits before it is
+            /// READY, does not depend on where the success falls before the
+            /// instance's end: taken alone after `before` other events, or
+            /// waiting when its end (the exit, or an `openjd_fail` and then
+            /// the exit) is taken in the same poll.
+            #[test]
+            fn the_reentry_decision_does_not_depend_on_where_a_probe_success_falls(
+                others in 0usize..4,
+                before in 0usize..4,
+                waiting: bool,
+                fail_line: bool,
+            ) {
+                let before = before.min(others);
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let dir = tempfile::tempdir().unwrap();
+                    let session = crate::Session::new_for_test(dir.path().to_path_buf());
+                    let (mut owner, tx) = probing_owner(&session, 2);
+                    // The probe's success at `before`, or with the end when
+                    // it waits.
+                    let alone = !waiting || before < others;
+                    for i in 0..=others {
+                        if i == before {
+                            if alone {
+                                owner.step(&tx, Raw::Probe(ProbeResult::Ok));
+                            } else {
+                                completed_probe(&mut owner);
+                            }
+                        }
+                        if i < others {
+                            owner.step(&tx, Raw::Event(Event::Nothing));
+                        }
+                    }
+                    if fail_line {
+                        owner.step(&tx, Raw::Messages(vec![ActionMessage::Fail("broken".into())]));
+                    }
+                    let first = exit(&mut owner, &tx, 1);
+                    prop_assert_eq!(first, Phase::Paused, "the instance whose probe succeeded");
+                    owner.step(&tx, Raw::Event(Event::PauseEnded));
+                    launch_by_hand(&mut owner);
+                    let second = exit(&mut owner, &tx, 1);
+                    prop_assert_eq!(second, Phase::Paused, "a later instance never READY");
+                    Ok(())
+                })?;
+            }
+        }
     }
 
     mod property {
