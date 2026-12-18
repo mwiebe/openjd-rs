@@ -468,3 +468,40 @@ steps:
         decode_env(v, v).unwrap_or_else(|e| panic!("{v} should decode: {e}"));
     }
 }
+
+/// A loop's `maxIterations` (CONTROL_FLOW, RFC 0013) is an `<integer>` too,
+/// and a number outside the 64-bit range is refused at decode, before its
+/// 1 to 1,000 bound is checked, with the loop's name.
+#[test]
+fn loop_max_iterations_outside_the_range_is_refused() {
+    for (v, m) in OUTSIDE {
+        let template = format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: T
+steps:
+- name: L
+  loop:
+    maxIterations: {v}
+    until: 'Loop.Iteration >= 0'
+    steps:
+    - name: S
+      script:
+        actions:
+          onRun: {{command: foo}}
+"
+        );
+        let err = decode_job_template(
+            yaml_val(&template),
+            Some(&["EXPR", "ENV_PARAMS", "CONTROL_FLOW"]),
+            &CallerLimits::default(),
+        )
+        .map(|_| ())
+        .expect_err(&format!("expected a refusal for:\n{template}"));
+        assert_eq!(
+            err.to_string(),
+            format!("{PREFIX}steps[0]: loop 'L': {m}"),
+            "for:\n{template}"
+        );
+    }
+}

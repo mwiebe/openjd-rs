@@ -2309,6 +2309,25 @@ pub(crate) struct ForJobStep<'a> {
     pub(crate) remaining_evaluated: bool,
 }
 
+impl<'a> ForJobStep<'a> {
+    /// The Step `sr`, with its state `state`, whose Environment selection
+    /// and group of `stepEnvironments` and `script` fields job creation
+    /// does not apply or evaluate, such as a body Step.
+    pub(crate) fn of_unapplied(
+        sr: &crate::template::StepTemplateRef<'a>,
+        state: &'a StepState<'_>,
+    ) -> Self {
+        Self {
+            template: sr.step,
+            index: state.index,
+            location: steps_scope::StepLocation::of(sr),
+            path: &state.path,
+            applied: false,
+            remaining_evaluated: false,
+        }
+    }
+}
+
 /// With `CONTROL_FLOW` (Template Schemas §4 `CONTROL_FLOW` rule 3, RFC 0011
 /// `<Environment>` item 3): ENV_PARAMS's evaluation once for the Job of an
 /// Environment's `enableIf` (§4 item 6), made at job creation after the
@@ -2348,17 +2367,32 @@ pub(crate) fn evaluate_enable_ifs_for_job_with_control_flow(
         );
     }
     for step in steps.iter().filter(|s| !s.remaining_evaluated) {
-        evaluate_step_environment_enable_ifs_once_for_job(
-            sub,
-            envs,
-            step.template,
-            step.index,
-            step.path,
-            || Some(control_flow_step_scope(sub, step)),
-            CONTROL_FLOW_STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
-            staged,
-        );
+        evaluate_step_environment_enable_ifs_for_job_with_control_flow(sub, envs, step, staged);
     }
+}
+
+/// With `CONTROL_FLOW`, the evaluation once for the Job of the Step
+/// Environments' `enableIf`s of `step`, a Step whose group of
+/// `stepEnvironments` and `script` fields job creation does not evaluate
+/// ([`evaluate_enable_ifs_for_job_with_control_flow`]), in the scope
+/// [`control_flow_step_scope`] gives. `check_environment_templates` makes
+/// it for each body Step, which job creation never evaluates that group of.
+pub(crate) fn evaluate_step_environment_enable_ifs_for_job_with_control_flow(
+    sub: &Submission<'_>,
+    envs: &Environments<'_>,
+    step: &ForJobStep<'_>,
+    staged: &mut StagedErrors,
+) {
+    evaluate_step_environment_enable_ifs_once_for_job(
+        sub,
+        envs,
+        step.template,
+        step.index,
+        step.path,
+        || Some(control_flow_step_scope(sub, step)),
+        CONTROL_FLOW_STEP_ENABLE_IF_FOR_THE_JOB_NOTE,
+        staged,
+    );
 }
 
 /// The scope of `step`'s Step Environments' `enableIf` in the evaluation
