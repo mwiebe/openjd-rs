@@ -626,6 +626,37 @@ fn an_abort_is_reported_alone_and_is_one_job_creation_reports() {
     for (body, check, create) in &rows {
         abort_reported(body, None, check, create);
     }
+    // A Job Environment's `enableIf`, evaluated for B in B's Environment
+    // selection, fails B's enablement group before its range is evaluated.
+    both_report(
+        &format!(
+            "jobEnvironments:\n- name: JE\n  enableIf: \"Job.EnvNames[9] == 'x'\"\n  variables: \
+             {{V: v}}\nsteps:\n{}",
+            ranged("B", "", 6)
+        ),
+        &one(
+            "jobEnvironments[0] -> enableIf",
+            "could not be evaluated: Index 9 out of bounds for list of length 2. Evaluated for \
+             Step 'B'.\n  Job.EnvNames[9] == 'x'\n  ~~~~~~~~~~~~^~~",
+        ),
+    );
+    // A top-level Step's Step Environment error is its own, beside a loop's
+    // body Step, whose step 6 errors are dropped.
+    both_report(
+        &format!(
+            "steps:\n- name: A\n  stepEnvironments:\n  - {{name: SE, enableIf: \
+             \"Job.EnvNames[5] == 'x'\", variables: {{V: v}}}}\n  {RUN}\n- name: L\n  loop:\n    \
+             maxIterations: 1\n    until: \"Loop.Iteration >= 0\"\n    steps:\n    - name: S\n      \
+             {RUN}\n"
+        ),
+        &one(
+            "steps[0] -> stepEnvironments[0] -> enableIf",
+            &format!(
+                "could not be evaluated: {}",
+                out_of_bounds(5, 1, "Job.EnvNames[5] == 'x'")
+            ),
+        ),
+    );
     both_report(
         &format!(
             "parameterDefinitions:\n- {{name: X, type: INT, default: 3}}\nsteps:\n- name: A\n  \
@@ -675,6 +706,22 @@ fn a_failed_let_binding_stops_its_step_in_the_group_that_reads_it() {
         ),
         &hr_error,
     );
+    // The range reads `b`, which does not read the failed `a`, before or
+    // after it, so the host selection group is reached.
+    for lets in [
+        "[\"a = Job.EnvNames[5]\", \"b = 'k'\"]",
+        "[\"b = 'k'\", \"a = Job.EnvNames[5]\"]",
+    ] {
+        both_report(
+            &format!(
+                "steps:\n- name: A\n  let: {lets}\n  parameterSpace:\n    \
+                 taskParameterDefinitions:\n    - {{name: T, type: STRING, range: \"{{{{ [b] \
+                 }}}}\"}}\n{hr}  script: {{actions: {{onRun: {{command: x, args: \
+                 [\"{{{{a}}}}\"]}}}}}}\n"
+            ),
+            &hr_error,
+        );
+    }
 }
 
 /// With CONTROL_FLOW a top-level Step's own and its Environments' host
@@ -723,7 +770,32 @@ fn a_host_requirements_conflict_is_an_abort() {
                 "steps:\n{}- name: B\n{windows}  {RUN}\n",
                 ranged("A", "", 6)
             ),
-            range.clone(),
+            range,
+        ),
+        // A's failed `let` binding is read only by its remaining group, after
+        // its host selection group, so A's conflict aborts first, with B
+        // bound after it.
+        (
+            format!(
+                "steps:\n- name: A\n  let: [\"c = Job.EnvNames[3]\"]\n{windows}  script: \
+                 {{actions: {{onRun: {{command: x, args: [\"{{{{c}}}}\"]}}}}}}\n- name: B\n  \
+                 dependencies: [{{dependsOn: A}}]\n{windows}  {RUN}\n"
+            ),
+            conflict(0, "A"),
+        ),
+        // A range that reads the failed binding stops A in its Task
+        // enumeration group, before its host requirements are combined.
+        (
+            format!(
+                "steps:\n- name: A\n  let: [\"c = Job.EnvNames[3]\"]\n  parameterSpace:\n    \
+                 taskParameterDefinitions:\n    - {{name: T, type: STRING, range: \"{{{{ [c] \
+                 }}}}\"}}\n{windows}  {RUN}\n"
+            ),
+            one(
+                "steps[0] -> let[0]",
+                "Invalid expression in let binding 'c': Index 3 out of bounds for list of \
+                 length 1\n  c = Job.EnvNames[3]\n      ~~~~~~~~~~~~^~~",
+            ),
         ),
     ] {
         let (check, created) = check_and_create_with(&body, &linux);
@@ -802,4 +874,46 @@ fn without_attachments_both_stages_report_for_the_job_template() {
         let created = create_job(&jt, &[], &values, &template_ctx(&jt)).unwrap_err();
         assert_eq!(created.to_string(), expected, "create_job, for:\n{body}");
     }
+}
+
+/// With CONTROL_FLOW, job creation evaluates an Environment's `enableIf`
+/// once for the Job when no Step whose Environment selection it makes then
+/// evaluated it: here the only Step is known to be disabled. A failure
+/// fails Job creation, before the job outputs are evaluated.
+#[test]
+fn an_environment_enable_if_no_applied_step_evaluates_is_evaluated_once_for_the_job() {
+    let note = "Evaluated once for the Job, since no Step whose Environment selection is made \
+                at Job creation evaluated it, with every Env.Param.* and Env.RawParam.* \
+                unresolved.";
+    let disabled = "steps:\n- name: A\n  enableIf: \"len(Job.EnvNames) > 100\"\n  script: \
+                    {actions: {onRun: {command: x}}}\n";
+    both_report(
+        &format!(
+            "jobEnvironments:\n- name: JE\n  enableIf: \"Job.EnvNames[5] == 'x'\"\n  variables: \
+             {{V: v}}\n{disabled}"
+        ),
+        &one(
+            "jobEnvironments[0] -> enableIf",
+            &format!(
+                "could not be evaluated: Index 5 out of bounds for list of length 2. {note}\n  \
+                 Job.EnvNames[5] == 'x'\n  ~~~~~~~~~~~~^~~"
+            ),
+        ),
+    );
+    let failing_enable_if = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: Ei\n  enableIf: \"Job.EnvNames[9] == 'x'\"\n  \
+         variables: {{V: v}}\n"
+    ));
+    let body = format!(
+        "jobOutputDefinitions: [{{name: O, type: STRING, value: \"{{{{ Job.EnvNames[5] \
+         }}}}\"}}]\n{disabled}"
+    );
+    let (check, created) = check_and_create_with(&body, &failing_enable_if);
+    let expected = format!(
+        "Model validation error: 1 validation error for Submission\nEnvironmentTemplate[0] -> \
+         environment -> enableIf:\n\tcould not be evaluated: Index 9 out of bounds for list of \
+         length 1. {note}\n  Job.EnvNames[9] == 'x'\n  ~~~~~~~~~~~~^~~"
+    );
+    assert_eq!(check, expected, "check_environment_templates, for:\n{body}");
+    assert_eq!(created, expected, "create_job, for:\n{body}");
 }

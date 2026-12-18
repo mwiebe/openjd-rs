@@ -1522,22 +1522,24 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   never evaluates `until`, which is evaluated only at an iteration boundary;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
-  job creation, it leaves the Step uninstantiable: none of the later steps' errors is reported for
-  it. Without `CONTROL_FLOW`, for the other Steps only the Validation errors and step 2's are; with
-  it, a failed `let` binding fails only its own Step's group, as at job creation, and the other
-  Steps go on. Its own `hostRequirements`, when every item reads only the known scope, are resolved
-  by job creation's resolver, and its `parameterSpace`, when every range does, each whole, so that
-  its errors and which of them comes first are job creation's; a failure there is the abort job
-  creation returns, alone without `CONTROL_FLOW` (see the next item for it). With `CONTROL_FLOW`
-  they are taken in the order and with the paths of step input binding at job creation: the
-  `parameterSpace` (the Task enumeration group) before the `hostRequirements` (the host selection
-  group), a range error at `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` and
-  a requirement's at its item. Job creation's groups each evaluate the `let` bindings their fields
-  read first, and a binding that fails stops the Step in that group, so beside a failed binding the
-  `parameterSpace` is still evaluated when it reads none from the failed one on, and the
-  `hostRequirements` when the `parameterSpace` reads none either (those bindings are not evaluated
-  here, so one of them may fail). One with an item that reads anything else is left to job
-  creation, a known item beside it included;
+  job creation, without `CONTROL_FLOW` it leaves the Step uninstantiable: none of the later steps'
+  errors is reported for it, and for the other Steps only the Validation errors and step 2's are.
+  With `CONTROL_FLOW` a failed `let` binding fails only the group of its Step that evaluates it, as
+  at job creation, so the Step's Environment selection is still made, the bindings after it that
+  read no failed one are still evaluated, and the other Steps go on. Its own `hostRequirements`,
+  when every item reads only the known scope, are resolved by job creation's resolver, and its
+  `parameterSpace`, when every range does, each whole, so that its errors and which of them comes
+  first are job creation's; a failure there is the abort job creation returns, alone without
+  `CONTROL_FLOW` (see the next item for it). With `CONTROL_FLOW` they are taken in the order and
+  with the paths of step input binding at job creation: the `parameterSpace` (the Task enumeration
+  group) before the `hostRequirements` (the host selection group), a range error at `steps[i] ->
+  parameterSpace -> taskParameterDefinitions[k] -> range` and a requirement's at its item. Job
+  creation's groups each evaluate the `let` bindings their fields read first, directly or through
+  another binding, and a binding that fails stops the Step in that group, so beside a failed
+  binding the `parameterSpace` is still evaluated when it reads no failed binding, and the
+  `hostRequirements`, and the Step's combined host requirements (step 8), when neither the
+  `parameterSpace` nor they do. One with an item that reads anything else is left to job creation,
+  a known item beside it included;
 - with `CONTROL_FLOW`, each top-level entry, before its Steps' fields: its `enableIf`, a Step's or
   a loop's, when it reads only the entry's known scope (`Job.EnvNames` and `Step.Name`, the entry's
   name), is evaluated by job creation's evaluator, and so is a loop's `parameterSpace` (its strand
@@ -1582,22 +1584,24 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   winner only where it is certain. An Environment's own `enableIf` that job creation evaluates once
   for the Job (no Step evaluates it) is evaluated so here too, by job creation's evaluator, only
   where it is certain that no Step evaluates it at job creation (each Step that is not stopped
-  certainly does not consider the Environment, or declines it) and it reads nothing but
-  `Job.EnvNames` and the Environment's own `Env.*` values; and so is a stopped Step's Step
-  Environment's, where it reads nothing but what the Step's known scope binds, its `let` bindings
-  unresolved as at job creation. Where that is not certain, job creation's message would be the
-  per-Step one, so nothing is reported. With `CONTROL_FLOW`, this step reports no error in a loop's
-  body Step's Step Environments' `enableIf`s: job creation never evaluates the body Step's
-  `stepEnvironments`, so it evaluates them once for the Job (Template Schemas §4 `CONTROL_FLOW`
-  rule 3), and that evaluation, with its note, is made here instead, where the `enableIf` reads
-  nothing but what the body Step's known scope binds. It is made too for a top-level Step not known
-  to be enabled, whose step 6 errors are not reported: job creation evaluates that Step's
-  `stepEnvironments` only once its `enableIf` is decided `true` at Job creation, and evaluates them
-  once for the Job otherwise, so where it is decided `true` job creation reports the error in the
-  Step's own form, without the note. An unreachable attachment's parameters without a `default`
-  ([Unreachable attachments](#attached-environment-templates)) are reported where it applies to a
-  Step that is not stopped, which does not depend on its own `enableIf` (§3.2 constraint 7): where
-  step 4 alone certainly enters it, it applies, even where step 6 leaves it `NotKnown`;
+  certainly does not consider the Environment, or declines it, or, with `CONTROL_FLOW`, is one
+  whose Environment selection job creation does not make at Job creation: a loop's body Step, or a
+  Step whose `enableIf` is known to be `false`) and it reads nothing but `Job.EnvNames` and the
+  Environment's own `Env.*` values; and so is a stopped Step's Step Environment's, where it reads
+  nothing but what the Step's known scope binds, its `let` bindings unresolved as at job creation.
+  Where that is not certain, job creation's message would be the per-Step one, so nothing is
+  reported. With `CONTROL_FLOW`, this step reports no error in a loop's body Step's Step
+  Environments' `enableIf`s: job creation never evaluates the body Step's `stepEnvironments`, so it
+  evaluates them once for the Job (Template Schemas §4 `CONTROL_FLOW` rule 3), and that evaluation,
+  with its note, is made here instead, where the `enableIf` reads nothing but what the body Step's
+  known scope binds. It is made too for a top-level Step not known to be enabled, whose step 6
+  errors are not reported: job creation evaluates that Step's `stepEnvironments` only once its
+  `enableIf` is decided `true` at Job creation, and evaluates them once for the Job otherwise, so
+  where it is decided `true` job creation reports the error in the Step's own form, without the
+  note. An unreachable attachment's parameters without a `default` ([Unreachable
+  attachments](#attached-environment-templates)) are reported where it applies to a Step that is
+  not stopped, which does not depend on its own `enableIf` (§3.2 constraint 7): where step 4 alone
+  certainly enters it, it applies, even where step 6 leaves it `NotKnown`;
 - step 7: the value checks are reported for each Environment certainly `Entered`, and the
   single-layer rule counts the Environments and Step Environments certainly entered, with the
   layer function template validation and job creation share (`wrap_layers_of_documents`), so this
@@ -1647,16 +1651,15 @@ One known gap: a field that reads a Job Parameter and fails for some or every al
 the errors it reports later or drops on the abort, which `check_environment_templates`, which
 cannot tell, still reports.
 
-With `CONTROL_FLOW` it reports fewer errors than job creation, or other forms of them, in these
-cases:
+With `CONTROL_FLOW` it reports fewer errors than job creation, more, or other forms of them, in
+these cases:
 
 - beside an abort it reports only the abort (above);
 - of a Step's `let` bindings it reports every one that fails, with the Step's carried-forward
   errors, where job creation reports only those of the first group that fails;
-- an Environment's `enableIf` that job creation evaluates once for the Job because no Step whose
-  Environment selection it makes then evaluates it (every Step disabled, or failed at its
-  enablement group) is evaluated here only where no Step may evaluate it, so with every Step known
-  to be disabled it is not;
+- a Step Environment's `enableIf` of a Step whose Environment selection fails is reported in the
+  Step's own form, where job creation, which then evaluates it once for the Job, adds that
+  evaluation's note;
 - a loop's `maxIterations`, `initial` values and first `while` keep template validation's
   messages, where job creation's are its evaluator's.
 

@@ -612,7 +612,9 @@ a loop's body Steps, and in a loop's own expressions, such as its `until`,
 which job creation evaluates only for a Step it runs, or never at Job
 creation. Beyond that it is best effort: its errors are job
 creation's, with its messages and paths, where it can know them, and it
-may report fewer, name fewer Steps, or miss a check job creation makes. A
+may report fewer, name fewer Steps, or miss a check job creation makes (with
+`CONTROL_FLOW`, job-creation.md lists where it reports fewer, more, or other
+forms of them). A
 known gap: a Step `let` binding or an aborting field that reads a Job
 Parameter and fails for some or every allowed value hides, at job
 creation, errors that `check_environment_templates` still reports. Its error is
