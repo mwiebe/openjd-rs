@@ -136,11 +136,11 @@ impl StagedErrors {
             })
     }
 
-    /// Drop the errors filed under `stage` for Step `step` at a position
-    /// from `from` on.
-    pub(crate) fn drop_positions_from(&mut self, stage: Stage, step: usize, from: usize) {
+    /// Keep only the errors filed under the keys `(stage, step, at)` for
+    /// which `keep` holds.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(Stage, usize, usize) -> bool) {
         self.buckets
-            .retain(|&(st, s, at), _| !(st == stage && s == step && at >= from));
+            .retain(|&(stage, step, at), _| keep(stage, step, at));
     }
 
     /// Drop every error filed under a stage after `stage`.
@@ -230,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_positions_from_drops_one_steps_positions_of_one_stage_only() {
+    fn retain_keeps_the_keys_it_is_told_to() {
         let mut staged = StagedErrors::default();
         staged.at(Stage::Step6, 0, 1).add(&[], "6/0/1");
         staged.at(Stage::Step6, 0, 2).add(&[], "6/0/2 dropped");
@@ -238,7 +238,7 @@ mod tests {
         staged.at(Stage::Step6, 1, 2).add(&[], "6/1/2");
         staged.at(Stage::Step5, 0, 2).add(&[], "5/0/2");
         staged.at(Stage::Step7, 0, 2).add(&[], "7/0/2");
-        staged.drop_positions_from(Stage::Step6, 0, 2);
+        staged.retain(|stage, step, at| !(stage == Stage::Step6 && step == 0 && at >= 2));
         assert_eq!(
             messages(staged, "M"),
             "Model validation error: 4 validation errors for M\nM: 5/0/2\nM: 6/0/1\nM: 6/1/2\n\
