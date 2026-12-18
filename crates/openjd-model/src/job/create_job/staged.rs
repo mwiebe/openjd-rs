@@ -143,6 +143,24 @@ impl StagedErrors {
             .retain(|&(stage, step, at), _| keep(stage, step, at));
     }
 
+    /// The errors filed under `stage`, Step `step` and position `at`,
+    /// taken out.
+    pub(crate) fn take(&mut self, stage: Stage, step: usize, at: usize) -> ValidationErrors {
+        self.buckets.remove(&(stage, step, at)).unwrap_or_default()
+    }
+
+    /// Whether an error is filed for Step `step` under a key `(stage, step,
+    /// at)` for which `counts(stage, at)` holds.
+    pub(crate) fn has_errors_for_step(
+        &self,
+        step: usize,
+        mut counts: impl FnMut(Stage, usize) -> bool,
+    ) -> bool {
+        self.buckets
+            .iter()
+            .any(|(&(stage, s, at), errors)| s == step && !errors.is_empty() && counts(stage, at))
+    }
+
     /// Drop every error filed under a stage after `stage`.
     pub(crate) fn discard_after(&mut self, stage: Stage) {
         self.buckets.retain(|(s, _, _), _| *s <= stage);
