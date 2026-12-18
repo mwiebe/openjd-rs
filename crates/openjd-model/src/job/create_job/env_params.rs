@@ -2071,7 +2071,12 @@ impl KnownInputs {
 /// ([`Submission::known`]) one is evaluated for the Job only where
 /// `no_step_evaluates(c)`, that is, where it is certain that no Step
 /// evaluates it at job creation either, and it reads only `Job.EnvNames`
-/// and its Environment's own values; job creation passes `|_| true`.
+/// and its Environment's own values; job creation passes `|_| true`. With
+/// `CONTROL_FLOW` that evaluation is made, as job creation makes it, unless
+/// a Step that `may_apply` names evaluated it: one whose Environment
+/// selection job creation may apply then (job creation makes this
+/// evaluation itself, [`evaluate_enable_ifs_for_job_with_control_flow`],
+/// and passes `|_| true`).
 ///
 /// With `CONTROL_FLOW`, a failed `enableIf` is reported once for each Step,
 /// as part of that Step's Environment selection (RFC 0011 `<Environment>`
@@ -2080,6 +2085,7 @@ pub(crate) fn report_enable_if_errors(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
     no_step_evaluates: impl Fn(usize) -> bool,
+    may_apply: impl Fn(&str) -> bool,
     staged: &mut StagedErrors,
 ) {
     // By the first Step of each name, which with CONTROL_FLOW includes a
@@ -2111,7 +2117,7 @@ pub(crate) fn report_enable_if_errors(
         let errors = staged.at(Stage::Step6, NO_SINGLE_INDEX, c);
         if for_the_job && sub.control_flow {
             de.evaluate_enable_if_for_job_unless(
-                |_| true,
+                &may_apply,
                 base,
                 ctx,
                 CONTROL_FLOW_ENABLE_IF_FOR_THE_JOB_NOTE,

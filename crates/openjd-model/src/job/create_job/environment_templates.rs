@@ -22,7 +22,7 @@
 //! ([`SubmissionWarning`]); [`known_environment_statuses`] gives the
 //! statuses it knows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::error::{path_field, path_to_string, ModelError, PathElement, ValidationErrors};
 use crate::job;
@@ -717,7 +717,9 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// expressions, such as its `until`, which job creation evaluates only for
 /// a Step it runs, or never at Job creation. Beyond that it is best effort:
 /// its errors are job creation's where it can know them, and it may report fewer, name fewer
-/// Steps, or miss a check job creation makes. A known gap: a Step `let`
+/// Steps, or miss a check job creation makes (with CONTROL_FLOW,
+/// `specs/model/job-creation.md` lists where it reports fewer, more, or
+/// other forms of them). A known gap: a Step `let`
 /// binding or an aborting field that reads a Job Parameter and fails for
 /// some or every allowed value hides, at job creation, errors this still
 /// reports. Each attachment's label must name its document unambiguously, as at job creation. `ctx` supplies the
@@ -858,35 +860,38 @@ fn known_steps(
     // in template order.
     let mut entry_aborts: Vec<Option<EntryAbort>> =
         (0..job_template.steps.len()).map(|_| None).collect();
+    // With CONTROL_FLOW, each entry whose `enableIf` is known to be `false`.
+    let mut entry_disabled = vec![false; job_template.steps.len()];
     if sub.control_flow && wanted == Wanted::Errors {
-        known_entry_fields(&sub, &mut entry_aborts);
+        known_entry_fields(&sub, &mut entry_aborts, &mut entry_disabled);
     }
     let mut let_failed = Vec::with_capacity(step_templates.len());
+    // Per Step template, whether job creation reaches its host selection
+    // group, as far as its known `let` bindings tell.
+    let mut host_reached = Vec::with_capacity(step_templates.len());
     let mut own_requirements = Vec::with_capacity(step_templates.len());
     let mut states: Vec<StepState<'_>> = Vec::with_capacity(step_templates.len());
     for (i, sr) in step_templates.iter().enumerate() {
         let st = sr.step;
-        let (symtab, failed_at) = known_step_scope(&sub, st);
-        let failed = failed_at.is_some();
+        let (symtab, failed_lets) = known_step_scope(&sub, st);
+        let failed = !failed_lets.is_empty();
         let mut own = None;
         // With CONTROL_FLOW a failed `let` binding fails only the group that
         // evaluates it, and the groups go in order, each evaluating the
-        // bindings its fields read first: the Task enumeration group, then
-        // the host selection group, then the remaining group, which reads
-        // every binding. A field that reads a failed binding reads what the
-        // known scope does not hold, so it is left out; the host selection
-        // group is reached only where the Task enumeration group reads no
-        // binding from the failed one on, which the known scope does not
-        // evaluate.
-        let host_group_reached = failed_at.is_none_or(|f| {
-            super::binding::StepGroups::of(job_template, st)
+        // bindings its fields read first, directly or through another
+        // binding: the Task enumeration group, then the host selection
+        // group, then the remaining group, which reads every binding. A
+        // field that reads a failed binding reads what the known scope does
+        // not hold, so it is left out; the host selection group is reached
+        // only where the Task enumeration group reads no failed binding.
+        let host_group_reached = failed_lets.is_empty()
+            || super::binding::StepGroups::of(job_template, st)
                 .tasks_lets()
-                .iter()
-                .all(|&j| j < f)
-        });
+                .is_disjoint(&failed_lets);
+        host_reached.push(host_group_reached);
         if (!failed || sub.control_flow) && wanted == Wanted::Errors {
             match known_step_fields(&sub, &sr.path(), st, &symtab, host_group_reached) {
-                Ok(requirements) => own = requirements.filter(|_| !failed),
+                Ok(requirements) => own = requirements,
                 Err(error) => {
                     let entry = if sub.control_flow { sr.entry_index } else { 0 };
                     entry_aborts[entry].get_or_insert(EntryAbort {
@@ -898,10 +903,10 @@ fn known_steps(
         }
         let path = sub.job_path.iter().cloned().chain(sr.path()).collect();
         let mut state = StepState::new(&sub, i, st, path, symtab, Vec::new());
-        if failed {
-            // A Step whose `let` binding fails cannot be instantiated, so job
-            // creation takes none of §7.4.1's steps for it and reports none
-            // of their errors; its statuses are taken only to list what it
+        if failed && !sub.control_flow {
+            // Without CONTROL_FLOW a Step whose `let` binding fails cannot be
+            // instantiated, so job creation takes none of §7.4.1's steps for
+            // it and reports none of their errors; its statuses are taken only to list what it
             // may consider, and it has no fixed set, as a stopped Step has
             // none.
             super::take_job_creation_steps(&sub, &envs, &mut state, &mut StagedErrors::default());
@@ -948,16 +953,37 @@ fn known_steps(
         // Whether it is certain that no Step evaluates Environment c's own
         // `enableIf` at job creation: each Step that is not stopped (whose
         // stop is certain) certainly does not consider it, or declines it.
+        // With CONTROL_FLOW job creation evaluates it for a Step only in a
+        // selection it applies then: a top-level Step's whose `enableIf` is
+        // `true` at Job creation, never a loop's body Step's.
+        let not_applied = |state: &StepState<'_>| {
+            sub.control_flow && {
+                let sr = &step_templates[state.index];
+                sr.body_index.is_some() || entry_disabled[sr.entry_index]
+            }
+        };
         let no_step_evaluates = |c: usize| {
             states.iter().all(|state| {
                 state.stopped
+                    || not_applied(state)
                     || matches!(
                         state.envs[c].status,
                         None | Some(job::EnvironmentStatus::Declined)
                     )
             })
         };
-        super::env_params::report_enable_if_errors(&sub, &envs, no_step_evaluates, &mut staged);
+        let not_applied_names: HashSet<&str> = states
+            .iter()
+            .filter(|state| not_applied(state))
+            .map(|state| state.template.name.as_str())
+            .collect();
+        super::env_params::report_enable_if_errors(
+            &sub,
+            &envs,
+            no_step_evaluates,
+            |name| !not_applied_names.contains(name),
+            &mut staged,
+        );
         super::env_params::report_unreachable_attachments(
             &envs,
             &states,
@@ -991,12 +1017,16 @@ fn known_steps(
         if sub.control_flow {
             // A top-level Step's combined host requirements are combined in
             // its host selection group at job creation, whose conflict aborts
-            // it, after its own fields' aborts.
+            // it, after its own fields' aborts. A failed `let` binding that
+            // stops the Step before that group leaves them uncombined.
             for (i, sr) in step_templates.iter().enumerate() {
                 if sr.body_index.is_some() {
                     continue;
                 }
                 let conflicts = staged.take(Stage::Step8, i, super::staged::NO_SINGLE_INDEX);
+                if !host_reached[i] {
+                    continue;
+                }
                 if let Err(error) = conflicts.into_result(sub.model_name()) {
                     entry_aborts[sr.entry_index].get_or_insert(EntryAbort {
                         error,
@@ -1184,17 +1214,22 @@ fn known_use<'s, 'd>(
 /// `ENV_PARAMS`), `Step.Name` and, in order, each `let` binding that reads
 /// only what the scope holds, evaluated as job creation evaluates it; a
 /// binding that reads anything else is left out, so whatever reads it is
-/// not known either. Returns the scope and the index of the first binding
-/// that certainly fails, if one does, which job creation reports (here,
-/// through [`check_fields_with_env_names`]), leaving the Step
-/// uninstantiable; the bindings after it are not evaluated.
+/// not known either. Returns the scope and the indices of the bindings
+/// that certainly fail, which job creation reports (here, through
+/// [`check_fields_with_env_names`]). Without CONTROL_FLOW the first that
+/// fails leaves the Step uninstantiable, and the bindings after it are not
+/// evaluated. With CONTROL_FLOW a failed binding fails only the group of
+/// the Step that evaluates it, so the bindings after it are evaluated too;
+/// one that reads a failed binding reads what the scope does not hold, so
+/// it is left out.
 fn known_step_scope(
     sub: &super::Submission<'_>,
     st: &template::StepTemplate,
-) -> (openjd_expr::SymbolTable, Option<usize>) {
+) -> (openjd_expr::SymbolTable, BTreeSet<usize>) {
     let mut symtab = sub.symtab.clone();
+    let mut failed = BTreeSet::new();
     if !sub.has_expr {
-        return (symtab, None);
+        return (symtab, failed);
     }
     // `Step.Name` is a valid symbol name.
     let _ = symtab.set("Step.Name", openjd_expr::ExprValue::String(st.name.clone()));
@@ -1216,10 +1251,13 @@ fn known_step_scope(
             &mut errors,
         );
         if !errors.is_empty() {
-            return (symtab, Some(j));
+            failed.insert(j);
+            if !sub.control_flow {
+                break;
+            }
         }
     }
-    (symtab, None)
+    (symtab, failed)
 }
 
 /// The fields of Step `st`, at `step_path` (relative to the Job Template),
@@ -1338,9 +1376,15 @@ fn known_step_fields_with_control_flow(
 /// entry's known scope: `sub`'s scope and `Step.Name`, the entry's name):
 /// its `enableIf` (the enablement group), and a loop's `parameterSpace`
 /// (its strand enumeration group). Each entry's first error is put in
-/// `entry_aborts`, at the entry's index. A Step's `enableIf` reads no `let`
-/// binding, and a loop has none.
-fn known_entry_fields(sub: &super::Submission<'_>, entry_aborts: &mut [Option<EntryAbort>]) {
+/// `entry_aborts`, at the entry's index, and `entry_disabled` is set for
+/// each entry whose `enableIf` is `false`, whose Environment selection job
+/// creation does not make. A Step's `enableIf` reads no `let` binding, and
+/// a loop has none.
+fn known_entry_fields(
+    sub: &super::Submission<'_>,
+    entry_aborts: &mut [Option<EntryAbort>],
+    entry_disabled: &mut [bool],
+) {
     use template::StepEntry;
     for (i, entry) in sub.job_template.steps.iter().enumerate() {
         let (name, enable_if) = match entry {
@@ -1359,18 +1403,21 @@ fn known_entry_fields(sub: &super::Submission<'_>, entry_aborts: &mut [Option<En
         if let Some(field) =
             enable_if.filter(|f| super::env_params::field_reads_only(f, &symtab, sub.ctx))
         {
-            if let Err(error) = super::binding::evaluate_condition(
+            match super::binding::evaluate_condition(
                 sub.job_template,
                 Some(field),
                 &symtab,
                 sub.budgets,
                 &path_field(&entry_path, "enableIf"),
             ) {
-                entry_aborts[i] = Some(EntryAbort {
-                    error,
-                    enablement: true,
-                });
-                continue;
+                Ok(enabled) => entry_disabled[i] = !enabled,
+                Err(error) => {
+                    entry_aborts[i] = Some(EntryAbort {
+                        error,
+                        enablement: true,
+                    });
+                    continue;
+                }
             }
         }
         let StepEntry::Loop(l) = entry else {
