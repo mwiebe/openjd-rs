@@ -925,7 +925,7 @@ fn step_environment_enable_if_scope() {
 /// Decode and create a Job with the parameter defaults.
 fn create(template: &str) -> Result<openjd_model::job::Job, openjd_model::ModelError> {
     let jt = decode_ok(template);
-    create_job(&jt, &params(&jt), &jt.default_validation_context())
+    create_job(&jt, &[], &params(&jt), &jt.default_validation_context())
 }
 
 fn params(jt: &openjd_model::template::JobTemplate) -> JobParameterValues {

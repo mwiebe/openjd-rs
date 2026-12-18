@@ -121,21 +121,42 @@ async fn run_ending_task(s: &mut Session, ending: Ending) {
 async fn assert_refuses_new_actions(s: &mut Session) {
     let current = s.state();
     match s
-        .run_task("t2", &step("echo again"), None, None, None, &Default::default())
+        .run_task(
+            "t2",
+            &step("echo again"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::InvalidState { .. }) => {}
         other => panic!("run_task in {current:?} must be refused, got {other:?}"),
     }
     match s
-        .enter_environment(&env("New", Some(action("echo new")), None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("New", Some(action("echo new")), None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::InvalidState { .. }) => {}
         other => panic!("enter_environment in {current:?} must be refused, got {other:?}"),
     }
     match s
-        .enter_environment(&env("NoAction", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("NoAction", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::InvalidState { .. }) => {}
@@ -158,7 +179,14 @@ async fn check_task_ending_then_exit(ending: Ending, keep_session_running: bool,
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let on_exit = on_exit.then(|| action("echo exited"));
     let id = s
-        .enter_environment(&env("Env", None, on_exit.clone()), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, on_exit.clone()),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(s.state(), SessionState::Ready);
@@ -218,11 +246,25 @@ async fn failed_task_then_exit_nested_environments_keep_running() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let outer = s
-        .enter_environment(&env("Outer", None, Some(action("echo outer"))), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Outer", None, Some(action("echo outer"))),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = s
-        .enter_environment(&env("Inner", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Inner", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     run_ending_task(&mut s, Ending::Failed).await;
@@ -272,11 +314,25 @@ async fn failed_on_exit_keep_running_then_exit_outer_keep_running() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let outer = s
-        .enter_environment(&env("Outer", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Outer", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = s
-        .enter_environment(&env("Inner", None, Some(action("exit 4"))), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Inner", None, Some(action("exit 4"))),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(s
@@ -299,7 +355,14 @@ async fn runner_error_then_exit_keep_running() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let script = step_action(Action {
@@ -333,11 +396,25 @@ async fn unresolvable_arg_then_exit_keep_running() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let result = s
-        .run_task("t", &step("echo {{ No.Such.Symbol }}"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo {{ No.Such.Symbol }}"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     assert!(result.is_err(), "an unresolvable arg must fail the action");
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -389,7 +466,14 @@ async fn failed_subprocess_then_exit_keep_running() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let r = s
@@ -420,7 +504,14 @@ async fn cancel_marked_failed_then_exit_keep_running() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let handle = s.cancel_handle();
@@ -434,7 +525,14 @@ async fn cancel_marked_failed_then_exit_keep_running() {
         panic!("the task never became cancelable");
     });
     let r = s
-        .run_task("t", &step("sleep 30"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("sleep 30"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Failed);
@@ -458,7 +556,14 @@ async fn successful_actions_keep_running_controls_reopening() {
         let tmp = TempDir::new().unwrap();
         let mut s = Session::new_for_test(tmp.path().to_path_buf());
         let id = s
-            .enter_environment(&env("Env", None, Some(action("echo bye"))), None, None, None, None, &Default::default())
+            .enter_environment(
+                &env("Env", None, Some(action("echo bye"))),
+                None,
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         let r = s
@@ -473,7 +578,14 @@ async fn successful_actions_keep_running_controls_reopening() {
         assert_eq!(s.state(), expected, "keep_session_running = {keep}");
         if expected == SessionState::Ready {
             let r = s
-                .run_task("t2", &step("echo again"), None, None, None, &Default::default())
+                .run_task(
+                    "t2",
+                    &step("echo again"),
+                    None,
+                    None,
+                    None,
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(r.state, ActionState::Success);
@@ -521,13 +633,27 @@ async fn refusals_in_ending_only_report_ready_ending() {
     run_ending_task(&mut s, Ending::Failed).await;
 
     assert_refused_in_ready_ending(
-        s.run_task("t2", &step("echo again"), None, None, None, &Default::default())
+        s.run_task(
+            "t2",
+            &step("echo again"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await,
         SessionState::Ready,
         "run_task",
     );
     assert_refused_in_ready_ending(
-        s.enter_environment(&env("New", None, None), None, None, None, None, &Default::default())
+        s.enter_environment(
+            &env("New", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await,
         SessionState::Ready,
         "enter_environment",
@@ -559,14 +685,28 @@ async fn refusals_in_ending_only_report_ready_ending() {
 async fn assert_accepts_new_actions(s: &mut Session) {
     let entered = s.environments_entered().to_vec();
     let r = s
-        .run_task("t2", &step("echo again"), None, None, None, &Default::default())
+        .run_task(
+            "t2",
+            &step("echo again"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
     assert_eq!(s.state(), SessionState::Ready);
 
     let new_id = s
-        .enter_environment(&env("New", Some(action("echo new")), None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("New", Some(action("echo new")), None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(s.state(), SessionState::Ready);
@@ -596,7 +736,14 @@ fn env_with_var(name: &str, value: &str) -> Environment {
 /// environments still entered reach new actions.
 async fn assert_task_sees_var(s: &mut Session, value: &str) {
     let r = s
-        .run_task("t-var", &step(&format!("test \"$CLEAR_TEST_VAR\" = {value}")), None, None, None, &Default::default())
+        .run_task(
+            "t-var",
+            &step(&format!("test \"$CLEAR_TEST_VAR\" = {value}")),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -639,7 +786,14 @@ async fn check_clear_after_task_ending(ending: Ending, exit_inner_first: bool) {
         .await
         .unwrap();
     let inner = s
-        .enter_environment(&env_with_var("Inner", "inner"), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env_with_var("Inner", "inner"),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     run_ending_task(&mut s, ending).await;
@@ -717,7 +871,14 @@ async fn clear_ending_only_after_default_exit() {
         let tmp = TempDir::new().unwrap();
         let mut s = Session::new_for_test(tmp.path().to_path_buf());
         let outer = s
-            .enter_environment(&env_with_var("Outer", "outer"), None, None, None, None, &Default::default())
+            .enter_environment(
+                &env_with_var("Outer", "outer"),
+                None,
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         let mut inner_env = env("Inner", None, on_exit.clone());
@@ -746,7 +907,14 @@ async fn clear_ending_only_then_fail_again() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     run_ending_task(&mut s, Ending::Failed).await;
@@ -796,7 +964,14 @@ async fn clear_ending_only_refused_in_ready() {
     assert_clear_refused(&mut s);
 
     let _id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let r = s
@@ -900,20 +1075,34 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env(
+        .enter_environment(
+            &env(
                 "Env",
                 Some(action(
                     "echo 'openjd_redacted_env: CLEAR_TEST_SECRET=hunter2-clear'",
                 )),
                 None,
-            ), None, None, None, None, &Default::default())
+            ),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let r = s
-        .run_task("t", &step(
+        .run_task(
+            "t",
+            &step(
                 "echo 'openjd_progress: 50.0'; echo 'openjd_status: halfway'; \
                  echo 'openjd_fail: clear-test failure'; exit 1",
-            ), None, None, None, &Default::default())
+            ),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Failed);
@@ -954,7 +1143,14 @@ async fn clear_ending_only_refused_after_session_cancel_token() {
     };
     let mut s = Session::with_config(config).unwrap();
     let id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     token.cancel();
@@ -962,7 +1158,14 @@ async fn clear_ending_only_refused_after_session_cancel_token() {
     // The canceled session-wide token makes the next action end Canceled,
     // which leaves the session ending-only.
     let r = s
-        .run_task("t", &step("sleep 30"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("sleep 30"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Canceled);
@@ -1015,7 +1218,14 @@ async fn clear_ending_only_with_uncanceled_session_token() {
     };
     let mut s = Session::with_config(config).unwrap();
     let _id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     run_ending_task(&mut s, Ending::Failed).await;
@@ -1042,7 +1252,14 @@ async fn clear_ending_only_after_per_action_cancel_with_session_token() {
     };
     let mut s = Session::with_config(config).unwrap();
     let _id = s
-        .enter_environment(&env("Env", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Env", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     // run_ending_task cancels through a per-action SessionCancelHandle.

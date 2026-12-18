@@ -12479,7 +12479,8 @@ environment:
                  WARNING: JobTemplate -> steps[1] -> dependencies[1] -> environment: names \
                  Environment 'Missing', which is not a jobEnvironments entry of the Job \
                  Template, and none of the attached Environment Templates ({env_path}) defines \
-                 it. The entry has 'required: false', so it has no effect.\n"
+                 it. The entry has 'required: false', so it has no effect (Template Schemas §3.2.1 \
+                 item 2).\n"
             )
         );
     }

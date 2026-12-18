@@ -502,7 +502,14 @@ async fn test_run_task() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo task_output"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo task_output"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -521,7 +528,14 @@ async fn test_run_task_with_env_vars() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo TASK_VAR=$TASK_VAR"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo TASK_VAR=$TASK_VAR"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("TASK_VAR=task_value"));
@@ -532,7 +546,14 @@ async fn test_run_task_fail_run() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "exit 42"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "exit 42"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Failed);
@@ -545,7 +566,14 @@ async fn test_no_task_run_after_fail() {
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     // First run fails — session becomes "brittle" (ReadyEnding): only exit_environment,
     // cleanup and clear_ending_only are allowed
-    s.run_task("test_step", &step("sh", vec!["-c", "exit 1"]), None, None, None, &Default::default())
+    s.run_task(
+        "test_step",
+        &step("sh", vec!["-c", "exit 1"]),
+        None,
+        None,
+        None,
+        &Default::default(),
+    )
     .await
     .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -577,7 +605,14 @@ async fn test_run_task_with_variables() {
         embedded_files: None,
     };
     let r = s
-        .run_task("test_step", &script, Some(&task_params), None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &script,
+            Some(&task_params),
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("hello"));
@@ -899,7 +934,14 @@ async fn test_exit_environment_removes_variables() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo REMOVED_VAR=${REMOVED_VAR:-gone}"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo REMOVED_VAR=${REMOVED_VAR:-gone}"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("REMOVED_VAR=gone"));
@@ -952,7 +994,14 @@ async fn test_run_task_after_env_exit() {
     // After exit, env vars set via openjd_env are removed along with the environment.
     // Only process_env vars persist across environment exits.
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo PERSIST=${PERSIST:-no}"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo PERSIST=${PERSIST:-no}"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("PERSIST=no"));
@@ -972,7 +1021,14 @@ async fn test_direct_definition() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo DIRECT=$DIRECT"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo DIRECT=$DIRECT"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("DIRECT=direct_val"));
@@ -997,7 +1053,14 @@ async fn test_redefinition_nested() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo VAR=$VAR"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo VAR=$VAR"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("VAR=inner"));
@@ -1017,7 +1080,14 @@ async fn test_def_via_stdout() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo STDOUT_VAR=$STDOUT_VAR"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo STDOUT_VAR=$STDOUT_VAR"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("STDOUT_VAR=stdout_val"));
@@ -1054,7 +1124,14 @@ async fn test_def_via_stdout_overrides_direct() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo OVERRIDE=$OVERRIDE"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo OVERRIDE=$OVERRIDE"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("OVERRIDE=from_stdout"));
@@ -1079,7 +1156,14 @@ async fn test_undef_via_stdout() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo TO_UNDEF=${TO_UNDEF:-gone}"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo TO_UNDEF=${TO_UNDEF:-gone}"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("TO_UNDEF=gone"));
@@ -1106,7 +1190,14 @@ async fn test_def_via_redacted_env_stdout() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo SECRET_KEY=$SECRET_KEY"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo SECRET_KEY=$SECRET_KEY"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("SECRET_KEY=********"));
@@ -1143,7 +1234,14 @@ async fn test_def_via_multi_line_stdout() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "printf 'FOO=%s\n' \"$FOO\""]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "printf 'FOO=%s\n' \"$FOO\""]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("FOO=12\n34") || r.stdout.contains("FOO=12"));
@@ -1160,7 +1258,14 @@ async fn test_def_via_stdout_set_empty() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo FOO=$FOO"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo FOO=$FOO"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("FOO="));
@@ -1177,7 +1282,14 @@ async fn test_def_via_stdout_set_empty_json() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo FOO=$FOO"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo FOO=$FOO"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("FOO="));
@@ -1199,7 +1311,14 @@ async fn test_def_via_redacted_env_json_stdout() {
 
     // Without extension, the env var should NOT be set
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo API_KEY=${API_KEY:-not_set}"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo API_KEY=${API_KEY:-not_set}"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("API_KEY=not_set"));
@@ -1231,7 +1350,14 @@ async fn test_def_via_redacted_env_with_extension() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo PASSWORD=$PASSWORD"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo PASSWORD=$PASSWORD"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("PASSWORD=********"));
@@ -1273,7 +1399,14 @@ async fn test_def_via_redacted_env_with_variables() {
 
     // Without extension, the redacted env should NOT override the direct variable
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo TOKEN=$TOKEN"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo TOKEN=$TOKEN"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("TOKEN=public-token"));
@@ -1303,10 +1436,17 @@ async fn test_multiple_different_redacted_env_vars() {
         .unwrap();
 
     let r = s
-        .run_task("test_step", &step(
+        .run_task(
+            "test_step",
+            &step(
                 "sh",
                 vec!["-c", "echo PASSWORD=$PASSWORD; echo PASSWORD2=$PASSWORD2"],
-            ), None, None, None, &Default::default())
+            ),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("PASSWORD=********"));
@@ -1580,7 +1720,13 @@ async fn test_exit_unknown_environment() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     assert!(s
-        .exit_environment(&"nonexistent".to_string(), None, true, None, &Default::default())
+        .exit_environment(
+            &"nonexistent".to_string(),
+            None,
+            true,
+            None,
+            &Default::default()
+        )
         .await
         .is_err());
 }
@@ -1612,7 +1758,14 @@ async fn test_redefinition_exit() {
         .await
         .unwrap();
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo VAR=$VAR"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo VAR=$VAR"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("VAR=outer"));
@@ -1641,7 +1794,14 @@ async fn warmup_shell() {
     let warmup_tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(warmup_tmp.path().to_path_buf());
     let _ = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo warmup; sleep 0.05"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo warmup; sleep 0.05"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
 }
 
@@ -1782,7 +1942,14 @@ async fn test_run_task_with_per_action_os_env_vars() {
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let extra = HashMap::from([("EXTRA_VAR".to_string(), "extra_value".to_string())]);
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo EXTRA_VAR=$EXTRA_VAR"]), None, None, Some(&extra), &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo EXTRA_VAR=$EXTRA_VAR"]),
+            None,
+            None,
+            Some(&extra),
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -1851,7 +2018,14 @@ async fn test_per_action_os_env_vars_override_session_env() {
     // (matching Python's layering: process_env < per-action < environment-defined)
     let extra = HashMap::from([("MY_VAR".to_string(), "action_value".to_string())]);
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo MY_VAR=$MY_VAR"]), None, None, Some(&extra), &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo MY_VAR=$MY_VAR"]),
+            None,
+            None,
+            Some(&extra),
+            &Default::default(),
+        )
         .await
         .unwrap();
     // Environment-defined vars take precedence over per-action vars
@@ -1864,14 +2038,28 @@ async fn test_per_action_os_env_vars_do_not_persist() {
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let extra = HashMap::from([("EPHEMERAL".to_string(), "yes".to_string())]);
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo EPHEMERAL=$EPHEMERAL"]), None, None, Some(&extra), &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo EPHEMERAL=$EPHEMERAL"]),
+            None,
+            None,
+            Some(&extra),
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("EPHEMERAL=yes"));
 
     // Next action without extra env vars should NOT see the variable
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo EPHEMERAL=${EPHEMERAL:-gone}"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo EPHEMERAL=${EPHEMERAL:-gone}"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(r.stdout.contains("EPHEMERAL=gone"));
@@ -2145,7 +2333,14 @@ async fn test_timeout_mid_line_openjd_fail_sets_fail_message() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let r = s
-        .run_task("t", &step_timing_out_after("openjd_fail: half"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_fail: half"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Timeout);
@@ -2162,7 +2357,14 @@ async fn test_timeout_mid_line_malformed_openjd_env_sets_fail_message() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let r = s
-        .run_task("t", &step_timing_out_after("openjd_env: FOO"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_env: FOO"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Timeout);
@@ -2179,7 +2381,14 @@ async fn test_timeout_mid_line_openjd_redacted_env_redacts_the_partial_value() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let r = s
-        .run_task("t", &step_timing_out_after("openjd_redacted_env: TOK=supers"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_redacted_env: TOK=supers"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Timeout);
@@ -2199,7 +2408,10 @@ async fn test_cancel_mid_line_malformed_openjd_env_fails_the_action() {
         handle.cancel(None, false);
     });
     let script = step("sh", vec!["-c", "printf '%s' 'openjd_env: FOO'; sleep 30"]);
-    let r = s.run_task("t", &script, None, None, None, &Default::default()).await.unwrap();
+    let r = s
+        .run_task("t", &script, None, None, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(r.state, ActionState::Failed);
     assert_eq!(
         s.action_status().unwrap().fail_message.as_deref(),
@@ -2226,7 +2438,10 @@ async fn test_enter_timeout_mid_line_openjd_env_sets_the_partial_value() {
         .await
         .is_err());
     let id = s.environments_entered().last().unwrap().clone();
-    let out = s.exit_environment(&id, None, true, None, &Default::default()).await.unwrap();
+    let out = s
+        .exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(out, "FOO=trunc\n");
 }
 
@@ -2326,7 +2541,14 @@ async fn test_run_task_no_timeout_still_works() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo hello"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo hello"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -2494,7 +2716,14 @@ async fn test_callback_run_task_success() {
     let tmp = TempDir::new().unwrap();
     let log: Arc<Mutex<CbLog>> = Arc::new(Mutex::new(Vec::new()));
     let mut s = Session::with_config(cb_test_config(&tmp, "cb-task-ok", log.clone())).unwrap();
-    s.run_task("test_step", &step("sh", vec!["-c", "echo ok"]), None, None, None, &Default::default())
+    s.run_task(
+        "test_step",
+        &step("sh", vec!["-c", "echo ok"]),
+        None,
+        None,
+        None,
+        &Default::default(),
+    )
     .await
     .unwrap();
     let log = log.lock().unwrap();
@@ -2508,7 +2737,14 @@ async fn test_callback_run_task_failure() {
     let log: Arc<Mutex<CbLog>> = Arc::new(Mutex::new(Vec::new()));
     let mut s = Session::with_config(cb_test_config(&tmp, "cb-task-fail", log.clone())).unwrap();
     let r = s
-        .run_task("test_step", &step("sh", vec!["-c", "exit 1"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "exit 1"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Failed);
@@ -2524,7 +2760,14 @@ async fn test_callback_run_task_command_not_found() {
     let mut s =
         Session::with_config(cb_test_config(&tmp, "cb-task-notfound", log.clone())).unwrap();
     let r = s
-        .run_task("test_step", &step("nonexistent-cmd-xyz", vec![]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("nonexistent-cmd-xyz", vec![]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     assert!(r.is_err());
     let log = log.lock().unwrap();
@@ -2629,7 +2872,14 @@ async fn test_run_task_rejects_ended_state() {
     assert_eq!(s.state(), SessionState::Ended);
 
     let result = s
-        .run_task("test_step", &step("echo", vec!["hello"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("echo", vec!["hello"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     let err = result.unwrap_err().to_string();
     assert!(
@@ -3296,7 +3546,14 @@ async fn test_parent_cancel_token_cancels_running_action() {
     });
 
     let _result = s
-        .run_task("test_step", &step("sh", vec!["-c", "sleep 30"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "sleep 30"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
 
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -3362,7 +3619,14 @@ async fn test_cancel_action_with_mark_failed() {
     });
 
     let _result = s
-        .run_task("test_step", &step("sh", vec!["-c", "echo 'openjd_env:badformat'; sleep 30"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "echo 'openjd_env:badformat'; sleep 30"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
 
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -3739,7 +4003,14 @@ mod cancel_escalation {
         // declared grace. (An undeclared step is TERMINATE; see
         // `handle_cancel_on_terminate_action_writes_terminate`.)
         let r = s
-            .run_task("t", &step_with_ntt_cancel("sh", vec!["-c", "sleep 30"], 5), None, None, None, &Default::default())
+            .run_task(
+                "t",
+                &step_with_ntt_cancel("sh", vec!["-c", "sleep 30"], 5),
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(r.state, ActionState::Canceled);
@@ -3780,7 +4051,14 @@ mod cancel_escalation {
         });
 
         let r = s
-            .run_task("t", &step("sh", vec!["-c", "sleep 30"]), None, None, None, &Default::default())
+            .run_task(
+                "t",
+                &step("sh", vec!["-c", "sleep 30"]),
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(r.state, ActionState::Canceled);
@@ -4277,7 +4555,14 @@ async fn test_parent_token_cancel_with_external_kill_reports_canceled() {
     parent_token.cancel();
 
     let _result = s
-        .run_task("test_step", &step("sh", vec!["-c", "exit 42"]), None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &step("sh", vec!["-c", "exit 42"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
 
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -4599,7 +4884,14 @@ async fn test_cancel_handle_cancels_running_action() {
     });
 
     let r = s
-        .run_task("t", &step("sh", vec!["-c", "sleep 30"]), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("sh", vec!["-c", "sleep 30"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Canceled);
@@ -4623,7 +4915,14 @@ async fn test_cancel_handle_mark_action_failed() {
     });
 
     let r = s
-        .run_task("t", &step("sh", vec!["-c", "sleep 30"]), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("sh", vec!["-c", "sleep 30"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -4677,7 +4976,14 @@ async fn test_cancel_handle_reusable_across_actions() {
         h.cancel(None, false);
     });
     let r = s
-        .run_task("t", &step("sh", vec!["-c", "sleep 30"]), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("sh", vec!["-c", "sleep 30"]),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Canceled);
@@ -4869,7 +5175,14 @@ async fn spinning_cancel_handle_stops_task_at_once() {
         });
         let started = std::time::Instant::now();
         let r = s
-            .run_task("t", &step("sh", vec!["-c", "sleep 6; echo FINISHED"]), None, None, None, &Default::default())
+            .run_task(
+                "t",
+                &step("sh", vec!["-c", "sleep 6; echo FINISHED"]),
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         let elapsed = started.elapsed();

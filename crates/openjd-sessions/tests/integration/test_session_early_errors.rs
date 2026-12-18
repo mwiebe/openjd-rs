@@ -204,7 +204,14 @@ fn assert_failed_action_seq<T: std::fmt::Debug>(
 /// brings it back so that `run_task` runs again.
 async fn assert_refused_until_cleared(s: &mut Session) {
     match s
-        .run_task("t", &step("echo refused"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo refused"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::InvalidState { expected, current }) => {
@@ -216,7 +223,14 @@ async fn assert_refused_until_cleared(s: &mut Session) {
     s.clear_ending_only().unwrap();
     assert_eq!(s.state(), SessionState::Ready);
     let r = s
-        .run_task("t", &step("echo again"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo again"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -247,7 +261,13 @@ async fn check_enter_failure(
     assert_refused_until_cleared(s).await;
 
     let out = s
-        .exit_environment(&"env-1".to_string(), exit_symtab, true, None, &Default::default())
+        .exit_environment(
+            &"env-1".to_string(),
+            exit_symtab,
+            true,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(out.contains("exited"), "onExit must run: {out:?}");
@@ -269,14 +289,28 @@ async fn check_job_parameter_failure(s: &mut Session, seen: &Seen, expected: &st
     assert_failed_action(s, seen, result, expected);
     assert_eq!(s.environments_entered(), ["env-1".to_string()]);
     assert!(matches!(
-        s.run_task("t", &step("echo refused"), None, None, None, &Default::default())
+        s.run_task(
+            "t",
+            &step("echo refused"),
+            None,
+            None,
+            None,
+            &Default::default()
+        )
         .await,
         Err(SessionError::InvalidState { .. })
     ));
 
     s.clear_ending_only().unwrap();
     let result = s
-        .run_task("t", &step("echo ran"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo ran"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     assert_failed_action(s, seen, result, expected);
 
@@ -566,13 +600,26 @@ async fn exit_with_undeserializable_resolved_symtab_still_runs_on_exit() {
         let marker = root.path().join("on-enter-started-this");
         let (mut s, seen) = session(&root, JobParameterValues::new());
         let id = s
-            .enter_environment(&marker_env("Env", &marker), None, None, None, None, &Default::default())
+            .enter_environment(
+                &marker_env("Env", &marker),
+                None,
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert!(marker.exists(), "onEnter must create the marker");
         let before = seen.lock().unwrap().len();
         let out = s
-            .exit_environment(&id, Some(&bad_symtab()), keep_session_running, None, &Default::default())
+            .exit_environment(
+                &id,
+                Some(&bad_symtab()),
+                keep_session_running,
+                None,
+                &Default::default(),
+            )
             .await
             .expect("the exit must succeed with the enter-time table");
         assert!(!marker.exists(), "onExit must run and remove the marker");
@@ -605,7 +652,14 @@ async fn exit_fallback_uses_the_table_the_environment_was_entered_with() {
         let (mut s, _seen) = session(&root, JobParameterValues::new());
         let mut e = greeting_env("GreetEnv");
         let id = if via_argument {
-            s.enter_environment(&e, Some(&greeting_symtab("from-enter")), None, None, None, &Default::default())
+            s.enter_environment(
+                &e,
+                Some(&greeting_symtab("from-enter")),
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap()
         } else {
@@ -632,7 +686,14 @@ async fn exit_without_on_exit_falls_back_and_succeeds() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let id = s
-        .enter_environment(&env("Plain", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Plain", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let before = seen.lock().unwrap().len();
@@ -656,7 +717,14 @@ async fn exit_without_a_table_uses_the_enter_time_table() {
     let root = TempDir::new().unwrap();
     let (mut s, _seen) = session(&root, job_param("N", JobParameterType::Int, "abc"));
     let id = s
-        .enter_environment(&greeting_env("GreetEnv"), Some(&greeting_symtab("from-enter")), None, None, None, &Default::default())
+        .enter_environment(
+            &greeting_env("GreetEnv"),
+            Some(&greeting_symtab("from-enter")),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let out = s
@@ -688,7 +756,14 @@ fn env_with_bad_stored_table(e: Environment) -> Environment {
 /// action on that table, and the environment stays entered.
 async fn enter_with_bad_stored_table(s: &mut Session, seen: &Seen, e: Environment, id: &str) {
     let result = s
-        .enter_environment(&env_with_bad_stored_table(e), None, None, Some(id), None, &Default::default())
+        .enter_environment(
+            &env_with_bad_stored_table(e),
+            None,
+            None,
+            Some(id),
+            None,
+            &Default::default(),
+        )
         .await;
     assert_failed_action(s, seen, result, BAD_SYMTAB_MESSAGE);
     assert_eq!(
@@ -723,7 +798,13 @@ async fn exit_with_no_usable_table_fails_the_action() {
             std::fs::write(&marker, "").unwrap();
             let before = seen.lock().unwrap().len();
             let result = s
-                .exit_environment(&id, exit_table, keep_session_running, None, &Default::default())
+                .exit_environment(
+                    &id,
+                    exit_table,
+                    keep_session_running,
+                    None,
+                    &Default::default(),
+                )
                 .await;
             assert_failed_action(&s, &seen, result, expected);
             // Exit builds the symbol table after removing the environment
@@ -770,7 +851,14 @@ async fn exit_pre_start_failure_resets_status_and_logs_banner() {
     s.clear_ending_only().unwrap();
     // A task that reports progress and status, so a leak would be visible.
     let r = s
-        .run_task("t", &step("echo openjd_progress: 50.0; echo openjd_status: halfway; exit 0"), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo openjd_progress: 50.0; echo openjd_status: halfway; exit 0"),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -806,7 +894,14 @@ async fn exit_failure_leaves_the_outer_environment_exitable() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let outer = s
-        .enter_environment(&env("Outer", None, Some(action("echo outer-exited"))), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Outer", None, Some(action("echo outer-exited"))),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = "inner".to_string();
@@ -831,7 +926,14 @@ async fn run_task_with_undeserializable_resolved_symtab_fails_the_action() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let result = s
-        .run_task("t", &step("echo ran"), None, Some(&bad_symtab()), None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo ran"),
+            None,
+            Some(&bad_symtab()),
+            None,
+            &Default::default(),
+        )
         .await;
     // run_task reports Running before it builds the symbol table.
     assert_failed_action_seq(
@@ -858,7 +960,14 @@ async fn run_task_with_uncoercible_task_parameter_fails_the_action() {
     .into_iter()
     .collect();
     let result = s
-        .run_task("t", &step("echo ran"), Some(&params), None, None, &Default::default())
+        .run_task(
+            "t",
+            &step("echo ran"),
+            Some(&params),
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     assert_failed_action(
         &s,
@@ -905,13 +1014,27 @@ fn assert_unchanged(s: &Session, seen: &Seen, before: &Snapshot) {
 async fn enter_rejections_change_nothing() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
-    s.enter_environment(&wrap_env("Wrap"), None, None, Some("env-1"), None, &Default::default())
+    s.enter_environment(
+        &wrap_env("Wrap"),
+        None,
+        None,
+        Some("env-1"),
+        None,
+        &Default::default(),
+    )
     .await
     .unwrap();
     let before = snapshot(&s, &seen);
 
     match s
-        .enter_environment(&env("Dup", None, None), Some(&bad_symtab()), None, Some("env-1"), None, &Default::default())
+        .enter_environment(
+            &env("Dup", None, None),
+            Some(&bad_symtab()),
+            None,
+            Some("env-1"),
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::DuplicateEnvironment { id }) => assert_eq!(id, "env-1"),
@@ -920,7 +1043,14 @@ async fn enter_rejections_change_nothing() {
     assert_unchanged(&s, &seen, &before);
 
     match s
-        .enter_environment(&wrap_env("Wrap2"), Some(&bad_symtab()), None, None, None, &Default::default())
+        .enter_environment(
+            &wrap_env("Wrap2"),
+            Some(&bad_symtab()),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::MultipleWrapEnvironments { existing, entering }) => {
@@ -939,12 +1069,26 @@ async fn enter_rejections_change_nothing() {
 async fn enter_duplicate_identifier_is_checked_before_wrap_layer() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
-    s.enter_environment(&wrap_env("Wrap"), None, None, Some("env-1"), None, &Default::default())
+    s.enter_environment(
+        &wrap_env("Wrap"),
+        None,
+        None,
+        Some("env-1"),
+        None,
+        &Default::default(),
+    )
     .await
     .unwrap();
     let before = snapshot(&s, &seen);
     match s
-        .enter_environment(&wrap_env("Wrap"), None, None, Some("env-1"), None, &Default::default())
+        .enter_environment(
+            &wrap_env("Wrap"),
+            None,
+            None,
+            Some("env-1"),
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::DuplicateEnvironment { id }) => assert_eq!(id, "env-1"),
@@ -958,17 +1102,37 @@ async fn exit_rejections_change_nothing() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let outer = s
-        .enter_environment(&env("Outer", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Outer", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let _inner = s
-        .enter_environment(&env("Inner", None, None), None, None, None, None, &Default::default())
+        .enter_environment(
+            &env("Inner", None, None),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let before = snapshot(&s, &seen);
 
     match s
-        .exit_environment(&"nope".to_string(), Some(&bad_symtab()), false, None, &Default::default())
+        .exit_environment(
+            &"nope".to_string(),
+            Some(&bad_symtab()),
+            false,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::UnknownEnvironment { identifier }) => assert_eq!(identifier, "nope"),
@@ -977,7 +1141,13 @@ async fn exit_rejections_change_nothing() {
     assert_unchanged(&s, &seen, &before);
 
     match s
-        .exit_environment(&outer, Some(&bad_symtab()), false, None, &Default::default())
+        .exit_environment(
+            &outer,
+            Some(&bad_symtab()),
+            false,
+            None,
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::LifoViolation { got, .. }) => assert_eq!(got, outer),
@@ -1001,13 +1171,27 @@ async fn wrong_state_rejections_change_nothing() {
 
     let bad = bad_symtab();
     assert!(matches!(
-        s.enter_environment(&env("E", None, None), Some(&bad), None, None, None, &Default::default())
+        s.enter_environment(
+            &env("E", None, None),
+            Some(&bad),
+            None,
+            None,
+            None,
+            &Default::default()
+        )
         .await,
         Err(SessionError::InvalidState { .. })
     ));
     assert_unchanged(&s, &seen, &before);
     assert!(matches!(
-        s.run_task("t", &step("echo"), None, Some(&bad), None, &Default::default())
+        s.run_task(
+            "t",
+            &step("echo"),
+            None,
+            Some(&bad),
+            None,
+            &Default::default()
+        )
         .await,
         Err(SessionError::InvalidState { .. })
     ));
@@ -1021,7 +1205,13 @@ async fn wrong_state_rejections_change_nothing() {
     s.cleanup();
     let before = snapshot(&s, &seen);
     assert!(matches!(
-        s.exit_environment(&"x".to_string(), Some(&bad), true, None, &Default::default())
+        s.exit_environment(
+            &"x".to_string(),
+            Some(&bad),
+            true,
+            None,
+            &Default::default()
+        )
         .await,
         Err(SessionError::InvalidState { .. })
     ));
@@ -1062,7 +1252,14 @@ async fn enter_pre_start_failure_logs_the_banner() {
     testing_logger::setup();
     let root = TempDir::new().unwrap();
     let (mut s, _seen) = session(&root, JobParameterValues::new());
-    s.enter_environment(&env("MyEnv", None, Some(action("echo exited"))), Some(&bad_symtab()), None, Some("env-1"), None, &Default::default())
+    s.enter_environment(
+        &env("MyEnv", None, Some(action("echo exited"))),
+        Some(&bad_symtab()),
+        None,
+        Some("env-1"),
+        None,
+        &Default::default(),
+    )
     .await
     .unwrap_err();
     testing_logger::validate(|logs| {
@@ -1110,11 +1307,18 @@ async fn enter_path_mapping_write_failure_reports_running_then_failed() {
     make_working_dir_readonly(&s);
     // onEnter present, so the action is reported Running before path mapping.
     let result = s
-        .enter_environment(&env(
+        .enter_environment(
+            &env(
                 "Env",
                 Some(action("echo entered")),
                 Some(action("echo exited")),
-            ), None, None, Some("env-1"), None, &Default::default())
+            ),
+            None,
+            None,
+            Some("env-1"),
+            None,
+            &Default::default(),
+        )
         .await;
     let err = result.expect_err("the path mapping write must fail");
     assert!(
@@ -1146,7 +1350,14 @@ async fn exit_path_mapping_write_failure_reports_running_then_failed() {
     let marker = root.path().join("on-enter-started-this");
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let id = s
-        .enter_environment(&marker_env("Env", &marker), None, None, None, None, &Default::default())
+        .enter_environment(
+            &marker_env("Env", &marker),
+            None,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(marker.exists());

@@ -45,7 +45,14 @@ async fn variables(
         values: SerializedSymbolTable::from_value(table),
     };
     session
-        .enter_environment(&env_with_variables(vars), None, Some(&values), None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &env_with_variables(vars),
+            None,
+            Some(&values),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await?;
     let all = session.evaluate_env_vars(None);
     Ok(vars

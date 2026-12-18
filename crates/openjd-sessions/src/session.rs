@@ -1643,7 +1643,14 @@ impl Session {
         options: &EnvironmentOptions<'_>,
     ) -> Result<String, SessionError> {
         let (id, _stdout) = self
-            .enter_environment_with_output(env, resolved_symtab, parameters, identifier, os_env_vars, options)
+            .enter_environment_with_output(
+                env,
+                resolved_symtab,
+                parameters,
+                identifier,
+                os_env_vars,
+                options,
+            )
             .await?;
         Ok(id)
     }

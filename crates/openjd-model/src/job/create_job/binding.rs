@@ -162,7 +162,7 @@ impl GroupFailure {
 
 /// Whether `job` was created with attached Environment Templates: its Job
 /// Environments are the attached ones followed by the template's own
-/// ([`create_job_with_environment_templates`](super::create_job_with_environment_templates)),
+/// ([`create_job`](super::create_job)),
 /// so it has more than the template declares.
 pub(super) fn has_attachments(jt: &JobTemplate, job: &job::Job) -> bool {
     job.job_environments.as_ref().map_or(0, Vec::len)
@@ -763,7 +763,7 @@ pub(super) fn bind_step(
                 // Environment whose `enableIf` failed is not decided, and
                 // fails the Step already.
                 if !enable_if_failed {
-                    if let Some(message) = super::external::step_wrap_layers_error(
+                    if let Some(message) = super::statuses::step_wrap_layers_error(
                         std::mem::take(&mut wrap_layers),
                         &step,
                     ) {
@@ -914,7 +914,7 @@ fn early_wrap_layers_error(
             layers.push(format!("'{}' (stepEnvironments)", env.name));
         }
     }
-    (layers.len() > 1).then(|| super::external::wrap_layers_message(&layers))
+    (layers.len() > 1).then(|| super::statuses::wrap_layers_message(&layers))
 }
 
 /// The errors of an Environment selection, which fail its Step.
@@ -1221,7 +1221,7 @@ fn evaluate_remaining(
                     .flatten()
                     .zip(&enabled_envs)
                     .map(|(env, &enabled)| {
-                        super::external::step_environment_status(env, Some(enabled))
+                        super::statuses::step_environment_status(env, Some(enabled))
                     }),
             );
         }
@@ -1465,7 +1465,7 @@ pub(super) fn job_symbol_table(
             .flatten()
             .map(|e| e.name.clone())
             .collect();
-        symtab.set("Job.EnvNames", super::external::env_names_value(&names))?;
+        symtab.set("Job.EnvNames", super::env_names_value(&names))?;
     }
     Ok((symtab, has_expr))
 }

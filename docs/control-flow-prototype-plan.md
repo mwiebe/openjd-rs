@@ -706,6 +706,20 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
 * Restacked onto `env-params-full` at `4f8fb882`, which renames `OptionalEntryNotFound::template_dependency_index`
   to `step_template_dependency_index` (JSON `stepTemplateDependencyIndex`, and the `openjd summary --output json`
   key `step_template_dependency_index`). The prototype's tests read the field under its new name.
+* Restacked onto `env-params-full` at `ece62621` (on `main` `ead03b18`, with #680, #681 and #683), whose
+  `create_job(jt, &attached, &values, &ctx)` replaces `create_job_with_environment_templates`, whose
+  `Session::enter_environment` and `enter_environment_with_output` take the Environment's parameter values in place
+  of `enter_environment_with_parameters`, and whose attached-Environment code moves from `create_job/external.rs` to
+  `environment_templates.rs` (`Attachments`, `check_environment_templates`) and `statuses.rs` (the created Job's
+  statuses, values and single-layer rule). The prototype's `CONTROL_FLOW` additions move with them:
+  `Attachments::ambiguous_required`, and `check_environment_templates`' rule that the per-Step checks are made only
+  for a Step known to be enabled, to `environment_templates.rs`; `combined_environments`, `step_environment_status`,
+  `job_wrap_layers` and the single-layer helpers step input binding uses, to `statuses.rs`. `Session::enter_environment`
+  takes `&EnvironmentOptions` after `os_env_vars`. With `CONTROL_FLOW`, `check_environment_templates` takes the Steps'
+  carried-forward errors from the whole template, with `Step.Name` unresolved, since a template of one entry alone does
+  not validate when Steps read each other's outputs. The same-user reader and the cross-user helper finish a line by
+  one rule (`BoundedLine::text_bytes`), so an `openjd_output_var` line reads the same on both paths, and a CRLF line of
+  exactly 64 KiB is not cut.
 
 ### M8. `onFailure: CONTINUE` and `Steps.<S>.TaskFailed`
 

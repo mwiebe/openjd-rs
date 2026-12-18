@@ -119,10 +119,17 @@ impl Fixture {
         task: Option<&TaskParameterSet>,
     ) -> ActionResult {
         self.session
-            .run_task("S", &step(script), task, None, None, &RunTaskOptions {
+            .run_task(
+                "S",
+                &step(script),
+                task,
+                None,
+                None,
+                &RunTaskOptions {
                     output_variables: declared,
                     path_inputs: &[],
-                })
+                },
+            )
             .await
             .unwrap()
     }
@@ -225,10 +232,17 @@ async fn no_outputs_when_the_action_times_out_or_is_canceled() {
     script.actions.on_run.timeout = Some(fs("1"));
     let r = f
         .session
-        .run_task("S", &script, None, None, None, &RunTaskOptions {
+        .run_task(
+            "S",
+            &script,
+            None,
+            None,
+            None,
+            &RunTaskOptions {
                 output_variables: Some(&d),
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Timeout);
@@ -551,19 +565,33 @@ async fn wrap_env_enter_follows_the_wrapped_environment() {
         let mut f = fixture();
         let wrapper = env("W", None, Some(sh_action("echo 'openjd_output_var: N=1'")));
         f.session
-            .enter_environment(&wrapper, None, None, None, None, &EnvironmentOptions {
+            .enter_environment(
+                &wrapper,
+                None,
+                None,
+                None,
+                None,
+                &EnvironmentOptions {
                     origin: EnvironmentOrigin::EnvironmentTemplate,
                     path_inputs: &[],
-                })
+                },
+            )
             .await
             .unwrap();
         let inner = env("I", Some(sh_action("true")), None);
         let r = f
             .session
-            .enter_environment(&inner, None, None, None, None, &EnvironmentOptions {
+            .enter_environment(
+                &inner,
+                None,
+                None,
+                None,
+                None,
+                &EnvironmentOptions {
                     origin,
                     path_inputs: &[],
-                })
+                },
+            )
             .await;
         assert_eq!(r.is_err(), fails, "{origin:?}: {r:?}");
     }
@@ -577,10 +605,17 @@ async fn wrap_task_run_directives_count_for_the_task() {
         "echo 'openjd_output_var: A=1'; {{WrappedAction.Command}} {{repr_sh(WrappedAction.Args)}}",
     ));
     f.session
-        .enter_environment(&wrapper, None, None, None, None, &EnvironmentOptions {
+        .enter_environment(
+            &wrapper,
+            None,
+            None,
+            None,
+            None,
+            &EnvironmentOptions {
                 origin: EnvironmentOrigin::EnvironmentTemplate,
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     let d = decls(r#"[{"name": "A", "type": "INT"}, {"name": "B", "type": "INT"}]"#);
@@ -929,10 +964,17 @@ async fn unparsable_chunk_fails_the_action() {
         let d = decls(N_INT);
         let err = f
             .session
-            .run_task("S", &step("true"), Some(&chunk(value)), None, None, &RunTaskOptions {
+            .run_task(
+                "S",
+                &step("true"),
+                Some(&chunk(value)),
+                None,
+                None,
+                &RunTaskOptions {
                     output_variables: Some(&d),
                     path_inputs: &[],
-                })
+                },
+            )
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), message);
@@ -1099,13 +1141,20 @@ async fn task_script_reads_path_inputs() {
     let (base, inputs) = consumer_symtab();
     let r = f
         .session
-        .run_task("S", &step(
+        .run_task(
+            "S",
+            &step(
                 "echo O={{Steps.P.Output.X}} R={{Steps.P.RawOutput.X}} \
                  N={{Steps.P.RawOutput.X.name}}",
-            ), None, Some(&base), None, &RunTaskOptions {
+            ),
+            None,
+            Some(&base),
+            None,
+            &RunTaskOptions {
                 output_variables: None,
                 path_inputs: &inputs,
-            })
+            },
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success, "{}", f.fail_message());
@@ -1238,13 +1287,20 @@ async fn task_script_reads_loop_path_variables() {
     let (base, inputs) = loop_instance_symtab();
     let r = f
         .session
-        .run_task("S", &step(
+        .run_task(
+            "S",
+            &step(
                 "echo D={{Loop.Dir}} R={{RawLoop.Dir}} N={{Loop.Dir.name}} \
                  F={{Loop.Files[0]}} I={{Loop.Iteration}}",
-            ), None, Some(&base), None, &RunTaskOptions {
+            ),
+            None,
+            Some(&base),
+            None,
+            &RunTaskOptions {
                 output_variables: None,
                 path_inputs: &inputs,
-            })
+            },
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success, "{}", f.fail_message());
@@ -1310,7 +1366,7 @@ steps:
     )
     .unwrap();
     let ctx = jt.default_validation_context();
-    let job = openjd_model::create_job(&jt, &params, &ctx).unwrap();
+    let job = openjd_model::create_job(&jt, &[], &params, &ctx).unwrap();
     let inputs = openjd_model::job::StepInputs::new();
     let mut progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     for _ in 0..n {
@@ -1352,10 +1408,17 @@ async fn a_model_built_loop_instance_runs_with_its_loop_values_mapped() {
             .unwrap();
         let r = f
             .session
-            .run_task("W", &w.script, None, base, None, &RunTaskOptions {
+            .run_task(
+                "W",
+                &w.script,
+                None,
+                base,
+                None,
+                &RunTaskOptions {
                     output_variables: None,
                     path_inputs: &w.path_inputs,
-                })
+                },
+            )
             .await
             .unwrap();
         f.session
@@ -1404,10 +1467,17 @@ async fn task_script_reads_a_uri_path_input() {
     }];
     let r = f
         .session
-        .run_task("S", &step("echo R={{Steps.P.RawOutput.U}} O={{Steps.P.Output.U}}"), None, Some(&base), None, &RunTaskOptions {
+        .run_task(
+            "S",
+            &step("echo R={{Steps.P.RawOutput.U}} O={{Steps.P.Output.U}}"),
+            None,
+            Some(&base),
+            None,
+            &RunTaskOptions {
                 output_variables: None,
                 path_inputs: &inputs,
-            })
+            },
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success, "{}", f.fail_message());
@@ -1438,10 +1508,17 @@ async fn openjd_fail_after_an_invalid_directive_keeps_its_message() {
         });
     let r = f
         .session
-        .run_task("S", &script, None, None, None, &RunTaskOptions {
+        .run_task(
+            "S",
+            &script,
+            None,
+            None,
+            None,
+            &RunTaskOptions {
                 output_variables: Some(&d),
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     assert_failed(
@@ -1583,10 +1660,17 @@ async fn directive_lines_are_redacted() {
     );
     env.name = "E".into();
     f.session
-        .enter_environment(&env, None, None, None, None, &EnvironmentOptions {
+        .enter_environment(
+            &env,
+            None,
+            None,
+            None,
+            None,
+            &EnvironmentOptions {
                 origin: EnvironmentOrigin::EnvironmentTemplate,
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     let r = f
@@ -2111,7 +2195,7 @@ async fn an_exit_that_falls_back_to_the_entered_table_maps_path_inputs() {
     };
     let id = f
         .session
-        .enter_environment(&e, Some(&base), None, None, &options)
+        .enter_environment(&e, Some(&base), None, None, None, &options)
         .await
         .unwrap();
     let bad: openjd_expr::SerializedSymbolTable =
@@ -2188,10 +2272,17 @@ async fn run_notify(f: &mut Fixture, script: &str) -> ActionResult {
             notify_period_in_seconds: Some(fs("5")),
         });
     f.session
-        .run_task("S", &script, None, None, None, &RunTaskOptions {
+        .run_task(
+            "S",
+            &script,
+            None,
+            None,
+            None,
+            &RunTaskOptions {
                 output_variables: Some(&d),
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap()
 }
@@ -2263,10 +2354,17 @@ async fn declared_outputs_do_not_change_a_failure_timeout_or_cancel() {
     script.actions.on_run.timeout = Some(fs("1"));
     let r = f
         .session
-        .run_task("S", &script, None, None, None, &RunTaskOptions {
+        .run_task(
+            "S",
+            &script,
+            None,
+            None,
+            None,
+            &RunTaskOptions {
                 output_variables: Some(&d),
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Timeout);

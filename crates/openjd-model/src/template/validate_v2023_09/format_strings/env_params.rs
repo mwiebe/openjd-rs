@@ -659,10 +659,13 @@ fn job_environment_taken(
         });
         known.step_known_enabled(i)
             && !supplied
-            && env.certainly_entered(
-                known.job_environment(k),
-                known.entry_in_step(i, st.step, &env.name),
-            )
+            && env
+                .step_status(
+                    true,
+                    known.entry_in_step(i, st.step, &env.name),
+                    known.job_environment(k),
+                )
+                .certainly_entered()
     })
 }
 

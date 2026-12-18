@@ -434,7 +434,14 @@ async fn full_cycle_wraps_every_inner_action() {
     // Run a wrapped task.
     let task_script = step("bash", vec!["-c", &mark("task-body")]);
     session
-        .run_task("test_step", &task_script, None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &task_script,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -597,7 +604,14 @@ async fn wrap_task_run_forwards_cancelation_mode_terminate() {
     inner_step.actions.on_run.cancelation = Some(openjd_model::job::CancelationMode::Terminate);
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -640,7 +654,14 @@ async fn wrap_task_run_forwards_cancelation_mode_notify_then_terminate_with_peri
         });
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -686,7 +707,14 @@ async fn wrap_task_run_cancelation_null_when_no_cancelation() {
     assert!(inner_step.actions.on_run.cancelation.is_none());
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -736,7 +764,14 @@ async fn wrap_task_run_notify_period_defaults_to_120_when_task_omits_period() {
         });
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None, &Default::default())
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -987,7 +1022,14 @@ async fn wrap_env_argument_symtab_params_available_in_wrap_hooks() {
     assert!(env.resolved_symtab.is_none());
 
     session
-        .enter_environment(&env, Some(&prefix_symtab("FROM_ENV_PARAM")), None, None, None, &Default::default())
+        .enter_environment(
+            &env,
+            Some(&prefix_symtab("FROM_ENV_PARAM")),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1020,7 +1062,14 @@ async fn wrap_env_argument_symtab_takes_precedence_over_the_field() {
     env.resolved_symtab = Some(prefix_symtab("FROM_THE_FIELD"));
 
     session
-        .enter_environment(&env, Some(&prefix_symtab("FROM_THE_ARGUMENT")), None, None, None, &Default::default())
+        .enter_environment(
+            &env,
+            Some(&prefix_symtab("FROM_THE_ARGUMENT")),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1267,7 +1316,14 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
     // Run a task while SecretEnv is live — both vars should appear.
     let task1 = step("true", vec![]);
     let result1 = session
-        .run_task("step_with_env", &task1, None, None, None, &Default::default())
+        .run_task(
+            "step_with_env",
+            &task1,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result1.state, ActionState::Success);
@@ -1294,7 +1350,14 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
     // Run another task — SecretEnv's variables must NOT appear.
     let task2 = step("true", vec![]);
     let result2 = session
-        .run_task("step_after_exit", &task2, None, None, None, &Default::default())
+        .run_task(
+            "step_after_exit",
+            &task2,
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result2.state, ActionState::Success);

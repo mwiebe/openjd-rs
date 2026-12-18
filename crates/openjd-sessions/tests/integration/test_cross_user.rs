@@ -662,7 +662,14 @@ async fn test_cross_user_external_token_notify_then_terminate() {
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(3, Some(10), None), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &trap_task(3, Some(10), None),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -703,7 +710,14 @@ async fn test_cross_user_cancel_handle_time_limit_not_extended_by_token_branch()
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, Some(30), None), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &trap_task(20, Some(30), None),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -791,7 +805,14 @@ async fn test_cross_user_timeout_then_token_stays_timeout() {
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, Some(4), Some(1)), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &trap_task(20, Some(4), Some(1)),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -820,7 +841,14 @@ async fn check_cancel_then_timeout_stays_canceled(
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, Some(4), Some(3)), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &trap_task(20, Some(4), Some(3)),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -894,7 +922,14 @@ async fn run_trap_task_and_cancel(
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, ntt, timeout), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &trap_task(20, ntt, timeout),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1099,7 +1134,14 @@ async fn test_cross_user_cancel_before_run_task_killed_at_once() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1238,7 +1280,14 @@ async fn test_cross_user_cancel_before_run_leaves_helper_ready_for_next_action()
     let mut session = make_session(require_target_user());
     let _delivered = cancel_before_run_once(&mut session, None);
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     assert_eq!(r.state, ActionState::Canceled, "stdout: {}", r.stdout);
@@ -1272,7 +1321,14 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1363,7 +1419,14 @@ async fn test_cross_user_cancel_handle_after_run_without_cancel_pipe_dup() {
     });
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1388,7 +1451,14 @@ async fn test_cross_user_token_cancel_without_cancel_pipe_dup() {
     });
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1408,7 +1478,14 @@ async fn test_cross_user_timeout_without_cancel_pipe_dup() {
     session.fail_cancel_pipe_dup_for_test();
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, None, Some(1)), None, None, None, &Default::default())
+        .run_task(
+            "t",
+            &trap_task(20, None, Some(1)),
+            None,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1441,7 +1518,14 @@ async fn test_cross_user_spinning_cancel_handle_stops_task() {
         });
         let started = std::time::Instant::now();
         let r = session
-            .run_task("t", &sleep_then_finish_task(), None, None, None, &Default::default())
+            .run_task(
+                "t",
+                &sleep_then_finish_task(),
+                None,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .expect("run_task must return a result");
         let elapsed = started.elapsed();
@@ -1910,10 +1994,17 @@ async fn run_cf(
 ) -> openjd_sessions::action::ActionResult {
     let declared: Vec<openjd_model::job::OutputVariable> = serde_json::from_str(declared).unwrap();
     session
-        .run_task("S", &sh_step(script), task, None, None, &openjd_sessions::session::RunTaskOptions {
+        .run_task(
+            "S",
+            &sh_step(script),
+            task,
+            None,
+            None,
+            &openjd_sessions::session::RunTaskOptions {
                 output_variables: Some(&declared),
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap()
 }
@@ -2151,10 +2242,17 @@ async fn test_cross_user_output_var_environment_actions() {
 
     let mut session = make_cf_session(user);
     let (_, out) = session
-        .enter_environment_with_output(&env, None, None, None, None, &EnvironmentOptions {
+        .enter_environment_with_output(
+            &env,
+            None,
+            None,
+            None,
+            None,
+            &EnvironmentOptions {
                 origin: EnvironmentOrigin::EnvironmentTemplate,
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     assert!(out.contains("openjd_output_var: N=@f"), "{out}");

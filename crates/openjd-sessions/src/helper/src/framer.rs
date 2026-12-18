@@ -94,42 +94,19 @@ pub struct FramedLine {
     /// [`MAX_RESPONSE_LINE_LENGTH`].
     pub truncated: bool,
     /// The kept part of the raw line was not valid UTF-8, so `text` holds
-    /// `\xNN` escapes. For a `truncated` line this can differ from the
-    /// parent's direct path, which decodes the whole line before it cuts:
-    /// invalid bytes past the cut flag the line there but not here, and the
-    /// last few characters of the text can differ. A truncated directive is
-    /// invalid either way, so only the logged text differs.
+    /// `\xNN` escapes. The parent's direct path gives the same flag: both
+    /// decode the same kept bytes ([`BoundedLine::text_bytes`]).
     pub lossy: bool,
 }
 
-/// Finish one raw line (without its `\n`) and decode it, as the parent's
-/// direct path (`subprocess.rs`'s `take_text`) does.
-///
-/// `bytes` is the line's [`BoundedLine`] bytes, at most `MAX_LINE_BYTES`, and
-/// `cut` says the rest of an over-cap line was dropped. A line that was not
-/// cut loses one trailing `\r` (a CRLF terminator), unless
-/// `may_end_with_terminator_cr` is false because the `BoundedLine` already
-/// dropped that `\r` past the cap
-/// ([`BoundedLine::may_end_with_terminator_cr`]). Only the terminator's `\r`
-/// is stripped: the `openjd_output_var` grammar decides which other whitespace
-/// around a value is allowed, so every reader path must hand it the same text
-/// (RFC 0012 §The `openjd_output_var` directive). A cut line keeps a `\r` at the
-/// cut, which is not its end, and loses a multi-byte character the cut split,
-/// so a valid UTF-8 line is cut on a character boundary and is not reported
-/// lossy (for a line with invalid bytes, see [`FramedLine::lossy`]). An
-/// incomplete sequence at the end of a line that was not cut is escaped as any
-/// invalid bytes are. Decoding can expand up to 4x (each bad byte becomes
-/// `\xNN`), so the decoded text is cut to the cap again.
-fn finish_line(bytes: &[u8], cut: bool, may_end_with_terminator_cr: bool) -> FramedLine {
-    let mut bytes = bytes;
-    if !cut && may_end_with_terminator_cr {
-        bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-    } else if let Err(e) = std::str::from_utf8(bytes) {
-        // `error_len() == None`: the bytes end in an incomplete sequence.
-        if e.error_len().is_none() {
-            bytes = &bytes[..e.valid_up_to()];
-        }
-    }
+/// Decode one line's text bytes ([`BoundedLine::text_bytes`], the rule the
+/// parent's direct path, `subprocess.rs`'s `take_text`, finishes a line by
+/// too) and cap the text at `MAX_LINE_BYTES` again, since decoding can
+/// expand up to 4x (each bad byte becomes `\xNN`). `cut` says the rest of an
+/// over-cap line was dropped. The `openjd_output_var` grammar decides which
+/// whitespace around a value is allowed, so every reader path must hand it
+/// the same text (RFC 0012 §The `openjd_output_var` directive).
+fn finish_line(bytes: &[u8], cut: bool) -> FramedLine {
     let decoded = decode_backslashreplace(bytes);
     let lossy = matches!(decoded, Cow::Owned(_));
     let text = truncate_char_boundary(&decoded, MAX_LINE_BYTES);
@@ -245,11 +222,7 @@ impl LineFramer {
     /// Emit the current line's kept bytes, finished by [`finish_line`], and
     /// clear it for the next line.
     fn emit_line<F: FnMut(FramedLine)>(&mut self, emit: &mut F) {
-        let line = finish_line(
-            self.line.bytes(),
-            self.line.is_cut(),
-            self.line.may_end_with_terminator_cr(),
-        );
+        let line = finish_line(self.line.text_bytes(), self.line.is_cut());
         self.line.clear();
         emit(line);
     }
@@ -581,19 +554,16 @@ mod tests {
 
     #[test]
     fn line_at_cap_is_not_truncated() {
-        // Exactly MAX_LINE_BYTES fits: it is not cut, so it is not flagged.
-        let mut data = vec![b'a'; MAX_LINE_BYTES];
-        data.push(b'\n');
-        let lines = frame_lines(&[&data]);
-        assert_eq!(lines[0].text.len(), MAX_LINE_BYTES);
-        assert!(!lines[0].truncated);
-        // With a CRLF line end the `\r` is past the cap, so the line is cut,
-        // as on the direct path, which keeps the line in the same
-        // `BoundedLine`.
-        data.insert(MAX_LINE_BYTES, b'\r');
-        let lines = frame_lines(&[&data]);
-        assert_eq!(lines[0].text.len(), MAX_LINE_BYTES);
-        assert!(lines[0].truncated);
+        // Exactly MAX_LINE_BYTES fits: it is not cut, so it is not flagged,
+        // with a LF or a CRLF line end (the terminator's `\r` right after
+        // the cap is dropped without cutting the line).
+        for end in [&b"\n"[..], b"\r\n"] {
+            let mut data = vec![b'a'; MAX_LINE_BYTES];
+            data.extend_from_slice(end);
+            let lines = frame_lines(&[&data]);
+            assert_eq!(lines[0].text.len(), MAX_LINE_BYTES);
+            assert!(!lines[0].truncated, "{end:?}");
+        }
         // One byte more is cut and flagged, with either line end.
         for end in [&b"\n"[..], b"\r\n", b"\r\r\n"] {
             let mut data = vec![b'a'; MAX_LINE_BYTES + 1];
