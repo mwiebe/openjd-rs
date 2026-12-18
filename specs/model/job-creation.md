@@ -1510,18 +1510,40 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   `Step.Name` shows is left to job creation. The other fields pass 8 checks (`enableIf`,
   `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an Environment parameter's
   `default`, checked as at job creation) are evaluated in their own steps below, as job creation
-  evaluates them. The re-run leaves them out, or, with `CONTROL_FLOW`, drops their errors. It
-  keeps those of a loop's body Step (RFC 0011 Validation item 10), so such an error can also be
-  reported by a step below;
+  evaluates them. The re-run leaves them out, or, with `CONTROL_FLOW`, drops their errors. Of a
+  loop's body Step it drops those of the `environment:` entries' `enableIf` and `parameters` and
+  of the Step Environments' `enableIf`, which the steps below evaluate as job creation does, and
+  keeps those of the body Step's own `enableIf`, `hostRequirements` and `parameterSpace` (RFC
+  0011 Validation item 10), so an error in the last two can also be found by the step below,
+  whose abort is then reported alone. With `CONTROL_FLOW` the Steps' errors are in job
+  creation's order, entry by entry in template order: the pass checks the `let` bindings of the
+  Steps with `hostRequirements` before any other Step's, and the re-run puts each entry's errors
+  back in its place, keeping their order within the entry. A loop's own expressions are kept
+  too: RFC 0013 Validation item 11 has template validation report an error it can compute in
+  them, so an `until` that `Job.EnvNames` makes fail is reported here, although job creation
+  never evaluates `until`, which is evaluated only at an iteration boundary;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
   job creation, it leaves the Step uninstantiable: none of the later steps' errors is reported for
-  it, and for the other Steps only the Validation errors and step 2's are. Its own
-  `hostRequirements`, when every item reads only the known scope, are resolved by job creation's
-  resolver, and its `parameterSpace`, when every range does, each whole, so that its errors and
-  which of them comes first are job creation's; a failure there is the abort job creation returns,
-  alone. One with an item that reads anything else is left to job creation, a known item beside it
+  it. Without `CONTROL_FLOW`, for the other Steps only the Validation errors and step 2's are; with
+  it, a failed `let` binding fails only its own Step's group, as at job creation, and the other
+  Steps go on. Its own `hostRequirements`, when every item reads only the known scope, are
+  resolved by job creation's resolver, and its `parameterSpace`, when every range does, each
+  whole, so that its errors and which of them comes first are job creation's; a failure there is
+  the abort job creation returns, alone. With `CONTROL_FLOW` they are taken in the order and with
+  the paths of step input binding at job creation: the `parameterSpace` (the Task enumeration
+  group) before the `hostRequirements` (the host selection group), a range error at
+  `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` and a requirement's at its
+  item. One with an item that reads anything else is left to job creation, a known item beside it
   included;
+- with `CONTROL_FLOW`, each top-level entry, before its Steps' fields: its `enableIf`, a Step's or
+  a loop's, when it reads only the entry's known scope (`Job.EnvNames` and `Step.Name`, the
+  entry's name), is evaluated by job creation's evaluator, and so is a loop's `parameterSpace`
+  (its strand enumeration group), when every range does, at its paths, so that a template job
+  creation refuses for an `enableIf` such as `Job.EnvNames[5] == 'x'` is refused here too. A
+  failure is an abort, reported alone. Job creation binds the entries in dependency order and
+  stops at the first whose group fails, so of the entries that abort, the first in dependency
+  order is reported, with the first of its groups that fails, in the groups' order;
 - step 2: an entry's `enableIf` that reads only the known scope is resolved as at job creation, so
   its error is job creation's; any other is enabled, disabled, or not known, as template
   validation knows it;
@@ -1553,7 +1575,11 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   stopped certainly does not consider the Environment, or declines it) and it reads nothing but
   `Job.EnvNames` and the Environment's own `Env.*` values; and so is a stopped Step's Step
   Environment's, where it reads nothing but what the Step's known scope binds, its `let` bindings
-  unresolved as at job creation. Where that is not certain, job creation's message would be the
+  unresolved as at job creation. With `CONTROL_FLOW`, this step reports no error in a loop's body
+  Step's Step Environments' `enableIf`s: job creation never evaluates the body Step's
+  `stepEnvironments`, so it evaluates them once for the Job (Template Schemas §4 `CONTROL_FLOW`
+  rule 3), and that evaluation, with its note, is made here instead, where the `enableIf` reads
+  nothing but what the body Step's known scope binds. Where that is not certain, job creation's message would be the
   per-Step one, so nothing is reported. An unreachable attachment's parameters without a
   `default` ([Unreachable attachments](#attached-environment-templates)) are reported where it
   applies to a Step that is not stopped, which does not depend on its own `enableIf` (§3.2
@@ -1588,8 +1614,17 @@ or resolved for, name only what is certain, so job creation can count or name mo
 Steps of a single-layer error differently, at another Step's path), and a constraint 7 error leaves
 out the Environments the Step's values are not known for, so job creation's can list more.
 
+With `CONTROL_FLOW`, once every other check passes, each job output whose `value` reads only
+what is known (a literal, or `Job.EnvNames`) is evaluated by job creation's evaluator, as job
+creation evaluates it once every Step is bound without an error (RFC 0011 §Job outputs items 1
+and 3), and every one that fails is reported, in template order, at `jobOutputDefinitions[i] ->
+value`. Their total size is a caller limit that measures the created Job, so it is not checked.
+
 So `check_environment_templates` rejects only submissions job creation rejects for every Job
-Parameter value. Beyond that it is best effort: its errors are job creation's where it can know
+Parameter value, except, with `CONTROL_FLOW`, the errors that RFC 0011 Validation item 10 and RFC
+0013 Validation item 11 have template validation report in a loop's body Steps and in a loop's
+own expressions whatever the inputs that skip them or end the loop before them, which job
+creation does not evaluate. Beyond that it is best effort: its errors are job creation's where it can know
 them, and it may report fewer, name fewer Steps, or miss a check job creation makes. One known
 gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding (which leaves the Step uninstantiable) or one whose failure aborts job creation (a

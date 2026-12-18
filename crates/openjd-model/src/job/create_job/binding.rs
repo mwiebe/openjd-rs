@@ -736,25 +736,17 @@ pub(super) fn bind_step(
                     .host_requirements
                     .as_ref()
                     .map(|hr| {
-                        super::host_requirements::resolve_host_requirements(
+                        located_own_host_requirements(
                             hr,
                             &step_symtab,
                             cx.ctx,
-                            &super::host_requirements::Site::step_located(path, &st.name),
+                            path,
+                            &st.name,
                             cx.budgets,
-                            true,
                         )
                     })
                     .transpose()
-                    .map_err(|e| {
-                        // A resolution error names the field in its text;
-                        // give it the Step's path too.
-                        let e = match e {
-                            e @ ModelError::ModelValidation(_) => e,
-                            e => located(&path_field(path, "hostRequirements"), &e),
-                        };
-                        keep_tasks!(GroupFailure::abort(HostSelection, e), host_failed())
-                    })?
+                    .map_err(|e| keep_tasks!(GroupFailure::abort(HostSelection, e), host_failed()))?
                     .and_then(|r| {
                         // The Step's own come first (§3.3).
                         let mut discarded =
@@ -1082,23 +1074,18 @@ fn enumerate_tasks(
         .parameter_space
         .as_ref()
         .map(|ps| {
-            ranges::resolve_parameter_space_by_field(
+            located_parameter_space(
                 ps,
                 step_symtab,
                 cx.limits,
                 cx.budgets,
-                ranges::RangeRules {
-                    expr: cx.has_expr,
-                    control_flow: true,
-                },
+                cx.has_expr,
+                &ps_path,
             )
         })
-        .transpose()
-        .map_err(|(k, e)| located(&path_field(&path_index(&tpd_path, k), e.field), &e.error))?;
+        .transpose()?
+        .map(|(space, _)| space);
     if let Some(space) = &space {
-        // Association length mismatches and the like.
-        crate::step_param_space::StepParameterSpaceIterator::new(space)
-            .map_err(|e| located(&ps_path, &e))?;
         if st.output_variables.is_some() {
             check_chunk_values_distinct(space)
                 .map_err(|(k, e)| located(&path_field(&path_index(&tpd_path, k), "range"), &e))?;
@@ -1108,6 +1095,69 @@ fn enumerate_tasks(
     check_task_count(cx.ctx, &site.name, task_count, committed_task_count)
         .map_err(|e| located(step_path, &e))?;
     Ok(space)
+}
+
+/// The parameter space `ps` at `ps_path` (relative to the Job Template),
+/// resolved with `symtab` under `CONTROL_FLOW`'s range rules, and the number
+/// of its combinations: the Task enumeration group of a Step
+/// ([`enumerate_tasks`]) and the strand enumeration group of a loop
+/// ([`super::loops`]), up to their own checks, and what
+/// `check_environment_templates` resolves of either. A range or `chunks`
+/// error is at `ps_path -> taskParameterDefinitions[k] -> range` (or `->
+/// chunks`), and a combination error, such as an association length
+/// mismatch, at `ps_path`.
+pub(super) fn located_parameter_space(
+    ps: &template::StepParameterSpaceDefinition,
+    symtab: &SymbolTable,
+    limits: &EffectiveLimits,
+    budgets: EvalBudgets,
+    has_expr: bool,
+    ps_path: &[PathElement],
+) -> Result<(job::StepParameterSpace, u64), ModelError> {
+    let tpd_path = path_field(ps_path, "taskParameterDefinitions");
+    let space = ranges::resolve_parameter_space_by_field(
+        ps,
+        symtab,
+        limits,
+        budgets,
+        ranges::RangeRules {
+            expr: has_expr,
+            control_flow: true,
+        },
+    )
+    .map_err(|(k, e)| located(&path_field(&path_index(&tpd_path, k), e.field), &e.error))?;
+    let combinations = crate::step_param_space::StepParameterSpaceIterator::new(&space)
+        .map_err(|e| located(ps_path, &e))?
+        .len();
+    Ok((space, combinations))
+}
+
+/// The Step `step_name`'s own `hostRequirements` `hr`, resolved with
+/// `symtab` as its host selection group resolves them under `CONTROL_FLOW`:
+/// every error is a `JobTemplate` validation error at its path under
+/// `step_path` (relative to the Job Template), one that names the field
+/// only in its text at `step_path -> hostRequirements`. The host selection
+/// group and `check_environment_templates` both resolve them here.
+pub(super) fn located_own_host_requirements(
+    hr: &template::HostRequirements,
+    symtab: &SymbolTable,
+    ctx: &ValidationContext,
+    step_path: &[PathElement],
+    step_name: &str,
+    budgets: EvalBudgets,
+) -> Result<super::host_requirements::Resolved, ModelError> {
+    super::host_requirements::resolve_host_requirements(
+        hr,
+        symtab,
+        ctx,
+        &super::host_requirements::Site::step_located(step_path, step_name),
+        budgets,
+        true,
+    )
+    .map_err(|e| match e {
+        e @ ModelError::ModelValidation(_) => e,
+        e => located(&path_field(step_path, "hostRequirements"), &e),
+    })
 }
 
 /// `error` as a one-error `ModelValidation` at `path`, its message without
