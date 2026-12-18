@@ -1525,31 +1525,35 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   job creation, it leaves the Step uninstantiable: none of the later steps' errors is reported for
   it. Without `CONTROL_FLOW`, for the other Steps only the Validation errors and step 2's are; with
   it, a failed `let` binding fails only its own Step's group, as at job creation, and the other
-  Steps go on. Its own `hostRequirements`, when every item reads only the known scope, are
-  resolved by job creation's resolver, and its `parameterSpace`, when every range does, each
-  whole, so that its errors and which of them comes first are job creation's; a failure there is
-  the abort job creation returns, alone without `CONTROL_FLOW` (see the next item for it). With
-  `CONTROL_FLOW` they are taken in the order and with the paths of step input binding at job
-  creation: the `parameterSpace` (the Task enumeration group) before the `hostRequirements` (the
-  host selection group), a range error at `steps[i] -> parameterSpace -> taskParameterDefinitions[k]
-  -> range` and a requirement's at its item, and they are evaluated beside a failed `let` binding
-  that they do not read, since job creation evaluates those groups before it. One with an item
-  that reads anything else is left to job creation, a known item beside it included;
+  Steps go on. Its own `hostRequirements`, when every item reads only the known scope, are resolved
+  by job creation's resolver, and its `parameterSpace`, when every range does, each whole, so that
+  its errors and which of them comes first are job creation's; a failure there is the abort job
+  creation returns, alone without `CONTROL_FLOW` (see the next item for it). With `CONTROL_FLOW`
+  they are taken in the order and with the paths of step input binding at job creation: the
+  `parameterSpace` (the Task enumeration group) before the `hostRequirements` (the host selection
+  group), a range error at `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` and
+  a requirement's at its item. Job creation's groups each evaluate the `let` bindings their fields
+  read first, and a binding that fails stops the Step in that group, so beside a failed binding the
+  `parameterSpace` is still evaluated when it reads none from the failed one on, and the
+  `hostRequirements` when the `parameterSpace` reads none either (those bindings are not evaluated
+  here, so one of them may fail). One with an item that reads anything else is left to job
+  creation, a known item beside it included;
 - with `CONTROL_FLOW`, each top-level entry, before its Steps' fields: its `enableIf`, a Step's or
-  a loop's, when it reads only the entry's known scope (`Job.EnvNames` and `Step.Name`, the
-  entry's name), is evaluated by job creation's evaluator, and so is a loop's `parameterSpace`
-  (its strand enumeration group), when every range does, at its paths, so that a template job
-  creation refuses for an `enableIf` such as `Job.EnvNames[5] == 'x'` is refused here too. A
-  failure here or in a Step's own fields aborts. Job creation binds the entries in dependency
-  order and stops at the first whose group fails, so of the entries that abort, the first in
-  dependency order is reported, with the first of its groups that fails, in the groups' order,
-  except a Step whose abort comes after its `enableIf` and whose Environment selection has an
-  error: job creation fails that Step's enablement group with the selection's errors first, and
-  goes on. As at job creation, the abort is reported with the errors found before it: the
-  Environments' errors, those about no single Step, the errors of the entries bound before it in
-  dependency order (their carried-forward checks and their Steps' selection errors) and, unless
-  the abort is its `enableIf`'s, its own Step's selection errors, and it is filed under step 8
-  with its Step's errors;
+  a loop's, when it reads only the entry's known scope (`Job.EnvNames` and `Step.Name`, the entry's
+  name), is evaluated by job creation's evaluator, and so is a loop's `parameterSpace` (its strand
+  enumeration group), when every range does, at its paths, so that a template job creation refuses
+  for an `enableIf` such as `Job.EnvNames[5] == 'x'` is refused here too. A failure here, in a
+  Step's own fields, or in its combined host requirements (step 8, which job creation combines in
+  the Step's host selection group) aborts. Job creation binds the entries in dependency order and
+  stops at the first whose group fails, so of the entries that abort, the first in dependency order
+  is reported, with the first of its groups that fails, in the groups' order, except a Step whose
+  abort comes after its `enableIf` and whose Environment selection, made in its enablement group,
+  has an error: job creation fails that group with the selection's errors first, and goes on. A
+  Step Environment's `enableIf` is decided in the remaining group, after an abort, so its error is
+  not the selection's. The abort is reported alone. Job creation reports it with the errors it
+  found before it (the Environments' errors, the errors of the entries bound before it, and its
+  evaluations once for the Job), which the check leaves out, so that every error the check reports
+  is one job creation reports; once the abort is fixed, the check reports the others;
 - step 2: an entry's `enableIf` that reads only the known scope is resolved as at job creation, so
   its error is job creation's; any other is enabled, disabled, or not known, as template
   validation knows it;
@@ -1642,6 +1646,19 @@ One known gap: a field that reads a Job Parameter and fails for some or every al
 `parameterSpace` range, a Step's own `hostRequirements`), hides at job creation, for those values,
 the errors it reports later or drops on the abort, which `check_environment_templates`, which
 cannot tell, still reports.
+
+With `CONTROL_FLOW` it reports fewer errors than job creation, or other forms of them, in these
+cases:
+
+- beside an abort it reports only the abort (above);
+- of a Step's `let` bindings it reports every one that fails, with the Step's carried-forward
+  errors, where job creation reports only those of the first group that fails;
+- an Environment's `enableIf` that job creation evaluates once for the Job because no Step whose
+  Environment selection it makes then evaluates it (every Step disabled, or failed at its
+  enablement group) is evaluated here only where no Step may evaluate it, so with every Step known
+  to be disabled it is not;
+- a loop's `maxIterations`, `initial` values and first `while` keep template validation's
+  messages, where job creation's are its evaluator's.
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
 `path: message`: the two conditions §3.2.1 says an implementation should warn of (item 4, and item

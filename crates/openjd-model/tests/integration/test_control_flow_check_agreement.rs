@@ -43,9 +43,13 @@ fn decode(body: &str) -> JobTemplate {
 /// Parameter values) report for the Job Template `body` with
 /// [`attachment`]: each error's text, or `Ok`.
 fn check_and_create(body: &str) -> (String, String) {
+    check_and_create_with(body, &attachment())
+}
+
+/// [`check_and_create`] with `env` attached in place of [`attachment`].
+fn check_and_create_with(body: &str, env: &EnvironmentTemplate) -> (String, String) {
     let jt = decode(body);
-    let env = attachment();
-    let attached = [AttachedEnvironmentTemplate::new(&env)];
+    let attached = [AttachedEnvironmentTemplate::new(env)];
     let check = match check_environment_templates(&jt, &attached, &template_ctx(&jt)) {
         Ok(warnings) => format!("Ok {warnings:?}"),
         Err(e) => e.to_string(),
@@ -433,34 +437,74 @@ fn ranged(name: &str, fields: &str, i: usize) -> String {
     )
 }
 
+/// `check_environment_templates` reports `check` and `create_job` reports
+/// `create`, and the check's one error, an abort, is one of job creation's.
+fn abort_reported(body: &str, env: Option<&EnvironmentTemplate>, check: &str, create: &str) {
+    let (got_check, got_create) = match env {
+        Some(env) => check_and_create_with(body, env),
+        None => check_and_create(body),
+    };
+    assert_eq!(
+        got_check, check,
+        "check_environment_templates, for:\n{body}"
+    );
+    assert_eq!(got_create, create, "create_job, for:\n{body}");
+    let Some((_, abort)) = check.split_once('\n') else {
+        panic!("no error in {check:?}");
+    };
+    assert!(
+        create.contains(abort),
+        "the check's error is not job creation's, for:\n{body}"
+    );
+}
+
 /// Job creation stops at the first entry whose group fails, in dependency
 /// order, and reports that abort with every error it found before it: the
-/// Environments' errors, and the errors of the entries bound before it,
-/// their `let` bindings' and their Environment selections'. A Step whose
-/// Environment selection has an error fails at its enablement group, before
-/// its Task enumeration group, so its `parameterSpace` does not abort. A
-/// Step's `parameterSpace` that reads no failed `let` binding is evaluated
-/// before the binding is, and aborts. `Step.Name` in an entry's `enableIf`
-/// is the entry's name. A `parameterSpace` that reads a Job Parameter is
-/// left to job creation. `check_environment_templates` reports each the
-/// way `create_job` does.
+/// Environments' errors, the errors of the entries bound before it (their
+/// `let` bindings' and their Environment selections'), and its evaluations
+/// once for the Job. `check_environment_templates` reports the abort alone,
+/// so every error it reports is one job creation reports. A Step whose
+/// Environment selection has an error fails at its enablement group,
+/// before its Task enumeration group, so its `parameterSpace` does not
+/// abort; its Step Environments are decided in its remaining group, after
+/// the abort, so their errors are not the selection's. A Step's
+/// `parameterSpace` that reads no failed `let` binding is evaluated before
+/// the binding is, and aborts. `Step.Name` in an entry's `enableIf` is the
+/// entry's name. A `parameterSpace` that reads a Job Parameter is left to
+/// job creation.
 #[test]
-fn an_abort_is_reported_with_the_errors_job_creation_finds_before_it() {
+fn an_abort_is_reported_alone_and_is_one_job_creation_reports() {
     let let_a = "  let: [\"a = Job.EnvNames[5]\"]\n  script: {actions: {onRun: {command: x, args: \
                  [\"{{a}}\"]}}}\n";
     let b_enable_if = "- name: B\n  enableIf: \"Job.EnvNames[6] == 'x'\"\n  script: {actions: \
                        {onRun: {command: x}}}\n";
-    let rows: Vec<(String, String)> = vec![
+    let alone =
+        |error: &str| format!("Model validation error: 1 validation error for Submission\n{error}");
+    let b_enable_if_error = enable_if_error("steps[1] -> enableIf", 6, 1);
+    let step_environment_for_the_job = |step: usize, i: usize| {
+        at(
+            &format!("steps[{step}] -> stepEnvironments[0] -> enableIf"),
+            &format!(
+                "could not be evaluated: Index {i} out of bounds for list of length 1. Evaluated \
+                 once for the Job, since the Step's stepEnvironments and script fields are not \
+                 evaluated at Job creation, with the Step's let bindings and its Steps.*, Loop.* \
+                 and RawLoop.* values unresolved.\n  Job.EnvNames[{i}] == 'x'\n  \
+                 ~~~~~~~~~~~~^~~"
+            ),
+        )
+    };
+    // (template, the check's report, job creation's report)
+    let rows: Vec<(String, String, String)> =
+        vec![
         // A failed `let` binding of an earlier entry.
         (
             format!("steps:\n- name: A\n{let_a}{b_enable_if}"),
-            two(
-                &let_a_error(),
-                &enable_if_error("steps[1] -> enableIf", 6, 1),
-            ),
+            alone(&b_enable_if_error),
+            two(&let_a_error(), &b_enable_if_error),
         ),
         (
             format!("steps:\n- name: A\n{let_a}{}", ranged("B", "", 6)),
+            alone(&range_error(1, 6)),
             two(&let_a_error(), &range_error(1, 6)),
         ),
         // A Job Environment's error.
@@ -469,6 +513,7 @@ fn an_abort_is_reported_with_the_errors_job_creation_finds_before_it() {
                 "jobEnvironments:\n- name: JE\n  variables: {{V: \"{{{{ Job.EnvNames[9] }}}}\"}}\n\
                  steps:\n{b_enable_if}"
             ),
+            alone(&enable_if_error("steps[0] -> enableIf", 6, 2)),
             two(
                 &at(
                     "jobEnvironments[0] -> variables -> V",
@@ -484,34 +529,26 @@ fn an_abort_is_reported_with_the_errors_job_creation_finds_before_it() {
                 "steps:\n- name: A\n  stepEnvironments:\n  - {{name: SE, enableIf: \
                  \"Job.EnvNames[5] == 'x'\", variables: {{V: v}}}}\n  {RUN}\n{b_enable_if}"
             ),
+            alone(&b_enable_if_error),
             two(
                 &enable_if_error("steps[0] -> stepEnvironments[0] -> enableIf", 5, 1),
-                &enable_if_error("steps[1] -> enableIf", 6, 1),
+                &b_enable_if_error,
             ),
         ),
-        // `A` depends on `B`, so `B` is bound first and A's `let` binding is
-        // never evaluated.
-        (
-            format!("steps:\n- name: A\n  dependencies: [{{dependsOn: B}}]\n{let_a}{b_enable_if}"),
-            one(
-                "steps[1] -> enableIf",
-                &format!(
-                    "could not be evaluated: {}",
-                    out_of_bounds(6, 1, "Job.EnvNames[6] == 'x'")
-                ),
-            ),
-        ),
+        // The aborting Step's own Step Environment `enableIf`, which its
+        // remaining group would decide, does not stop its abort.
         (
             format!(
-                "steps:\n- name: A\n  dependencies: [{{dependsOn: B}}]\n  hostRequirements:\n    \
-                 amounts: [{{name: amount.worker.gpu, min: \"{{{{ Job.EnvNames[5] }}}}\"}}]\n  \
-                 {RUN}\n{}",
-                ranged("B", "", 6)
+                "steps:\n{}",
+                ranged(
+                    "A",
+                    "  stepEnvironments:\n  - {name: SE, enableIf: \"Job.EnvNames[4] == 'x'\", \
+                     variables: {V: v}}\n",
+                    6
+                )
             ),
-            format!(
-                "Model validation error: 1 validation error for Submission\n{}",
-                range_error(1, 6)
-            ),
+            alone(&range_error(0, 6)),
+            two(&step_environment_for_the_job(0, 4), &range_error(0, 6)),
         ),
         // A's Environment selection fails it, so B aborts.
         (
@@ -520,6 +557,7 @@ fn an_abort_is_reported_with_the_errors_job_creation_finds_before_it() {
                 ranged("A", "  dependencies: [{environment: Nope}]\n", 6),
                 ranged("B", "", 7)
             ),
+            alone(&range_error(1, 7)),
             two(
                 &at(
                     "steps[0] -> dependencies[0] -> environment",
@@ -532,41 +570,165 @@ fn an_abort_is_reported_with_the_errors_job_creation_finds_before_it() {
                 &range_error(1, 7),
             ),
         ),
-        // The range reads no `let` binding, so it aborts first.
+        // A loop's abort; its body Step's selection is left to each
+        // iteration.
         (
             format!(
-                "steps:\n{}",
-                ranged("A", "  let: [\"a = Job.EnvNames[5]\"]\n", 6)
+                "steps:\n- name: L\n  parameterSpace:\n    taskParameterDefinitions:\n    - \
+                 {{name: T, type: STRING, range: \"{{{{ [Job.EnvNames[6]] }}}}\"}}\n  loop:\n    \
+                 maxIterations: 1\n    until: \"Loop.Iteration >= 0\"\n    steps:\n    - name: \
+                 S\n      dependencies: [{{environment: Nope}}]\n      {RUN}\n"
             ),
+            alone(&range_error(0, 6)),
+            alone(&range_error(0, 6)),
+        ),
+        // `A` depends on `B`, so `B` is bound first and A's `let` binding is
+        // never evaluated.
+        (
+            format!("steps:\n- name: A\n  dependencies: [{{dependsOn: B}}]\n{let_a}{b_enable_if}"),
+            alone(&b_enable_if_error),
+            alone(&b_enable_if_error),
+        ),
+        (
             format!(
-                "Model validation error: 1 validation error for Submission\n{}",
-                range_error(0, 6)
+                "steps:\n- name: A\n  dependencies: [{{dependsOn: B}}]\n  hostRequirements:\n    \
+                 amounts: [{{name: amount.worker.gpu, min: \"{{{{ Job.EnvNames[5] }}}}\"}}]\n  \
+                 {RUN}\n{}",
+                ranged("B", "", 6)
             ),
+            alone(&range_error(1, 6)),
+            alone(&range_error(1, 6)),
+        ),
+        // The range reads no `let` binding, so it aborts first.
+        (
+            format!("steps:\n{}", ranged("A", "  let: [\"a = Job.EnvNames[5]\"]\n", 6)),
+            alone(&range_error(0, 6)),
+            alone(&range_error(0, 6)),
         ),
         (
             format!("steps:\n- name: A\n  enableIf: \"Job.EnvNames[5] == Step.Name\"\n  {RUN}\n"),
-            one(
+            alone(&at(
                 "steps[0] -> enableIf",
                 &format!(
                     "could not be evaluated: {}",
                     out_of_bounds(5, 1, "Job.EnvNames[5] == Step.Name")
                 ),
+            )),
+            alone(&at(
+                "steps[0] -> enableIf",
+                &format!(
+                    "could not be evaluated: {}",
+                    out_of_bounds(5, 1, "Job.EnvNames[5] == Step.Name")
+                ),
+            )),
+        ),
+    ];
+    for (body, check, create) in &rows {
+        abort_reported(body, None, check, create);
+    }
+    both_report(
+        &format!(
+            "parameterDefinitions:\n- {{name: X, type: INT, default: 3}}\nsteps:\n- name: A\n  \
+             parameterSpace:\n    taskParameterDefinitions:\n    - {{name: T, type: INT, range: \
+             \"1-{{{{Param.X}}}}\"}}\n  {RUN}\n- name: L\n  parameterSpace:\n    \
+             taskParameterDefinitions:\n    - {{name: T, type: INT, range: \
+             \"1-{{{{Param.X}}}}\"}}\n  loop:\n    maxIterations: 1\n    until: \"Loop.Iteration \
+             >= 0\"\n    steps:\n    - name: S\n      {RUN}\n"
+        ),
+        "Ok []",
+    );
+}
+
+/// RFC 0011 §How a Step is bound: each group evaluates the `let` bindings
+/// its fields read first, and a binding that fails stops the Step there.
+/// The Task enumeration group comes before the host selection group, so a
+/// `parameterSpace` that reads a failed binding stops the Step before its
+/// `hostRequirements` are resolved, and a binding only the remaining group
+/// reads fails after them.
+#[test]
+fn a_failed_let_binding_stops_its_step_in_the_group_that_reads_it() {
+    let hr_error = one(
+        "steps[0] -> hostRequirements -> amounts[0] -> min",
+        &format!(
+            "hostRequirements amount min: {}",
+            out_of_bounds(7, 1, "Job.EnvNames[7]")
+        ),
+    );
+    let hr = "  hostRequirements:\n    amounts: [{name: amount.worker.gpu, min: \"{{ \
+              Job.EnvNames[7] }}\"}]\n";
+    both_report(
+        &format!(
+            "steps:\n- name: A\n  let: [\"a = Job.EnvNames[8]\"]\n  parameterSpace:\n    \
+             taskParameterDefinitions:\n    - {{name: T, type: STRING, range: \"{{{{ [a] \
+             }}}}\"}}\n{hr}  {RUN}\n"
+        ),
+        &one(
+            "steps[0] -> let[0]",
+            "Invalid expression in let binding 'a': Index 8 out of bounds for list of length \
+             1\n  a = Job.EnvNames[8]\n      ~~~~~~~~~~~~^~~",
+        ),
+    );
+    both_report(
+        &format!(
+            "steps:\n- name: A\n  let: [\"a = Job.EnvNames[8]\"]\n{hr}  script: {{actions: \
+             {{onRun: {{command: x, args: [\"{{{{a}}}}\"]}}}}}}\n"
+        ),
+        &hr_error,
+    );
+}
+
+/// With CONTROL_FLOW a top-level Step's own and its Environments' host
+/// requirements are combined in its host selection group, whose conflict
+/// aborts Job creation (RFC 0011 `<Environment>` item 5). So of two Steps
+/// whose requirements conflict with an attachment's, the first bound is
+/// reported, and an earlier entry's abort comes before it.
+#[test]
+fn a_host_requirements_conflict_is_an_abort() {
+    let linux = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: Lx\n  hostRequirements:\n    attributes: [{{name: \
+         attr.worker.os.family, anyOf: [linux]}}]\n  variables: {{V: v}}\n"
+    ));
+    let windows = "  hostRequirements:\n    attributes: [{name: attr.worker.os.family, anyOf: \
+                   [windows]}]\n";
+    let conflict = |step: usize, name: &str| {
+        one(
+            &format!("steps[{step}]"),
+            &format!(
+                "Step '{name}': no host can satisfy the combined host requirements for \
+                 attribute 'attr.worker.os.family', of which a host has exactly one value: the \
+                 anyOf and allOf values of JobTemplate -> steps[{step}] -> hostRequirements and \
+                 EnvironmentTemplate[0] -> environment -> hostRequirements (Environment 'Lx') \
+                 have no value in common. Template Schemas §3.3.3."
             ),
+        )
+    };
+    let range = format!(
+        "Model validation error: 1 validation error for Submission\n{}",
+        range_error(0, 6)
+    );
+    for (body, expected) in [
+        (
+            format!("steps:\n- name: A\n{windows}  {RUN}\n- name: B\n{windows}  {RUN}\n"),
+            conflict(0, "A"),
         ),
         (
             format!(
-                "parameterDefinitions:\n- {{name: X, type: INT, default: 3}}\nsteps:\n- name: A\n  \
-                 parameterSpace:\n    taskParameterDefinitions:\n    - {{name: T, type: INT, \
-                 range: \"1-{{{{Param.X}}}}\"}}\n  {RUN}\n- name: L\n  parameterSpace:\n    \
-                 taskParameterDefinitions:\n    - {{name: T, type: INT, range: \
-                 \"1-{{{{Param.X}}}}\"}}\n  loop:\n    maxIterations: 1\n    until: \
-                 \"Loop.Iteration >= 0\"\n    steps:\n    - name: S\n      {RUN}\n"
+                "steps:\n{}- name: B\n{windows}  {RUN}\n",
+                ranged("A", "  dependencies: [{dependsOn: B}]\n", 6)
             ),
-            "Ok []".to_string(),
+            conflict(1, "B"),
         ),
-    ];
-    for (body, expected) in &rows {
-        both_report(body, expected);
+        (
+            format!(
+                "steps:\n{}- name: B\n{windows}  {RUN}\n",
+                ranged("A", "", 6)
+            ),
+            range.clone(),
+        ),
+    ] {
+        let (check, created) = check_and_create_with(&body, &linux);
+        assert_eq!(check, expected, "check_environment_templates, for:\n{body}");
+        assert_eq!(created, expected, "create_job, for:\n{body}");
     }
 }
 

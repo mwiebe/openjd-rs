@@ -226,6 +226,12 @@ pub(super) struct StepGroups {
 }
 
 impl StepGroups {
+    /// The indices of the `let` bindings the Task enumeration group reads,
+    /// directly or through another binding, which it evaluates first.
+    pub(super) fn tasks_lets(&self) -> &BTreeSet<usize> {
+        &self.tasks_lets
+    }
+
     /// The groups of `st`, a Step of `jt`.
     pub(super) fn of(jt: &JobTemplate, st: &StepTemplate) -> Self {
         let lets = LetRefs::of(st);

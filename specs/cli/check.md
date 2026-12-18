@@ -185,7 +185,10 @@ An error is one `Submission` validation error whose paths start with the documen
 or the Environment Template's path or positional name), with the messages `openjd run` reports for
 the same submission, except, with `CONTROL_FLOW`, the errors that template validation reports
 whatever skips the field, such as a loop's `until`, which `openjd run` evaluates only when the
-field is reached (see [job-creation.md](../model/job-creation.md#check_environment_templates)). As
+field is reached, and the messages of a loop's `maxIterations`, `initial` values and first
+`while`, which are template validation's. With `CONTROL_FLOW` an error that stops Job creation
+(an abort) is reported alone, where `openjd run` also reports the errors it found before it (see
+[job-creation.md](../model/job-creation.md#check_environment_templates)). As
 in `openjd run`, a Step with an error from §7.4.1 steps 2–4 is stopped: its value, constraint 7,
 single-layer and host-requirement errors, and the errors of attachments that only it applies, are
 reported once that error is fixed. A single-layer or host-requirement error names only what is
