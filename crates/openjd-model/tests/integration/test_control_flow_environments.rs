@@ -184,6 +184,98 @@ steps:
     );
 }
 
+/// An entry's errors for what it may not read are one per symbol, in symbol
+/// order, so the message is the same on every run.
+#[test]
+fn an_entrys_run_time_references_are_reported_in_symbol_order() {
+    let src = format!(
+        "{HEADER}jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  envParameterDefinitions: [{{name: N, type: INT}}]\n  variables: {{V: v}}\nsteps:\n- name: P\n  outputVariables: [{{name: K, type: INT}}, {{name: J, type: INT}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n- name: C\n  let: [\"b = Steps.P.Output.K\", \"a = b * 2\"]\n  dependencies:\n  - {{dependsOn: P}}\n  - {{environment: E, parameters: {{N: '{{{{b + a + Steps.P.Output.K + Steps.P.Output.J}}}}'}}}}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    );
+    let reported = |message: &str| {
+        let at = "steps[1] -> dependencies[1] -> parameters -> N:\n\t";
+        message
+            .split(at)
+            .skip(1)
+            .map(|m| m.split(['\'', ' ']).nth(1).unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+    };
+    let err = decode_job_template(yaml(&src), Some(ALLOW), &CallerLimits::default())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        reported(&err),
+        ["Steps.P.Output.J", "Steps.P.Output.K", "a", "b"],
+        "{err}"
+    );
+}
+
+/// A Step whose `enableIf` reads a `Steps.*` value is known to be enabled
+/// when it is `true` whatever that value is (`Steps.A.Output.Ok or true`),
+/// so constraint 7 is checked for it at template validation; with
+/// `Steps.A.Output.Ok` alone it is not.
+#[test]
+fn a_step_enable_if_true_whatever_its_steps_inputs_is_known_to_be_enabled() {
+    let src = |enable_if: &str| {
+        format!(
+            "jobEnvironments:\n- name: E\n  envParameterDefinitions: [{{name: Pkg, type: STRING}}]\n  variables: {{V: v}}\nsteps:\n- name: A\n  dependencies: [{{environment: E, parameters: {{Pkg: a}}}}]\n  outputVariables: [{{name: Ok, type: BOOL}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n- name: S\n  enableIf: \"{enable_if}\"\n  dependencies: [{{dependsOn: A}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    check_err(
+        &src("Steps.A.Output.Ok or true"),
+        &[
+            "steps[1]:\n\tmust supply, in an 'environment:' dependency, every parameter without \
+           a default of each Environment that applies to it (every jobEnvironments entry with \
+           activation ALWAYS, each one with activation BY_DEFAULT that the Step does not \
+           decline, and each one with activation ON_REQUEST that the Step requests; Template \
+           Schemas §3.2 constraint 7), whatever that Environment's own enableIf is; missing: \
+           'Pkg' of Environment 'E'.",
+        ],
+    );
+    jt_ok(&src("Steps.A.Output.Ok"), HEADER);
+}
+
+/// A Job Environment's non-literal `default` is checked in full when a
+/// Step known to be enabled enters it with no value for the parameter,
+/// even when the Step supplies a parameter of that name to another
+/// Environment.
+#[test]
+fn a_default_a_step_takes_is_checked_whatever_it_supplies_to_another_environment() {
+    check_err(
+        "jobEnvironments:\n- name: E\n  envParameterDefinitions:\n  - {name: N, type: INT, default: '{{1 // 0}}'}\n  variables: {V: v}\n- name: F\n  envParameterDefinitions:\n  - {name: N, type: INT}\n  variables: {W: w}\nsteps:\n- name: S\n  dependencies:\n  - environment: F\n    parameters: {N: 2}\n  script: {actions: {onRun: {command: x}}}\n",
+        &["jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse \
+           interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~"],
+    );
+}
+
+/// `CreatedJob::environment_statuses` and `discarded_host_requirements`
+/// stay index for index with `Job::steps`: a Step whose selection is made
+/// later has empty lists, and the Step after it keeps its own.
+#[test]
+fn per_step_results_stay_aligned_past_a_step_whose_selection_is_made_later() {
+    let jt = jt_ok(
+        "jobEnvironments:\n- name: E\n  variables: {V: v}\nsteps:\n- name: P\n  outputVariables: [{name: Go, type: BOOL}]\n  script: {actions: {onRun: {command: x}}}\n- name: A\n  dependencies: [{dependsOn: P}]\n  enableIf: Steps.P.Output.Go\n  stepEnvironments:\n  - {name: SA, variables: {X: x}}\n  script: {actions: {onRun: {command: x}}}\n- name: B\n  hostRequirements:\n    attributes: [{name: custom:attr.b, anyOf: [a]}, {name: custom:attr.c, anyOf: '{{null}}'}]\n  stepEnvironments:\n  - {name: SB, variables: {X: x}}\n  script: {actions: {onRun: {command: x}}}\n",
+        HEADER,
+    );
+    let created = created(&jt, &[]);
+    assert_eq!(created.environment_statuses.len(), 3);
+    assert_eq!(created.discarded_host_requirements.len(), 3);
+    let names = |i: usize| -> Vec<String> {
+        created.environment_statuses[i]
+            .environments
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    assert!(names(1).is_empty(), "{:?}", names(1));
+    assert!(created.discarded_host_requirements[1].is_empty());
+    assert_eq!(names(2), ["E", "SB"]);
+    let discarded: Vec<&str> = created.discarded_host_requirements[2]
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(discarded, ["custom:attr.c"]);
+}
+
 // ── Known to be enabled (§7.6 rule 5) ────────────────────────────
 
 /// A Step whose Environment checks hold only if it runs: a disabled entry
@@ -710,6 +802,81 @@ steps:
         step(&job, "B").binding,
         StepBinding::PendingInputs(_)
     ));
+}
+
+/// At step input binding, the single-layer rule counts a Step Environment
+/// only when it defines wrap hooks: a Step that enters a wrapping Job
+/// Environment and a plain Step Environment its remaining group enables
+/// binds, and one whose Step Environment wraps too fails.
+#[test]
+fn the_single_wrap_layer_rule_at_binding_counts_only_wrapping_step_environments() {
+    let wrap = |indent: &str| {
+        [
+            "script:",
+            "  actions:",
+            "    onWrapEnvEnter: {command: echo, args: [x]}",
+            "    onWrapTaskRun: {command: echo, args: [x]}",
+            "    onWrapEnvExit: {command: echo, args: [x]}",
+        ]
+        .iter()
+        .map(|l| format!("\n{indent}{l}"))
+        .collect::<String>()
+    };
+    let src = |step_env: &str| {
+        format!(
+            r#"
+jobEnvironments:
+- name: W1{job_wrap}
+steps:
+- name: P
+  outputVariables: [{{name: Go, type: BOOL}}]
+  script: {{actions: {{onRun: {{command: echo, args: [p]}}}}}}
+- name: C
+  dependencies: [{{dependsOn: P}}]
+  stepEnvironments:
+  - name: SE
+    enableIf: Steps.P.Output.Go{step_env}
+  script: {{actions: {{onRun: {{command: echo, args: [c]}}}}}}
+"#,
+            job_wrap = wrap("  ")
+        )
+    };
+    let plain = jt_ok(&src("\n    variables: {V: v}"), WRAP_HEADER);
+    let job = created(&plain, &[]).job;
+    let bound = advance(
+        &plain,
+        &[],
+        &[],
+        &job,
+        "C",
+        "P",
+        &[("Go", ExprValue::Bool(true))],
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        matches!(bound.binding, StepBinding::Bound),
+        "{:?}",
+        bound.binding
+    );
+    let wrapping = jt_ok(&src(&wrap("    ")), WRAP_HEADER);
+    let job = created(&wrapping, &[]).job;
+    let err = advance(
+        &wrapping,
+        &[],
+        &[],
+        &job,
+        "C",
+        "P",
+        &[("Go", ExprValue::Bool(true))],
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains(
+            "would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, \
+             onWrapEnvExit): 'W1', 'SE' (stepEnvironments)"
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
