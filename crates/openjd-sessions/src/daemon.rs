@@ -1965,7 +1965,11 @@ impl DaemonOwner {
                 // starts no work (`owner_probe`). One still running is
                 // dropped: a `TCP_CONNECT` probe's task is aborted, and a
                 // `COMMAND` invocation canceled with the check driver.
-                self.stopped_probe = take_ready_probe(&mut self.probe);
+                // One step may stop probing twice (an exit and a stop, or
+                // a stop after `kill_now`): keep the result the first took.
+                if let Some(outcome) = take_ready_probe(&mut self.probe) {
+                    self.stopped_probe = Some(outcome);
+                }
                 self.probe = None;
                 self.check_stop.cancel();
                 self.next_probe = None;
@@ -3109,6 +3113,21 @@ mod tests {
                 targets: vec![("main".into(), "127.0.0.1".into(), port)],
                 readiness_interval: Duration::from_secs(1),
             }
+        }
+
+        /// A step that stops probing twice, a stop after `kill_now` (which
+        /// applies the stop and then the event's own), keeps the success
+        /// the first took.
+        #[tokio::test]
+        async fn a_second_stop_in_one_step_keeps_the_completed_probe() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            completed_probe(&mut owner);
+            owner.killed.store(true, Ordering::Release);
+            owner.step(&tx, Raw::Event(Event::Stop));
+            assert_eq!(owner.core.phase, Phase::Stopping);
+            assert!(owner.core.ready_since_entry);
         }
 
         /// A failed probe taken at the exit decides nothing.

@@ -454,6 +454,6 @@ sequences that checks its invariants and that `effective` agrees with the owner'
 the owner stepped by hand with no process and no blocked runtime (a probe that has completed
 when the exit, or an `openjd_fail`, is taken in the same poll, also with the task's
 cooperative budget spent, and a `proptest` property that item 4's re-entry decision does not
-depend on where a probe's success falls: before the instance's end, at it, or after it),
+depend on where a probe's success falls: alone before the instance's end, or waiting at it),
 the states, the allocation, the pid slot, the line cap and the live redaction list. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
 the README's job-run list through `openjd run` on every platform.
