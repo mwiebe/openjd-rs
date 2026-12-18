@@ -620,9 +620,11 @@ same `Compatibility` error as job creation's. On success it returns the
 `jobEnvironments` entry (item 4) or like a `stepEnvironments` entry of a
 Step (item 5), and an enabled `required: false` entry that names nothing
 (item 2, which says only that it is ignored). With `CONTROL_FLOW` it makes
-the per-Step checks only for a Step known to be enabled (an ambiguous
-attachment's parameters that no Step can supply included) and the other
-attachment-level checks always. A warning displays as
+the per-Step checks of Environment selection (RFC 0011 `<Environment>` item
+3) only for a Step known to be enabled (an ambiguous attachment's
+parameters that no Step can supply included), and the errors in a Step's
+own fields and the other attachment-level checks always (RFC 0011
+Validation item 10). A warning displays as
 `path: message`, as an error does. `ctx` gives the caller limits; the Job
 Template is checked under its own profile, each attachment under its own.
 [`known_environment_statuses`] returns what the same pass knows of each

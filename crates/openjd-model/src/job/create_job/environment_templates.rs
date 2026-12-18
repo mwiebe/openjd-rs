@@ -1242,41 +1242,6 @@ fn left_to_job_creation(path: &[PathElement]) -> bool {
         | "parameters" | "parameterSpace" | "envParameterDefinitions"))
 }
 
-/// With `CONTROL_FLOW`, whether the error at `path` (relative to the Job
-/// Template, `steps[i] -> ...`) is about a Step known to be enabled before
-/// the Job is created ([`super::env_params::KnownInputs::enable_ifs`]): a
-/// top-level Step's at `steps[i]`, a body Step's at `steps[i] -> loop ->
-/// steps[j]`. An error about a loop's own fields is kept when some Step of
-/// its body is known to be enabled, which needs the loop's own `enableIf`
-/// known to be `true` (`KnownEnableIfs`).
-fn error_step_known_enabled(
-    jt: &JobTemplate,
-    known: &super::env_params::KnownInputs,
-    path: &[PathElement],
-) -> bool {
-    use PathElement::{Field, Index};
-    let (entry, body) = match path {
-        [Field(s), Index(i), Field(l), Field(b), Index(j), ..]
-            if s == "steps" && l == "loop" && b == "steps" =>
-        {
-            (*i, Some(*j))
-        }
-        [Field(s), Index(i), ..] if s == "steps" => (*i, None),
-        _ => return true,
-    };
-    let mut in_entry = jt
-        .step_templates()
-        .enumerate()
-        .filter(|(_, st)| st.entry_index == entry)
-        .peekable();
-    if in_entry.peek().is_none() {
-        return true;
-    }
-    in_entry.any(|(k, st)| {
-        (body.is_none() || st.body_index == body) && known.enable_ifs.step_known_enabled(k)
-    })
-}
-
 /// The resolved-value checks of the fields of `sub`'s documents that job
 /// creation resolves, with `Job.EnvNames` the combined Job's (§7.4.1,
 /// step 1) and the caller's budgets, as job creation checks them: template
@@ -1348,9 +1313,7 @@ fn check_fields_with_env_names(
     // errors are taken from a pass over the whole template's Steps
     // ([`format_strings::Fields::Steps`]), with `Step.Name` unresolved as at
     // template validation, so an error that only a known `Step.Name` shows
-    // is left to job creation. They are per-Step checks, so only a Step
-    // known to be enabled gets them (RFC 0011 `<Environment>` item 3), as
-    // every other per-Step check before job creation ([`known_steps`]).
+    // is left to job creation.
     for e in found.errors.into_iter().filter(kept) {
         if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments") {
             environments.errors.push(prefix(&sub.job_path, e));
@@ -1369,9 +1332,7 @@ fn check_fields_with_env_names(
             &mut found,
         );
         for e in found.errors.into_iter().filter(kept) {
-            if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "steps")
-                && error_step_known_enabled(jt, known, &e.path)
-            {
+            if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "steps") {
                 steps.errors.push(prefix(&sub.job_path, e));
             }
         }

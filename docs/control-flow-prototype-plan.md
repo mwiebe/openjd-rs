@@ -717,7 +717,7 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   `job_wrap_layers` and the single-layer helpers step input binding uses, to `statuses.rs`. `Session::enter_environment`
   takes `&EnvironmentOptions` after `os_env_vars`. With `CONTROL_FLOW`, `check_environment_templates` takes the Steps'
   carried-forward errors from the whole template, with `Step.Name` unresolved, since a template of one entry alone does
-  not validate when Steps read each other's outputs, and reports each only for a Step known to be enabled. The same-user reader and the cross-user helper finish a line by
+  not validate when Steps read each other's outputs. The same-user reader and the cross-user helper finish a line by
   one rule (`BoundedLine::text_bytes`), so an `openjd_output_var` line reads the same on both paths, and a CRLF line of
   exactly 64 KiB is not cut.
 

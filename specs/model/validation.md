@@ -1749,7 +1749,7 @@ with `Loop.*` unknown) if it has one: an `until` loop runs its first iteration. 
 - pass 10: the single-wrap-layer rule;
 - `check_environment_templates`: an entry that names nothing, a missing `required`
   Environment or an ambiguous name, the values, constraint 7, and the `ALWAYS` error;
-- the literal combined host requirements (`host_requirements::check_known_combined_host_requirements`).
+- the combined host requirements as known before job creation (`host_requirements::check_known_combined_host_requirements`).
 
 For any other Step these checks are left to job creation, which makes them when the Step's
 selection is applied (see
