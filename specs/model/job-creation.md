@@ -1503,10 +1503,11 @@ applies to. An enabled entry's ambiguous name is a per-Step check too, since Tem
   job creation knows it, except with `CONTROL_FLOW`, whose Steps read each other's outputs and
   whose loops hold their body Steps, so a template of one entry alone does not validate: then the
   Steps are checked in one pass over the whole template's Steps, with `Step.Name` unresolved as at
-  template validation, and an error that only a known `Step.Name` shows is left to job creation.
-  The other fields pass 8 checks (`enableIf`, `hostRequirements`, an entry's `parameters`,
-  `parameterSpace`, and an Environment parameter's `default`, checked as at job creation) are left
-  out of it and evaluated
+  template validation, and an error that only a known `Step.Name` shows is left to job creation;
+  as a per-Step check, each is reported only for a Step known to be enabled (an error about a
+  loop's own fields when a Step of its body is). The other fields pass 8 checks (`enableIf`,
+  `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an Environment parameter's
+  `default`, checked as at job creation) are left out of it and evaluated
   in their own steps below, as job creation evaluates them;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
