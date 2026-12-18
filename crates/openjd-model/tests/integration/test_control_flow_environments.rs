@@ -5038,3 +5038,65 @@ fn an_attached_environments_checks_are_reported_with_a_failing_step_let_binding(
         ],
     );
 }
+
+/// With `CONTROL_FLOW`, `check_environment_templates` makes a Step's
+/// carried-forward checks with `Job.EnvNames` known (here an action
+/// `timeout` the one attachment makes 0) only for a Step known to be
+/// enabled, top-level or in a loop's body, as its other per-Step checks
+/// (RFC 0011 `<Environment>` item 3). Job creation then reports the error
+/// for a Step it enables, and nothing for one it skips.
+#[test]
+fn check_environment_templates_makes_a_steps_carried_forward_checks_only_if_known_enabled() {
+    let env = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: Att\n  variables: {{V: v}}\n"
+    ));
+    let attached = [AttachedEnvironmentTemplate::new(&env)];
+    // FEATURE_BUNDLE_1 allows a format string in a `timeout`.
+    const FB1_HEADER: &str = "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR, \
+                              ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]\nname: J\n";
+    let step = |indent: &str, enable_if: &str| {
+        format!(
+            "{indent}- name: S\n{enable_if}{indent}  script:\n{indent}    actions:\n{indent}      onRun: {{command: x, timeout: \"{{{{ len(Job.EnvNames) - 1 }}}}\"}}\n"
+        )
+    };
+    let top = |enable_if: &str| {
+        format!(
+            "parameterDefinitions:\n- {{name: Run, type: BOOL, default: false}}\nsteps:\n{}",
+            step("", enable_if)
+        )
+    };
+    let body = |enable_if: &str| {
+        format!(
+            "parameterDefinitions:\n- {{name: Run, type: BOOL, default: false}}\nsteps:\n- name: L\n{enable_if}  loop:\n    maxIterations: 1\n    until: \"Loop.Iteration >= 0\"\n    steps:\n{}",
+            step("    ", "")
+        )
+    };
+    let timeout = |path: &str| {
+        format!(
+            "Model validation error: 1 validation error for Submission\nJobTemplate -> {path} -> \
+             script -> actions -> onRun -> timeout:\n\ttimeout must be > 0."
+        )
+    };
+    for (src, path) in [
+        (top(""), "steps[0]"),
+        (body(""), "steps[0] -> loop -> steps[0]"),
+    ] {
+        let jt = jt_ok(&src, FB1_HEADER);
+        let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
+        assert_eq!(err.to_string(), timeout(path), "{src}");
+    }
+    for src in [
+        top("  enableIf: Param.Run\n"),
+        body("  enableIf: Param.Run\n"),
+    ] {
+        let jt = jt_ok(&src, FB1_HEADER);
+        check_environment_templates(&jt, &attached, &template_ctx(&jt))
+            .unwrap_or_else(|e| panic!("expected no errors before Job creation, got:\n{e}"));
+        // Skipped at job creation, so nothing is reported.
+        create_with(&jt, std::slice::from_ref(&env), &[]).unwrap_or_else(|e| panic!("{e}"));
+    }
+    // Enabled at job creation, the top-level Step's error is job creation's.
+    let jt = jt_ok(&top("  enableIf: Param.Run\n"), FB1_HEADER);
+    let err = create_with(&jt, std::slice::from_ref(&env), &[("Run", "true")]).unwrap_err();
+    assert_eq!(err.to_string(), timeout("steps[0]"));
+}
