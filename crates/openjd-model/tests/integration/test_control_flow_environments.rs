@@ -5039,14 +5039,15 @@ fn an_attached_environments_checks_are_reported_with_a_failing_step_let_binding(
     );
 }
 
-/// With `CONTROL_FLOW`, `check_environment_templates` makes a Step's
-/// carried-forward checks with `Job.EnvNames` known (here an action
-/// `timeout` the one attachment makes 0) only for a Step known to be
-/// enabled, top-level or in a loop's body, as its other per-Step checks
-/// (RFC 0011 `<Environment>` item 3). Job creation then reports the error
-/// for a Step it enables, and nothing for one it skips.
+/// With `CONTROL_FLOW`, `check_environment_templates` reports an error in
+/// a Step's own fields that `Job.EnvNames` makes (here an action `timeout`
+/// the one attachment makes 0) whatever the Step's `enableIf` and, for a
+/// loop's body Step, the loop's: RFC 0011 Validation item 10, whose
+/// exception to Template Schemas §7.6 rule 6 names attached Environment
+/// Templates through `Job.EnvNames`. Job creation reports it for a Step it
+/// enables and nothing for one it skips.
 #[test]
-fn check_environment_templates_makes_a_steps_carried_forward_checks_only_if_known_enabled() {
+fn check_environment_templates_reports_a_steps_own_field_errors_whatever_its_enable_if() {
     let env = env_ok(&format!(
         "{ENV_HEAD}environment:\n  name: Att\n  variables: {{V: v}}\n"
     ));
@@ -5085,13 +5086,16 @@ fn check_environment_templates_makes_a_steps_carried_forward_checks_only_if_know
         let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
         assert_eq!(err.to_string(), timeout(path), "{src}");
     }
-    for src in [
-        top("  enableIf: Param.Run\n"),
-        body("  enableIf: Param.Run\n"),
+    for (src, path) in [
+        (top("  enableIf: Param.Run\n"), "steps[0]"),
+        (
+            body("  enableIf: Param.Run\n"),
+            "steps[0] -> loop -> steps[0]",
+        ),
     ] {
         let jt = jt_ok(&src, FB1_HEADER);
-        check_environment_templates(&jt, &attached, &template_ctx(&jt))
-            .unwrap_or_else(|e| panic!("expected no errors before Job creation, got:\n{e}"));
+        let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
+        assert_eq!(err.to_string(), timeout(path), "{src}");
         // Skipped at job creation, so nothing is reported.
         create_with(&jt, std::slice::from_ref(&env), &[]).unwrap_or_else(|e| panic!("{e}"));
     }
