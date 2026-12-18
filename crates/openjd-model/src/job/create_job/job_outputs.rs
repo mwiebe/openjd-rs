@@ -367,6 +367,37 @@ pub(super) fn evaluate_at_creation(
     Ok(Some(outputs))
 }
 
+/// `check_environment_templates`' job outputs: each output of
+/// `job_template` whose value reads only what `symtab`, the scope known
+/// before the Job is created, holds (a literal, or one that reads only
+/// `Job.EnvNames`), evaluated as [`evaluate_at_creation`] evaluates it, with
+/// its errors. Every output that fails is reported, together, in template
+/// order. The limit on their total size is a caller limit that measures
+/// the created Job, so it is not checked.
+pub(super) fn check_known(
+    job_template: &JobTemplate,
+    symtab: &SymbolTable,
+    budgets: EvalBudgets,
+) -> Result<(), ModelError> {
+    let mut errors = ValidationErrors::default();
+    for (index, def) in job_template
+        .job_output_definitions_list()
+        .iter()
+        .enumerate()
+    {
+        let output = def.to_job_output();
+        if !super::env_params::reads_only(&output.value, symtab) {
+            continue;
+        }
+        match evaluate(&output, index, symtab, budgets) {
+            Ok(_) => {}
+            Err(ModelError::ModelValidation(e)) => errors.errors.extend(e.errors),
+            Err(e) => return Err(e),
+        }
+    }
+    errors.into_result("JobTemplate")
+}
+
 /// The `Steps.*` values concrete at Job creation for `outputs`, built once
 /// for all of them: every Step they read that `create_job` skipped, and,
 /// for a Step whose Tasks are known, its `TaskParam` lists when some output

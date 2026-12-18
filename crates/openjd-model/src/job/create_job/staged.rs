@@ -136,6 +136,13 @@ impl StagedErrors {
             })
     }
 
+    /// Drop the errors filed under `stage` for Step `step` at a position
+    /// from `from` on.
+    pub(crate) fn drop_positions_from(&mut self, stage: Stage, step: usize, from: usize) {
+        self.buckets
+            .retain(|&(st, s, at), _| !(st == stage && s == step && at >= from));
+    }
+
     /// Drop every error filed under a stage after `stage`.
     pub(crate) fn discard_after(&mut self, stage: Stage) {
         self.buckets.retain(|(s, _, _), _| *s <= stage);
@@ -220,6 +227,23 @@ mod tests {
         }
         assert!(!staged.stopped(0));
         assert!(!staged.stopped(5));
+    }
+
+    #[test]
+    fn drop_positions_from_drops_one_steps_positions_of_one_stage_only() {
+        let mut staged = StagedErrors::default();
+        staged.at(Stage::Step6, 0, 1).add(&[], "6/0/1");
+        staged.at(Stage::Step6, 0, 2).add(&[], "6/0/2 dropped");
+        staged.at(Stage::Step6, 0, 3).add(&[], "6/0/3 dropped");
+        staged.at(Stage::Step6, 1, 2).add(&[], "6/1/2");
+        staged.at(Stage::Step5, 0, 2).add(&[], "5/0/2");
+        staged.at(Stage::Step7, 0, 2).add(&[], "7/0/2");
+        staged.drop_positions_from(Stage::Step6, 0, 2);
+        assert_eq!(
+            messages(staged, "M"),
+            "Model validation error: 4 validation errors for M\nM: 5/0/2\nM: 6/0/1\nM: 6/1/2\n\
+             M: 7/0/2"
+        );
     }
 
     #[test]

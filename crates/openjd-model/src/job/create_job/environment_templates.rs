@@ -710,7 +710,10 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// It rejects only a submission job creation rejects for every Job
 /// Parameter value, unless the caller's budgets are exceeded only because
 /// an evaluation with a value unresolved counts both branches of an
-/// `if`/`else`. Beyond that it is best effort: its errors are job
+/// `if`/`else`, or, with CONTROL_FLOW, for an error that RFC 0011
+/// Validation item 10 or RFC 0013 Validation item 11 has template
+/// validation report in a loop's body Step or its own expressions, such as
+/// its `until`, which job creation does not evaluate. Beyond that it is best effort: its errors are job
 /// creation's where it can know them, and it may report fewer, name fewer
 /// Steps, or miss a check job creation makes. A known gap: a Step `let`
 /// binding or an aborting field that reads a Job Parameter and fails for
@@ -835,7 +838,15 @@ fn known_steps(
                 .is_none_or(|k| k.enable_ifs.step_known_enabled(i))
         })
         .collect();
-    let mut aborted: Option<ModelError> = None;
+    // The error job creation aborts with, for each entry of the Job
+    // Template's `steps`, the first of its groups that fails, in its
+    // groups' order. Without CONTROL_FLOW only the first entry's is kept,
+    // in template order.
+    let mut entry_aborts: Vec<Option<ModelError>> =
+        (0..job_template.steps.len()).map(|_| None).collect();
+    if sub.control_flow && wanted == Wanted::Errors {
+        known_entry_fields(&sub, &mut entry_aborts);
+    }
     let mut let_failed = Vec::with_capacity(step_templates.len());
     let mut own_requirements = Vec::with_capacity(step_templates.len());
     let mut states: Vec<StepState<'_>> = Vec::with_capacity(step_templates.len());
@@ -847,7 +858,8 @@ fn known_steps(
             match known_step_fields(&sub, &sr.path(), st, &symtab) {
                 Ok(requirements) => own = requirements,
                 Err(e) => {
-                    aborted.get_or_insert(e);
+                    let entry = if sub.control_flow { sr.entry_index } else { 0 };
+                    entry_aborts[entry].get_or_insert(e);
                 }
             }
         }
@@ -864,12 +876,48 @@ fn known_steps(
         } else {
             super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
         }
+        if sub.control_flow && sr.body_index.is_some() {
+            // Job creation evaluates a body Step's Step Environments'
+            // `enableIf`s once for the Job, below, and step 6 never.
+            staged.drop_positions_from(Stage::Step6, i, envs.len());
+        }
         let_failed.push(failed);
         own_requirements.push(own);
         states.push(state);
     }
-    if let_failed.contains(&true) {
-        // As at job creation, the other Steps get only §7.4.1 step 2.
+    if sub.control_flow && wanted == Wanted::Errors {
+        // The evaluation once for the Job of each body Step's Step
+        // Environments' `enableIf`s, as job creation makes it (Template
+        // Schemas §4 `CONTROL_FLOW` rule 3): only one that reads nothing but
+        // what the Step's known scope binds is evaluated before the Job is
+        // created.
+        for (sr, state) in step_templates.iter().zip(&states) {
+            if sr.body_index.is_some() {
+                super::env_params::evaluate_step_environment_enable_ifs_for_job_with_control_flow(
+                    &sub,
+                    &envs,
+                    &super::env_params::ForJobStep::of_unapplied(sr, state),
+                    &mut staged,
+                );
+            }
+        }
+    }
+    let aborted: Option<ModelError> = if sub.control_flow {
+        // Job creation binds the entries in dependency order, and the first
+        // that fails aborts it.
+        let order = crate::template::validate_v2023_09::step_dependency_order(&job_template.steps)
+            .unwrap_or_else(|| (0..job_template.steps.len()).collect());
+        order
+            .into_iter()
+            .find_map(|e| entry_aborts[e].take())
+            .map(|e| super::binding::for_submission(e, !sub.attached.is_empty()))
+    } else {
+        entry_aborts.into_iter().flatten().next()
+    };
+    if let_failed.contains(&true) && !sub.control_flow {
+        // As at job creation, the other Steps get only §7.4.1 step 2. With
+        // CONTROL_FLOW a failed `let` binding fails only its own Step's
+        // group, and the other Steps go on.
         staged.discard_after(Stage::Step2);
     } else if wanted == Wanted::Errors {
         // Whether it is certain that no Step evaluates Environment c's own
@@ -919,10 +967,18 @@ fn known_steps(
     let not_run: HashSet<usize> = (0..step_runs.len()).filter(|&i| !step_runs[i]).collect();
     staged.drop_steps(&not_run);
     // An abort stops job creation at once, with the errors filed so far
-    // dropped.
+    // dropped. With CONTROL_FLOW, job creation evaluates the job outputs
+    // only once every Step is bound without an error.
     let result = match aborted {
         Some(e) => Err(e),
-        None => staged.finish(sub.model_name()),
+        None => staged.finish(sub.model_name()).and_then(|()| {
+            if sub.control_flow && wanted == Wanted::Errors {
+                super::job_outputs::check_known(job_template, &sub.symtab, sub.budgets)
+                    .map_err(|e| super::binding::for_submission(e, !sub.attached.is_empty()))
+            } else {
+                Ok(())
+            }
+        }),
     };
     let mut warnings = attachment_warnings(&sub, &envs.attachments);
     // A Step's entry warnings are reported only for a Step known to be
@@ -1047,13 +1103,18 @@ fn known_step_scope(
 /// read only what it holds: its own `hostRequirements` (when every item
 /// does; they are returned for step 8) and its `parameterSpace` (when every
 /// range does), each whole, so its errors and their order are job
-/// creation's. An error is job creation's abort.
+/// creation's. An error is job creation's abort. With CONTROL_FLOW they
+/// are taken as step input binding takes them
+/// ([`known_step_fields_with_control_flow`]).
 fn known_step_fields(
     sub: &super::Submission<'_>,
     step_path: &[PathElement],
     st: &template::StepTemplate,
     symtab: &openjd_expr::SymbolTable,
 ) -> Result<Option<job::HostRequirements>, ModelError> {
+    if sub.control_flow {
+        return known_step_fields_with_control_flow(sub, step_path, st, symtab);
+    }
     let mut own = None;
     if let Some(hr) = st
         .host_requirements
@@ -1094,6 +1155,122 @@ fn known_step_fields(
         }
     }
     Ok(own)
+}
+
+/// [`known_step_fields`] with `CONTROL_FLOW`, as step input binding
+/// evaluates them at job creation: the Task enumeration group's
+/// `parameterSpace`, then the host selection group's own `hostRequirements`,
+/// each with its errors at their paths under `step_path`
+/// ([`super::binding::located_parameter_space`],
+/// [`super::binding::located_own_host_requirements`]).
+fn known_step_fields_with_control_flow(
+    sub: &super::Submission<'_>,
+    step_path: &[PathElement],
+    st: &template::StepTemplate,
+    symtab: &openjd_expr::SymbolTable,
+) -> Result<Option<job::HostRequirements>, ModelError> {
+    if let Some(ps) = st
+        .parameter_space
+        .as_ref()
+        .filter(|ps| parameter_space_known(ps, symtab))
+    {
+        super::binding::located_parameter_space(
+            ps,
+            symtab,
+            &sub.limits,
+            sub.budgets,
+            sub.template_expr,
+            &path_field(step_path, "parameterSpace"),
+        )?;
+    }
+    let Some(hr) = st
+        .host_requirements
+        .as_ref()
+        .filter(|hr| super::host_requirements::all_known(hr, symtab, false))
+    else {
+        return Ok(None);
+    };
+    Ok(super::binding::located_own_host_requirements(
+        hr,
+        symtab,
+        sub.ctx,
+        step_path,
+        &st.name,
+        sub.budgets,
+    )?
+    .requirements)
+}
+
+/// With `CONTROL_FLOW`, the fields of each top-level entry of `sub`'s Job
+/// Template, a Step or a loop, that job creation evaluates before its
+/// Step's own fields ([`known_step_fields`]) and whose failure aborts it,
+/// where they read only what is known before the Job is created (the
+/// entry's known scope: `sub`'s scope and `Step.Name`, the entry's name):
+/// its `enableIf` (the enablement group), and a loop's `parameterSpace`
+/// (its strand enumeration group). Each entry's first error is put in
+/// `entry_aborts`, at the entry's index. A Step's `enableIf` reads no `let`
+/// binding, and a loop has none.
+fn known_entry_fields(sub: &super::Submission<'_>, entry_aborts: &mut [Option<ModelError>]) {
+    use template::StepEntry;
+    for (i, entry) in sub.job_template.steps.iter().enumerate() {
+        let (name, enable_if) = match entry {
+            StepEntry::Step(st) => (&st.name, st.enable_if.as_ref()),
+            StepEntry::Loop(l) => (&l.name, l.enable_if.as_ref()),
+        };
+        let mut symtab = sub.symtab.clone();
+        if sub.has_expr {
+            // `Step.Name` is a valid symbol name.
+            let _ = symtab.set("Step.Name", openjd_expr::ExprValue::String(name.clone()));
+        }
+        let entry_path = [
+            PathElement::Field("steps".to_string()),
+            PathElement::Index(i),
+        ];
+        let result = (|| {
+            if let Some(field) =
+                enable_if.filter(|f| super::env_params::field_reads_only(f, &symtab, sub.ctx))
+            {
+                super::binding::evaluate_condition(
+                    sub.job_template,
+                    Some(field),
+                    &symtab,
+                    sub.budgets,
+                    &path_field(&entry_path, "enableIf"),
+                )?;
+            }
+            if let StepEntry::Loop(l) = entry {
+                if let Some(ps) = l
+                    .parameter_space
+                    .as_ref()
+                    .filter(|ps| parameter_space_known(ps, &symtab))
+                {
+                    super::binding::located_parameter_space(
+                        ps,
+                        &symtab,
+                        &sub.limits,
+                        sub.budgets,
+                        sub.template_expr,
+                        &path_field(&entry_path, "parameterSpace"),
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            entry_aborts[i] = Some(e);
+        }
+    }
+}
+
+/// Whether every range and chunk count of the parameter space `ps` reads
+/// only what `symtab` holds.
+fn parameter_space_known(
+    ps: &template::StepParameterSpaceDefinition,
+    symtab: &openjd_expr::SymbolTable,
+) -> bool {
+    parameter_space_format_strings(ps)
+        .iter()
+        .all(|fs| super::env_params::reads_only(fs, symtab))
 }
 
 /// Every format string of the parameter space `ps`: its ranges' items or
@@ -1226,9 +1403,26 @@ fn attachment_warnings(
 /// - `steps[i] -> <field>`, a Step;
 /// - `steps[i] -> stepEnvironments[j] -> <field>`, a Step Environment;
 /// - `steps[i] -> dependencies[j] -> <field>`, an `environment:` entry.
+///
+/// With `CONTROL_FLOW`, the same fields of a loop's body Step's Step
+/// Environments and `environment:` entries, `steps[i] -> loop -> steps[k]
+/// -> stepEnvironments[j] -> <field>` and `... -> dependencies[j] ->
+/// <field>`, which the checks below make for the body Step as job creation
+/// makes them, are left out too. A body Step's own `enableIf`,
+/// `hostRequirements` and `parameterSpace` are kept: RFC 0011 Validation
+/// item 10 has template validation report their errors whatever the
+/// loop's `enableIf`.
 fn left_to_job_creation(path: &[PathElement]) -> bool {
     use PathElement::{Field, Index};
     let owner_field = match path {
+        [Field(d), Index(_), Field(l), Field(b), Index(_), Field(e), Index(_), field, ..]
+            if d == "steps"
+                && l == "loop"
+                && b == "steps"
+                && (e == "stepEnvironments" || e == "dependencies") =>
+        {
+            field
+        }
         [Field(d), field, ..] if d == "environment" => field,
         [Field(d), Index(_), Field(e), Index(_), field, ..]
             if d == "steps" && (e == "stepEnvironments" || e == "dependencies") =>
@@ -1306,11 +1500,11 @@ fn check_fields_with_env_names(
     // `Step.Name` unresolved as at template validation, so an error that
     // only a known `Step.Name` shows is left to job creation. That pass also
     // evaluates the fields [`left_to_job_creation`] names, whose errors
-    // `kept` drops; it does not name a loop's body Step's fields
-    // (`steps[i] -> loop -> steps[j] -> ...`), so their errors, such as one
-    // that `Job.EnvNames` makes in a body Step's `enableIf`, are kept, as
-    // RFC 0011 Validation item 10 has template validation report them
-    // whatever the loop's `enableIf`.
+    // `kept` drops; of a loop's body Step (`steps[i] -> loop -> steps[j] ->
+    // ...`) it names only the entries' and Step Environments' fields, so the
+    // errors of its own fields, such as one that `Job.EnvNames` makes in a
+    // body Step's `enableIf`, are kept, as RFC 0011 Validation item 10 has
+    // template validation report them whatever the loop's `enableIf`.
     let fields = if sub.control_flow {
         format_strings::Fields::All
     } else {
@@ -1339,6 +1533,16 @@ fn check_fields_with_env_names(
         }
     }
     if sub.control_flow {
+        // Job creation reports the Steps' errors entry by entry, in template
+        // order; the pass checks the `let` bindings of the Steps with
+        // `hostRequirements` first. The sort is stable, so each entry's
+        // errors keep the pass's order.
+        steps
+            .errors
+            .sort_by_key(|e| match e.path.get(sub.job_path.len() + 1) {
+                Some(PathElement::Index(i)) => *i,
+                _ => usize::MAX,
+            });
         return (environments, steps);
     }
     // One template whose single Step is each Step in turn. Its other fields
@@ -1461,6 +1665,48 @@ mod tests {
             ("steps[0] -> stepEnvironments[0] -> variables -> V", false),
             ("steps[0] -> script -> actions -> onRun -> args[0]", false),
             ("steps[0] -> let[0]", false),
+            // A loop's body Step's entries and Step Environments.
+            (
+                "steps[1] -> loop -> steps[0] -> stepEnvironments[2] -> enableIf",
+                true,
+            ),
+            (
+                "steps[1] -> loop -> steps[0] -> dependencies[0] -> parameters -> N",
+                true,
+            ),
+            (
+                "steps[1] -> loop -> steps[0] -> dependencies[0] -> enableIf",
+                true,
+            ),
+            (
+                "steps[1] -> loop -> steps[0] -> stepEnvironments[0] -> variables -> enableIf",
+                false,
+            ),
+            // A body Step's own fields are reported whatever the loop's
+            // `enableIf` (RFC 0011 Validation item 10).
+            ("steps[1] -> loop -> steps[0] -> enableIf", false),
+            (
+                "steps[1] -> loop -> steps[0] -> hostRequirements -> amounts[0] -> min",
+                false,
+            ),
+            (
+                "steps[1] -> loop -> steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range",
+                false,
+            ),
+            ("steps[1] -> loop -> until", false),
+            // `steps` and `loop` only.
+            (
+                "jobEnvironments[1] -> loop -> steps[0] -> stepEnvironments[0] -> enableIf",
+                false,
+            ),
+            (
+                "steps[1] -> lop -> steps[0] -> stepEnvironments[0] -> enableIf",
+                false,
+            ),
+            (
+                "steps[1] -> loop -> stp -> stepEnvironments[0] -> enableIf",
+                false,
+            ),
             // `dependencies` and `stepEnvironments` are a Step's only.
             ("jobEnvironments[0] -> dependencies[0] -> enableIf", false),
             // A list other than `jobEnvironments` and `steps`.

@@ -29,6 +29,8 @@ mod test_chunk_scaling;
 mod test_combination_expr;
 #[path = "integration/test_control_flow_binding.rs"]
 mod test_control_flow_binding;
+#[path = "integration/test_control_flow_check_agreement.rs"]
+mod test_control_flow_check_agreement;
 #[path = "integration/test_control_flow_environments.rs"]
 mod test_control_flow_environments;
 #[path = "integration/test_control_flow_evaluated_for_the_job.rs"]

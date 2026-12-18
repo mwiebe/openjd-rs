@@ -798,27 +798,20 @@ fn enumerate_strands(
     symtab: &SymbolTable,
 ) -> Result<job::StepParameterSpace, ModelError> {
     let ps_path = path_field(&entry_path(entry), "parameterSpace");
-    let tpd_path = path_field(&ps_path, "taskParameterDefinitions");
     let Some(ps) = &l.parameter_space else {
         return Err(ModelError::Compatibility(format!(
             "loop '{}' has no parameterSpace.",
             l.name
         )));
     };
-    let space = super::ranges::resolve_parameter_space_by_field(
+    let (space, strands) = super::binding::located_parameter_space(
         ps,
         symtab,
         cx.limits,
         cx.budgets,
-        super::ranges::RangeRules {
-            expr: cx.has_expr,
-            control_flow: true,
-        },
-    )
-    .map_err(|(k, e)| located(&path_field(&path_index(&tpd_path, k), e.field), &e.error))?;
-    let strands = crate::step_param_space::StepParameterSpaceIterator::new(&space)
-        .map_err(|e| located(&ps_path, &e))?
-        .len();
+        cx.has_expr,
+        &ps_path,
+    )?;
     check_strand_limit(cx.ctx, l, &space, strands).map_err(|e| match e {
         StrandLimit::Over(m) => error_at(&ps_path, m),
         StrandLimit::Space(e) => located(&ps_path, &e),
