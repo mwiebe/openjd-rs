@@ -301,7 +301,13 @@ pub(super) struct FsCtx<'a> {
     /// `hostRequirements` and `parameterSpace`, an `environment:` entry's
     /// `parameters`, and an Environment's `envParameterDefinitions`
     /// (`create_job::environment_templates::left_to_job_creation`). `false`
-    /// at template validation, which checks every field.
+    /// at template validation, which checks every field, and in
+    /// `check_environment_templates` for a Job Template that lists
+    /// `CONTROL_FLOW`, which it checks with [`Fields::All`](super::Fields::All)
+    /// so that it keeps a loop's body Step's errors in those fields, which
+    /// `left_to_job_creation` does not name. A Job Template without
+    /// `CONTROL_FLOW` has no loops, so there the skipped fields are exactly
+    /// those whose errors it drops.
     pub(super) job_creation_fields_skipped: bool,
 }
 

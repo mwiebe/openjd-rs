@@ -1292,9 +1292,33 @@ fn check_fields_with_env_names(
     }
     let jt = sub.job_template;
     let job_envs = env_params::index_job_environments(jt, sub.ctx, &known.enable_ifs);
+    // The `jobEnvironments` entries' errors from the whole template; each
+    // Step's from a template of that Step alone, with its `Step.Name` known,
+    // as job creation knows it. Each field is evaluated in one of the two. An error at another
+    // path, such as a comprehension-variable error, which has none, is
+    // template validation's alone.
+    //
+    // With CONTROL_FLOW a Step's fields read other Steps' outputs
+    // (`Steps.*`) and a loop's body Steps are in its entry, so a template of
+    // one entry alone would not validate. Both the `jobEnvironments`
+    // entries' and the Steps' errors are then taken from one pass over every
+    // field of the whole template ([`format_strings::Fields::All`]), with
+    // `Step.Name` unresolved as at template validation, so an error that
+    // only a known `Step.Name` shows is left to job creation. That pass also
+    // evaluates the fields [`left_to_job_creation`] names, whose errors
+    // `kept` drops; it does not name a loop's body Step's fields
+    // (`steps[i] -> loop -> steps[j] -> ...`), so their errors, such as one
+    // that `Job.EnvNames` makes in a body Step's `enableIf`, are kept, as
+    // RFC 0011 Validation item 10 has template validation report them
+    // whatever the loop's `enableIf`.
+    let fields = if sub.control_flow {
+        format_strings::Fields::All
+    } else {
+        format_strings::Fields::JobEnvironments
+    };
     let mut found = ValidationErrors::default();
     format_strings::validate_format_strings_in_fields(
-        format_strings::Fields::JobEnvironments,
+        fields,
         jt,
         sub.ctx,
         &known.enable_ifs,
@@ -1303,39 +1327,18 @@ fn check_fields_with_env_names(
         None,
         &mut found,
     );
-    // The `jobEnvironments` entries' errors from the whole template; each
-    // Step's from a template of that Step alone, with its `Step.Name` known,
-    // as job creation knows it. Each field is evaluated in one of the two. An error at another
-    // path, such as a comprehension-variable error, which has none, is
-    // template validation's alone. With CONTROL_FLOW a Step's fields read
-    // other Steps' outputs (`Steps.*`) and a loop's body Steps are in its
-    // entry, so a template of one entry alone would not validate; the Steps'
-    // errors are taken from a pass over the whole template's Steps
-    // ([`format_strings::Fields::Steps`]), with `Step.Name` unresolved as at
-    // template validation, so an error that only a known `Step.Name` shows
-    // is left to job creation.
     for e in found.errors.into_iter().filter(kept) {
-        if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments") {
-            environments.errors.push(prefix(&sub.job_path, e));
+        match e.path.first() {
+            Some(PathElement::Field(f)) if f == "jobEnvironments" => {
+                environments.errors.push(prefix(&sub.job_path, e));
+            }
+            Some(PathElement::Field(f)) if f == "steps" && sub.control_flow => {
+                steps.errors.push(prefix(&sub.job_path, e));
+            }
+            _ => {}
         }
     }
     if sub.control_flow {
-        let mut found = ValidationErrors::default();
-        format_strings::validate_format_strings_in_fields(
-            format_strings::Fields::Steps,
-            jt,
-            sub.ctx,
-            &known.enable_ifs,
-            &job_envs,
-            Some(&known.env_names),
-            None,
-            &mut found,
-        );
-        for e in found.errors.into_iter().filter(kept) {
-            if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "steps") {
-                steps.errors.push(prefix(&sub.job_path, e));
-            }
-        }
         return (environments, steps);
     }
     // One template whose single Step is each Step in turn. Its other fields

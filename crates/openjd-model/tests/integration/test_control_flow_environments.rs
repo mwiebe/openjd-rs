@@ -5110,6 +5110,31 @@ fn check_environment_templates_reports_a_steps_own_field_errors_whatever_its_ena
     assert_eq!(err.to_string(), timeout("steps[0]"));
 }
 
+/// With `CONTROL_FLOW`, `check_environment_templates` reports an error that
+/// `Job.EnvNames` makes in a loop's body Step's `enableIf`, a
+/// materialization expression of the Step that RFC 0011 Validation item 10
+/// has template validation report whatever the loop's `enableIf`, and that
+/// job creation evaluates only when the loop runs. A top-level Step's
+/// `enableIf` is left to job creation, which evaluates it.
+#[test]
+fn check_environment_templates_reports_a_body_steps_enable_if_error_from_job_env_names() {
+    let env = env_ok(&format!(
+        "{ENV_HEAD}environment:\n  name: Att\n  variables: {{V: v}}\n"
+    ));
+    let attached = [AttachedEnvironmentTemplate::new(&env)];
+    let jt = jt_ok(
+        "steps:\n- name: L\n  loop:\n    maxIterations: 1\n    until: \"Loop.Iteration >= 0\"\n    steps:\n    - name: B\n      enableIf: \"Job.EnvNames[5] == 'x'\"\n      script: {actions: {onRun: {command: x}}}\n",
+        HEADER,
+    );
+    let err = check_environment_templates(&jt, &attached, &template_ctx(&jt)).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Model validation error: 1 validation error for Submission\nJobTemplate -> steps[0] -> \
+         loop -> steps[0] -> enableIf:\n\tInvalid expression: Index 5 out of bounds for list of \
+         length 1\n  Job.EnvNames[5] == 'x'\n  ~~~~~~~~~~~~^~~"
+    );
+}
+
 /// The single-layer rule found early, while the remaining group still waits
 /// on Q, fails the Step in the same call as its Task enumeration group, and
 /// the Tasks stay known (RFC 0011 §How a Step is bound, item 3).
