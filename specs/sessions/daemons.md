@@ -181,11 +181,16 @@ The rules:
    outside the task's cooperative budget (`take_ready_probe`, which the look at the probe
    before a deadline uses too), and the owner takes a result that is ready in a step of its
    own right after, through the same translation as any probe result, so a success is a ready
-   signal. A probe whose result has not reached the owner by then is dropped, and its
-   `COMMAND` invocation canceled, including one whose `onDaemonHealthCheck` process has
-   exited but whose driver has not yet sent the result: probing stops when the owner decides a
-   failure (rule F), takes the exit, or begins to stop the daemon, and a success counts once
-   the owner has learned of it.
+   signal. Polling a probe the owner holds only reads a result (`owner_probe`): a
+   `TCP_CONNECT` probe runs on a task of its own, aborted when the probe is dropped, and a
+   `COMMAND` probe's invocation runs on the check driver, so the look neither starts a probe
+   that was never polled nor moves one on to its next port. A probe whose result has not
+   reached the owner by then is dropped, including one whose `onDaemonHealthCheck` process has
+   exited but whose driver has not yet sent the result. Probing stops when the owner decides a
+   failure (rule F), takes the exit, or begins to stop the daemon. Template Schemas §4.6 item
+   4 also counts a probe's success while the runtime cancels an instance; the owner stops
+   probing when it cancels an instance for a failure, so it never has such a success, a
+   difference from item 4 that RFC 0014's Prototype section states.
 3. **Failure rule F**, for a failure decided while the instance runs (`openjd_fail`, the
    readiness timeout, `onDaemonRun`'s own timeout, UNHEALTHY): record the cause, cancel the
    instance with its cancelation method, stop probing; with no restarts left `Failed`, else a
