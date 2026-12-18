@@ -585,9 +585,13 @@ attachment's parameters that no Step can supply included) and the other
 attachment-level checks always. A warning displays as
 `path: message`, as an error does. `ctx` gives the caller limits; the Job
 Template is checked under its own profile, each attachment under its own.
-[`known_environment_statuses`] returns, per Step, what the same pass knows
-of the Step's Environments, with `EnvironmentStatus::NotKnown` where it is
-decided only when the Job is created, and reports nothing. A submission
+[`known_environment_statuses`] returns what the same pass knows of each
+Step's Environments, with `EnvironmentStatus::NotKnown` where it is decided
+only when the Job is created, and reports nothing: one per Step template, in
+`JobTemplate::step_templates()` order, so with `CONTROL_FLOW` a loop's body
+Steps are included. `job::Job::steps` holds only the top-level Steps, so
+when the template has a loop, the list is not index for index with
+`Job::steps`. A submission
 that passes can still be rejected at job creation. See
 [job-creation.md](job-creation.md#check_environment_templates).
 

@@ -1606,13 +1606,14 @@ false', so it has no effect (Template Schemas §3.2.1 item 2).", the entries job
 `optional_entries_not_found`. An attachment that no Step can supply is an error, not a warning
 (§3.2.1 items 3 to 5, as at job creation).
 
-`known_environment_statuses` returns the same pass's statuses, per Step, index for index, and
-reports nothing, not even a label's error. It leaves out the checks that only report errors and
-that no status depends on: the re-run of pass 8, a Step's own `hostRequirements` and
-`parameterSpace`, and the checks made once every Step is decided. It still finds a Step's errors
-of §7.4.1 steps 2–4, which stop it, and checks the Environments' definitions as it reads them,
-discarding their errors. Every
-Environment a stopped Step considers, and each of its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
+`known_environment_statuses` returns the same pass's statuses, one per Step template in
+`step_templates()` order (a loop's body Steps included), and reports nothing, not even a label's
+error. It leaves out the checks that only report errors and that no status depends on: the re-run
+of pass 8, a Step's own `hostRequirements` and `parameterSpace`, and the checks made once every
+Step is decided. It still finds a Step's errors of §7.4.1 steps 2–4, which stop it, and checks
+the Environments' definitions as it reads them, discarding their errors. Every Environment a
+stopped Step considers, and each of its Step Environments, is `NotKnown`, since the Step has no
+fixed set; an `ON_REQUEST` Environment
 is listed for a Step that may request it, and `optional_entries_not_found` lists the entries known
 to name nothing. Where it gives a status other than `NotKnown`, a Job created from the same
 documents gives the Step that status. With no attachments it describes a Job with none. A
