@@ -824,8 +824,7 @@ fn known_steps(
     let envs = super::env_params::environments(&sub, validation);
     if sub.control_flow {
         // Job creation reports the Steps' errors entry by entry, in template
-        // order ([`validation_entry`]), and with an abort only those of the
-        // entries bound before it.
+        // order ([`validation_entry`]).
         for e in step_fields.errors {
             let entry = validation_entry(&sub, &e);
             staged.at(Stage::Validation, entry, 0).errors.push(e);
@@ -867,15 +866,26 @@ fn known_steps(
     let mut states: Vec<StepState<'_>> = Vec::with_capacity(step_templates.len());
     for (i, sr) in step_templates.iter().enumerate() {
         let st = sr.step;
-        let (symtab, failed) = known_step_scope(&sub, st);
+        let (symtab, failed_at) = known_step_scope(&sub, st);
+        let failed = failed_at.is_some();
         let mut own = None;
         // With CONTROL_FLOW a failed `let` binding fails only the group that
-        // reads it, and job creation evaluates the Task enumeration and host
-        // selection groups before the bindings no field of theirs reads; a
-        // field that reads a failed binding reads what the known scope does
-        // not hold, so it is left out.
+        // evaluates it, and the groups go in order, each evaluating the
+        // bindings its fields read first: the Task enumeration group, then
+        // the host selection group, then the remaining group, which reads
+        // every binding. A field that reads a failed binding reads what the
+        // known scope does not hold, so it is left out; the host selection
+        // group is reached only where the Task enumeration group reads no
+        // binding from the failed one on, which the known scope does not
+        // evaluate.
+        let host_group_reached = failed_at.is_none_or(|f| {
+            super::binding::StepGroups::of(job_template, st)
+                .tasks_lets()
+                .iter()
+                .all(|&j| j < f)
+        });
         if (!failed || sub.control_flow) && wanted == Wanted::Errors {
-            match known_step_fields(&sub, &sr.path(), st, &symtab) {
+            match known_step_fields(&sub, &sr.path(), st, &symtab, host_group_reached) {
                 Ok(requirements) => own = requirements.filter(|_| !failed),
                 Err(error) => {
                     let entry = if sub.control_flow { sr.entry_index } else { 0 };
@@ -978,11 +988,35 @@ fn known_steps(
             },
             &mut staged,
         );
+        if sub.control_flow {
+            // A top-level Step's combined host requirements are combined in
+            // its host selection group at job creation, whose conflict aborts
+            // it, after its own fields' aborts.
+            for (i, sr) in step_templates.iter().enumerate() {
+                if sr.body_index.is_some() {
+                    continue;
+                }
+                let conflicts = staged.take(Stage::Step8, i, super::staged::NO_SINGLE_INDEX);
+                if let Err(error) = conflicts.into_result(sub.model_name()) {
+                    entry_aborts[sr.entry_index].get_or_insert(EntryAbort {
+                        error,
+                        enablement: false,
+                    });
+                }
+            }
+        }
     }
     let not_run: HashSet<usize> = (0..step_runs.len()).filter(|&i| !step_runs[i]).collect();
     staged.drop_steps(&not_run);
     let result = if sub.control_flow {
-        finish_with_control_flow(&sub, &step_templates, entry_aborts, staged, wanted)
+        finish_with_control_flow(
+            &sub,
+            &step_templates,
+            entry_aborts,
+            staged,
+            envs.len(),
+            wanted,
+        )
     } else {
         // An abort stops job creation at once, with the errors filed so
         // far dropped.
@@ -1054,20 +1088,18 @@ fn validation_entry(sub: &super::Submission<'_>, e: &crate::error::ValidationErr
 }
 
 /// [`known_steps`]' result with CONTROL_FLOW, in the form of job
-/// creation's: the staged errors, or, when an entry aborts, the abort with
-/// the errors job creation finds before it.
+/// creation's: the staged errors, or the abort job creation stops at.
 ///
 /// Job creation binds the entries in dependency order and stops at the
 /// first whose group fails. So of the entries in `entry_aborts`, the first
 /// in dependency order aborts, except a Step whose abort comes after its
-/// enablement group and whose Environment selection has an error: job
-/// creation fails that Step's enablement group with the selection's errors
-/// first, and goes on. The abort is reported with the Environments' errors,
-/// the errors about no single Step, the errors of the entries bound before
-/// it (their re-run errors and their Steps' selection errors) and, unless
-/// it is its enablement group's, the aborting Step's own selection errors.
-/// It is filed under §7.4.1 step 8 with its Step's errors, as job creation
-/// files it.
+/// enablement group and whose Environment selection, made in that group,
+/// has an error: job creation fails the Step's enablement group with the
+/// selection's errors first, and goes on. A Step's Step Environments are
+/// decided in its remaining group, after its abort, so their `enableIf`
+/// errors (filed under §7.4.1 step 6 from `step_environments_from` on) are
+/// not the selection's. The abort is reported alone: job creation also
+/// reports the errors it found before it, which the check leaves out.
 ///
 /// With no abort, the job outputs are evaluated once every other check
 /// passes, as job creation evaluates them once every Step is bound without
@@ -1076,7 +1108,8 @@ fn finish_with_control_flow(
     sub: &super::Submission<'_>,
     step_templates: &[template::StepTemplateRef<'_>],
     mut entry_aborts: Vec<Option<EntryAbort>>,
-    mut staged: StagedErrors,
+    staged: StagedErrors,
+    step_environments_from: usize,
     wanted: Wanted,
 ) -> Result<(), ModelError> {
     let entries = sub.job_template.steps.len();
@@ -1089,54 +1122,28 @@ fn finish_with_control_flow(
             top_level[sr.entry_index] = Some(i);
         }
     }
-    let with_selection_errors = staged.errors_by_step();
-    let chosen = order.iter().position(|&entry| {
-        entry_aborts[entry].as_ref().is_some_and(|abort| {
-            abort.enablement
-                || top_level[entry].is_none_or(|i| !with_selection_errors.contains_key(&i))
+    let selection_fails = |step: usize| {
+        staged.has_errors_for_step(step, |stage, at| {
+            stage >= Stage::Step2 && !(stage == Stage::Step6 && at >= step_environments_from)
         })
+    };
+    let aborted = order.iter().find_map(|&entry| {
+        let abort = entry_aborts[entry].take()?;
+        let fails_first = !abort.enablement && top_level[entry].is_some_and(selection_fails);
+        (!fails_first).then_some(abort)
     });
-    let Some(position) = chosen else {
-        staged.finish(sub.model_name())?;
-        if wanted != Wanted::Errors {
-            return Ok(());
-        }
-        return super::job_outputs::check_known(sub.job_template, &sub.symtab, sub.budgets)
-            .map_err(|e| super::binding::for_submission(e, !sub.attached.is_empty()));
-    };
-    let entry = order[position];
-    let Some(abort) = entry_aborts[entry].take() else {
-        unreachable!("the chosen entry has an abort");
-    };
-    let before: HashSet<usize> = order[..position].iter().copied().collect();
-    let entry_of = |step: usize| step_templates.get(step).map(|sr| sr.entry_index);
-    staged.retain(|stage, step, _| match stage {
-        // `validation_entry`'s numbering.
-        Stage::Validation => step == 0 || before.contains(&(step - 1)),
-        _ => {
-            entry_of(step).is_none_or(|e| before.contains(&e) || (e == entry && !abort.enablement))
-        }
-    });
-    let ModelError::ModelValidation(ve) = abort.error else {
-        return Err(abort.error);
-    };
-    // A loop's abort, and a stopped Step's, are about no single Step.
-    let subject = match top_level[entry] {
-        Some(i) if !staged.stopped(i) => i,
-        _ => super::staged::NO_SINGLE_INDEX,
-    };
-    staged
-        .at(Stage::Step8, subject, super::staged::NO_SINGLE_INDEX)
-        .errors
-        .extend(
-            ve.errors
-                .into_iter()
-                .map(|e| super::staged::prefixed(&sub.job_path, e)),
-        );
+    if let Some(abort) = aborted {
+        return Err(super::binding::for_submission(
+            abort.error,
+            !sub.attached.is_empty(),
+        ));
+    }
     staged.finish(sub.model_name())?;
-    Err(ModelError::DecodeValidation(
-        "internal error: an aborted check reported no error".to_string(),
-    ))
+    if wanted != Wanted::Errors {
+        return Ok(());
+    }
+    super::job_outputs::check_known(sub.job_template, &sub.symtab, sub.budgets)
+        .map_err(|e| super::binding::for_submission(e, !sub.attached.is_empty()))
 }
 
 /// What is known of whether job creation resolves Environment `c`'s
@@ -1177,20 +1184,21 @@ fn known_use<'s, 'd>(
 /// `ENV_PARAMS`), `Step.Name` and, in order, each `let` binding that reads
 /// only what the scope holds, evaluated as job creation evaluates it; a
 /// binding that reads anything else is left out, so whatever reads it is
-/// not known either. Returns the scope and whether a binding certainly
-/// fails, which job creation reports (here, through
-/// [`check_fields_with_env_names`]), leaving the Step uninstantiable.
+/// not known either. Returns the scope and the index of the first binding
+/// that certainly fails, if one does, which job creation reports (here,
+/// through [`check_fields_with_env_names`]), leaving the Step
+/// uninstantiable; the bindings after it are not evaluated.
 fn known_step_scope(
     sub: &super::Submission<'_>,
     st: &template::StepTemplate,
-) -> (openjd_expr::SymbolTable, bool) {
+) -> (openjd_expr::SymbolTable, Option<usize>) {
     let mut symtab = sub.symtab.clone();
     if !sub.has_expr {
-        return (symtab, false);
+        return (symtab, None);
     }
     // `Step.Name` is a valid symbol name.
     let _ = symtab.set("Step.Name", openjd_expr::ExprValue::String(st.name.clone()));
-    for binding in st.let_bindings.iter().flatten() {
+    for (j, binding) in st.let_bindings.iter().flatten().enumerate() {
         let Some((_, expr)) = binding.split_once('=') else {
             continue;
         };
@@ -1208,10 +1216,10 @@ fn known_step_scope(
             &mut errors,
         );
         if !errors.is_empty() {
-            return (symtab, true);
+            return (symtab, Some(j));
         }
     }
-    (symtab, false)
+    (symtab, None)
 }
 
 /// The fields of Step `st`, at `step_path` (relative to the Job Template),
@@ -1229,9 +1237,10 @@ fn known_step_fields(
     step_path: &[PathElement],
     st: &template::StepTemplate,
     symtab: &openjd_expr::SymbolTable,
+    host_group_reached: bool,
 ) -> Result<Option<job::HostRequirements>, ModelError> {
     if sub.control_flow {
-        return known_step_fields_with_control_flow(sub, step_path, st, symtab);
+        return known_step_fields_with_control_flow(sub, step_path, st, symtab, host_group_reached);
     }
     let mut own = None;
     if let Some(hr) = st
@@ -1280,12 +1289,15 @@ fn known_step_fields(
 /// `parameterSpace`, then the host selection group's own `hostRequirements`,
 /// each with its errors at their paths under `step_path`
 /// ([`super::binding::located_parameter_space`],
-/// [`super::binding::located_own_host_requirements`]).
+/// [`super::binding::located_own_host_requirements`]). The
+/// `hostRequirements` only when `host_group_reached`: no failed `let`
+/// binding stops the Step in its Task enumeration group first.
 fn known_step_fields_with_control_flow(
     sub: &super::Submission<'_>,
     step_path: &[PathElement],
     st: &template::StepTemplate,
     symtab: &openjd_expr::SymbolTable,
+    host_group_reached: bool,
 ) -> Result<Option<job::HostRequirements>, ModelError> {
     if let Some(ps) = st
         .parameter_space
@@ -1304,7 +1316,7 @@ fn known_step_fields_with_control_flow(
     let Some(hr) = st
         .host_requirements
         .as_ref()
-        .filter(|hr| super::host_requirements::all_known(hr, symtab, false))
+        .filter(|hr| host_group_reached && super::host_requirements::all_known(hr, symtab, false))
     else {
         return Ok(None);
     };
