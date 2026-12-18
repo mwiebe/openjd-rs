@@ -1164,6 +1164,39 @@ struct DaemonOwner {
     stopped_probe: Option<ProbeResult>,
 }
 
+/// A probe of the owner's: `start_probe`'s, with a `TCP_CONNECT` probe run
+/// on a task of its own, which the returned future aborts when it is
+/// dropped. A `COMMAND` probe's work already runs on the check driver
+/// (`start_probe` sends its request at once). So polling any probe the owner
+/// holds only reads a result, and starts no work: [`take_ready_probe`] may
+/// look at a probe that was never polled, or one with targets left, when
+/// probing stops, without connecting to the daemon after that.
+fn owner_probe(
+    plan: &ProbePlan,
+    request_tx: Option<&mpsc::UnboundedSender<ProbeRequest>>,
+) -> ProbeFuture {
+    let probe = start_probe(plan, request_tx);
+    if !matches!(plan, ProbePlan::TcpConnect { .. }) {
+        return probe;
+    }
+    let task = AbortOnDrop(tokio::spawn(probe));
+    Box::pin(async move {
+        let mut task = task;
+        (&mut task.0).await.unwrap_or_else(|e| {
+            ProbeResult::Failed(format!("the probe task ended without a result: {e}"))
+        })
+    })
+}
+
+/// A task that is aborted when its handle is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<ProbeResult>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The probe's result if it is ready now, taking the probe; `None`, and the
 /// probe left in place, if it is still running. The probe is polled outside
 /// the owner task's cooperative budget: a `COMMAND` probe's `oneshot` and a
@@ -1241,6 +1274,11 @@ impl DaemonOwner {
             held_event: None,
             stopped_probe: None,
         }
+    }
+
+    /// Start a probe of the current instance ([`owner_probe`]).
+    fn start_probe(&self) -> ProbeFuture {
+        owner_probe(&self.spec.plan.probe, self.request_tx.as_ref())
     }
 
     fn log_tag(&self) -> LogTag<'_> {
@@ -1734,7 +1772,7 @@ impl DaemonOwner {
             Raw::Probe(outcome) => self.probe_result(outcome),
             Raw::ProbeDue => {
                 if matches!(self.core.phase, Phase::Probing | Phase::Ready) {
-                    self.probe = Some(start_probe(&self.spec.plan.probe, self.request_tx.as_ref()));
+                    self.probe = Some(self.start_probe());
                 }
                 Event::Nothing
             }
@@ -1910,15 +1948,17 @@ impl DaemonOwner {
             Act::SpawnReader => self.spawn_reader(),
             Act::StartProbing => {
                 if !matches!(self.spec.plan.probe, ProbePlan::Stdout) {
-                    self.probe = Some(start_probe(&self.spec.plan.probe, self.request_tx.as_ref()));
+                    self.probe = Some(self.start_probe());
                 }
             }
             Act::StopProbing => {
                 // A probe that has already completed is not dropped with
                 // the rest: its result is taken by the step that follows,
                 // so a success counts for item 4's re-entry test though the
-                // exit or an `openjd_fail` was taken before it. One still
-                // running is dropped (its `COMMAND` invocation canceled).
+                // exit or an `openjd_fail` was taken before it. Looking
+                // starts no work (`owner_probe`). One still running is
+                // dropped: a `TCP_CONNECT` probe's task is aborted, and a
+                // `COMMAND` invocation canceled with the check driver.
                 self.stopped_probe = take_ready_probe(&mut self.probe);
                 self.probe = None;
                 self.check_stop.cancel();
@@ -2827,6 +2867,21 @@ mod tests {
             session: &crate::Session,
             max_restarts: u64,
         ) -> (DaemonOwner, watch::Sender<DaemonSnapshot>) {
+            probing_owner_with(
+                session,
+                max_restarts,
+                ProbePlan::Command {
+                    readiness_interval: Duration::from_secs(1),
+                },
+            )
+        }
+
+        /// [`probing_owner`] with the probe mechanism `probe`.
+        fn probing_owner_with(
+            session: &crate::Session,
+            max_restarts: u64,
+            probe: ProbePlan,
+        ) -> (DaemonOwner, watch::Sender<DaemonSnapshot>) {
             let spec = DaemonSpec {
                 environment: "Cache".into(),
                 run: ResolvedDaemonAction {
@@ -2843,9 +2898,7 @@ mod tests {
                 check: None,
                 env_vars: HashMap::new(),
                 plan: HealthPlan {
-                    probe: ProbePlan::Command {
-                        readiness_interval: Duration::from_secs(1),
-                    },
+                    probe,
                     readiness_timeout: Duration::from_secs(30),
                     health_interval: None,
                     failure_threshold: 1,
@@ -2973,8 +3026,9 @@ mod tests {
         }
 
         /// A probe success taken after probing stopped (here, once an
-        /// `openjd_fail` canceled the instance) makes nothing READY and
-        /// counts for item 4's re-entry test.
+        /// `openjd_fail` canceled the instance), as the step after
+        /// `Act::StopProbing` takes one, makes nothing READY and counts for
+        /// item 4's re-entry test.
         #[tokio::test]
         async fn a_late_probe_success_is_a_ready_signal() {
             let dir = tempfile::tempdir().unwrap();
@@ -2988,6 +3042,67 @@ mod tests {
             owner.step(&tx, Raw::Probe(ProbeResult::Ok));
             assert_eq!(owner.core.phase, Phase::Failing);
             assert!(owner.core.ready_since_entry && !owner.core.was_ready);
+        }
+
+        /// A `TCP_CONNECT` probe the owner has started but not yet polled
+        /// when it stops probing, at the exit or at the start of the exit
+        /// once READY, never connects: looking at its result starts no work.
+        #[tokio::test]
+        async fn a_tcp_probe_not_yet_polled_does_not_connect_after_the_stop() {
+            for begin_exit in [false, true] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let dir = tempfile::tempdir().unwrap();
+                let session = crate::Session::new_for_test(dir.path().to_path_buf());
+                let (mut owner, tx) = probing_owner_with(&session, 1, tcp_plan(port));
+                if begin_exit {
+                    owner.step(&tx, Raw::Probe(ProbeResult::Ok));
+                    assert_eq!(owner.core.phase, Phase::Ready);
+                }
+                owner.step(&tx, Raw::ProbeDue);
+                assert!(owner.probe.is_some());
+                if begin_exit {
+                    owner.step(&tx, Raw::Event(Event::BeginExit));
+                    assert_eq!(owner.core.phase, Phase::Stopping);
+                } else {
+                    assert_eq!(exit(&mut owner, &tx, 1), Phase::Reenter);
+                }
+                assert!(owner.probe.is_none());
+                let accepted =
+                    tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
+                assert!(
+                    accepted.is_err(),
+                    "begin_exit {begin_exit}: connected after the stop"
+                );
+            }
+        }
+
+        /// A `TCP_CONNECT` probe that has connected when the exit is taken
+        /// counts, as a `COMMAND` probe's success does.
+        #[tokio::test]
+        async fn a_completed_tcp_probe_taken_with_the_exit_counts() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner_with(&session, 1, tcp_plan(port));
+            owner.step(&tx, Raw::ProbeDue);
+            // The probe's task runs, and connects, while the test waits.
+            let _accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("the probe's task never connected")
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Paused);
+            assert!(owner.core.ready_since_entry);
+        }
+
+        /// A `TCP_CONNECT` plan with one target, `port` on loopback.
+        fn tcp_plan(port: u16) -> ProbePlan {
+            ProbePlan::TcpConnect {
+                targets: vec![("main".into(), "127.0.0.1".into(), port)],
+                readiness_interval: Duration::from_secs(1),
+            }
         }
 
         /// A failed probe taken at the exit decides nothing.
@@ -3050,17 +3165,18 @@ mod tests {
             /// Item 4's re-entry decision, for the instance whose probe
             /// succeeded and for a later instance that exits before it is
             /// READY, does not depend on where the success falls: taken
-            /// alone after `at` of the `others` events; waiting (`at` =
+            /// alone after `at` of the `others` events, or waiting (`at` =
             /// `others.len()`) when the first event of the instance's end
-            /// is taken in the same poll; or taken after that event
-            /// (`at` = `others.len() + 1`), once probing has stopped.
+            /// is taken in the same poll. As in `DaemonOwner::run`, the
+            /// owner looks at the probe before it takes a readiness
+            /// deadline, so a success waiting then is taken first.
             #[test]
             fn the_reentry_decision_does_not_depend_on_where_a_probe_success_falls(
                 others in proptest::collection::vec(any::<u8>(), 0..4),
                 at in 0usize..6,
                 end in prop_oneof![Just(End::Exit), Just(End::FailLine), Just(End::Deadline)],
             ) {
-                let at = at.min(others.len() + 1);
+                let at = at.min(others.len());
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -3088,10 +3204,12 @@ mod tests {
                         End::Deadline => Raw::Deadline,
                     };
                     let exits_later = !matches!(end, End::Exit);
-                    owner.step(&tx, first);
-                    if at > others.len() {
-                        owner.step(&tx, Raw::Probe(ProbeResult::Ok));
+                    if matches!(first, Raw::Deadline) {
+                        if let Some(outcome) = take_ready_probe(&mut owner.probe) {
+                            owner.step(&tx, Raw::Probe(outcome));
+                        }
                     }
+                    owner.step(&tx, first);
                     if exits_later {
                         owner.step(
                             &tx,
