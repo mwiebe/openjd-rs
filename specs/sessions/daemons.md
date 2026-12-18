@@ -175,9 +175,13 @@ The rules:
    owner reads from any instance of the entry, whatever that instance's phase when it is
    read (running, canceled for a failure, or with its exit: `Event::ReadySignal`), so the
    decision does not depend on when the runtime read the line (Template Schemas §4.6 item 4).
-   One case is still decided by timing: a probe that has succeeded but whose result the owner
-   has not yet taken is dropped when the exit, or an `openjd_fail`, is taken first and
-   probing stops, so under load such an instance may be re-entered.
+   A probe's success counts too when its result is waiting at the step that stops probing,
+   such as the exit or an `openjd_fail` taken in the same poll (the owner polls the reader's
+   channel before the probe): `Act::StopProbing` polls the probe once before it drops it, and
+   the owner takes a result that is ready in a step of its own right after, through the same
+   translation as any probe result, so a success is a ready signal. A probe still running then
+   is dropped, and its `COMMAND` invocation canceled: the owner has not learned of a success
+   that comes later.
 3. **Failure rule F**, for a failure decided while the instance runs (`openjd_fail`, the
    readiness timeout, `onDaemonRun`'s own timeout, UNHEALTHY): record the cause, cancel the
    instance with its cancelation method, stop probing; with no restarts left `Failed`, else a
@@ -188,7 +192,8 @@ The rules:
 5. **Stopped events.** Once E has applied, the instance's later probe results, ready lines and
    deadlines change nothing; an `openjd_redacted_env` value still goes on the live list, an
    `openjd_fail` read with an unasked-for exit becomes the reason if no cause was decided
-   before, and a ready line read with it counts for the re-entry test of rule 2.
+   before, and a ready line read with it, or a probe success taken after it, counts for the
+   re-entry test of rule 2.
 6. **Ends.** `Failed` and `Stopping` end the owner's task once the reader and the check have
    ended (the drain runs on, bounded, and no instance follows whose lines it could interleave
    with); `Reenter` once the drain has ended too; `Draining` moves to `Paused` then.
@@ -424,7 +429,8 @@ before the exit, or by a child after the runtime has seen the exit. A call
 is made once the runtime runs again, after an exit it has not yet acted on. The file also covers
 pairs of the daemon's own events at one poll, a cancel while the gate waits to re-enter an
 Environment, a Task that ends after its daemon exited, a probe result and a heartbeat deadline
-ready with the exit after a longer block, and floods on both runtimes; and, on a multi-thread
+ready with the exit after a longer block (a probe's success waiting when the exit, or an
+`openjd_fail`, is taken still counts for the re-entry test), and floods on both runtimes; and, on a multi-thread
 runtime, a reader polling `daemon_state` in a loop while the daemon exits, and `cleanup`
 racing a relaunch and a health check. The flood tests of `test_daemons.rs` run on both
 runtimes too, and `openjd run`'s `env_daemon` CLI tests cover a daemon that fails while its
@@ -436,5 +442,9 @@ every 10 ms, for stress runs.
 at the production cap and against the helper's framer) and `src/action_filter.rs` have unit
 tests for the owner's state machine (one per rule, and a `proptest` property over random event
 sequences that checks its invariants and that `effective` agrees with the owner's next step),
+the owner stepped by hand with no process and no blocked runtime (a probe that has completed
+when the exit, or an `openjd_fail`, is taken in the same poll, and a `proptest` property that
+item 4's re-entry decision does not depend on where a probe's success falls before the
+instance's end),
 the states, the allocation, the pid slot, the line cap and the live redaction list. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
 the README's job-run list through `openjd run` on every platform.
