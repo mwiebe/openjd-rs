@@ -54,7 +54,7 @@ cargo test --workspace
 cargo test -p openjd-sessions
 ```
 
-The workspace has 10,500+ unit and integration tests across all crates (10,534 passing and 67 ignored by
+The workspace has 10,500+ unit and integration tests across all crates (10,565 passing and 67 ignored by
 `cargo test --workspace` on Linux at the time of writing).
 
 ### Cross-user tests (Docker)
@@ -81,7 +81,7 @@ Current coverage: 87.3% line coverage (see [COVERAGE_REPORT.md](COVERAGE_REPORT.
 
 ## Conformance
 
-Against the `rfc-control-flow` branch of openjd-specifications at commit `505edde7`, which adds the draft `CONTROL_FLOW` extension's tests to the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) on `mainline` at `866974b9`, all 2,387 tests that run on Linux pass with `--include-unreleased`, with 23 Windows-only tests skipped. The `CONTROL_FLOW` tests are not on `mainline` yet, so its counts differ.
+Against the `rfc-control-flow` branch of openjd-specifications at commit `c3455ddb`, which adds the draft `CONTROL_FLOW` extension's tests, and the `ENV_PARAMS` tests of its Template Schemas §7.4.2, to the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) on `mainline` at `866974b9`, all 2,402 tests that run on Linux pass with `--include-unreleased`, with 23 Windows-only tests skipped. Neither set is on `mainline` yet, so its counts differ.
 
 | Category | Passed | Tests |
 |----------|--------|-------|
@@ -89,9 +89,9 @@ Against the `rfc-control-flow` branch of openjd-specifications at commit `505edd
 | Template validation (EXPR) | 234 | 234 |
 | Template validation (FEATURE_BUNDLE_1) | 42 | 42 |
 | Template validation (TASK_CHUNKING) | 12 | 12 |
-| Template validation (ENV_PARAMS) | 214 | 214 |
-| Template validation (CONTROL_FLOW) | 286 | 286 |
-| Environment template validation (all extensions, including 50 for ENV_PARAMS and 4 for CONTROL_FLOW) | 113 | 113 |
+| Template validation (ENV_PARAMS) | 224 | 224 |
+| Template validation (CONTROL_FLOW) | 289 | 289 |
+| Environment template validation (all extensions, including 52 for ENV_PARAMS and 4 for CONTROL_FLOW) | 115 | 115 |
 | Job execution (base) | 205 | 205 |
 | Job execution (EXPR) | 243 | 243 |
 | Job execution (FEATURE_BUNDLE_1) | 14 | 14 |
@@ -100,7 +100,7 @@ Against the `rfc-control-flow` branch of openjd-specifications at commit `505edd
 | Job execution (WRAP_ACTIONS) | 64 | 64 |
 | Job execution (ENV_PARAMS) | 202 | 202 |
 | Job execution (CONTROL_FLOW) | 271 | 271 |
-| **Total** | **2,387** | **2,387** |
+| **Total** | **2,402** | **2,402** |
 
 ## Architecture
 
