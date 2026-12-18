@@ -225,7 +225,7 @@ pub fn create_job(
             "internal error: a step was skipped without a recorded error".to_string(),
         ));
     }
-    env_params::report_enable_if_errors(&sub, &envs, |_| true, &mut staged);
+    env_params::report_enable_if_errors(&sub, &envs, |_| true, |_| true, &mut staged);
     env_params::report_unreachable_attachments(&envs, &states, sub.control_flow, &mut staged);
     let job = sub.job(steps);
     statuses::created_job(&sub, &envs, job, states, staged)
@@ -281,7 +281,7 @@ fn control_flow_job<'a>(
         subjects.push(shell);
         states.push(state);
     }
-    env_params::report_enable_if_errors(sub, envs, |_| true, &mut staged);
+    env_params::report_enable_if_errors(sub, envs, |_| true, |_| true, &mut staged);
     env_params::report_unreachable_attachments(envs, &states, true, &mut staged);
     // The entered Environments' requirements, resolved for each Step and
     // combined with each other (RFC 0011 `<Environment>` item 5); the
