@@ -517,7 +517,7 @@ CREATE_NEW_PROCESS_GROUP — as worker tooling typically does — cannot receive
 Ctrl+C, making CTRL_BREAK_EVENT the only console event another process can
 deliver to the CLI alone). Both platforms take the same path. The CLI creates
 the Session with no session-wide `cancel_token`, so the cancel reaches only that
-action:
+action. These rules are for signals delivered to the CLI process:
 
 1. The first signal, during a Task or an Environment's `onEnter`, cancels that
    action. The run then enters no more Environments and runs no more Tasks, and
