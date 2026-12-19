@@ -4972,6 +4972,137 @@ mod interruption {
             started.elapsed()
         );
     }
+
+    /// Start `job_interrupt_between_steps_exit.yaml`, whose Steps enter the
+    /// Job Environment Seats with different values, so the run exits Seats
+    /// between Steps A and B. Seats' `onExit` sleeps `exit_hang` seconds
+    /// after printing `SEATS_EXIT_ALIVE`.
+    fn spawn_between_steps_exit(exit_hang: &str) -> Interruptible {
+        let template = templates_dir().join("job_interrupt_between_steps_exit.yaml");
+        Interruptible::spawn(&[
+            "run",
+            template.to_str().unwrap(),
+            "-p",
+            &format!("ExitHang={exit_hang}"),
+        ])
+    }
+
+    /// What every interruption during the exit of Seats between Steps leads
+    /// to: the run enters nothing more and runs no more Tasks, still exits
+    /// Outer, and fails.
+    fn assert_stopped_after_between_steps_exit(code: Option<i32>, collected: &str, stderr: &str) {
+        assert_eq!(code, Some(1), "output:\n{collected}\nstderr:\n{stderr}");
+        assert!(
+            collected.contains("STEP_A_RAN"),
+            "Step A must run. output:\n{collected}"
+        );
+        for absent in ["SEATS_ENTER Count=2", "Running step 'B'", "STEP_B_RAN"] {
+            assert!(
+                !collected.contains(absent),
+                "the run must not go on to Step B ({absent}). output:\n{collected}"
+            );
+        }
+        assert!(
+            collected.contains("OUTER_EXIT_RAN"),
+            "Outer's onExit must run. output:\n{collected}"
+        );
+        assert!(
+            collected.contains("Interruption signal received."),
+            "missing interruption message. output:\n{collected}"
+        );
+    }
+
+    /// A first interruption that lands in an `onExit` the run makes between
+    /// Steps cancels nothing: the exit finishes, and the run stops instead
+    /// of entering Step B's Environments (specs/cli/run.md, "Error Handling
+    /// and Exit Codes").
+    #[test]
+    fn test_first_interrupt_lets_between_steps_exit_finish() {
+        let mut run = spawn_between_steps_exit("0");
+        if !run.interrupt_after("SEATS_EXIT_STARTED") {
+            return;
+        }
+        let (code, collected, stderr) = run.finish();
+
+        assert_stopped_after_between_steps_exit(code, &collected, &stderr);
+        let finished = collected.find("SEATS_EXIT_FINISHED Count=1");
+        let outer = collected.find("OUTER_EXIT_RAN");
+        assert!(
+            finished.is_some() && finished < outer,
+            "Seats' onExit must finish, before Outer's. output:\n{collected}"
+        );
+        assert!(
+            !stderr.contains("Environment teardown failed"),
+            "every onExit must succeed. stderr:\n{stderr}"
+        );
+    }
+
+    /// A first interruption that lands in an `onExit` at the end of the run,
+    /// after the last Task finished, cancels nothing either: that exit
+    /// finishes, the rest still run, and the run fails as interrupted.
+    #[test]
+    fn test_first_interrupt_lets_end_of_run_exit_finish() {
+        let mut run = spawn_between_steps_exit("0");
+        assert_eq!(
+            run.recv_until(Some("STEP_B_RAN")),
+            RecvEnd::Marker,
+            "never saw STEP_B_RAN. output so far:\n{}",
+            run.collected
+        );
+        if !run.interrupt_after("SEATS_EXIT_STARTED") {
+            return;
+        }
+        let (code, collected, stderr) = run.finish();
+
+        assert_eq!(code, Some(1), "output:\n{collected}\nstderr:\n{stderr}");
+        let finished = collected.find("SEATS_EXIT_FINISHED Count=2");
+        let outer = collected.find("OUTER_EXIT_RAN");
+        assert!(
+            finished.is_some() && finished < outer,
+            "Seats' onExit must finish, before Outer's. output:\n{collected}"
+        );
+        assert!(
+            !stderr.contains("Environment teardown failed"),
+            "every onExit must succeed. stderr:\n{stderr}"
+        );
+        assert!(
+            collected.contains("Interruption signal received."),
+            "missing interruption message. output:\n{collected}"
+        );
+    }
+
+    /// A second interruption cancels an `onExit` between Steps that the
+    /// first one let run, so a hung one can be stopped; the run still
+    /// stops before Step B and exits Outer.
+    #[test]
+    fn test_second_interrupt_stops_hung_between_steps_exit() {
+        let started = Instant::now();
+        let mut run = spawn_between_steps_exit("60");
+        if !run.interrupt_after("SEATS_EXIT_STARTED") {
+            return;
+        }
+        // The first interruption must leave the exit running.
+        if !run.interrupt_after("SEATS_EXIT_ALIVE") {
+            return;
+        }
+        let (code, collected, stderr) = run.finish();
+
+        assert_stopped_after_between_steps_exit(code, &collected, &stderr);
+        assert!(
+            !collected.contains("SEATS_EXIT_FINISHED"),
+            "the second interruption must cancel the hung onExit. output:\n{collected}"
+        );
+        assert!(
+            stderr.contains("ERROR: Environment teardown failed: Environment 'Seats'"),
+            "stderr:\n{stderr}"
+        );
+        // The exit's sleep is 60s; the run must not have waited for it.
+        assert!(
+            started.elapsed() < Duration::from_secs(50),
+            "the run took {:?}. output:\n{collected}",
+            started.elapsed()
+        );
+    }
 }
 
 // ============================================================

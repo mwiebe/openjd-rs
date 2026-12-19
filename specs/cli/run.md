@@ -309,8 +309,8 @@ exits by RFC 0008 "Lifecycle and cleanup guarantees"): every environment
 entered or attempted has its `onExit` (or substituted `onWrapEnvExit`) run
 before the session ends, unless the exit call itself fails before its action
 starts (for example when the exit's symbol table can't be built), which the
-session counts as the exit. An interruption can cancel an exit while it runs
-(see "Error Handling and Exit Codes"). An environment rejected before entry is not recorded
+session counts as the exit. A second interruption can cancel an exit while it
+runs (see "Error Handling and Exit Codes"). An environment rejected before entry is not recorded
 and not exited.
 
 ## Environment Templates and Environment Parameters (ENV_PARAMS)
@@ -383,7 +383,9 @@ wrapper is still entered, and entered again through its `onWrapEnvEnter`. A fail
 an interruption stops the run before the next Step's move. A failed `onExit` or `onEnter`
 during a move stops it too: the Session enters no further environment and does not run the
 Step, then exits every entered environment (including one whose enter failed), and the run
-fails.
+fails. An interruption that arrives while a move exits an Environment stops the move the same
+way once that exit ends: a first interruption lets the exit finish, and a later one cancels it
+("Error Handling and Exit Codes").
 
 ### Environment parameter values
 
@@ -521,18 +523,25 @@ action:
    action. The run then enters no more Environments and runs no more Tasks, and
    exits every entered Environment as usual, so each `onExit` runs (the cleanup
    guarantee above).
-2. Every later signal, and any signal that arrives while an `onExit` runs (a
-   hung one, for example), cancels the action running then. A canceled exit's
-   teardown is reported as failed, and the remaining Environments are still
-   exited. Each signal cancels at most one exit.
-3. A signal between actions cancels nothing. A signal after the CLI has begun
-   an enter or Task action, but before the Session has installed that action's
-   cancel token, is retried every 10 ms (`CANCEL_RETRY_INTERVAL`) until the
-   action can be canceled or has ended, so an action that ends within one
-   interval runs to completion. The retry never reaches an exit action: the
-   CLI begins an enter or Task action only while no signal has been received,
-   and the handler retries only while that action is in progress, under the
-   same lock (`Interruption` in `run/mod.rs`).
+2. The first signal, during an `onExit`, cancels nothing, and that exit
+   finishes. This holds for every exit: one the run makes between Steps to
+   move its Job Environments ([Moving between Steps](#moving-between-steps)),
+   a Step Environment's exit at the end of its Step, and the exits at the end
+   of the run. The run then goes on as in item 1: after an exit between Steps
+   it enters none of the next Step's Environments and does not run that Step.
+3. Every later signal cancels the action running then, so a second signal
+   stops a hung `onExit`. A canceled exit's teardown is reported as failed,
+   and the remaining Environments are still exited. Each signal cancels at
+   most one exit.
+4. A signal between actions cancels nothing. A first signal after the CLI has
+   begun an enter or Task action, but before the Session has installed that
+   action's cancel token, is retried every 10 ms (`CANCEL_RETRY_INTERVAL`)
+   until the action can be canceled or has ended, so an action that ends
+   within one interval runs to completion. Neither a first signal nor a retry
+   reaches an exit action: the CLI begins an enter or Task action only while
+   no signal has been received, and the handler cancels on a first signal and
+   retries only while that action is in progress, under the same lock
+   (`Interruption` in `run/mod.rs`).
 
 The handler listens until the process ends. After the last Environment exit
 the run checks once for an interruption (`RunContext::record_interruption`). A
@@ -551,7 +560,7 @@ via `Result::Err`, which `main()` prints to stderr before exiting with code 1.
 | Aspect | Python | Rust |
 |--------|--------|------|
 | Session wrapper | `LocalSession` context manager | Direct `Session` API calls |
-| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any; after the Environment exits the default handlers are restored, so a signal during cleanup kills the process | Tokio signal task cancels the running action through `SessionCancelHandle` on every signal; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 3 above), where Python cancels nothing; a signal after the run's last interruption check, which follows the last exit, changes nothing |
+| Signal handling | SIGINT/SIGTERM handlers call `cancel()`, which cancels the running action, if any, an `onExit` included; after the Environment exits the default handlers are restored, so a signal during cleanup kills the process | Tokio signal task cancels the running action through `SessionCancelHandle`, except that the first signal leaves a running `onExit` to finish (item 2 above), where Python cancels it; a signal that arrives as an enter or Task action is starting is retried until that action can be canceled (item 4 above), where Python cancels nothing; a signal after the run's last interruption check, which follows the last exit, changes nothing |
 | Adaptive chunking | In `LocalSession._run_tasks_adaptive_chunking()` | Inline in task iteration loop |
 | Step ordering | `StepDependencyGraph` topological sort for all-steps mode | `StepDependencyGraph` topological sort |
 | Environment conversion | Implicit (Python sessions accept template types) | Done by job creation (`create_job`) |

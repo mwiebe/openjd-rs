@@ -239,7 +239,8 @@ const CANCEL_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 
 /// Listen for interruption signals for the rest of the run. Each signal
 /// marks the run interrupted and cancels the action running at that time,
-/// following its cancelation method; see [`Interruption`].
+/// following its cancelation method, except that the first signal leaves
+/// an Environment exit running; see [`Interruption`].
 ///
 /// `signals` is registered before this is called, so no signal is left to
 /// its default action once any action has started.
