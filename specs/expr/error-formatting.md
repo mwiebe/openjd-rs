@@ -86,6 +86,7 @@ pub enum ExpressionErrorKind {
     IndexOutOfBounds  { message: String },
     MemoryLimitExceeded { used: usize, limit: usize },
     OperationLimitExceeded { count: usize, limit: usize },
+    RefusedSymbol     { name: String, reason: String },
     ExpressionTooDeep { depth: usize, limit: usize },
     TypeTooDeep       { limit: usize },
     UnsupportedSyntax { feature: String },
@@ -107,6 +108,7 @@ pub enum ExpressionErrorKind {
 | `IndexOutOfBounds` | List or range index outside valid range |
 | `MemoryLimitExceeded` | Cumulative value memory exceeds configured limit; a saturated count (`usize::MAX`) reads "at least" |
 | `OperationLimitExceeded` | Operation count exceeds configured limit; reports the count and limit, and a saturated count (`usize::MAX`) reads "at least" |
+| `RefusedSymbol` | The expression read a symbol the host refused (`SymbolTable::set_refused`): `'<name>' cannot be read: <reason>` |
 | `ExpressionTooDeep` | AST nesting depth exceeds `MAX_EXPRESSION_DEPTH`; raised by parser structural validator and by evaluator recursion guard |
 | `TypeTooDeep` | Building an `ExprType` would pass `MAX_TYPE_DEPTH`; raised by the `ExprType` constructors and every operation that builds a type (type-system.md § Depth limit) |
 | `UnsupportedSyntax` | Valid Python syntax not supported by the expression language |

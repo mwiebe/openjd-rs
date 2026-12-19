@@ -13,7 +13,7 @@ use openjd_expr::format_string::FormatString;
 use openjd_expr::SerializedSymbolTable;
 use openjd_model::job::{Document, Environment, EnvironmentParameterValues};
 use openjd_sessions::error::SessionError;
-use openjd_sessions::session::Session;
+use openjd_sessions::session::{EnvironmentOptions, Session};
 use tempfile::TempDir;
 
 /// An Environment with no script whose `variables` are `vars`.
@@ -45,7 +45,7 @@ async fn variables(
         values: SerializedSymbolTable::from_value(table),
     };
     session
-        .enter_environment(&env_with_variables(vars), None, Some(&values), None, None)
+        .enter_environment(&env_with_variables(vars), None, Some(&values), None, None, &EnvironmentOptions::default())
         .await?;
     let all = session.evaluate_env_vars(None);
     Ok(vars

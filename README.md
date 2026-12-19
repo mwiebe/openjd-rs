@@ -54,7 +54,8 @@ cargo test --workspace
 cargo test -p openjd-sessions
 ```
 
-The workspace has 5,300+ unit and integration tests across all crates.
+The workspace has 10,500+ unit and integration tests across all crates (10,512 passing and 67 ignored by
+`cargo test --workspace` on Linux at the time of writing).
 
 ### Cross-user tests (Docker)
 
@@ -68,7 +69,7 @@ scripts/run_cross_user_tests.sh
 scripts/run_cross_user_tests.sh --ldap
 ```
 
-This runs 12 cross-user tests covering subprocess execution, signal delivery (SIGTERM/SIGKILL), process tree killing, session cleanup, and TempDir permissions. See [specs/sessions/cross-user-testing.md](specs/sessions/cross-user-testing.md) for details.
+This runs the cross-user tests covering subprocess execution, signal delivery (SIGTERM/SIGKILL), process tree killing, session cleanup, TempDir permissions, and `CONTROL_FLOW` `@` file reads as the job user. See [specs/sessions/cross-user-testing.md](specs/sessions/cross-user-testing.md) for details.
 
 ### Code coverage
 
@@ -80,21 +81,26 @@ Current coverage: 87.3% line coverage (see [COVERAGE_REPORT.md](COVERAGE_REPORT.
 
 ## Conformance
 
-Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) (1,038 tests on Linux):
+Against the `rfc-control-flow` branch of openjd-specifications at commit `45b36384`, which adds the draft `ENV_PARAMS` and `CONTROL_FLOW` extensions' tests to the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests), 2,361 of the 2,362 tests that run on Linux pass with `--include-unreleased`, with 23 Windows-only tests skipped. Those draft tests are not on `mainline` yet, so its counts differ. The one failure, `EXPR` `2.10--range-expr-max-length-as-written.invalid`, is a test that the `ENV_PARAMS` branch this build is based on fails too.
 
-| Category | Tests |
-|----------|-------|
-| Template validation (base) | 444 |
-| Template validation (EXPR) | 202 |
-| Template validation (FEATURE_BUNDLE_1) | 36 |
-| Template validation (TASK_CHUNKING) | 11 |
-| Environment template validation | 31 |
-| Job execution (base) | 163 |
-| Job execution (EXPR) | 123 |
-| Job execution (FEATURE_BUNDLE_1) | 13 |
-| Job execution (TASK_CHUNKING) | 7 |
-| Job execution (REDACTED_ENV_VARS) | 8 |
-| **Total** | **1,038** |
+| Category | Passed | Tests |
+|----------|--------|-------|
+| Template validation (base) | 461 | 461 |
+| Template validation (EXPR) | 234 | 234 |
+| Template validation (FEATURE_BUNDLE_1) | 42 | 42 |
+| Template validation (TASK_CHUNKING) | 12 | 12 |
+| Template validation (ENV_PARAMS) | 214 | 214 |
+| Template validation (CONTROL_FLOW) | 265 | 265 |
+| Environment template validation (all extensions, including 50 for ENV_PARAMS and 4 for CONTROL_FLOW) | 113 | 113 |
+| Job execution (base) | 205 | 205 |
+| Job execution (EXPR) | 242 | 243 |
+| Job execution (FEATURE_BUNDLE_1) | 14 | 14 |
+| Job execution (TASK_CHUNKING) | 18 | 18 |
+| Job execution (REDACTED_ENV_VARS) | 8 | 8 |
+| Job execution (WRAP_ACTIONS) | 64 | 64 |
+| Job execution (ENV_PARAMS) | 201 | 201 |
+| Job execution (CONTROL_FLOW) | 268 | 268 |
+| **Total** | **2,361** | **2,362** |
 
 ## Architecture
 

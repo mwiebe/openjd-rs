@@ -59,6 +59,11 @@ pub(super) struct Site {
     /// the messages of the other errors stay relative to the Job Template.
     /// Not read for an Environment's, whose errors join the submission's.
     step_model: (&'static str, Vec<PathElement>),
+    /// For a Step's own requirements resolved by step input binding
+    /// (`CONTROL_FLOW`), whose group errors are located: every error is a
+    /// `JobTemplate` validation error at its own path, rather than a base
+    /// form that names the path in its text.
+    located: bool,
 }
 
 impl Site {
@@ -71,15 +76,33 @@ impl Site {
         model: &'static str,
         job_path: &[PathElement],
     ) -> Self {
-        Self {
-            path: vec![
+        Self::step_at(
+            &[
                 PathElement::Field("steps".to_string()),
                 PathElement::Index(step_index),
-                PathElement::Field("hostRequirements".to_string()),
             ],
+            step_name,
+        )
+    }
+
+    /// The own `hostRequirements` of Step `step_name`, at `step_path`
+    /// (`steps[i]`, or `steps[i] -> loop -> steps[j]` for a body Step).
+    pub(super) fn step_at(step_path: &[PathElement], step_name: &str) -> Self {
+        Self {
+            path: path_field(step_path, "hostRequirements"),
             owner: format!("Step '{step_name}'"),
             resolved_for: None,
             step_model: (model, job_path.to_vec()),
+            located: false,
+        }
+    }
+
+    /// As [`step_at`](Self::step_at), for step input binding: every error
+    /// is a `JobTemplate` validation error at its own path.
+    pub(super) fn step_located(step_path: &[PathElement], step_name: &str) -> Self {
+        Self {
+            located: true,
+            ..Self::step_at(step_path, step_name, "JobTemplate", &[])
         }
     }
 
@@ -93,6 +116,7 @@ impl Site {
             owner: format!("Environment '{env_name}'"),
             resolved_for: Some(resolved_for),
             step_model: ("Submission", Vec::new()),
+            located: false,
         }
     }
 
@@ -121,7 +145,23 @@ impl Site {
     /// resolution failure is returned as it is, with the path added to the
     /// message of an `anyOf` or `allOf` expression's failure, which does not
     /// name its field. An Environment's is an error of the submission at `path`.
+    /// A [`located`](Self::located) Step's is a `JobTemplate` validation
+    /// error at `path`.
     fn err(&self, path: &[PathElement], failure: Failure) -> ModelError {
+        if self.resolved_for.is_none() && self.located {
+            return match failure {
+                Failure::Violation(message) => {
+                    let mut errors = ValidationErrors::default();
+                    errors.add(path, message);
+                    self.finish(errors)
+                        .expect_err("one error was added, so the result is an error")
+                }
+                Failure::Resolution(e) | Failure::ValuesResolution(e) => match e {
+                    e @ ModelError::ModelValidation(_) => e,
+                    e => super::binding::located(path, &e),
+                },
+            };
+        }
         if self.resolved_for.is_none() {
             return match failure {
                 Failure::Violation(message) => {
@@ -755,8 +795,8 @@ struct Source {
 pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Job, since no \
      Step resolved them, with every Env.Param.* and Env.RawParam.* unresolved.";
 
-/// §7.4.1 step 8: give every Step of `job` its combined host requirements
-/// (§3.3.3), in place of its own.
+/// §7.4.1 step 8: give every Step of `steps` (index for index with
+/// `states`) its combined host requirements (§3.3.3), in place of its own.
 ///
 /// Each Environment of the Job (`sub.candidates`, `envs`) whose document
 /// lists `ENV_PARAMS` and that has requirements is resolved once
@@ -779,19 +819,26 @@ pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Jo
 /// that a template edited in code carries is not read; with no document
 /// listing it every Step keeps its own. See
 /// `specs/model/job-creation.md`, "Step 8: combined host requirements".
+///
+/// With `kept` (`CONTROL_FLOW`), each Step's entered Environments'
+/// requirements are also kept, per Step, for its host selection group, and
+/// each Environment is resolved, and a failure filed, once per Step, since
+/// each Step's Environment selection is applied, or never made, on its own
+/// (RFC 0011 `<Environment>` item 3).
 pub(super) fn combine_step_host_requirements(
-    job: &mut job::Job,
+    steps: &mut [job::Step],
     sub: &super::Submission<'_>,
     envs: &super::env_params::Environments<'_>,
     states: &mut [super::env_params::StepState<'_>],
     staged: &mut super::staged::StagedErrors,
+    mut kept: Option<&mut Vec<Vec<job::EnvironmentHostRequirements>>>,
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
     let environments = &sub.candidates;
     // resolved[s][e]: Environment e's requirements for Step s, when Step s
     // enters it, it has requirements, and they resolved.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
-        vec![vec![None; environments.len()]; job.steps.len()];
+        vec![vec![None; environments.len()]; steps.len()];
     for (e, source) in environments.iter().enumerate() {
         // Without ENV_PARAMS in its document an Environment has no
         // `hostRequirements` (§4), so one that a template built or edited in
@@ -817,15 +864,18 @@ pub(super) fn combine_step_host_requirements(
         // Those for which it is superseded and some value does not convert.
         let mut partial: ByValues<super::env_params::SupersededValues<'_>, usize> =
             ByValues::default();
-        for (s, step) in job.steps.iter().enumerate() {
+        for (s, step) in steps.iter().enumerate() {
             if !states[s].enters_job_environment(e) {
                 let Some(sv) = states[s].values_for_superseded_environment(e, envs.get(e)) else {
                     continue;
                 };
-                let key = sv
+                let mut key = sv
                     .values
                     .as_ref()
                     .map_or_else(String::new, |v| v.equality_key());
+                if kept.is_some() {
+                    key = format!("{s}:{key}");
+                }
                 // The values hold every parameter that converts, so they
                 // also say which are unresolved.
                 if sv.unresolved.is_empty() {
@@ -846,15 +896,18 @@ pub(super) fn combine_step_host_requirements(
             }
             // `None` (no values) keys apart from every table, which is an
             // array.
-            let key = values.map_or_else(String::new, |v| v.equality_key());
+            let mut key = values.map_or_else(String::new, |v| v.equality_key());
+            if kept.is_some() {
+                key = format!("{s}:{key}");
+            }
             groups.add(key, s, || values.cloned());
         }
         let hr_path = path_field(&source.path, "hostRequirements");
-        for (values, steps) in groups.groups() {
-            let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
+        for (values, members) in groups.groups() {
+            let names: Vec<&str> = members.iter().map(|s| steps[*s].name.as_str()).collect();
             match resolve_for_group(sub, source, hr, values.as_ref(), &names) {
                 Ok((requirements, discarded)) => {
-                    for &s in steps {
+                    for &s in members {
                         // A superseded Environment's are not combined.
                         if !states[s].enters_job_environment(e) {
                             continue;
@@ -868,13 +921,13 @@ pub(super) fn combine_step_host_requirements(
                 // §7.4.1 step 8, filed under the first Step it was resolved
                 // for, at the Environment's place in the Job's order.
                 Err(ve) => staged
-                    .at(Stage::Step8, steps[0], e)
+                    .at(Stage::Step8, states[members[0]].index, e)
                     .errors
                     .extend(ve.errors),
             }
         }
-        for (sv, steps) in partial.groups() {
-            let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
+        for (sv, members) in partial.groups() {
+            let names: Vec<&str> = members.iter().map(|s| steps[*s].name.as_str()).collect();
             check_partially_resolved(
                 sub,
                 source,
@@ -883,7 +936,7 @@ pub(super) fn combine_step_host_requirements(
                 &sv.unresolved,
                 &hr_path,
                 &resolved_for_steps_note(&names),
-                staged.at(Stage::Step8, steps[0], e),
+                staged.at(Stage::Step8, states[members[0]].index, e),
             );
         }
         // §4 item 5: resolved for no Step, whatever the reason, so checked
@@ -907,25 +960,36 @@ pub(super) fn combine_step_host_requirements(
         }
     }
 
-    for (s, step) in job.steps.iter_mut().enumerate() {
+    for (s, step) in steps.iter_mut().enumerate() {
         let mut sources = Vec::new();
         for (e, requirements) in resolved[s].iter_mut().enumerate() {
             if let Some(requirements) = requirements.take() {
                 sources.push(environment_source(&environments[e], requirements));
             }
         }
+        if let Some(kept) = kept.as_deref_mut() {
+            kept.push(
+                sources
+                    .iter()
+                    .map(|source| job::EnvironmentHostRequirements {
+                        label: source.label.clone(),
+                        requirements: source.requirements.clone(),
+                    })
+                    .collect(),
+            );
+        }
         if sources.is_empty() {
             continue;
         }
-        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
+        let step_path = &states[s].path;
         if let Some(own) = step.host_requirements.take() {
-            sources.insert(0, step_source(&step_path, own));
+            sources.insert(0, step_source(step_path, own));
         }
         step.host_requirements = Some(combine(
             &step.name,
-            &step_path,
+            step_path,
             &sources,
-            staged.at(Stage::Step8, s, NO_SINGLE_INDEX),
+            staged.at(Stage::Step8, states[s].index, NO_SINGLE_INDEX),
         ));
     }
 }
@@ -1008,7 +1072,10 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
     staged: &mut super::staged::StagedErrors,
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
-    let steps = &sub.job_template.steps;
+    // With CONTROL_FLOW, a loop's body Steps too, in `step_templates()`
+    // order, the order of `own` and of `use_of`'s Step index.
+    let step_templates: Vec<_> = sub.job_template.step_templates().collect();
+    let steps: Vec<&template::Step> = step_templates.iter().map(|st| st.step).collect();
     // resolved[s][c]: Environment c's known requirements for Step s, which
     // it enters.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
@@ -1117,7 +1184,12 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
         if sources.is_empty() {
             continue;
         }
-        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
+        let step_path: Vec<PathElement> = sub
+            .job_path
+            .iter()
+            .cloned()
+            .chain(step_templates[s].path())
+            .collect();
         if let Some(own) = own.get(s).cloned().flatten() {
             sources.insert(0, step_source(&step_path, own));
         }
@@ -1438,6 +1510,47 @@ fn count_list_values(
     } else {
         ValueCount::AtLeast(n)
     }
+}
+
+/// A Step's combined host requirements (§3.3.3) from its own resolved
+/// requirements `own` and its entered Environments' `environments`, which
+/// its Environment selection resolved (`CONTROL_FLOW`, RFC 0011
+/// `<Environment>` item 5): `own` unchanged when no Environment has
+/// requirements. A conflict is added to `errors` at `step_path`.
+pub(super) fn combine_with_environments(
+    step_name: &str,
+    step_path: &[PathElement],
+    own: Option<job::HostRequirements>,
+    environments: &[job::EnvironmentHostRequirements],
+    errors: &mut ValidationErrors,
+) -> Option<job::HostRequirements> {
+    if environments.is_empty() {
+        return own;
+    }
+    let mut sources: Vec<Source> = environments
+        .iter()
+        .map(|e| Source {
+            label: e.label.clone(),
+            requirements: e.requirements.clone(),
+        })
+        .collect();
+    if let Some(own) = own {
+        // With Environment Templates attached, every source is named from
+        // its document (`JobTemplate -> jobEnvironments[k]`), so the Step's
+        // own is too.
+        let attached = environments
+            .iter()
+            .any(|e| !e.label.starts_with("jobEnvironments["));
+        let label_path: Vec<PathElement> = if attached {
+            std::iter::once(PathElement::Field("JobTemplate".to_string()))
+                .chain(step_path.iter().cloned())
+                .collect()
+        } else {
+            step_path.to_vec()
+        };
+        sources.insert(0, step_source(&label_path, own));
+    }
+    Some(combine(step_name, step_path, &sources, errors))
 }
 
 /// Environment `source`'s requirements `hr` resolved for the Steps named

@@ -562,7 +562,12 @@ fn order_step_2_by_entry_index_in_an_edited_template() {
          {{environment: G, enableIf: \"Param.L[4] == 1\"}}]\n  script: {{actions: {{onRun: \
          {{command: x}}}}}}\n"
     ));
-    let deps = jt.steps[0].dependencies.as_mut().unwrap();
+    let deps = jt.steps[0]
+        .as_step_mut()
+        .unwrap()
+        .dependencies
+        .as_mut()
+        .unwrap();
     let e = deps[0].clone();
     deps.insert(2, e);
     let values = job_params(&jt, &[]);
@@ -667,7 +672,12 @@ fn a_later_steps_step_2_to_4_error_stops_that_step_not_the_first() {
         &s0,
         &format!("  dependencies: [{R_BAD}, {{environment: F}}]\n"),
     ));
-    let deps = jt.steps[1].dependencies.as_mut().unwrap();
+    let deps = jt.steps[1]
+        .as_step_mut()
+        .unwrap()
+        .dependencies
+        .as_mut()
+        .unwrap();
     let f = deps[1].clone();
     deps.push(f);
     let values = job_params(&jt, &[]);

@@ -579,6 +579,19 @@ impl FormatString {
         })
     }
 
+    /// The parsed `{{...}}` expressions of this format string, in order.
+    ///
+    /// Lets a caller examine each interpolation on its own, for example
+    /// to evaluate one and read its static type, where
+    /// [`validate_expressions`](Self::validate_expressions) reports only
+    /// the type of the whole format string.
+    pub fn expressions(&self) -> impl Iterator<Item = &crate::eval::ParsedExpression> {
+        self.segments.iter().filter_map(|s| match s {
+            Segment::Expression { parsed, .. } => Some(parsed),
+            Segment::Literal(_) => None,
+        })
+    }
+
     /// Copy symbol table entries referenced by this format string's expressions
     /// from `source` into `dest`. Only copies the actual symtab values that are
     /// referenced, not properties/methods called on them.
@@ -642,6 +655,11 @@ pub fn copy_symbol_value(symbol: &str, source: &SymbolTable, dest: &mut SymbolTa
                 // this call (see the doc comment), which leaves `dest` as it
                 // was: the copy is skipped.
                 let _ = dest.set(&key, v.clone());
+                return;
+            }
+            Some(SymbolTableEntry::Refused(why)) => {
+                let key = parts[..=i].join(".");
+                let _ = dest.set_refused(&key, why.clone());
                 return;
             }
             Some(SymbolTableEntry::Table(t)) => {
@@ -1179,6 +1197,14 @@ mod tests {
             vec!["plain"]
         );
     }
+    #[test]
+    fn expressions_are_the_interpolations_in_order() {
+        let fs = FormatString::new("a {{ x }} b {{y.upper()}}{{ 1 }}").unwrap();
+        let exprs: Vec<&str> = fs.expressions().map(|p| p.expression()).collect();
+        assert_eq!(exprs, vec!["x", "y.upper()", "1"]);
+        assert_eq!(FormatString::new("plain").unwrap().expressions().count(), 0);
+    }
+
     #[test]
     fn simple_expr() {
         let fs = FormatString::new("{{Param.X}}").unwrap();
