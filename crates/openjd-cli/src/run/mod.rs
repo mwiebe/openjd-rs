@@ -101,19 +101,24 @@ struct InterruptState {
 
 /// Interruption state shared between the signal handler and the run loop.
 ///
-/// Every signal cancels the action running when it arrives, through a
-/// [`openjd_sessions::session::SessionCancelHandle`], so later actions
-/// (the Environment exits) still run. A signal can arrive after the run loop
-/// has decided to start an enter or Task action but before the Session has
-/// installed that action's cancel token, when the handle has nothing to
-/// cancel. The handler then retries until the action can be canceled or
-/// has ended. The one lock orders the two sides: the run loop begins an
-/// enter or Task action ([`Self::begin_work_action`]) only while
-/// `interrupted` is false, and the handler cancels and retries while
-/// holding the lock and only while `in_work_action` is true, so a retry
-/// never reaches an exit action. An action the run loop began just before
-/// a signal can still start its process after the signal, and one that
-/// ends within a retry interval runs to completion.
+/// A signal cancels the action running when it arrives, through a
+/// [`openjd_sessions::session::SessionCancelHandle`], so later actions (the
+/// Environment exits) still run. The first signal cancels only an enter or
+/// Task action: one that arrives while an Environment exit runs, or between
+/// actions, cancels nothing, so that exit finishes. Every later signal
+/// cancels the action running then, an exit included.
+///
+/// A signal can arrive after the run loop has decided to start an enter or
+/// Task action but before the Session has installed that action's cancel
+/// token, when the handle has nothing to cancel. The handler then retries
+/// until the action can be canceled or has ended. The one lock orders the
+/// two sides: the run loop begins an enter or Task action
+/// ([`Self::begin_work_action`]) only while `interrupted` is false, and the
+/// handler cancels and retries while holding the lock, the first signal and
+/// every retry only while `in_work_action` is true, so neither reaches an
+/// exit action. An action the run loop began just before a signal can still
+/// start its process after the signal, and one that ends within a retry
+/// interval runs to completion.
 #[derive(Clone, Default)]
 struct Interruption(Arc<Mutex<InterruptState>>);
 
@@ -147,12 +152,18 @@ impl Interruption {
     }
 
     /// Record a signal and cancel the running action with `cancel`, which
-    /// returns whether an action was running. Returns `true` when the
+    /// returns whether an action was running. The first signal calls
+    /// `cancel` only during an enter or Task action, so an exit it lands in
+    /// finishes; a later signal always calls it. Returns `true` when the
     /// caller must retry with [`Self::retry_cancel`]: nothing was running
     /// yet, but an enter or Task action has been started.
     fn on_signal(&self, cancel: impl FnOnce() -> bool) -> bool {
         let mut state = self.lock();
+        let first = !state.interrupted;
         state.interrupted = true;
+        if first && !state.in_work_action {
+            return false;
+        }
         !cancel() && state.in_work_action
     }
 
@@ -721,8 +732,9 @@ steps:
     }
 
     #[test]
-    fn signal_cancels_the_running_action() {
+    fn signal_cancels_the_running_work_action() {
         let interruption = Interruption::default();
+        assert!(interruption.begin_work_action());
         let mut calls = 0;
         assert!(!interruption.on_signal(|| {
             calls += 1;
@@ -730,6 +742,54 @@ steps:
         }));
         assert_eq!(calls, 1);
         assert!(interruption.is_interrupted());
+    }
+
+    #[test]
+    fn first_signal_outside_a_work_action_cancels_nothing() {
+        // An Environment exit (between Steps or at teardown) or no action
+        // at all is running: the first signal lets it finish.
+        let interruption = Interruption::default();
+        let mut called = false;
+        assert!(!interruption.on_signal(|| {
+            called = true;
+            true
+        }));
+        assert!(!called);
+        assert!(interruption.is_interrupted());
+    }
+
+    #[test]
+    fn later_signal_cancels_a_running_exit() {
+        let interruption = Interruption::default();
+        assert!(interruption.begin_work_action());
+        assert!(!interruption.on_signal(|| true));
+        interruption.end_work_action();
+        // The run loop now exits Environments; each later signal cancels
+        // the exit running then, without a retry.
+        for _ in 0..2 {
+            let mut calls = 0;
+            assert!(!interruption.on_signal(|| {
+                calls += 1;
+                true
+            }));
+            assert_eq!(calls, 1);
+        }
+        // A later signal that finds nothing running does not retry.
+        assert!(!interruption.on_signal(|| false));
+    }
+
+    #[test]
+    fn second_signal_after_a_first_outside_work_cancels_the_exit() {
+        // The first signal landed in an exit and canceled nothing; the
+        // second cancels the exit running then.
+        let interruption = Interruption::default();
+        assert!(!interruption.on_signal(|| panic!("the first signal must not cancel an exit")));
+        let mut calls = 0;
+        assert!(!interruption.on_signal(|| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 1);
     }
 
     #[test]

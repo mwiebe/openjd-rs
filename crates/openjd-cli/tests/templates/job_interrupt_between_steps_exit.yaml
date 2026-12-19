@@ -1,0 +1,54 @@
+specificationVersion: 'jobtemplate-2023-09'
+extensions: [ENV_PARAMS, EXPR]
+name: InterruptBetweenStepsExitTest
+# Step A enters Seats with Count 1 and Step B with Count 2, so the run exits
+# Seats after A and enters it again before B. Outer takes no parameters, so it
+# stays entered between the Steps. Seats' onExit prints STARTED, sleeps 2 s,
+# prints ALIVE, sleeps ExitHang seconds, then prints FINISHED.
+# Each marker is printed from concatenated pieces so that it doesn't appear
+# in the log when Windows prints the command that's run.
+parameterDefinitions:
+  - name: ExitHang
+    type: INT
+jobEnvironments:
+  - name: Outer
+    script:
+      actions:
+        onExit:
+          command: python
+          args: ['-c', "print('OUTER' + '_EXIT_RAN')"]
+  - name: Seats
+    envParameterDefinitions:
+      - {name: Count, type: INT}
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ['-c', "import sys; print('SEATS_' + 'ENTER Count=' + sys.argv[1])", '{{Env.Param.Count}}']
+        onExit:
+          command: python
+          args:
+            - '-c'
+            - "import sys,time; print('SEATS_EXIT_' + 'STARTED'); sys.stdout.flush(); time.sleep(2); print('SEATS_EXIT_' + 'ALIVE'); sys.stdout.flush(); time.sleep(int(sys.argv[1])); print('SEATS_EXIT_' + 'FINISHED Count=' + sys.argv[2])"
+            - '{{Param.ExitHang}}'
+            - '{{Env.Param.Count}}'
+          cancelation:
+            mode: TERMINATE
+steps:
+  - name: A
+    dependencies:
+      - {environment: Seats, parameters: {Count: 1}}
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ['-c', "print('STEP_' + 'A_RAN')"]
+  - name: B
+    dependencies:
+      - {dependsOn: A}
+      - {environment: Seats, parameters: {Count: 2}}
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ['-c', "print('STEP_' + 'B_RAN')"]
