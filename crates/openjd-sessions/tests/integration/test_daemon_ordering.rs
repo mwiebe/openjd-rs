@@ -1281,7 +1281,7 @@ async fn a_reader_never_sees_ready_after_the_exit() {
                 ),
                 serde_json::json!({ "type": "STDOUT" }),
             ),
-            // Restarts to spare, so whichever instance the marker finds,
+            // Restarts to spare, so whichever instance the pid file names,
             // its exit is no FAILED.
             "20",
         );
