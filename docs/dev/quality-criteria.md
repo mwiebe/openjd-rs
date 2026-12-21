@@ -474,8 +474,8 @@ working tree:
   The script runs on Linux, macOS and Windows. It writes the diff each round
   needs, gives each run a new output directory under `--out` and a temporary
   directory inside it for cargo-mutants' copies of the tree (an `--out` on
-  tmpfs gets a note, since the copies' build output is then held in memory;
-  a directory on disk avoids that), reruns earlier mutants by
+  tmpfs or ramfs gets a note, since the copies' build output is then held in
+  memory; a directory on disk avoids that), reruns earlier mutants by
   name, stops at the time budget, and writes the run's still-`MISSED` and
   untested lists. Its `--help` gives the usage. For a slice of a crate, pass
   `-- -p <crate> -f <path>`: a whole crate has thousands of mutants and takes
