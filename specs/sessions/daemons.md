@@ -335,8 +335,11 @@ The **exit begins** (item 6) for one Environment's daemon when:
 - `exit_environment` is called with `keep_session_running` false, for every daemon;
 - the caller calls `Session::begin_environment_exit(identifier)`, for that Environment and
   every one entered after it, as `openjd run` does before it exits a run of Environments;
-- `ServiceSession::end` begins, for every daemon of the Service Session
-  (`begin_exit_of_every_daemon`), before the Service's own actions are canceled.
+- the end of a Service Session is decided (`ServiceSession::decide_end`, which `end` calls
+  before the Service's own actions are canceled, or a cancel of
+  `ServiceSessionConfig::decide_end_on`), for every daemon of the Service Session, those it
+  starts later included: each daemon's start of the exit is a child of the Service Session's
+  end decision (`Session::begin_daemon_exit_on`, `SupervisorContext::exit_on`).
 
 From then on the daemon is not supervised: its pending relaunch is dropped, probing stops,
 nothing the owner learns of afterwards is a failure, and one that is not READY is canceled at

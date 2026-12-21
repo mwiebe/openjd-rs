@@ -1015,6 +1015,8 @@ impl ServiceSession {
     /// no later probe result, deadline, ready line or openjd_fail line
     /// decides the instance or cancels onRun (service-session.md, invariant
     /// E). Not undone: a later launch() is refused. end() calls it first.
+    /// RFC 0014: it also begins the exit of every Environment whose daemon
+    /// the Service Session runs (daemons.md).
     pub fn decide_end(&self);
     /// Whether decide_end (or end) has been called.
     pub fn end_is_decided(&self) -> bool;

@@ -1139,7 +1139,10 @@ while awaiting them must watch its own decision too, as the CLI's `launch_until_
 selecting on the Service's stop token. Both take `&self`, so a caller can decide the end while the
 Session is held elsewhere, and a second call has no effect. The decision is a
 `CancellationToken` the Session holds and gives to each `onRun` driver; it is never reset, so a
-`launch()` after it is refused and a relaunch needs a new Service Session.
+`launch()` after it is refused and a relaunch needs a new Service Session. A `launch()` that is
+waiting for the Session's daemons to be READY (RFC 0014) when the end is decided returns the
+same refusal at once, and the decision begins the exit of those daemons ([Daemons in a Service
+Session](#daemons-in-a-service-session-rfc-0014)).
 
 ## `cancel_run(time_limit)`
 
@@ -1371,10 +1374,13 @@ by the rules of [daemons.md](daemons.md) (Template Schemas §4.6 item 11):
   `ServiceHealth::DaemonFailed`, stops probing, and cancels `onRun` with its cancelation
   method, as on UNHEALTHY; the exit is not a caller's cancel (`canceled: false`). A daemon
   relaunched in place does not touch `onRun` or its health check.
-- `end()` begins the exit of every daemon (`Session::begin_exit_of_every_daemon`) before it
-  cancels `onRun`, so nothing a daemon does that the runtime learns of from then on is a
-  failure (an exit taken first with that start still is; [daemons.md](daemons.md#exit-timing)), and the Session's
-  `exit_environment` stops each daemon before its Environment's `onExit`.
+- The end decision (`decide_end()`, which `end()` makes before it cancels `onRun`, or a cancel
+  of `decide_end_on`) begins the exit of every daemon (`Session::begin_daemon_exit_on`: each
+  daemon's start of the exit is a child of the decision), so nothing a daemon does that the
+  runtime learns of from then on is a failure (an exit taken first with that start still is;
+  [daemons.md](daemons.md#exit-timing)), and the driver's daemon-failure branch is off, as its
+  other branches are (invariant E). The Session's `exit_environment` stops each daemon before
+  its Environment's `onExit`.
 - `with_host_ports` gives the Session the host's port record, as for a Task Session.
 
 ## Not covered by this runtime (by design)

@@ -897,6 +897,10 @@ pub struct Session {
     /// supervisor records it: a Service Session's `onRun` driver watches it
     /// (§4.6 item 11).
     daemon_failed: Arc<tokio::sync::watch::Sender<Option<(String, String)>>>,
+    /// When set, canceling it begins the exit of every Environment whose
+    /// daemon the Session runs (§4.6 item 6): a Service Session's end
+    /// decision (item 11, [`ServiceSession::decide_end`](crate::ServiceSession::decide_end)).
+    daemon_exit_on: Option<CancellationToken>,
 }
 
 /// The most `ports` an Environment's daemon may declare (Template Schemas
@@ -979,6 +983,7 @@ impl Session {
             daemon_failure: None,
             failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
+            daemon_exit_on: None,
         }
     }
 
@@ -1273,6 +1278,7 @@ impl Session {
             daemon_failure: None,
             failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
+            daemon_exit_on: None,
         })
     }
 
@@ -4851,12 +4857,12 @@ impl Session {
         self.daemon_failed.subscribe()
     }
 
-    /// Begin the exit of every daemon (§4.6 item 6): for a Service Session
-    /// that is ending (item 11).
-    pub(crate) fn begin_exit_of_every_daemon(&self) {
-        for daemon in &self.daemons {
-            daemon.begin_exit();
-        }
+    /// Begin the exit of every Environment whose daemon this Session runs,
+    /// those it starts later included, when `token` is canceled (§4.6 item
+    /// 6): a Service Session gives its end decision (item 11). Call it
+    /// before the Session enters an Environment.
+    pub(crate) fn begin_daemon_exit_on(&mut self, token: CancellationToken) {
+        self.daemon_exit_on = Some(token);
     }
 
     /// Wait for every daemon of the entered Environments to be READY
@@ -5588,6 +5594,7 @@ impl Session {
             failed: self.daemon_failed.clone(),
             main_cancel: self.cancel_handle(),
             restarts_used,
+            exit_on: self.daemon_exit_on.clone(),
         };
         let handle = spawn_supervisor(identifier.clone(), spec, ctx, os_env_vars.cloned());
         self.daemons.push(handle);
