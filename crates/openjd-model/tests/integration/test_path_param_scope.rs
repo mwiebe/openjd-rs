@@ -693,6 +693,10 @@ fn a_whole_field_range_reports_only_names_that_resolve_nowhere() {
         ),
         ("{{[string(1 // 0)]}}", "Division by zero"),
         ("{{fail('no frames')}}", "no frames"),
+        (
+            "{{[string(9223372036854775807 + 1)]}}",
+            "Integer overflow: result is outside the 64-bit signed range",
+        ),
     ] {
         let (decoded, created) = decode_and_create(&step(range));
         assert_eq!(decoded, "Ok", "{range}");
@@ -701,6 +705,19 @@ fn a_whole_field_range_reports_only_names_that_resolve_nowhere() {
             "{range}: {created}"
         );
     }
+    let float_step = format!(
+        "{}steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: X, \
+         type: FLOAT, range: \"{{{{[1.0e308 * 10.0]}}}}\"}}\n  {RUN}\n",
+        whole_field_head(CF)
+    );
+    let (decoded, created) = decode_and_create(&float_step);
+    assert_eq!(decoded, "Ok");
+    assert!(
+        created.starts_with(&at(
+            "Float range expression: Float operation produced infinity\n"
+        )),
+        "{created}"
+    );
     assert_eq!(
         decode_and_create(&step("{{[1] + RawParam.P}}")),
         (
