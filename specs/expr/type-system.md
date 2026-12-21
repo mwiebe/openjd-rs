@@ -166,8 +166,8 @@ expression can type as about 1,860 deep. A chain of `let` bindings each
 nesting the one before goes further. Such a template fails validation
 with `TypeTooDeep` at the expression or binding that passes the limit, while
 a run of it would succeed. (Whole-field FLOAT, STRING and PATH task parameter
-range expressions are the exception: validation doesn't type them at all, so
-this limit doesn't apply to them there.) This is a deliberate Rust-only hardening limit,
+range expressions are the exception: validation reports only their names that
+resolve nowhere, so this limit doesn't apply to them there.) This is a deliberate Rust-only hardening limit,
 like `MAX_EXPRESSION_DEPTH` and `MAX_PARSE_INPUT_LEN`, which also reject
 input the specification allows. Without it, the same templates would take seconds
 to minutes to validate, and the deepest would overflow a 2 MiB stack (a type

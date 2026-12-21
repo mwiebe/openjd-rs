@@ -50,6 +50,20 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Copy the command stubs in `from` (`control_flow/stubs/bin`) to `to`,
+/// each with mode 0755. The samples run the stubs by name through `PATH`, so
+/// they must be executable, and a copy of the tree need not keep the mode
+/// git records for them: cargo-mutants' copies of the tree drop it.
+fn copy_stubs_executable(from: &Path, to: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        std::fs::copy(entry.path(), &target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// The output with each log line's relative timestamp removed, the template
 /// and scratch directories replaced by `{T}` and `{W}`, and the session
 /// duration (also in `--output json`) replaced by `{DURATION}`.
@@ -96,7 +110,11 @@ fn check(case: Case) {
         .collect();
     let mut cmd = cli_command(&args.iter().map(String::as_str).collect::<Vec<_>>());
     // Put the command stubs first on the PATH that cli_command chose, which
-    // may already start with its python shim.
+    // may already start with its python shim. The stubs run from a copy
+    // outside the scratch directory, made executable whatever mode the
+    // template directory's copies have.
+    let stubs = tempfile::tempdir().unwrap();
+    copy_stubs_executable(&dir.join("stubs/bin"), stubs.path());
     let base_path = cmd
         .get_envs()
         .find(|(k, _)| *k == "PATH")
@@ -104,7 +122,7 @@ fn check(case: Case) {
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
     let path = std::env::join_paths(
-        std::iter::once(dir.join("stubs/bin")).chain(std::env::split_paths(&base_path)),
+        std::iter::once(stubs.path().to_path_buf()).chain(std::env::split_paths(&base_path)),
     )
     .unwrap();
     // Variables from the developer's shell that change what the samples'
@@ -228,6 +246,34 @@ fn every_expected_file_has_a_case() {
 }
 
 const NO_ENV: &[(&str, &str)] = &[];
+
+/// A stub without its execute bit, as in a copy of the tree that drops the
+/// mode git records, still runs by name from the harness's copy.
+#[test]
+fn a_stub_without_its_execute_bit_runs_from_the_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let stub = from.path().join("hello-stub");
+    std::fs::write(&stub, "#!/bin/sh\necho hello from the stub\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o644)).unwrap();
+    copy_stubs_executable(from.path(), to.path());
+    let copy = to.path().join("hello-stub");
+    assert_eq!(
+        std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "hello-stub"])
+        .env("PATH", to.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        (output.status.code(), output.stdout.as_slice()),
+        (Some(0), b"hello from the stub\n".as_slice()),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 
 golden! {
     // Video frame count: VideoToFrames reports FrameCount=3, which gives

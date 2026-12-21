@@ -10,9 +10,8 @@ they need only git and Python 3.9+. ``RealCargoMutantsTest`` also runs the real
 ``cargo mutants --list`` when cargo-mutants is installed, and is skipped when it
 is not.
 
-The script refuses an ``--out`` on tmpfs, so the tests that run it keep their
-files on disk: under ``MUTANTS_TEST_TMPDIR`` when it is set, else the system temp
-directory when it is on disk, else this checkout's ``target/``.
+The tests that run the script keep their repositories and run output under
+``MUTANTS_TEST_TMPDIR`` when it is set, else the system temp directory.
 """
 
 from __future__ import annotations
@@ -34,31 +33,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mutants  # noqa: E402 (after the sys.path insert)
 
 SCRIPT = Path(__file__).resolve().parent / "mutants.py"
-MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
 
 
-def disk_root() -> Path:
-    """A directory on disk for the tests' repositories and run output, or a skip."""
+def scratch_root() -> Path:
+    """The directory for the tests' repositories and run output."""
     override = os.environ.get("MUTANTS_TEST_TMPDIR")
     if override:
         root = Path(override).resolve()
-        fs = mutants._filesystem_type(root)
-        if fs in MEMORY_FILESYSTEMS:
-            # Asked for by name, so a skip would pass the suite with the script untested.
-            raise RuntimeError(f"MUTANTS_TEST_TMPDIR={root} is on {fs}; set it to a directory on disk")
         root.mkdir(parents=True, exist_ok=True)
         return root
-    system = Path(os.path.realpath(tempfile.gettempdir()))
-    if mutants._filesystem_type(system) not in MEMORY_FILESYSTEMS:
-        return system
-    target = SCRIPT.parent.parent / "target"
-    if mutants._filesystem_type(target.parent.resolve()) not in MEMORY_FILESYSTEMS:
-        target.mkdir(exist_ok=True)
-        return target.resolve()
-    raise unittest.SkipTest(
-        f"{system} and {target} are on tmpfs, where mutants.py refuses --out; "
-        "set MUTANTS_TEST_TMPDIR to a directory on disk"
-    )
+    return Path(os.path.realpath(tempfile.gettempdir()))
+
 
 # A fake `cargo mutants`. It reads its mutants and their outcomes from the JSON
 # file named by FAKE_MUTANTS, filters them as cargo-mutants does (-f, --re,
@@ -341,23 +326,11 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(r.still_missed[0][1], "MISSED earlier, TIMEOUT now")
 
 
-class DiskRootTest(unittest.TestCase):
-    @unittest.skipUnless(mutants._filesystem_type(Path("/dev/shm")) == "tmpfs", "no tmpfs at /dev/shm")
-    def test_an_override_on_tmpfs_fails_rather_than_skipping(self):
-        with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
-            with mock.patch.dict(os.environ, {"MUTANTS_TEST_TMPDIR": d}):
-                with self.assertRaisesRegex(RuntimeError, "is on tmpfs; set it to a directory on disk"):
-                    disk_root()
-
-    def test_the_root_is_never_in_memory(self):
-        self.assertNotIn(mutants._filesystem_type(disk_root()), MEMORY_FILESYSTEMS)
-
-
 class ScriptTestCase(unittest.TestCase):
     """Runs mutants.py as a process against a temporary repository and a fake cargo."""
 
     def setUp(self):
-        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="test-mutants-", dir=str(disk_root()))))
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="test-mutants-", dir=str(scratch_root()))))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo = Repo(self.tmp / "repo")
         self.out = self.tmp / "out"
@@ -592,13 +565,30 @@ class DiffModeTest(ScriptTestCase):
     @unittest.skipUnless(
         mutants._filesystem_type(Path("/dev/shm")) == "tmpfs", "no tmpfs at /dev/shm"
     )
-    def test_refuses_an_output_directory_on_tmpfs(self):
+    def test_accepts_an_output_directory_on_tmpfs_with_a_note(self):
         with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
             r = self.run_script("run", "--out", d, "--whole")
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("is on tmpfs", r.stderr)
-            self.assertIn("Pass --out a directory on disk outside this checkout", r.stderr)
-            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            note = (
+                f"--out {d} is on tmpfs, which holds files in memory: each of the -j "
+                "copies of the tree holds its own build output there, several GB for "
+                "a workspace crate. A directory on disk avoids this."
+            )
+            self.assertIn(f"mutants.py: note: {note}\n", r.stderr)
+            (run_dir,) = Path(d).iterdir()
+            self.assertIn(f"- {note}", (run_dir / "summary.md").read_text(encoding="utf-8"))
+
+    def test_an_output_directory_it_cannot_write_to_fails_with_the_reason(self):
+        blocker = self.tmp / "a-file"
+        blocker.write_text("x")
+        r = self.run_script("run", "--out", str(blocker / "runs"), "--whole")
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(
+            r.stderr,
+            # The OSError's text is the platform's: "Not a directory" on Linux.
+            rf"mutants\.py: --out {re.escape(str((blocker / 'runs').resolve()))}: "
+            r"cannot make the run directory there: \S",
+        )
 
     def test_refuses_an_unscoped_run(self):
         r = self.run_script("run", "--out", str(self.out))

@@ -43,6 +43,7 @@ pub use loops::{
     end_without_iterations, evaluate_iteration_boundary, loop_inputs, loop_strand_results,
     start_iteration,
 };
+pub(crate) use ranges::{range_expression_error, RangeExpressionKind};
 use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API

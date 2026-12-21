@@ -19,6 +19,30 @@ use crate::template;
 use crate::template::validate_v2023_09::EffectiveLimits;
 use openjd_expr::ExpressionError;
 
+/// The kind of Task parameter whose whole-field `range` expression (the
+/// `<ListExpressionString>` form, Expression Language §1.3.12) failed to
+/// evaluate, which names it in [`range_expression_error`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RangeExpressionKind {
+    /// A FLOAT Task parameter's range.
+    Float,
+    /// A STRING or PATH Task parameter's range.
+    String,
+}
+
+/// The message for a whole-field `range` expression that fails to evaluate
+/// with `e`. Job creation reports it for every such failure, and template
+/// validation for an expression that names something that resolves nowhere,
+/// such as a `PATH` Job Parameter's `Param.<name>`, which no template-scope
+/// field may read (`check_whole_field_range` in pass 8).
+pub(crate) fn range_expression_error(kind: RangeExpressionKind, e: &ExpressionError) -> String {
+    let kind = match kind {
+        RangeExpressionKind::Float => "Float",
+        RangeExpressionKind::String => "String",
+    };
+    format!("{kind} range expression: {e}")
+}
+
 /// Resolve an optional float field (`hostRequirements` amount `min`/`max`).
 ///
 /// A single whole-field expression resolves with target type `float?`
@@ -891,9 +915,9 @@ fn resolve_float_range(
                     )));
                 }
                 Err(e) => {
-                    return Err(ModelError::Expression(ExpressionError::new(format!(
-                        "Float range expression: {e}"
-                    ))));
+                    return Err(ModelError::Expression(ExpressionError::new(
+                        range_expression_error(RangeExpressionKind::Float, &e),
+                    )));
                 }
             }
         }
@@ -955,9 +979,9 @@ fn resolve_string_range(
                     )));
                 }
                 Err(e) => {
-                    return Err(ModelError::Expression(ExpressionError::new(format!(
-                        "String range expression: {e}"
-                    ))));
+                    return Err(ModelError::Expression(ExpressionError::new(
+                        range_expression_error(RangeExpressionKind::String, &e),
+                    )));
                 }
             }
         }

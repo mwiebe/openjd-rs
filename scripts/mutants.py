@@ -11,8 +11,10 @@ Python 3.9+ standard library:
 
 * writes the diff with ``git diff --output`` (never a shell redirect);
 * makes a new output directory for each run, outside the tree under test, and
-  points cargo-mutants' copies of the tree at a directory on disk inside it
-  (``TMPDIR``, ``TMP`` and ``TEMP``), removed when the run ends;
+  points cargo-mutants' copies of the tree at a directory inside it (``TMPDIR``,
+  ``TMP`` and ``TEMP``), removed when the run ends. Any ``--out`` it can write
+  to is accepted; one on tmpfs gets a note, as the copies' build output is then
+  held in memory;
 * reruns earlier ``MISSED`` and untested mutants by name, with each name's
   regex characters escaped, checking the selection with ``--list`` first;
 * runs the diff, under a wall-clock budget, stopping the whole process tree
@@ -67,6 +69,10 @@ LIST_TIMEOUT_SECONDS = 600
 # The longest single wait for a child. A wait on Windows cannot be interrupted,
 # so Ctrl-C reaches the script only between these slices.
 WAIT_SLICE_SECONDS = 0.5
+
+# Filesystems that hold their files in memory. An `--out` on one is accepted
+# with a note, since each copy of the tree holds its build output there.
+MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
 
 # Outcome files cargo-mutants writes in `mutants.out`, one mutant name per line.
 OUTCOME_FILES = ("caught", "missed", "timeout", "unviable")
@@ -724,16 +730,25 @@ class Runner:
         out_parent = Path(args.out).resolve()
         if _is_within(out_parent, self.tree):
             raise UsageError(f"--out {out_parent} is inside the tree under test {self.tree}")
-        out_parent.mkdir(parents=True, exist_ok=True)
-        fs = _filesystem_type(out_parent)
-        if fs in ("tmpfs", "ramfs"):
-            raise UsageError(
-                f"--out {out_parent} is on {fs}, which holds files in memory, and each "
-                "copy of the tree holds its own build output. Pass --out a directory "
-                "on disk outside this checkout, such as ../mutants-runs"
-            )
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.run_dir = Path(tempfile.mkdtemp(prefix=f"{args.label}-{stamp}-", dir=str(out_parent)))
+        try:
+            out_parent.mkdir(parents=True, exist_ok=True)
+            self.run_dir = Path(tempfile.mkdtemp(prefix=f"{args.label}-{stamp}-", dir=str(out_parent)))
+        except OSError as e:
+            raise UsageError(f"--out {out_parent}: cannot make the run directory there: {e}") from e
+        self.notes: List[str] = []
+        fs = _filesystem_type(out_parent)
+        if fs in MEMORY_FILESYSTEMS:
+            # Accepted, since a sandbox may give a run no other writable
+            # directory, but each copy of the tree holds its own build
+            # output, so the run holds that in memory once per job.
+            note = (
+                f"--out {out_parent} is on {fs}, which holds files in memory: each "
+                "of the -j copies of the tree holds its own build output there, "
+                "several GB for a workspace crate. A directory on disk avoids this."
+            )
+            self.notes.append(note)
+            echo(f"mutants.py: note: {note}\n", sys.stderr)
         self.tmp_dir = self.run_dir / "tmp"
         self.tmp_dir.mkdir()
         self.env = dict(os.environ)
@@ -744,7 +759,6 @@ class Runner:
         for var in ("CARGO_MUTANTS_OUTPUT", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"):
             self.env.pop(var, None)
         self.phases: List[Phase] = []
-        self.notes: List[str] = []
         self.interrupted = False
         self.list_failed = False
         self.scoped = any(a.split("=", 1)[0] in SCOPING_ARGS for a in extra)

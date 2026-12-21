@@ -42,7 +42,10 @@ comment names its source.
 ## Stubs and fixtures
 
 The samples' application commands are deterministic Python stubs, so the samples run as
-written. The harness puts `stubs/bin` first on `PATH` and `stubs/python` on `PYTHONPATH`:
+written. The harness copies `stubs/bin` to a temporary directory for each case, with each
+stub's mode set to 0755, puts that directory first on `PATH`, and puts `stubs/python` on
+`PYTHONPATH`. The copy keeps the stubs executable in a copy of the tree that drops the mode
+git records for them, such as cargo-mutants' copies:
 
 * `stubs/bin`: `ffmpeg`, `ffprobe`, `stylize`, `render`, `denoise`, `publish`, `bake-node`,
   `assemble-lightmaps`, and a `date` that answers `date +%s.%N` with a time 1.25 seconds after
