@@ -134,8 +134,7 @@ seeded with the values the Session already holds), and the daemon's runners get 
 `onDaemonHealthCheck` (and the drain after the exit, a fork of the filter), a running Task's,
 an `onEnter`'s and an `onExit`'s, registers the value of an `openjd_redacted_env` line in that
 set, in every form it holds it, as it filters the line, so the value is redacted from the next
-line any action prints (item 7), and `Session::redact` reads the set too. A value given to
-`Session::add_redacted_values` goes into the set as well.
+line any action prints (item 7), and `Session::redact` reads the set too.
 
 ### The state machine
 

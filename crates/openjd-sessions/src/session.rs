@@ -3583,21 +3583,7 @@ impl Session {
 
     /// Record values to redact from subsequent output.
     pub(crate) fn add_redacted_values(&mut self, values: impl IntoIterator<Item = String>) {
-        for value in values {
-            self.add_redacted_value(value);
-        }
-    }
-
-    /// Record one value to redact from subsequent output, and, when the
-    /// Session shares a redaction set, from the next line of every action
-    /// that shares it, a daemon that runs now included (RFC 0014).
-    fn add_redacted_value(&mut self, value: String) {
-        if let Some(set) = &self.shared_redactions {
-            crate::action_filter::lock_redactions(set)
-                .values
-                .insert(value.clone());
-        }
-        self.redacted_values.insert(value);
+        self.redacted_values.extend(values);
     }
 
     /// The embedded-files helper for one scope, configured for this session.
@@ -3912,7 +3898,7 @@ impl Session {
                         changes.insert(key, Some(value.clone()));
                     }
                 }
-                self.add_redacted_value(value);
+                self.redacted_values.insert(value);
             }
             ActionMessage::ServiceReady(_) => {
                 // RFC 0009: honored only from a Service's onRun (see
