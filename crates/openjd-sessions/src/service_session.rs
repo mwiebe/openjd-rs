@@ -535,8 +535,9 @@ struct RunDriverInputs {
     /// failure, `(Environment, reason)`. When it is set while `onRun` runs,
     /// the instance fails: the driver publishes
     /// [`ServiceHealth::DaemonFailed`], stops probing and cancels `onRun`
-    /// with its cancelation method. `None` when the Session runs no daemon
-    /// that could fail.
+    /// with its cancelation method, unless the end of the Service Session
+    /// is decided (invariant E). `launch` always gives the Session's; a
+    /// Service Session that runs no daemon never sets it.
     daemon_failure: Option<watch::Receiver<Option<(String, String)>>>,
 }
 

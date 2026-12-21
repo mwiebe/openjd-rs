@@ -2029,6 +2029,73 @@ async fn every_form_of_a_tasks_multi_line_value_is_redacted_from_a_running_daemo
     });
 }
 
+/// §4.6 item 7: a multi-line value an Environment's `onEnter` registered
+/// before the Session started its first daemon, and so before it shared a
+/// redaction set, is redacted from the daemon's output, and a later Task's,
+/// in every form: the set starts with the Session's values in every form a
+/// filter holds them. The daemon and the Task print the parts from a file
+/// built with `rev`, so no command line carries them.
+#[tokio::test]
+async fn a_multi_line_value_registered_before_the_first_daemon_is_redacted_in_every_form() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root).with_profile(redacting());
+    let mut pre = daemon_env("Pre", "true", serde_json::json!({ "type": "STDOUT" }));
+    pre.health_check = None;
+    pre.script.as_mut().unwrap().actions.on_daemon_run = None;
+    pre.script.as_mut().unwrap().actions.on_enter = Some(action(
+        "printf '%s\\n' 'openjd_redacted_env: \"M=firstQS7\\nmiddleQS8\\nlastQS9\"'; \
+         { echo 8SQelddim; echo 'z 9SQtsal y 7SQtsrif x'; } | rev > leak",
+    ));
+    let first = s
+        .enter_environment(&pre, &pre.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    let echo = s
+        .enter_environment(
+            &daemon_env(
+                "Echo",
+                "echo 'openjd_service_ready: up'; \
+                 while :; do cat leak && touch echoed; sleep 0.1; done",
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (state, _) = task(
+        &mut s,
+        "cat leak; rm -f echoed; while [ ! -e echoed ]; do sleep 0.05; done",
+    )
+    .await;
+    assert_eq!(state, ActionState::Success);
+    s.exit_environment(&echo, None, false, None).await.unwrap();
+    s.exit_environment(&first, None, false, None).await.unwrap();
+    s.cleanup();
+    testing_logger::validate(|logs| {
+        let bodies: Vec<&str> = logs.iter().map(|l| l.body.as_str()).collect();
+        let leaked: Vec<&&str> = bodies
+            .iter()
+            .filter(|b| {
+                ["firstQS7", "middleQS8", "lastQS9"]
+                    .iter()
+                    .any(|v| b.contains(v))
+            })
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:?}");
+        assert!(
+            bodies.contains(&"[Echo onDaemonRun] x ******** y ******** z"),
+            "{bodies:?}"
+        );
+        assert!(
+            bodies.contains(&"[Echo onDaemonRun] ********"),
+            "{bodies:?}"
+        );
+    });
+}
+
 /// A health check invocation that redirects its output and takes longer
 /// than the 5 s grace still decides the check: it is not killed when its
 /// output ends.

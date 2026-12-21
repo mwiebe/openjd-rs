@@ -520,17 +520,12 @@ impl ActionFilter {
             Ok((name, value)) => {
                 // Add value to redaction set
                 if !value.is_empty() {
-                    self.insert_redacted_value(value.clone());
-                    // Handle multiline values
-                    let parts: Vec<&str> = value.split('\n').collect();
-                    for (i, part) in parts.iter().enumerate() {
-                        if !part.is_empty() {
-                            if i == 0 || i == parts.len() - 1 {
-                                self.insert_redacted_value(part.to_string());
-                            } else {
-                                self.insert_redacted_line(part.to_string());
-                            }
-                        }
+                    let (values, lines) = redacted_value_forms(value);
+                    for v in values {
+                        self.insert_redacted_value(v);
+                    }
+                    for l in lines {
+                        self.insert_redacted_line(l);
                     }
                 }
 
@@ -632,6 +627,26 @@ impl ActionFilter {
             }
         }
     }
+}
+
+/// The forms in which a value registered with `openjd_redacted_env` is
+/// redacted: `(substrings, whole lines)`. The value itself and, for a
+/// multi-line value, its first and last parts are substrings; its inner
+/// lines are whole lines. Empty parts are left out.
+pub(crate) fn redacted_value_forms(value: &str) -> (Vec<String>, Vec<String>) {
+    let mut values = vec![value.to_string()];
+    let mut lines = Vec::new();
+    let parts: Vec<&str> = value.split('\n').collect();
+    for (i, part) in parts.iter().enumerate() {
+        if !part.is_empty() {
+            if i == 0 || i == parts.len() - 1 {
+                values.push(part.to_string());
+            } else {
+                lines.push(part.to_string());
+            }
+        }
+    }
+    (values, lines)
 }
 
 pub(crate) fn lock_redactions(set: &SharedRedactions) -> std::sync::MutexGuard<'_, RedactionSet> {
