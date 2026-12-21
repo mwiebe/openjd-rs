@@ -596,6 +596,23 @@ def _filesystem_type(path: Path) -> Optional[str]:
     return best_type
 
 
+def memory_filesystem_note(out_parent: Path) -> Optional[str]:
+    """The note for an ``--out`` on a filesystem that holds its files in memory, else None.
+
+    Such an ``--out`` is accepted, since a sandbox may give a run no other
+    writable directory, but each copy of the tree holds its own build output
+    there, so the run holds that in memory once per job.
+    """
+    fs = _filesystem_type(out_parent)
+    if fs not in MEMORY_FILESYSTEMS:
+        return None
+    return (
+        f"--out {out_parent} is on {fs}, which holds files in memory: each "
+        "of the -j copies of the tree holds its own build output there, "
+        "several GB for a workspace crate. A directory on disk avoids this."
+    )
+
+
 def check_tree(tree: Path, staged: bool) -> None:
     """The copies hold the working tree, so it must hold exactly the code under test."""
     status = git(tree, "status", "--porcelain", "--untracked-files=all").stdout.splitlines()
@@ -737,16 +754,8 @@ class Runner:
         except OSError as e:
             raise UsageError(f"--out {out_parent}: cannot make the run directory there: {e}") from e
         self.notes: List[str] = []
-        fs = _filesystem_type(out_parent)
-        if fs in MEMORY_FILESYSTEMS:
-            # Accepted, since a sandbox may give a run no other writable
-            # directory, but each copy of the tree holds its own build
-            # output, so the run holds that in memory once per job.
-            note = (
-                f"--out {out_parent} is on {fs}, which holds files in memory: each "
-                "of the -j copies of the tree holds its own build output there, "
-                "several GB for a workspace crate. A directory on disk avoids this."
-            )
+        note = memory_filesystem_note(out_parent)
+        if note:
             self.notes.append(note)
             echo(f"mutants.py: note: {note}\n", sys.stderr)
         self.tmp_dir = self.run_dir / "tmp"

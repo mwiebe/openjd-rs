@@ -77,7 +77,8 @@ Each case runs in a fresh scratch directory, which is also its working directory
 directory. The expected file starts with the command line, any stub environment variables
 and the S3 fixture, then the exit code, stdout and stderr. In the output, the log
 timestamps are removed, both directories are written `{T}` and `{W}`, and the session
-duration, also in `--output json`, is `{DURATION}`.
+duration, also in `--output json`, is `{DURATION}`. The stubs' copy is written
+`{T}/stubs/bin`, where they come from.
 
 The harness removes `BASH_ENV`, `ENV`, `CDPATH`, `SHELLOPTS`, `BASHOPTS`, every `PYTHON*`
 variable and the stubs' own `OPENJD_GOLDEN_*` variables from the environment it inherits,

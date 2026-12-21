@@ -640,7 +640,44 @@ fn a_whole_field_range_reports_only_names_that_resolve_nowhere() {
         let expected = at(message);
         assert_eq!(decode_and_create(&step(range)), (expected.clone(), expected), "{range}");
     }
-    // A type error: Job creation alone reports it.
+    // An unknown name in an arm a run may skip is reported, as in every
+    // other field, though this Job creation takes the other arm.
+    assert_eq!(
+        decode_and_create(&step("{{[RawParam.P] if len(RawParam.Ps) > 1 else [Nope.b]}}")),
+        (
+            at("String range expression: Undefined variable: 'Nope.b'.\n  \
+                [RawParam.P] if len(RawParam.Ps) > 1 else [Nope.b]\n                                             ~~~~~^"),
+            "Ok".to_string()
+        )
+    );
+    // A type error, of either error kind, and an exceeded budget: Job
+    // creation alone reports them.
+    assert_eq!(
+        decode_and_create(&step("{{[x for x in len(RawParam.Ps)]}}")),
+        (
+            "Ok".to_string(),
+            at("String range expression: Cannot iterate over int\n  \
+                [x for x in len(RawParam.Ps)]\n  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
+        )
+    );
+    let budget = format!(
+        "{}steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions:\n    - {{name: X, \
+         type: STRING, range: \"{{{{[string(i) for i in range(100000)] + [Nope.x]}}}}\"}}\n  {RUN}\n",
+        whole_field_head(CF)
+    );
+    let limits = CallerLimits {
+        max_eval_operations: Some(10_000),
+        ..CallerLimits::default()
+    };
+    assert!(
+        decode_job_template(
+            yaml_val(&budget),
+            Some(&["EXPR", "ENV_PARAMS", "CONTROL_FLOW"]),
+            &limits
+        )
+        .is_ok(),
+        "the budget error is left to Job creation"
+    );
     assert_eq!(
         decode_and_create(&step("{{[1] + RawParam.P}}")),
         (

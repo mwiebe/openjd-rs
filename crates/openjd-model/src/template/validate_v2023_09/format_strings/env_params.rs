@@ -298,7 +298,7 @@ fn validate_env_param_value_fs(
         };
         if e.expression_error
             .as_deref()
-            .is_none_or(names_resolve_nowhere)
+            .is_none_or(super::eval::names_resolve_nowhere)
         {
             return;
         }
@@ -312,16 +312,6 @@ fn validate_env_param_value_fs(
             }
         }
     }
-}
-
-/// Whether `e` is, or contains, a name that resolves nowhere: an undefined
-/// symbol, an unknown function, or a member no type has.
-fn names_resolve_nowhere(e: &openjd_expr::ExpressionError) -> bool {
-    use openjd_expr::ExpressionErrorKind as K;
-    matches!(
-        e.kind(),
-        K::UndefinedVariable { .. } | K::UnknownFunction { .. } | K::UnknownMember { .. }
-    ) || e.sub_errors().iter().any(names_resolve_nowhere)
 }
 
 /// Pass-8 checks of a Step's format-string `environment:` entry values
