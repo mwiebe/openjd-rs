@@ -125,15 +125,17 @@ one step, after one kernel check.
 
 Messages: `openjd_fail` is a failure (rule F below); `openjd_service_ready` with a `STDOUT`
 check makes the daemon READY or is a heartbeat; `openjd_progress` and `openjd_status` are
-logged and ignored, as are `openjd_env`, `openjd_unset_env` and `openjd_redacted_env`, whose
-value goes at once on the Session's live list of values to redact (`LiveRedactions`, a
-`RedactionLog` that keeps each value once). Every action of the Session, the running Task, an
-`onExit` and the other daemons included, reads that list as it filters each line of output
-(`ActionFilter::set_live_redactions`), so the value is redacted from the next line any action
-prints (item 7), and `Session::redact` reads it too. Every action's filter puts the value of
-an `openjd_redacted_env` it filters (a Task's or an `onEnter`'s) on the same list as it
-filters the line, so it is redacted from a running daemon's next line as well. The values
-`onDaemonHealthCheck` prints are added when the check driver ends.
+logged and ignored, as are `openjd_env`, `openjd_unset_env` and `openjd_redacted_env`. A
+Session that starts a daemon first gives every action it runs from then on one redaction set,
+the `SharedRedactions` a Service Session's actions share
+([action-filter.md](action-filter.md#redaction); `Session::share_redactions_across_actions`,
+seeded with the values the Session already holds), and the daemon's runners get it through
+`DetachedRunnerFactory`. The filter of every action, the daemon's `onDaemonRun` and
+`onDaemonHealthCheck` (and the drain after the exit, a fork of the filter), a running Task's,
+an `onEnter`'s and an `onExit`'s, registers the value of an `openjd_redacted_env` line in that
+set, in every form it holds it, as it filters the line, so the value is redacted from the next
+line any action prints (item 7), and `Session::redact` reads the set too. A value given to
+`Session::add_redacted_values` goes into the set as well.
 
 ### The state machine
 
@@ -199,7 +201,8 @@ The rules:
    goes to `Stopping`; a READY one goes to `Stopping` and runs on, unprobed, until `Stop`. A
    pending launch or relaunch is dropped. Nothing taken afterwards is a failure.
 5. **Stopped events.** Once E has applied, the instance's later probe results, ready lines and
-   deadlines change nothing; an `openjd_redacted_env` value still goes on the live list, an
+   deadlines change nothing; an `openjd_redacted_env` value is still redacted (its line's
+   filter has registered it), an
    `openjd_fail` read with an unasked-for exit becomes the reason if no cause was decided
    before, and a ready line read with it, or a probe success taken after it, counts for the
    re-entry test of rule 2.
@@ -455,5 +458,5 @@ the owner stepped by hand with no process and no blocked runtime (a probe that h
 when the exit, or an `openjd_fail`, is taken in the same poll, also with the task's
 cooperative budget spent, and a `proptest` property that item 4's re-entry decision does not
 depend on where a probe's success falls: alone before the instance's end, or waiting at it),
-the states, the allocation, the pid slot, the line cap and the live redaction list. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
+the states, the allocation, the pid slot, the line cap and the shared redaction set. The `ENV_DAEMON/jobs` conformance fixtures of openjd-specifications run
 the README's job-run list through `openjd run` on every platform.

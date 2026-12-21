@@ -569,11 +569,6 @@ pub(crate) struct CheckDriverInputs {
     /// Parent of each invocation's cancel token (a child of the caller's
     /// external token, when one was given).
     pub(crate) parent_token: CancellationToken,
-    /// Where the values of the check's `openjd_redacted_env` lines go as
-    /// each is read: the Session's live list for a daemon's check (RFC
-    /// 0014), so later lines of every action are redacted at once; `None`
-    /// for a Service's, whose values come back in [`CheckDriverOutput`].
-    pub(crate) redaction_sink: Option<crate::action_filter::LiveRedactions>,
 }
 
 /// What the `onHealthCheck` driver hands back when it stops.
@@ -1371,7 +1366,6 @@ impl ServiceSession {
             slot,
             handle_route,
             parent_token,
-            redaction_sink: None,
         })
     }
 
@@ -2282,11 +2276,6 @@ pub(crate) struct HealthTracker<'a> {
     pub(crate) callback: Option<&'a SharedCallback>,
     pub(crate) health_tx: &'a watch::Sender<ServiceHealth>,
     pub(crate) phase: HealthPhase,
-    /// Where an `openjd_redacted_env` value goes as its line is read: the
-    /// Session's live list for a daemon (RFC 0014), so the next line of
-    /// every action is redacted; `None` for a Service, whose values come
-    /// back in `redacted_values`.
-    pub(crate) redaction_sink: Option<&'a crate::action_filter::LiveRedactions>,
     /// Values from `openjd_redacted_env` lines; see [`RunDriverOutput`].
     pub(crate) redacted_values: Vec<String>,
 }
@@ -2578,11 +2567,7 @@ impl HealthTracker<'_> {
                     "openjd_redacted_env",
                     self.env_message_note,
                 );
-                if let Some(sink) = self.redaction_sink {
-                    sink.lock().unwrap_or_else(|p| p.into_inner()).push(value);
-                } else {
-                    self.redacted_values.push(value);
-                }
+                self.redacted_values.push(value);
             }
             ActionMessage::CancelMarkFailed { .. } => {
                 log_env_message_ignored(
@@ -2755,7 +2740,6 @@ async fn drive_run(inputs: RunDriverInputs) -> RunDriverOutput {
         health_tx: &health_tx,
         phase: HealthPhase::Pending,
         redacted_values: Vec::new(),
-        redaction_sink: None,
     };
 
     // The probe schedule. For TCP_CONNECT and COMMAND: `probe` is the
@@ -3286,7 +3270,6 @@ pub(crate) async fn drive_health_check(
         slot,
         handle_route,
         parent_token,
-        redaction_sink,
     } = inputs;
     let tag = LogTag {
         session: session_tag.as_deref(),
@@ -3396,11 +3379,6 @@ pub(crate) async fn drive_health_check(
             result.expect("loop guarantees result is Some")
         };
         slot.reset();
-        if let Some(sink) = &redaction_sink {
-            sink.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .extend(redacted_values.drain(..));
-        }
 
         if stop.is_cancelled() {
             // Rule 5 / constraint 10: canceled by the runtime (onRun exited,

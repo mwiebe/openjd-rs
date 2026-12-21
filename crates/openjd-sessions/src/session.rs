@@ -897,11 +897,6 @@ pub struct Session {
     /// supervisor records it: a Service Session's `onRun` driver watches it
     /// (§4.6 item 11).
     daemon_failed: Arc<tokio::sync::watch::Sender<Option<(String, String)>>>,
-    /// Every value the Session or its daemons were asked to redact, which
-    /// every action's output filter reads line by line (RFC 0014 §4.6 item
-    /// 7: a daemon runs alongside the other actions). A superset of
-    /// `redacted_values`.
-    daemon_redactions: crate::action_filter::LiveRedactions,
 }
 
 /// The most `ports` an Environment's daemon may declare (Template Schemas
@@ -984,7 +979,6 @@ impl Session {
             daemon_failure: None,
             failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
-            daemon_redactions: Default::default(),
         }
     }
 
@@ -1279,7 +1273,6 @@ impl Session {
             daemon_failure: None,
             failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
-            daemon_redactions: Default::default(),
         })
     }
 
@@ -1596,19 +1589,26 @@ impl Session {
     pub fn redact(&self, text: &str) -> String {
         // Sort by length descending so longer matches are replaced first,
         // preventing partial replacements when values overlap (e.g. "FOOBAR" and "BAR").
-        // RFC 0014: with the values the Session's daemons asked to redact,
-        // as they are now.
-        let daemon_values = self
-            .daemon_redactions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .to_vec();
+        // With the values of the shared redaction set, as they are now: an
+        // action running beside the Session (a daemon, RFC 0014) registers
+        // its values there as each line is filtered.
+        let shared_values: Vec<String> = self
+            .shared_redactions
+            .as_ref()
+            .map(|set| {
+                set.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .values
+                    .iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut vals: Vec<&str> = self
             .redacted_values
             .iter()
             .map(String::as_str)
-            .chain(daemon_values.iter().map(String::as_str))
+            .chain(shared_values.iter().map(String::as_str))
             .filter(|v| !v.is_empty())
             .collect();
         vals.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
@@ -2411,7 +2411,6 @@ impl Session {
             .with_limits(self.limits)
             .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
             .with_shared_redactions(self.shared_redactions.clone())
-            .with_live_redactions(self.daemon_redactions.clone())
             .with_session_tag(self.log_tag.clone())
             .with_cancel_token(cancel_token)
             .with_cancel_request_rx(cancel_rx);
@@ -2894,7 +2893,6 @@ impl Session {
             .with_limits(self.limits)
             .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
             .with_shared_redactions(self.shared_redactions.clone())
-            .with_live_redactions(self.daemon_redactions.clone())
             .with_session_tag(self.log_tag.clone())
             .with_cancel_token(cancel_token)
             .with_cancel_request_rx(cancel_rx);
@@ -3170,7 +3168,6 @@ impl Session {
         .with_limits(self.limits)
         .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
         .with_shared_redactions(self.shared_redactions.clone())
-        .with_live_redactions(self.daemon_redactions.clone())
         .with_session_tag(self.log_tag.clone())
         .with_cancel_token(cancel_token)
         .with_cancel_request_rx(cancel_rx);
@@ -3564,9 +3561,18 @@ impl Session {
     /// it (a multi-line value's first and last parts, and its inner lines),
     /// is redacted from the next line of every action, including one that
     /// runs at the same time. A Service Session calls this when it is
-    /// created (service-session.md).
+    /// created (service-session.md), and a Session before it starts its
+    /// first daemon (RFC 0014, daemons.md). The set starts with the values
+    /// the Session already holds. Idempotent: a Session that shares one
+    /// keeps it.
     pub(crate) fn share_redactions_across_actions(&mut self) {
-        self.shared_redactions = Some(crate::action_filter::SharedRedactions::default());
+        if self.shared_redactions.is_none() {
+            let set = crate::action_filter::SharedRedactions::default();
+            crate::action_filter::lock_redactions(&set)
+                .values
+                .extend(self.redacted_values.iter().cloned());
+            self.shared_redactions = Some(set);
+        }
     }
 
     /// Record values to redact from subsequent output.
@@ -3576,14 +3582,15 @@ impl Session {
         }
     }
 
-    /// Record one value to redact from subsequent output, and from the
-    /// output of a daemon that runs now (RFC 0014), which reads the
-    /// Session's live list as it filters each line.
+    /// Record one value to redact from subsequent output, and, when the
+    /// Session shares a redaction set, from the next line of every action
+    /// that shares it, a daemon that runs now included (RFC 0014).
     fn add_redacted_value(&mut self, value: String) {
-        self.daemon_redactions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(value.clone());
+        if let Some(set) = &self.shared_redactions {
+            crate::action_filter::lock_redactions(set)
+                .values
+                .insert(value.clone());
+        }
         self.redacted_values.insert(value);
     }
 
@@ -3641,7 +3648,6 @@ impl Session {
             limits: self.limits,
             initial_redacted_values: self.redacted_values.iter().cloned().collect(),
             shared_redactions: self.shared_redactions.clone(),
-            live_redactions: self.daemon_redactions.clone(),
             session_tag: self.log_tag.clone(),
             helpers_directory: self.cross_user.helpers_dir.clone(),
             helper_path: self.cross_user.helper_path.clone(),
@@ -5563,6 +5569,10 @@ impl Session {
             max_restarts,
             declares_ports: env.ports.as_ref().is_some_and(|p| !p.is_empty()),
         };
+        // The daemon runs beside the Session's other actions, and a value
+        // either registers must be redacted from the next line of the other
+        // (§4.6 item 7): from now on every action shares one redaction set.
+        self.share_redactions_across_actions();
         let ctx = SupervisorContext {
             session_id: self.session_id.clone(),
             session_tag: self.log_tag.clone(),
@@ -5578,7 +5588,6 @@ impl Session {
             failed: self.daemon_failed.clone(),
             main_cancel: self.cancel_handle(),
             restarts_used,
-            redactions: self.daemon_redactions.clone(),
         };
         let handle = spawn_supervisor(identifier.clone(), spec, ctx, os_env_vars.cloned());
         self.daemons.push(handle);
@@ -5942,7 +5951,6 @@ pub(crate) struct DetachedRunnerFactory {
     limits: crate::limits::SessionLimits,
     initial_redacted_values: Vec<String>,
     shared_redactions: Option<crate::action_filter::SharedRedactions>,
-    live_redactions: crate::action_filter::LiveRedactions,
     session_tag: Option<String>,
     helpers_directory: Option<PathBuf>,
     helper_path: Option<PathBuf>,
@@ -5969,7 +5977,6 @@ impl DetachedRunnerFactory {
         base.limits = self.limits;
         base.initial_redacted_values = self.initial_redacted_values.clone();
         base.shared_redactions = self.shared_redactions.clone();
-        base.live_redactions = Some(self.live_redactions.clone());
         base.session_tag = self.session_tag.clone();
         base.cancel_token = cancel_token;
         base.cancel_request_rx = Some(cancel_rx);

@@ -1957,6 +1957,78 @@ async fn a_tasks_redacted_value_is_redacted_from_a_running_daemon() {
     });
 }
 
+/// §4.6 item 7, with the Session's one redaction set: a multi-line value a
+/// Task registers is redacted from a running daemon's output in every form
+/// the Task's filter holds it (the first and last parts as substrings, the
+/// inner line as a whole line), with and without `REDACTED_ENV_VARS`. The
+/// daemon prints the parts from a file the Task writes with `rev`, so no
+/// command line carries them.
+#[tokio::test]
+async fn every_form_of_a_tasks_multi_line_value_is_redacted_from_a_running_daemon() {
+    testing_logger::setup();
+    for profile in [Some(redacting()), None] {
+        let root = TempDir::new().unwrap();
+        let mut s = match &profile {
+            Some(p) => session(&root).with_profile(p.clone()),
+            None => session(&root),
+        };
+        let id = s
+            .enter_environment(
+                &daemon_env(
+                    "Echo",
+                    "echo 'openjd_service_ready: up'; \
+                     while :; do cat leak 2>/dev/null && touch echoed; sleep 0.1; done",
+                    serde_json::json!({ "type": "STDOUT" }),
+                ),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (state, _) = task(
+            &mut s,
+            "printf '%s\\n' 'openjd_redacted_env: \"M=firstQQ7\\nmiddleQQ8\\nlastQQ9\"'; \
+             { echo 8QQelddim; echo 'z 9QQtsal y 7QQtsrif x'; } | rev > leak; rm -f echoed; \
+             while [ ! -e echoed ]; do sleep 0.05; done; rm -f echoed; \
+             while [ ! -e echoed ]; do sleep 0.05; done",
+        )
+        .await;
+        assert_eq!(state, ActionState::Success, "{profile:?}");
+        s.exit_environment(&id, None, false, None).await.unwrap();
+        s.cleanup();
+    }
+    testing_logger::validate(|logs| {
+        let bodies: Vec<&str> = logs.iter().map(|l| l.body.as_str()).collect();
+        let leaked: Vec<&&str> = bodies
+            .iter()
+            .filter(|b| {
+                ["firstQQ7", "middleQQ8", "lastQQ9"]
+                    .iter()
+                    .any(|v| b.contains(v))
+            })
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:?}");
+        // Both Sessions' daemons printed both lines at least once.
+        assert!(
+            bodies
+                .iter()
+                .filter(|b| **b == "[Echo onDaemonRun] ********")
+                .count()
+                >= 2,
+            "{bodies:?}"
+        );
+        assert!(
+            bodies
+                .iter()
+                .filter(|b| **b == "[Echo onDaemonRun] x ******** y ******** z")
+                .count()
+                >= 2,
+            "{bodies:?}"
+        );
+    });
+}
+
 /// A health check invocation that redirects its output and takes longer
 /// than the 5 s grace still decides the check: it is not killed when its
 /// output ends.

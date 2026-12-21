@@ -162,9 +162,6 @@ pub(crate) struct ScriptRunnerBase {
     /// See `SubprocessConfig::after_exit_drain`; `None` except for a
     /// daemon's actions (RFC 0014).
     pub after_exit_drain: Option<crate::subprocess::DrainSlot>,
-    /// The Session's list of values its daemons ask to redact, read as each
-    /// line is filtered (see `ActionFilter::set_live_redactions`).
-    pub live_redactions: Option<crate::action_filter::LiveRedactions>,
 }
 
 impl ScriptRunnerBase {
@@ -199,7 +196,6 @@ impl ScriptRunnerBase {
             pid_slot: None,
             daemon_process: false,
             after_exit_drain: None,
-            live_redactions: None,
         }
     }
 
@@ -274,9 +270,6 @@ impl ScriptRunnerBase {
         filter.add_redacted_values(&self.initial_redacted_values);
         if let Some(set) = &self.shared_redactions {
             filter.set_shared_redactions(set.clone());
-        }
-        if let Some(live) = &self.live_redactions {
-            filter.set_live_redactions(live.clone());
         }
         filter.set_action_tag(self.action_tag.clone());
         filter.set_session_tag(self.session_tag.clone());

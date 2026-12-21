@@ -1753,9 +1753,10 @@ fn emit_line(
 /// Read what a daemon's output still carries after its exit, for at most
 /// [`STDOUT_DRAIN_AFTER_KILL`] (see [`SubprocessConfig::after_exit_drain`]):
 /// each line is filtered (so it is redacted) and logged under the action's
-/// tags, and the only message honored is `openjd_redacted_env`, whose value
-/// goes on the Session's live list of values to redact, which `filter`
-/// holds. `line` is the read loop's partial line.
+/// tags, and no message is honored: the value of an `openjd_redacted_env`
+/// is redacted because `filter` registers it as it filters the line, in its
+/// own values and in the Session's [`SharedRedactions`](crate::action_filter::SharedRedactions).
+/// `line` is the read loop's partial line.
 async fn drain_after_exit<R: tokio::io::AsyncRead + Unpin>(
     mut reader: BufReader<R>,
     mut line: BoundedLine,
@@ -1782,11 +1783,9 @@ async fn drain_after_exit<R: tokio::io::AsyncRead + Unpin>(
             &mut saw_fail,
             None,
         );
-        while let Ok(msg) = message_rx.try_recv() {
-            if let ActionMessage::RedactedEnv { value, .. } = msg {
-                filter.push_live_redaction(value);
-            }
-        }
+        // The messages are not honored; the filter has already registered
+        // a value to redact.
+        while message_rx.try_recv().is_ok() {}
     };
     loop {
         tokio::select! {

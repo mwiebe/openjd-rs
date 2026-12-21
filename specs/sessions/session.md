@@ -1165,7 +1165,10 @@ length descending before replacement so longer matches take precedence over shor
 overlapping ones (e.g., `"FOOBAR"` is replaced before `"BAR"`).
 
 The redacted value set is populated from `openjd_redacted_env` directives processed
-during environment entry and task execution.
+during environment entry and task execution. When the Session shares one redaction set
+among its actions (a Service Session, or a Session that has started a daemon;
+[action-filter.md](action-filter.md#redaction)), the set's values are included as they are
+at the call, so a value a running daemon registered is redacted too.
 
 ## Duplicate Environment Identifier Rejection
 

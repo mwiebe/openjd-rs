@@ -602,8 +602,9 @@ so neither a flood nor a child that keeps writing can hold the return (where the
 cannot be known, only lines that complete at once, at most 32); if a child still holds the
 output, a drain task (`drain_after_exit`, its handle in `SubprocessConfig::after_exit_drain`
 when the caller gives a slot) reads the rest for at most `STDOUT_DRAIN_AFTER_KILL`, logging and
-redacting each line under the action's tags with a fork of the filter, and putting an
-`openjd_redacted_env` value on the Session's live list; it honors no other message, and logs
+redacting each line under the action's tags with a fork of the filter, which shares the
+Session's redaction set, so an `openjd_redacted_env` value is still redacted; it honors no
+message, and logs
 a partial last line when it ends. So a daemon's `onDaemonRun` does not take the drain of
 "Command Exit and Output Drain": every other action returns after its output has ended or its
 drain has expired, as described above.
