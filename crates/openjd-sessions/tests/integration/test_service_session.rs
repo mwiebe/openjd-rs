@@ -7535,3 +7535,49 @@ async fn a_launch_waiting_for_a_daemon_is_refused_when_the_end_is_decided() {
     assert!(waited < Duration::from_secs(5), "{waited:?}");
     assert_eq!(ss.launch_count(), 0);
 }
+
+/// RFC 0014 (§4.6 item 11) and invariant E: a daemon whose owner publishes
+/// FAILED after the end of the Service Session is decided, because it took
+/// the daemon's exit (which came first) only then, is no instance failure of
+/// the Service. The daemon exits while this current-thread runtime is
+/// blocked; the end is decided from the test's own future straight after,
+/// before the daemon's owner runs, so its kernel check takes the exit first
+/// and the Session's failure watch fires after the decision. The Service
+/// stays READY and `onRun` is not canceled by the runtime.
+#[tokio::test]
+async fn a_daemon_failure_published_after_the_end_is_decided_is_no_service_failure() {
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 600"),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![daemon_env(
+            "Helper",
+            "echo 'openjd_service_ready: helping'; while [ ! -e exit-now ]; do sleep 0.05; done; \
+             exit 2",
+        )],
+        endpoints("svc", &[("main", free_port())]),
+        vec![],
+    );
+    assert!(ss.start().await.unwrap().is_ready());
+    let wd = ss.session().working_directory().to_path_buf();
+    std::fs::write(wd.join("exit-now"), "").unwrap();
+    // Block the runtime past the daemon's exit, then decide the end before
+    // any task of the runtime runs again.
+    std::thread::sleep(Duration::from_millis(800));
+    ss.decide_end();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let (health, exited) = (ss.health(), ss.run_exit());
+    ss.end().await.unwrap();
+    assert!(
+        matches!(health, Some(ServiceHealth::Ready { .. })),
+        "{health:?}"
+    );
+    assert_eq!(exited, None);
+}

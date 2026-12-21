@@ -861,8 +861,9 @@ pub struct Session {
     redacted_values: HashSet<String>,
     /// One redaction set every action of the Session shares, when its
     /// actions can run at the same time (a Service Session,
-    /// [`share_redactions_across_actions`](Self::share_redactions_across_actions)):
-    /// given to every runner the Session builds. `None` for a Task Session.
+    /// [`share_redactions_across_actions`](Self::share_redactions_across_actions)),
+    /// and a Session from the moment it starts a daemon (RFC 0014): given to
+    /// every runner the Session builds. `None` otherwise.
     shared_redactions: Option<crate::action_filter::SharedRedactions>,
     profile: Option<openjd_model::ModelProfile>,
     debug_collect_stdout: bool,
@@ -3569,14 +3570,22 @@ impl Session {
     /// runs at the same time. A Service Session calls this when it is
     /// created (service-session.md), and a Session before it starts its
     /// first daemon (RFC 0014, daemons.md). The set starts with the values
-    /// the Session already holds. Idempotent: a Session that shares one
-    /// keeps it.
+    /// the Session already holds, in every form a filter would hold them
+    /// ([`redacted_value_forms`](crate::action_filter::redacted_value_forms)),
+    /// so a multi-line value an earlier action registered is redacted from a
+    /// daemon's output as a filter that read its line would redact it.
+    /// Idempotent: a Session that shares one keeps it.
     pub(crate) fn share_redactions_across_actions(&mut self) {
         if self.shared_redactions.is_none() {
             let set = crate::action_filter::SharedRedactions::default();
-            crate::action_filter::lock_redactions(&set)
-                .values
-                .extend(self.redacted_values.iter().cloned());
+            {
+                let mut shared = crate::action_filter::lock_redactions(&set);
+                for value in self.redacted_values.iter().filter(|v| !v.is_empty()) {
+                    let (values, lines) = crate::action_filter::redacted_value_forms(value);
+                    shared.values.extend(values);
+                    shared.lines.extend(lines);
+                }
+            }
             self.shared_redactions = Some(set);
         }
     }

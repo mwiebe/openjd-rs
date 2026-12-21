@@ -111,8 +111,8 @@ pub(crate) struct ScriptRunnerBase {
     /// The redaction set this runner's actions share with every other action
     /// of the Session ([`SharedRedactions`](crate::action_filter::SharedRedactions)):
     /// set on every runner of a Session that shares one (a Service Session,
-    /// whose `onRun` and `onHealthCheck` run at the same time), `None` for a
-    /// Task Session's.
+    /// whose `onRun` and `onHealthCheck` run at the same time, and a Session
+    /// that runs a daemon, RFC 0014), `None` otherwise.
     pub shared_redactions: Option<crate::action_filter::SharedRedactions>,
     pub debug_collect_stdout: bool,
     /// See `SubprocessConfig::timeout_disarm`; `None` except for a
@@ -502,6 +502,10 @@ pub(crate) fn resolve_action_timeout(
     }
 }
 
+/// The upper end of a daemon's `healthCheck` numbers and `maxRestarts` at
+/// run time, as at job creation (`i64::MAX`; see [`resolve_numeric_field`]).
+pub(crate) const DAEMON_NUMBER_RANGE_MAX: u64 = i64::MAX as u64;
+
 /// Resolve a numeric `@fmtstring` field — an action's `timeout`, or a
 /// daemon's `healthCheck` number or `restartPolicy.maxRestarts` (RFC 0014,
 /// Template Schemas §4.6.2) — to a whole number of at least `minimum`.
@@ -521,10 +525,6 @@ pub(crate) fn resolve_action_timeout(
 /// copy of that check, for the values only the Session resolves and for a
 /// caller that did not create the Job. An action's `timeout` has no upper
 /// end here (`u64::MAX`).
-/// The upper end of a daemon's `healthCheck` numbers and `maxRestarts` at
-/// run time, as at job creation (`i64::MAX`; see [`resolve_numeric_field`]).
-pub(crate) const DAEMON_NUMBER_RANGE_MAX: u64 = i64::MAX as u64;
-
 pub(crate) fn resolve_numeric_field(
     fmt: &openjd_model::FormatString,
     symtab: &SymbolTable,
