@@ -1232,6 +1232,7 @@ fn processes_with(marker: &str) -> Vec<u32> {
 }
 
 /// Whether process `pid` has exited: gone, or a zombie not yet reaped.
+#[cfg(target_os = "linux")]
 fn has_exited(pid: u32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         // The state follows the command's closing parenthesis.
@@ -1257,21 +1258,26 @@ fn marker(name: &str) -> String {
 /// On a multi-thread runtime, a reader that asks for the daemon's state in
 /// a loop while it exits never sees READY once the kernel says the
 /// process has exited, nor a FAILED for an instance with restarts left
-/// (`effective`, `specs/sessions/daemons.md` "Readers").
+/// (`effective`, `specs/sessions/daemons.md` "Readers"). Linux only: it
+/// reads `/proc` to see the exit.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reader_never_sees_ready_after_the_exit() {
     for round in 0..5 {
         let root = TempDir::new().unwrap();
         let mut s = session(&root);
-        let mark = marker("rd");
-        // Each instance prints its ready line, then exits a little later,
-        // through `exec`, so the process the marker names is the daemon's.
+        let pid_file = root.path().join("daemon.pid");
+        // Each instance records its pid, prints its ready line, then exits
+        // a little later, through `exec`, so the recorded pid is the
+        // daemon's process to the end.
         let env = with_max_restarts(
             daemon_env(
                 "Brief",
                 &format!(
-                    "echo 'openjd_service_ready: up'; exec sh -c 'sleep 0.{}; exit 1' {mark}",
-                    3 + round % 3
+                    "echo $$ > '{file}.new' && mv '{file}.new' '{file}'; \
+                     echo 'openjd_service_ready: up'; exec sh -c 'sleep 0.{}; exit 1'",
+                    3 + round % 3,
+                    file = pid_file.display()
                 ),
                 serde_json::json!({ "type": "STDOUT" }),
             ),
@@ -1284,10 +1290,23 @@ async fn a_reader_never_sees_ready_after_the_exit() {
             .await
             .unwrap();
         assert_eq!(settle(&s, &id, is_ready).await, Some(DaemonState::Ready));
+        // A running instance's pid. Each launch rewrites the file, so read
+        // it until it names a process that has not exited. Bounded: once
+        // the restarts are used, no instance is left to find.
+        let ready_at = Instant::now();
         let pid = loop {
-            if let Some(pid) = processes_with(&mark).first().copied() {
+            let recorded = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok());
+            if let Some(pid) = recorded.filter(|&pid| !has_exited(pid)) {
                 break pid;
             }
+            assert!(
+                ready_at.elapsed() < Duration::from_secs(10),
+                "round {round}: no instance of the daemon running within 10 s of READY \
+                 (recorded pid {recorded:?}, state {:?})",
+                s.daemon_state(&id)
+            );
             tokio::task::yield_now().await;
         };
         let deadline = Instant::now() + Duration::from_secs(10);
