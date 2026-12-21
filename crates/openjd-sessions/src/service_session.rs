@@ -799,6 +799,14 @@ impl ServiceSession {
         // later line of every action of the Session (How Jobs Are Run
         // "Stdout/Stderr Messages"): every action shares one redaction set.
         session.share_redactions_across_actions();
+        // A child token: the caller's cancel decides the end, and
+        // `decide_end` decides it without canceling the caller's token.
+        let end_decided = decide_end_on
+            .as_ref()
+            .map_or_else(CancellationToken::new, CancellationToken::child_token);
+        // RFC 0014 (§4.6 items 6 and 11): the end decision begins the exit
+        // of every Environment whose daemon the Service Session runs.
+        session.begin_daemon_exit_on(end_decided.clone());
         Ok(Self {
             session,
             service,
@@ -818,11 +826,7 @@ impl ServiceSession {
             wrap_hook_files: None,
             action_check,
             action_refused: std::sync::atomic::AtomicBool::new(false),
-            // A child token: the caller's cancel decides the end, and
-            // `decide_end` decides it without canceling the caller's token.
-            end_decided: decide_end_on
-                .as_ref()
-                .map_or_else(CancellationToken::new, CancellationToken::child_token),
+            end_decided,
         })
     }
 
@@ -940,6 +944,14 @@ impl ServiceSession {
     /// only then. The decision cannot be undone: a later
     /// [`launch`](Self::launch) is refused. [`end`](Self::end) makes it
     /// first. Idempotent.
+    ///
+    /// RFC 0014 (`ENV_DAEMON`, Template Schemas §4.6 items 6 and 11): the
+    /// decision also begins the exit of every Environment whose daemon the
+    /// Service Session runs, as canceling `decide_end_on` does: a daemon
+    /// that is not READY is canceled at once, a READY one runs on, no
+    /// longer probed or relaunched, until its Environment is exited, and
+    /// nothing a daemon does that the runtime learns of afterwards is a
+    /// failure, of the daemon or of the Service.
     pub fn decide_end(&self) {
         self.end_decided.cancel();
     }
@@ -1218,13 +1230,9 @@ impl ServiceSession {
         // RFC 0014 (§4.6 items 2 and 11): onRun, launched or relaunched,
         // waits for the Session's daemons to be READY, and a daemon that
         // fails first fails the launch, using no restart of the Service.
-        // An end decided meanwhile refuses the launch, as one decided
-        // before it.
-        tokio::select! {
-            biased;
-            () = self.end_decided.cancelled() => {}
-            r = self.session.wait_for_daemons_ready() => r?,
-        }
+        // An end decided meanwhile begins the daemons' exit, which ends the
+        // wait, and refuses the launch, as one decided before it.
+        self.session.wait_for_daemons_ready().await?;
         self.refuse_if_end_decided()?;
 
         self.check_action(ServiceAction::OnRun, &self.service.name)?;
@@ -1506,13 +1514,12 @@ impl ServiceSession {
             .log_banner(&format!("Ending Service: {}", self.service.name));
         // The end is decided before onRun is canceled, so nothing observed
         // during its cancelation (a probe, a heartbeat deadline, an
-        // openjd_fail line) is taken as a verdict (invariant E).
+        // openjd_fail line) is taken as a verdict (invariant E). The
+        // decision also begins the exit of every Environment whose daemon
+        // the Service Session runs (RFC 0014, §4.6 items 6 and 11), before
+        // the Service's own actions are canceled, so nothing its daemons do
+        // that the runtime learns of from now on is a failure.
         self.decide_end();
-        // RFC 0014 (§4.6 items 6 and 11): the Service Session then begins
-        // to exit every Environment it entered before the Service's own
-        // actions are canceled, so nothing its daemons do that the runtime
-        // learns of from now on is a failure.
-        self.session.begin_exit_of_every_daemon();
         let mut first_error: Option<SessionError> = None;
 
         if self.state == ServiceSessionState::Running {

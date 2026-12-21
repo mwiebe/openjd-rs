@@ -7404,3 +7404,134 @@ async fn an_exit_and_a_deadline_at_one_poll_is_an_exit_before_ready() {
     let _ = ss.wait_exit().await;
     ss.end().await.unwrap();
 }
+
+/// RFC 0014 (§4.6 items 6 and 11): deciding the end of a Service Session
+/// begins the exit of its daemons, before `end()` runs. A READY daemon that
+/// exits after `decide_end` is no failure, of the daemon or of the Service:
+/// nothing logs it FAILED, the Service stays READY and `onRun` runs on.
+/// The same holds when the caller's `decide_end_on` token decides it.
+#[tokio::test]
+async fn deciding_the_end_begins_the_exit_of_the_daemons() {
+    testing_logger::setup();
+    for by_token in [false, true] {
+        let root = TempDir::new().unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        let service = ServiceBuilder::new(
+            "svc",
+            &["main"],
+            sh("echo openjd_service_ready: up; sleep 600"),
+        )
+        .health(stdout_check(300))
+        .build();
+        let mut ss = ServiceSession::with_config(ServiceSessionConfig {
+            session: session_config(&root, "svc-test:decide-daemons"),
+            service,
+            environments: vec![daemon_env(
+                "Helper",
+                "echo 'openjd_service_ready: helping'; while [ ! -e exit-now ]; do sleep 0.05; done; \
+                 exit 2",
+            )],
+            environment_profiles: vec![],
+            environment_parameters: vec![],
+            endpoints: endpoints("svc", &[("main", free_port())]),
+            in_scope_endpoints: vec![],
+            decide_end_on: Some(token.clone()),
+            action_check: None,
+        })
+        .unwrap();
+        assert!(ss.start().await.unwrap().is_ready());
+        if by_token {
+            token.cancel();
+        } else {
+            ss.decide_end();
+        }
+        let wd = ss.session().working_directory().to_path_buf();
+        std::fs::write(wd.join("exit-now"), "").unwrap();
+        // The daemon's exit is taken within 0.1 s; give it time.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let (health, exited) = (ss.health(), ss.run_exit());
+        ss.end().await.unwrap();
+        assert!(
+            matches!(health, Some(ServiceHealth::Ready { .. })),
+            "{by_token}: {health:?}"
+        );
+        assert_eq!(exited, None, "{by_token}");
+    }
+    testing_logger::validate(|logs| {
+        let failed: Vec<&str> = logs
+            .iter()
+            .map(|l| l.body.as_str())
+            .filter(|b| b.contains("is FAILED"))
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+    });
+}
+
+/// RFC 0014: a `launch()` that waits for the Session's daemons to be READY
+/// when the end is decided returns the refusal at once. The daemon is READY
+/// when the Service Session is entered, then fails and is relaunched in
+/// place (one restart) as an instance that never becomes READY within its
+/// 120 s readiness timeout, so `launch()` waits for it; the caller's
+/// `decide_end_on` token is canceled 0.3 s into the wait.
+#[tokio::test]
+async fn a_launch_waiting_for_a_daemon_is_refused_when_the_end_is_decided() {
+    let root = TempDir::new().unwrap();
+    let token = tokio_util::sync::CancellationToken::new();
+    let service = ServiceBuilder::new("svc", &["main"], sh("sleep 600"))
+        .health(stdout_check(300))
+        .build();
+    let mut helper = daemon_env(
+        "Helper",
+        "if [ -e first-ran ]; then sleep 600; fi; touch first-ran; \
+         echo 'openjd_service_ready: helping'; while [ ! -e fail-now ]; do sleep 0.05; done; exit 2",
+    );
+    helper.restart_policy =
+        Some(serde_json::from_value(serde_json::json!({ "maxRestarts": "1" })).unwrap());
+    helper.health_check = Some(
+        serde_json::from_value(serde_json::json!({
+            "type": "STDOUT",
+            "readinessTimeoutSeconds": 120
+        }))
+        .unwrap(),
+    );
+    let mut ss = ServiceSession::with_config(ServiceSessionConfig {
+        session: session_config(&root, "svc-test:launch-waits"),
+        service,
+        environments: vec![helper],
+        environment_profiles: vec![],
+        environment_parameters: vec![],
+        endpoints: endpoints("svc", &[("main", free_port())]),
+        in_scope_endpoints: vec![],
+        decide_end_on: Some(token.clone()),
+        action_check: None,
+    })
+    .unwrap();
+    ss.enter().await.unwrap();
+    let wd = ss.session().working_directory().to_path_buf();
+    std::fs::write(wd.join("fail-now"), "").unwrap();
+    // Let the daemon's owner take the exit and relaunch it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let canceler = {
+        let token = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            token.cancel();
+        })
+    };
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(Duration::from_secs(20), ss.launch())
+        .await
+        .expect("launch returned");
+    let waited = started.elapsed();
+    canceler.await.unwrap();
+    let err = r.unwrap_err();
+    ss.end().await.unwrap();
+    assert_eq!(
+        err.to_string(),
+        "Service 'svc': the end of its Service Session has been decided; onRun is not launched \
+         again"
+    );
+    assert!(waited >= Duration::from_millis(250), "{waited:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    assert_eq!(ss.launch_count(), 0);
+}

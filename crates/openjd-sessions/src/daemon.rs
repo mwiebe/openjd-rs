@@ -1013,6 +1013,11 @@ pub(crate) struct SupervisorContext {
     /// Restarts used before this owner began, by re-entries of the same
     /// entry of the Environment.
     pub(crate) restarts_used: u64,
+    /// When given, canceling it begins the exit of the daemon's
+    /// Environment (§4.6 item 6), as [`DaemonHandle::begin_exit`] does:
+    /// a Service Session's end decision (item 11). The daemon's own start
+    /// of the exit is a child of it.
+    pub(crate) exit_on: Option<CancellationToken>,
 }
 
 /// Start a daemon's owner. The first launch waits until every earlier
@@ -1034,7 +1039,10 @@ pub(crate) fn spawn_supervisor(
         core: core.clone(),
         pid: None,
     });
-    let exiting = CancellationToken::new();
+    let exiting = ctx
+        .exit_on
+        .as_ref()
+        .map_or_else(CancellationToken::new, CancellationToken::child_token);
     let stop = CancellationToken::new();
     let (kill_tx, kill_rx) = mpsc::unbounded_channel();
     let slots = Arc::new(Mutex::new(DaemonSlots::default()));
@@ -2908,6 +2916,7 @@ mod tests {
                 failed: Arc::new(watch::channel(None).0),
                 main_cancel: session.cancel_handle(),
                 restarts_used: 0,
+                exit_on: None,
             };
             let core = Core::new(RUN, max_restarts, true, 0);
             let (tx, _) = watch::channel(DaemonSnapshot {
