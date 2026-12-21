@@ -1231,7 +1231,8 @@ impl ServiceSession {
         // waits for the Session's daemons to be READY, and a daemon that
         // fails first fails the launch, using no restart of the Service.
         // An end decided before or during the wait (which it ends, since
-        // it begins the daemons' exit) refuses the launch.
+        // it begins the daemons' exit) refuses the launch, unless a daemon
+        // was already FAILED, which fails it first as a start failure.
         self.session.wait_for_daemons_ready().await?;
         self.refuse_if_end_decided()?;
 

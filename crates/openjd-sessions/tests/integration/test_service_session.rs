@@ -7546,6 +7546,7 @@ async fn a_launch_waiting_for_a_daemon_is_refused_when_the_end_is_decided() {
 /// stays READY and `onRun` is not canceled by the runtime.
 #[tokio::test]
 async fn a_daemon_failure_published_after_the_end_is_decided_is_no_service_failure() {
+    testing_logger::setup();
     let root = TempDir::new().unwrap();
     let service = ServiceBuilder::new(
         "svc",
@@ -7580,4 +7581,14 @@ async fn a_daemon_failure_published_after_the_end_is_decided_is_no_service_failu
         "{health:?}"
     );
     assert_eq!(exited, None);
+    // The premise: the daemon's exit came before the decision, so its owner
+    // took it as a failure (published after the decision). Without it the
+    // daemon would only be Stopping and the test would check nothing.
+    testing_logger::validate(|logs| {
+        assert!(
+            logs.iter()
+                .any(|l| l.body.starts_with("Environment 'Helper' daemon is FAILED")),
+            "the daemon's exit was not taken before the decision"
+        );
+    });
 }
