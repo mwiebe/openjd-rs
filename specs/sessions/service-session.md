@@ -1141,7 +1141,8 @@ Session is held elsewhere, and a second call has no effect. The decision is a
 `CancellationToken` the Session holds and gives to each `onRun` driver; it is never reset, so a
 `launch()` after it is refused and a relaunch needs a new Service Session. A `launch()` that is
 waiting for the Session's daemons to be READY (RFC 0014) when the end is decided returns the
-same refusal at once, and the decision begins the exit of those daemons ([Daemons in a Service
+same refusal at once (a daemon already FAILED fails it first, with
+`SessionError::EnvironmentDaemonFailed`), and the decision begins the exit of those daemons ([Daemons in a Service
 Session](#daemons-in-a-service-session-rfc-0014)).
 
 ## `cancel_run(time_limit)`
