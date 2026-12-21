@@ -183,10 +183,12 @@ python3 scripts/check_fuzz_api_coverage.py --generate                  # public-
 `cargo mutants` needs `cargo install cargo-mutants --locked --version 27.1.0`
 (the version `eval_crate.yml` pins). Run it through `scripts/mutants.py`,
 scoped to a diff or a file: a whole crate has thousands of mutants and takes
-hours. The script picks the diff, keeps the copies of the tree in the run
-directory (on disk unless `--out` is on tmpfs, which it notes), reruns earlier mutants by name, applies a time budget and lists what a
-stopped run left untested; quality-criteria §6 "Mutation testing" says which
-diff and budget each audit round uses.
+hours. The script picks the diff, puts cargo-mutants' copies of the tree in
+the run directory and removes them when the run ends (with a note when
+`--out` is on tmpfs or ramfs, which hold them in memory), reruns earlier
+mutants by name, applies a time budget and lists what a stopped run left
+untested; quality-criteria §6 "Mutation testing" says which diff and budget
+each audit round uses.
 
 See AGENTS.md for CI jobs, the conformance suite, and S3 integration tests.
 

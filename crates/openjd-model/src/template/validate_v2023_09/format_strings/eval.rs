@@ -442,8 +442,9 @@ pub(super) fn check_whole_field_range(
 /// that reaches the name, whatever the values.
 ///
 /// [`openjd_expr::ExpressionError::is_independent_of_values`] holds for
-/// these errors and also for budget errors; the two agree on every error
-/// that is not a budget error (pinned by
+/// these errors and also for budget errors (an exceeded memory or operation
+/// budget, a refused symbol, a type too deep); the two agree on every other
+/// error (pinned by
 /// `names_resolve_nowhere_agrees_with_is_independent_of_values`).
 pub(super) fn names_resolve_nowhere(e: &openjd_expr::ExpressionError) -> bool {
     use openjd_expr::ExpressionErrorKind as K;
@@ -459,6 +460,12 @@ mod tests {
 
     use super::names_resolve_nowhere;
 
+    /// Every `ExpressionErrorKind`: the two predicates agree on each kind
+    /// that is not a budget error, and on a compound error by its
+    /// sub-errors, and only `is_independent_of_values` holds for a budget
+    /// error. `ExpressionErrorKind` is `#[non_exhaustive]`, so this list
+    /// cannot be an exhaustive `match` here; a kind added to it must be
+    /// added to this list.
     #[test]
     fn names_resolve_nowhere_agrees_with_is_independent_of_values() {
         let undefined = || {
@@ -472,29 +479,44 @@ mod tests {
                 message: "no overload".into(),
             })
         };
-        let cases = [
+        let text = || "x".to_string();
+        let from_kind = ExpressionError::from_kind;
+        let non_budget = [
             (undefined(), true),
-            (
-                ExpressionError::from_kind(K::UnknownFunction {
-                    name: "nope".into(),
-                }),
-                true,
-            ),
-            (
-                ExpressionError::from_kind(K::UnknownMember {
-                    message: "no such member".into(),
-                }),
-                true,
-            ),
+            (from_kind(K::UnknownFunction { name: text() }), true),
+            (from_kind(K::UnknownMember { message: text() }), true),
             (type_error(), false),
-            (ExpressionError::from_kind(K::IntegerOverflow), false),
-            (ExpressionError::new("a value error"), false),
+            (from_kind(K::IntegerOverflow), false),
+            (from_kind(K::DivisionByZero { op: "Division" }), false),
+            (from_kind(K::FloatError { message: text() }), false),
+            (from_kind(K::IndexOutOfBounds { message: text() }), false),
+            (
+                from_kind(K::ExpressionTooDeep { depth: 2, limit: 1 }),
+                false,
+            ),
+            (from_kind(K::UnsupportedSyntax { feature: text() }), false),
+            (from_kind(K::ExplicitFail(text())), false),
+            (from_kind(K::ParseError(text())), false),
+            (from_kind(K::Other(text())), false),
             (type_error().with_sub_errors(vec![undefined()]), true),
             (type_error().with_sub_errors(vec![type_error()]), false),
         ];
-        for (e, expected) in cases {
+        for (e, expected) in non_budget {
             assert_eq!(names_resolve_nowhere(&e), expected, "{e:?}");
             assert_eq!(e.is_independent_of_values(), expected, "{e:?}");
+        }
+        let budget: [ExpressionError; 4] = [
+            from_kind(K::MemoryLimitExceeded { used: 2, limit: 1 }),
+            from_kind(K::OperationLimitExceeded { count: 2, limit: 1 }),
+            from_kind(K::RefusedSymbol {
+                name: text(),
+                reason: text(),
+            }),
+            from_kind(K::TypeTooDeep { limit: 1 }),
+        ];
+        for e in budget {
+            assert!(!names_resolve_nowhere(&e), "{e:?}");
+            assert!(e.is_independent_of_values(), "{e:?}");
         }
     }
 }

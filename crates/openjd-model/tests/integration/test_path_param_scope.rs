@@ -665,19 +665,42 @@ fn a_whole_field_range_reports_only_names_that_resolve_nowhere() {
          type: STRING, range: \"{{{{[string(i) for i in range(100000)] + [Nope.x]}}}}\"}}\n  {RUN}\n",
         whole_field_head(CF)
     );
-    let limits = CallerLimits {
-        max_eval_operations: Some(10_000),
-        ..CallerLimits::default()
-    };
-    assert!(
-        decode_job_template(
-            yaml_val(&budget),
-            Some(&["EXPR", "ENV_PARAMS", "CONTROL_FLOW"]),
-            &limits
-        )
-        .is_ok(),
-        "the budget error is left to Job creation"
-    );
+    for limits in [
+        CallerLimits {
+            max_eval_operations: Some(10_000),
+            ..CallerLimits::default()
+        },
+        CallerLimits {
+            max_eval_memory_bytes: Some(100_000),
+            ..CallerLimits::default()
+        },
+    ] {
+        assert!(
+            decode_job_template(
+                yaml_val(&budget),
+                Some(&["EXPR", "ENV_PARAMS", "CONTROL_FLOW"]),
+                &limits
+            )
+            .is_ok(),
+            "the budget error is left to Job creation: {limits:?}"
+        );
+    }
+    // Value errors that fail every Job creation are left to it too.
+    for (range, message) in [
+        (
+            "{{[string([1][5])]}}",
+            "Index 5 out of bounds for list of length 1",
+        ),
+        ("{{[string(1 // 0)]}}", "Division by zero"),
+        ("{{fail('no frames')}}", "no frames"),
+    ] {
+        let (decoded, created) = decode_and_create(&step(range));
+        assert_eq!(decoded, "Ok", "{range}");
+        assert!(
+            created.starts_with(&at(&format!("String range expression: {message}\n"))),
+            "{range}: {created}"
+        );
+    }
     assert_eq!(
         decode_and_create(&step("{{[1] + RawParam.P}}")),
         (
