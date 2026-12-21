@@ -1226,12 +1226,11 @@ impl ServiceSession {
         // public API documents.
         self.reclaim_run().await;
         self.require_state(&[ServiceSessionState::Entered, ServiceSessionState::Exited])?;
-        self.refuse_if_end_decided()?;
         // RFC 0014 (§4.6 items 2 and 11): onRun, launched or relaunched,
         // waits for the Session's daemons to be READY, and a daemon that
         // fails first fails the launch, using no restart of the Service.
-        // An end decided meanwhile begins the daemons' exit, which ends the
-        // wait, and refuses the launch, as one decided before it.
+        // An end decided before or during the wait (which it ends, since
+        // it begins the daemons' exit) refuses the launch.
         self.session.wait_for_daemons_ready().await?;
         self.refuse_if_end_decided()?;
 
