@@ -24,6 +24,7 @@ use super::null_discard::nullable_lets;
 use super::steps_scope::{StepLocation, StepsFieldScope, StepsReader};
 use super::structure;
 use super::EffectiveLimits;
+use crate::job::create_job::RangeExpressionKind;
 use actions::{validate_env_body, validate_env_comprehensions, validate_step_script};
 pub(crate) use carried_forward::{
     check_carried_forward_environment, check_carried_forward_let_bindings,
@@ -40,7 +41,7 @@ pub(crate) use env_params::{
 };
 pub(super) use eval::FsEval;
 pub(crate) use eval::FS_ERROR_PREFIX;
-use eval::{check_steps_refs_only, validate_fs_with, validate_int_range_fs};
+use eval::{check_whole_field_range, validate_fs_with, validate_int_range_fs};
 pub(crate) use host_requirements::check_partially_resolved_host_requirements;
 use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
 pub(crate) use lets::let_name_strs;
@@ -631,27 +632,42 @@ fn validate_parameter_space(
                         }
                     }
                 }
-                // Pass 8 does not evaluate a whole-field expression range
-                // (see `check_steps_refs_only`).
-                crate::template::FloatRange::Expression(expr) => {
-                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
-                }
+                // Pass 8 does not type-check a whole-field expression range
+                // (see `check_whole_field_range`).
+                crate::template::FloatRange::Expression(expr) => check_whole_field_range(
+                    expr,
+                    RangeExpressionKind::Float,
+                    step_scope,
+                    &f.template,
+                    &range_path,
+                    errors,
+                ),
             },
             TaskParameterDefinition::STRING(t) => match &t.range {
                 crate::template::StringRange::List(items) => {
                     check_items(items, &string_item(false), errors);
                 }
-                crate::template::StringRange::Expression(expr) => {
-                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
-                }
+                crate::template::StringRange::Expression(expr) => check_whole_field_range(
+                    expr,
+                    RangeExpressionKind::String,
+                    step_scope,
+                    &f.template,
+                    &range_path,
+                    errors,
+                ),
             },
             TaskParameterDefinition::PATH(t) => match &t.range {
                 crate::template::StringRange::List(items) => {
                     check_items(items, &string_item(true), errors);
                 }
-                crate::template::StringRange::Expression(expr) => {
-                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
-                }
+                crate::template::StringRange::Expression(expr) => check_whole_field_range(
+                    expr,
+                    RangeExpressionKind::String,
+                    step_scope,
+                    &f.template,
+                    &range_path,
+                    errors,
+                ),
             },
             TaskParameterDefinition::CHUNK_INT(t) => {
                 validate_int_range_fs(

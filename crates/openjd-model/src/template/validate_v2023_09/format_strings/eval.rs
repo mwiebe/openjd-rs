@@ -10,6 +10,7 @@ use openjd_expr::value::ExprValue;
 use openjd_expr::FormatString;
 
 use crate::error::{path_index, PathElement, ValidationErrors};
+use crate::job::create_job::{range_expression_error, RangeExpressionKind};
 use crate::types::{ModelExtension, ValidationContext};
 
 use super::super::null_discard::{check_null_discard, NullableLets, WholeFieldNull};
@@ -385,25 +386,55 @@ pub(super) fn add_fs_validation_error(
     );
 }
 
-/// Report the unavailable `Steps.*` references of a format string that
-/// pass 8 does not otherwise evaluate: a whole-field expression `range` of a
-/// `STRING`, `PATH`, or `FLOAT` Task parameter. Those fields are checked only
-/// when job creation resolves them, with or without `CONTROL_FLOW`; RFC
-/// 0011's `Steps.*` scope rules are enforced on them here.
-pub(super) fn check_steps_refs_only(
+/// Check a whole-field expression `range` of a `STRING`, `PATH`, or `FLOAT`
+/// Task parameter (the `<ListExpressionString>` form, Expression Language
+/// §1.3.12), which pass 8 does not type-check: job creation evaluates it and
+/// reports its errors, with or without `CONTROL_FLOW`. Pass 8 reports only
+/// errors that do not depend on the values job creation gives it:
+///
+/// 1. with `CONTROL_FLOW`, each `Steps.*` reference it may not read (RFC
+///    0011's scope rules), and then nothing else;
+/// 2. otherwise, RFC 0011's null-discard warning (with `CONTROL_FLOW`);
+/// 3. with `EXPR`, an evaluation in `symtab` that fails directly on a name
+///    that resolves nowhere: an undefined symbol, such as a `PATH` Job
+///    Parameter's `Param.<name>`, which no template-scope field may read
+///    (Template Schemas §7.3.1), an unknown function, or a
+///    member no type has. Its message is job creation's
+///    ([`range_expression_error`]). Without `EXPR`, the range's only error
+///    is that it needs `EXPR` (see `validate_parameter_space`).
+///
+/// No other evaluation error is reported, so a type error, an exceeded
+/// budget, or a type deeper than `MAX_TYPE_DEPTH` is left to job creation.
+/// A name error only inside a compound error, such as one arm of a union,
+/// is left too, as job creation may not take that arm.
+pub(super) fn check_whole_field_range(
     fs: &FormatString,
+    kind: RangeExpressionKind,
     symtab: &SymbolTable,
     ev: &FsEval<'_>,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
     let steps_errors = ev.steps_errors(&fs.accessed_symbols());
-    if steps_errors.is_empty() {
-        // A whole-field range is required, so only an expression with text
-        // around it can draw RFC 0011's null-discard warning.
-        check_null_discard(fs, symtab, ev, path, WholeFieldNull::NotDiscarded, errors);
+    if !steps_errors.is_empty() {
+        for message in steps_errors {
+            errors.add(path, message);
+        }
+        return;
     }
-    for message in steps_errors {
-        errors.add(path, message);
+    // A whole-field range is required, so only an expression with text
+    // around it can draw RFC 0011's null-discard warning.
+    check_null_discard(fs, symtab, ev, path, WholeFieldNull::NotDiscarded, errors);
+    if !ev.expr {
+        return;
+    }
+    if let Err(e) = fs.resolve_with(symtab, &ev.options(None)) {
+        use openjd_expr::ExpressionErrorKind as K;
+        if matches!(
+            e.kind(),
+            K::UndefinedVariable { .. } | K::UnknownFunction { .. } | K::UnknownMember { .. }
+        ) {
+            errors.add(path, range_expression_error(kind, &e));
+        }
     }
 }

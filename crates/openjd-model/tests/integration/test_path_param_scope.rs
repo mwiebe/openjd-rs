@@ -460,3 +460,195 @@ fn task_raw_param_of_a_path_is_a_string() {
         ],
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// Whole-field range expressions (`range: "{{ ... }}"`, EXPR)
+// ══════════════════════════════════════════════════════════════
+
+/// The head of a template with `extensions` and a PATH Job Parameter `P`
+/// and a LIST[PATH] Job Parameter `Ps`.
+fn whole_field_head(extensions: &str) -> String {
+    format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [{extensions}]\nname: J\n\
+         parameterDefinitions:\n- {{name: P, type: PATH}}\n- {{name: Ps, type: \"LIST[PATH]\"}}\n"
+    )
+}
+
+const CF: &str = "EXPR, ENV_PARAMS, CONTROL_FLOW";
+const RUN: &str = "script: {actions: {onRun: {command: x}}}";
+
+/// What template validation (`decode_job_template`) and job creation
+/// (`create_job` on the same template, deserialized without validation, with
+/// `P` and `Ps` given) report for `src`: each error's text, or `Ok`.
+fn decode_and_create(src: &str) -> (String, String) {
+    let allow = ["EXPR", "ENV_PARAMS", "CONTROL_FLOW"];
+    let decoded = match decode_job_template(yaml_val(src), Some(&allow), &CallerLimits::default()) {
+        Ok(_) => "Ok".to_string(),
+        Err(e) => e.to_string(),
+    };
+    let jt: openjd_model::template::JobTemplate = serde_json::from_value(yaml_val(src)).unwrap();
+    let params = super::env_params_common::job_params_with(
+        &jt,
+        &[("P", "/work/p"), ("Ps", r#"["/work/a", "/work/b"]"#)],
+        &[],
+    );
+    let created =
+        match openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()) {
+            Ok(_) => "Ok".to_string(),
+            Err(e) => e.to_string(),
+        };
+    (decoded, created)
+}
+
+/// The one-error report of template validation at `path`.
+fn one_error(path: &str, message: &str) -> String {
+    format!("Model validation error: 1 validation error for JobTemplate\n{path}:\n\t{message}")
+}
+
+/// Template Schemas §7.3.1: a PATH Job Parameter's `Param.<name>` is
+/// available only in an Environment or StepScript context, so a Step's
+/// whole-field `range` expression that reads it fails every Job creation.
+/// Template validation reports it with Job creation's message, at the
+/// range's path, with or without CONTROL_FLOW. Job creation reports the
+/// path only with CONTROL_FLOW.
+#[test]
+fn path_param_in_a_whole_field_range_fails_validation_as_it_fails_job_creation() {
+    let message = "String range expression: Undefined variable: 'Param.P'. Did you mean: \
+                   RawParam.P\n  [Param.P]\n   ~~~~~~^";
+    let range = "{name: X, type: STRING, range: \"{{[Param.P]}}\"}";
+    let step = format!(
+        "steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions:\n    - {range}\n  {RUN}\n"
+    );
+    let at = one_error(
+        "steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range",
+        message,
+    );
+    assert_eq!(
+        decode_and_create(&format!("{}{step}", whole_field_head("EXPR"))),
+        (at.clone(), format!("Expression error: {message}"))
+    );
+    assert_eq!(
+        decode_and_create(&format!("{}{step}", whole_field_head(CF))),
+        (at.clone(), at.clone())
+    );
+    // RFC 0013: a loop's parameterSpace is bound as a Step's is.
+    let looped = format!(
+        "steps:\n- name: L\n  parameterSpace:\n    taskParameterDefinitions:\n    - {range}\n  \
+         loop:\n    maxIterations: 1\n    until: \"Loop.Iteration >= 0\"\n    steps:\n    - name: S\n      {RUN}\n"
+    );
+    assert_eq!(
+        decode_and_create(&format!("{}{looped}", whole_field_head(CF))),
+        (at.clone(), at)
+    );
+    // A loop's body Step's ranges are bound in each iteration, after Job
+    // creation, so only template validation reports them.
+    let body = format!(
+        "steps:\n- name: L\n  loop:\n    maxIterations: 1\n    until: \"Loop.Iteration >= 0\"\n    \
+         steps:\n    - name: S\n      parameterSpace:\n        taskParameterDefinitions:\n        - \
+         {range}\n      {RUN}\n"
+    );
+    assert_eq!(
+        decode_and_create(&format!("{}{body}", whole_field_head(CF))),
+        (
+            one_error(
+                "steps[0] -> loop -> steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range",
+                message
+            ),
+            "Ok".to_string()
+        )
+    );
+}
+
+/// The sibling shapes: a PATH Task parameter's range, a LIST[PATH] Job
+/// Parameter, and a FLOAT Task parameter's range, whose message names it.
+#[test]
+fn path_and_list_path_params_in_whole_field_ranges_of_each_type() {
+    let step = |range: &str| {
+        format!(
+            "{}steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions:\n    - {range}\n  {RUN}\n",
+            whole_field_head(CF)
+        )
+    };
+    let at = |message: &str| {
+        one_error(
+            "steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range",
+            message,
+        )
+    };
+    for (range, message) in [
+        (
+            "{name: X, type: PATH, range: \"{{Param.Ps}}\"}",
+            "String range expression: Undefined variable: 'Param.Ps'. Did you mean: \
+             RawParam.Ps\n  Param.Ps\n  ~~~~~~^~",
+        ),
+        (
+            "{name: X, type: FLOAT, range: \"{{[float(len(Param.Ps))]}}\"}",
+            "Float range expression: Undefined variable: 'Param.Ps'. Did you mean: \
+             RawParam.Ps\n  [float(len(Param.Ps))]\n             ~~~~~~^~",
+        ),
+    ] {
+        let expected = at(message);
+        assert_eq!(
+            decode_and_create(&step(range)),
+            (expected.clone(), expected),
+            "{range}"
+        );
+    }
+    // `RawParam.*` is available in template scope.
+    for range in [
+        "{name: X, type: PATH, range: \"{{RawParam.Ps}}\"}",
+        "{name: X, type: STRING, range: \"{{[RawParam.P]}}\"}",
+    ] {
+        assert_eq!(
+            decode_and_create(&step(range)),
+            ("Ok".to_string(), "Ok".to_string()),
+            "{range}"
+        );
+    }
+}
+
+/// Template validation reports a whole-field range's errors that fail it
+/// whatever the values: a name that resolves nowhere, such as an unknown
+/// function or member. It leaves every other error to Job creation, as it
+/// does not type-check the range.
+#[test]
+fn a_whole_field_range_reports_only_names_that_resolve_nowhere() {
+    let step = |range: &str| {
+        format!(
+            "{}steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions:\n    - \
+             {{name: X, type: STRING, range: \"{range}\"}}\n  {RUN}\n",
+            whole_field_head(CF)
+        )
+    };
+    let at = |message: &str| {
+        one_error(
+            "steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range",
+            message,
+        )
+    };
+    for (range, message) in [
+        (
+            "{{nope(RawParam.Ps)}}",
+            "String range expression: Unknown function: 'nope'\n  nope(RawParam.Ps)\n  ^~~~~~~~~~~~~~~~~",
+        ),
+        (
+            "{{[RawParam.P.nope]}}",
+            "String range expression: Cannot access attribute 'nope' on string\n  \
+             [RawParam.P.nope]\n   ~~~~~~~~~~~^~~~",
+        ),
+    ] {
+        let expected = at(message);
+        assert_eq!(decode_and_create(&step(range)), (expected.clone(), expected), "{range}");
+    }
+    // A type error: Job creation alone reports it.
+    assert_eq!(
+        decode_and_create(&step("{{[1] + RawParam.P}}")),
+        (
+            "Ok".to_string(),
+            at(
+                "String range expression: Cannot use '+' operator with list[int] and string\n  \
+                [1] + RawParam.P\n  ~~~~^~~~~~~~~~~~"
+            )
+        )
+    );
+}
