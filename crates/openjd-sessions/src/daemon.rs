@@ -37,7 +37,6 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::action::ActionMessage;
-use crate::action_filter::LiveRedactions;
 use crate::error::SessionError;
 use crate::logging::{LogContent, LogTag};
 use crate::service_session::{
@@ -1014,11 +1013,6 @@ pub(crate) struct SupervisorContext {
     /// Restarts used before this owner began, by re-entries of the same
     /// entry of the Environment.
     pub(crate) restarts_used: u64,
-    /// The Session's list of values to redact (§4.6 item 7), which every
-    /// action of the Session reads as it filters each line of its output:
-    /// a value the daemon reads is redacted from the next line of every
-    /// action, a running Task's included.
-    pub(crate) redactions: LiveRedactions,
 }
 
 /// Start a daemon's owner. The first launch waits until every earlier
@@ -1639,12 +1633,10 @@ impl DaemonOwner {
             Which::CheckEnded(out) => {
                 self.check_join = None;
                 match out {
-                    Ok(out) => self
-                        .ctx
-                        .redactions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .extend(out.redacted_values),
+                    // The check's filter has registered the values of its
+                    // `openjd_redacted_env` lines in the Session's shared
+                    // redaction set as it filtered them.
+                    Ok(_) => {}
                     Err(e) => session_log!(
                         error,
                         &self.ctx.session_id,
@@ -1841,7 +1833,6 @@ impl DaemonOwner {
             callback: None,
             health_tx: &self.health_tx,
             phase: self.health.clone(),
-            redaction_sink: Some(&self.ctx.redactions),
             redacted_values: Vec::new(),
         };
         let r = f(&mut tracker);
@@ -1855,23 +1846,15 @@ impl DaemonOwner {
         let running = matches!(phase, Phase::Probing | Phase::Ready);
         if !running {
             // Rule 5: after the exit was taken, or once the instance is
-            // canceled, a line changes no state; a value to redact still
-            // goes on the live list, and an `openjd_fail` may still be the
-            // reason of an unasked-for exit.
+            // canceled, a line changes no state (its filter has already
+            // registered a value to redact), and an `openjd_fail` may still
+            // be the reason of an unasked-for exit.
             return match msg {
                 ActionMessage::Fail(message) => Event::FailLine(message),
                 ActionMessage::ServiceReady(_)
                     if matches!(self.spec.plan.probe, ProbePlan::Stdout) =>
                 {
                     Event::ReadySignal
-                }
-                ActionMessage::RedactedEnv { value, .. } => {
-                    self.ctx
-                        .redactions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push(value);
-                    Event::Nothing
                 }
                 _ => Event::Nothing,
             };
@@ -2278,7 +2261,6 @@ fn prepare_check(
         slot,
         handle_route,
         parent_token,
-        redaction_sink: Some(ctx.redactions.clone()),
     })
 }
 
@@ -2926,7 +2908,6 @@ mod tests {
                 failed: Arc::new(watch::channel(None).0),
                 main_cancel: session.cancel_handle(),
                 restarts_used: 0,
-                redactions: LiveRedactions::default(),
             };
             let core = Core::new(RUN, max_restarts, true, 0);
             let (tx, _) = watch::channel(DaemonSnapshot {

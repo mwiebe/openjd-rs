@@ -264,7 +264,7 @@ and expose identical builder methods:
 | `with_helper(CrossUserHelper)` | Transfer the cross-user helper process to this runner |
 | `take_helper() -> Option<CrossUserHelper>` | Take the helper back after the action completes |
 | `with_helper_run_gate(Arc<HelperRunGate>)` | The action's run gate, which orders a session-side cancel against the Run command ([Cancel before Run](embedded-cross-user-helper.md#cancel-before-run); crate-private) |
-| `with_shared_redactions(Option<SharedRedactions>)` | The Session's one redaction set, when it has one (a Service Session), given to the filter of every action the runner runs ([action-filter.md](action-filter.md#redaction); crate-private) |
+| `with_shared_redactions(Option<SharedRedactions>)` | The Session's one redaction set, when it has one (a Service Session, or a Session that runs a daemon), given to the filter of every action the runner runs ([action-filter.md](action-filter.md#redaction); crate-private) |
 
 The `with_helper` / `take_helper` pair transfers ownership of the persistent cross-user
 helper process between the session and the runner for each action, avoiding the need to

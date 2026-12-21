@@ -216,9 +216,11 @@ A filter given a `SharedRedactions` (`Arc<Mutex<RedactionSet>>`, crate-private) 
 `set_shared_redactions` adds its own values to the set, adds every value it registers to it as
 well as to its own sets, and redacts with the shared set's values and lines. Each action has
 its own filter, so this is how actions that run at the same time redact each other's values:
-a Service's `onRun` and its `onHealthCheck` invocations. A Service Session gives one set to every
-action it runs ([service-session.md](service-session.md);
-`shared_redactions_reach_every_filter_that_shares_them`), so the set also carries a multi-line
+a Service's `onRun` and its `onHealthCheck` invocations, and an Environment's daemon beside the
+Session's other actions. A Service Session gives one set to every action it runs
+([service-session.md](service-session.md)), and so does any Session from the moment it starts a
+daemon ([daemons.md](daemons.md)); `ActionFilter::fork` keeps it for a daemon's drain after the
+exit (`shared_redactions_reach_every_filter_that_shares_them`). The set also carries a multi-line
 value's parts and inner lines to the actions that run later, which a value passed to
 `add_redacted_values` (a whole value only) does not. `ScriptRunnerBase::shared_redactions`
 carries the set to the filter of each action its runner runs.
