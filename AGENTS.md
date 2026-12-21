@@ -113,7 +113,7 @@ Local job execution runtime. Manages session lifecycle, runs actions via subproc
 
 - **Session** (`src/session.rs`) — Session state machine: enter environments, run task actions, cleanup.
 - **ServiceSession** (`src/service_session.rs`) — RFC 0009 `SERVICE`: runs one Service's `onEnter` / `onRun` / `onHealthCheck` / `onExit` inside the Job's Environments, with `TCP_CONNECT`, `COMMAND`, and `STDOUT` readiness and health probes and per-action log attribution.
-- **Daemons** (`src/daemon.rs`, `src/host_ports.rs`) — RFC 0014 `ENV_DAEMON`: a supervisor per Environment daemon that a Session enters (launch after `onEnter`, readiness gate, relaunch, stop before `onExit`), sharing the onRun driver of `src/supervised.rs` with `ServiceSession`, and `HostPorts`, the host's record of port numbers in use.
+- **Daemons** (`src/daemon.rs`, `src/host_ports.rs`) — RFC 0014 `ENV_DAEMON`: a supervisor per Environment daemon that a Session enters (launch after `onEnter`, readiness gate, relaunch, stop before `onExit`), run by one owner task per daemon that uses `ServiceSession`'s health tracker, probes and health-check driver, and `HostPorts`, the host's record of port numbers in use.
 - **Subprocess** (`src/subprocess.rs`) — Process spawning, I/O streaming, signal handling (SIGTERM/SIGKILL), process tree management.
 - **Action filter** (`src/action_filter.rs`) — Real-time stdout/stderr message parsing, redaction, and annotation.
 - **Cross-user** (`src/cross_user_helper.rs`) — Subprocess execution as a different OS user via an embedded helper binary.
