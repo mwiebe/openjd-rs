@@ -343,9 +343,38 @@ reported at the `range` path as `A range expression (format string) requires the
 extension.`, the reference implementation's message. That is the only error reported for
 the range: its format string is not evaluated, so an undefined name in it is not reported,
 while the reference implementation reports one too. With EXPR, pass 8 reports such a name
-(see "Whole-field range expressions" under
-[The `Steps.*` Scope and `enableIf`](#the-steps-scope-and-enableif-control_flow-rfc-0011)). An INT or CHUNK[INT] `range` string
+(see [Whole-field Range Expressions](#whole-field-range-expressions)). An INT or CHUNK[INT] `range` string
 is an `<IntRangeExpr>` (Template Schemas §3.4.1.1.1), which needs no extension.
+
+### Whole-field Range Expressions
+
+Pass 8 does not type-check a whole-field expression `range` of a `STRING`, `PATH`, or
+`FLOAT` Task parameter (the `<ListExpressionString>` form, Expression Language §1.3.12):
+job creation evaluates it and reports its errors, with or without `CONTROL_FLOW`.
+`check_whole_field_range` reports only the errors that do not depend on the values job
+creation gives it:
+
+1. With `CONTROL_FLOW`, each `Steps.*` reference the range may not read, from the
+   reference scan, so the `Steps.*` scope rules hold there. Nothing else is then
+   reported for the range.
+2. Otherwise, with `CONTROL_FLOW`, the null-discard warning (see below).
+3. With EXPR, an evaluation in the Step's template-scope table that fails on a name that
+   resolves nowhere (`names_resolve_nowhere`): an undefined symbol, an unknown function,
+   or a member no type has. An undefined symbol includes a `PATH` or `LIST[PATH]` Job Parameter's
+   `Param.<name>`, which no template-scope field may read (Template Schemas §7.3.1), so
+   `range: "{{[Param.P]}}"` fails `openjd check`. The message is job creation's
+   (`job::create_job::range_expression_error`), `String range expression: <error>` or
+   `Float range expression: <error>` followed by the expression and a caret, at the
+   range's path. A loop's `parameterSpace` and a loop body Step's are checked the same
+   way.
+
+As in every other field, a name in a part of the expression that a run may skip, such as
+an arm of a conditional whose condition is unresolved, is reported too. Every other
+evaluation error is left to job creation: a type error (a
+`range: "{{[1] + RawParam.P}}"` passes `openjd check`), an exceeded budget, and a type
+deeper than `MAX_TYPE_DEPTH`. The reference implementation also
+reports an undefined name here, with its own message (`Variable Param.P does not exist at
+this location.`).
 
 ### Symbol Table Construction
 
@@ -698,33 +727,6 @@ containing `{{`, `template::IntOrFormatString::FormatString` or
 target (the "task param INT/CHUNK[INT]/FLOAT range list elements" row of the table in
 [Spec-Mandated Resolved-Value Constraints](#spec-mandated-resolved-value-constraints)),
 and with the same `Steps.*` scope as the Step's other TEMPLATE-scope fields.
-
-**Whole-field range expressions.** Pass 8 does not type-check a whole-field expression `range` of a `STRING`, `PATH`, or
-`FLOAT` Task parameter (the `<ListExpressionString>` form, Expression Language §1.3.12):
-job creation evaluates it and reports its errors, with or without `CONTROL_FLOW`.
-`check_whole_field_range` reports only the errors that do not depend on the values job
-creation gives it:
-
-1. With `CONTROL_FLOW`, each `Steps.*` reference the range may not read, from the
-   reference scan, so the `Steps.*` scope rules hold there. Nothing else is then
-   reported for the range.
-2. Otherwise, with `CONTROL_FLOW`, the null-discard warning (see below).
-3. With EXPR, an evaluation in the Step's template-scope table that fails directly on a
-   name that resolves nowhere: an undefined symbol, an unknown function, or a member no
-   type has. An undefined symbol includes a `PATH` or `LIST[PATH]` Job Parameter's
-   `Param.<name>`, which no template-scope field may read (Template Schemas §7.3.1), so
-   `range: "{{[Param.P]}}"` fails `openjd check`. The message is job creation's
-   (`job::create_job::range_expression_error`), `String range expression: <error>` or
-   `Float range expression: <error>` followed by the expression and a caret, at the
-   range's path. A loop's `parameterSpace` and a loop body Step's are checked the same
-   way.
-
-Every other evaluation error is left to job creation: a type error (a
-`range: "{{[1] + RawParam.P}}"` passes `openjd check`), an exceeded budget, a type deeper
-than `MAX_TYPE_DEPTH`, and a name error found only inside a compound error, such as one
-arm of a union, which job creation may not take. The reference implementation also
-reports an undefined name here, with its own message (`Variable Param.P does not exist at
-this location.`).
 
 **`enableIf`.** A Step's `enableIf` is checked against a table of its own: `Param.*`
 (minus `PATH` types), `RawParam.*`, `Job.Name`, `Step.Name`, and the TEMPLATE-scope

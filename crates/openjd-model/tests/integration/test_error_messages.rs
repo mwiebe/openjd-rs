@@ -1172,6 +1172,9 @@ fn without_expr_a_whole_field_string_path_or_float_range_is_rejected() {
         for range in [
             "{{ [Param.P + '_a', Param.P + '_b'] }}",
             "{{ Param.P }}",
+            // An undefined name is not reported too: the range is not
+            // evaluated without EXPR.
+            "{{ [Param.Nope] }}",
             "a",
         ] {
             assert_message(

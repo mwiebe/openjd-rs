@@ -395,18 +395,19 @@ pub(super) fn add_fs_validation_error(
 /// 1. with `CONTROL_FLOW`, each `Steps.*` reference it may not read (RFC
 ///    0011's scope rules), and then nothing else;
 /// 2. otherwise, RFC 0011's null-discard warning (with `CONTROL_FLOW`);
-/// 3. with `EXPR`, an evaluation in `symtab` that fails directly on a name
-///    that resolves nowhere: an undefined symbol, such as a `PATH` Job
-///    Parameter's `Param.<name>`, which no template-scope field may read
-///    (Template Schemas §7.3.1), an unknown function, or a
-///    member no type has. Its message is job creation's
-///    ([`range_expression_error`]). Without `EXPR`, the range's only error
-///    is that it needs `EXPR` (see `validate_parameter_space`).
+/// 3. with `EXPR`, an evaluation in `symtab` that fails on a name that
+///    resolves nowhere ([`names_resolve_nowhere`]): an undefined symbol,
+///    such as a `PATH` Job Parameter's `Param.<name>`, which no
+///    template-scope field may read (Template Schemas §7.3.1), an unknown
+///    function, or a member no type has. Its message is job creation's
+///    ([`range_expression_error`]). As in every other field, a name in a
+///    part of the expression that a run may skip, such as an arm of a
+///    conditional whose condition is unresolved, is reported too. Without
+///    `EXPR`, the range's only error is that it needs `EXPR` (see
+///    `validate_parameter_space`).
 ///
 /// No other evaluation error is reported, so a type error, an exceeded
 /// budget, or a type deeper than `MAX_TYPE_DEPTH` is left to job creation.
-/// A name error only inside a compound error, such as one arm of a union,
-/// is left too, as job creation may not take that arm.
 pub(super) fn check_whole_field_range(
     fs: &FormatString,
     kind: RangeExpressionKind,
@@ -429,12 +430,71 @@ pub(super) fn check_whole_field_range(
         return;
     }
     if let Err(e) = fs.resolve_with(symtab, &ev.options(None)) {
-        use openjd_expr::ExpressionErrorKind as K;
-        if matches!(
-            e.kind(),
-            K::UndefinedVariable { .. } | K::UnknownFunction { .. } | K::UnknownMember { .. }
-        ) {
+        if names_resolve_nowhere(&e) {
             errors.add(path, range_expression_error(kind, &e));
+        }
+    }
+}
+
+/// Whether `e` is, or contains, a name that resolves nowhere (Expression
+/// Language, "Names that Resolve Nowhere"): an undefined symbol, an unknown
+/// function, or a member no type has. Such an error fails every evaluation
+/// that reaches the name, whatever the values.
+///
+/// [`openjd_expr::ExpressionError::is_independent_of_values`] holds for
+/// these errors and also for budget errors; the two agree on every error
+/// that is not a budget error (pinned by
+/// `names_resolve_nowhere_agrees_with_is_independent_of_values`).
+pub(super) fn names_resolve_nowhere(e: &openjd_expr::ExpressionError) -> bool {
+    use openjd_expr::ExpressionErrorKind as K;
+    matches!(
+        e.kind(),
+        K::UndefinedVariable { .. } | K::UnknownFunction { .. } | K::UnknownMember { .. }
+    ) || e.sub_errors().iter().any(names_resolve_nowhere)
+}
+
+#[cfg(test)]
+mod tests {
+    use openjd_expr::{ExpressionError, ExpressionErrorKind as K};
+
+    use super::names_resolve_nowhere;
+
+    #[test]
+    fn names_resolve_nowhere_agrees_with_is_independent_of_values() {
+        let undefined = || {
+            ExpressionError::from_kind(K::UndefinedVariable {
+                name: "Param.P".into(),
+                suggestion: String::new(),
+            })
+        };
+        let type_error = || {
+            ExpressionError::from_kind(K::TypeError {
+                message: "no overload".into(),
+            })
+        };
+        let cases = [
+            (undefined(), true),
+            (
+                ExpressionError::from_kind(K::UnknownFunction {
+                    name: "nope".into(),
+                }),
+                true,
+            ),
+            (
+                ExpressionError::from_kind(K::UnknownMember {
+                    message: "no such member".into(),
+                }),
+                true,
+            ),
+            (type_error(), false),
+            (ExpressionError::from_kind(K::IntegerOverflow), false),
+            (ExpressionError::new("a value error"), false),
+            (type_error().with_sub_errors(vec![undefined()]), true),
+            (type_error().with_sub_errors(vec![type_error()]), false),
+        ];
+        for (e, expected) in cases {
+            assert_eq!(names_resolve_nowhere(&e), expected, "{e:?}");
+            assert_eq!(e.is_independent_of_values(), expected, "{e:?}");
         }
     }
 }

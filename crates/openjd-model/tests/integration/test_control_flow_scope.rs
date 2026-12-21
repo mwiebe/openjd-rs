@@ -486,7 +486,7 @@ fn a_reference_through_a_let_is_reported_at_the_let_only() {
 }
 
 #[test]
-fn expression_ranges_that_pass_8_does_not_evaluate_still_check_steps() {
+fn a_whole_field_range_with_an_unavailable_steps_ref_reports_only_that() {
     assert_errs(
         &template(
             "    parameterSpace:

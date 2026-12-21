@@ -65,9 +65,10 @@ fn copy_stubs_executable(from: &Path, to: &Path) {
 }
 
 /// The output with each log line's relative timestamp removed, the template
-/// and scratch directories replaced by `{T}` and `{W}`, and the session
-/// duration (also in `--output json`) replaced by `{DURATION}`.
-fn normalize(text: &str, dir: &str, scratch: &str) -> String {
+/// and scratch directories replaced by `{T}` and `{W}`, the stubs' copy by
+/// `{T}/stubs/bin`, where they come from, and the session duration (also in
+/// `--output json`) replaced by `{DURATION}`.
+fn normalize(text: &str, dir: &str, scratch: &str, stubs: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
         // A log line is `H:MM:SS.mmm<TAB>message`.
@@ -82,7 +83,10 @@ fn normalize(text: &str, dir: &str, scratch: &str) -> String {
             }
             _ => line,
         };
-        let line = line.replace(scratch, "{W}").replace(dir, "{T}");
+        let line = line
+            .replace(scratch, "{W}")
+            .replace(stubs, "{T}/stubs/bin")
+            .replace(dir, "{T}");
         let line = match line.strip_prefix("Duration: ") {
             Some(rest) if rest.ends_with(" seconds") => "Duration: {DURATION}".to_string(),
             // `--output json`'s top-level field, which is indented two spaces.
@@ -114,7 +118,8 @@ fn check(case: Case) {
     // outside the scratch directory, made executable whatever mode the
     // template directory's copies have.
     let stubs = tempfile::tempdir().unwrap();
-    copy_stubs_executable(&dir.join("stubs/bin"), stubs.path());
+    let stubs_path = stubs.path().canonicalize().unwrap();
+    copy_stubs_executable(&dir.join("stubs/bin"), &stubs_path);
     let base_path = cmd
         .get_envs()
         .find(|(k, _)| *k == "PATH")
@@ -122,7 +127,7 @@ fn check(case: Case) {
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
     let path = std::env::join_paths(
-        std::iter::once(stubs.path().to_path_buf()).chain(std::env::split_paths(&base_path)),
+        std::iter::once(stubs_path.clone()).chain(std::env::split_paths(&base_path)),
     )
     .unwrap();
     // Variables from the developer's shell that change what the samples'
@@ -184,6 +189,7 @@ fn check(case: Case) {
             &String::from_utf8_lossy(bytes),
             dir_s,
             scratch_s,
+            stubs_path.to_str().unwrap(),
         ));
     }
 
@@ -272,6 +278,21 @@ fn a_stub_without_its_execute_bit_runs_from_the_copy() {
         (Some(0), b"hello from the stub\n".as_slice()),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A stub's path in the output is written where the stub comes from, not
+/// where the harness copied it, so it is the same in every run.
+#[test]
+fn the_stubs_copy_is_written_as_the_template_stubs_directory() {
+    assert_eq!(
+        normalize(
+            "0:00:01.000\tFile \"/s/x/render\", in /w/a with /t/b.yaml\n",
+            "/t",
+            "/w",
+            "/s/x"
+        ),
+        "File \"{T}/stubs/bin/render\", in {W}/a with {T}/b.yaml\n"
     );
 }
 

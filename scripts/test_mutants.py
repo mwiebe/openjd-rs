@@ -326,6 +326,22 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(r.still_missed[0][1], "MISSED earlier, TIMEOUT now")
 
 
+class MemoryFilesystemNoteTest(unittest.TestCase):
+    def test_only_a_memory_filesystem_gets_a_note(self):
+        for fs, noted in [("tmpfs", True), ("ramfs", True), ("xfs", False), ("ext4", False), (None, False)]:
+            with mock.patch.object(mutants, "_filesystem_type", return_value=fs):
+                note = mutants.memory_filesystem_note(Path("/runs"))
+            if noted:
+                self.assertEqual(
+                    note,
+                    f"--out /runs is on {fs}, which holds files in memory: each of the -j "
+                    "copies of the tree holds its own build output there, several GB for "
+                    "a workspace crate. A directory on disk avoids this.",
+                )
+            else:
+                self.assertIsNone(note, fs)
+
+
 class ScriptTestCase(unittest.TestCase):
     """Runs mutants.py as a process against a temporary repository and a fake cargo."""
 
@@ -569,6 +585,8 @@ class DiffModeTest(ScriptTestCase):
         with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
             r = self.run_script("run", "--out", d, "--whole")
             self.assertEqual(r.returncode, 0, r.stderr)
+            # The script names the resolved path.
+            d = os.path.realpath(d)
             note = (
                 f"--out {d} is on tmpfs, which holds files in memory: each of the -j "
                 "copies of the tree holds its own build output there, several GB for "
@@ -589,6 +607,21 @@ class DiffModeTest(ScriptTestCase):
             rf"mutants\.py: --out {re.escape(str((blocker / 'runs').resolve()))}: "
             r"cannot make the run directory there: \S",
         )
+
+    @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0, "needs POSIX permissions and a non-root user")
+    def test_an_output_directory_without_write_permission_fails_with_the_reason(self):
+        locked = self.tmp / "locked"
+        locked.mkdir()
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        r = self.run_script("run", "--out", str(locked), "--whole")
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(
+            r.stderr,
+            rf"mutants\.py: --out {re.escape(str(locked.resolve()))}: cannot make the run directory "
+            r"there: \[Errno 13\] Permission denied",
+        )
+        self.assertEqual(os.listdir(locked), [])
 
     def test_refuses_an_unscoped_run(self):
         r = self.run_script("run", "--out", str(self.out))
