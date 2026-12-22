@@ -480,8 +480,8 @@ pub(super) struct LoopRecord {
     /// (`--maximum-tasks`) is blocked: the run goes on to the later strands,
     /// then reports the loop blocked for this reason.
     blocked_strand: Option<String>,
-    /// Whether its `TaskParam` lists were given to the Steps that read them,
-    /// once its strands were known.
+    /// Whether its `TaskParam` lists were built into the run's inputs, once
+    /// its strands were known and something that reads them needed them.
     strands_given: bool,
     /// The iterations its ended strands ran, for a loop with a
     /// `parameterSpace`.
@@ -588,13 +588,16 @@ pub(super) struct Simulator {
     /// large parameter space nothing reads is not enumerated.
     iteration_read: BTreeSet<String>,
     /// Every concrete `Steps.*` value so far, of the Steps and loops
-    /// something reads, except the `TaskParam` lists of the Steps in
-    /// `tasks_known_pending`.
+    /// something reads, except the `TaskParam` lists of the Steps and loops
+    /// in `tasks_known_pending`.
     inputs: StepInputs,
-    /// Read Steps whose Tasks are known but whose `TaskParam` lists have not
-    /// been built into `inputs` yet: they are built only when something
-    /// that reads the Step is advanced, attached, or evaluated, so a large
-    /// parameter space is not enumerated for nothing.
+    /// Read Steps whose Tasks are known, and read loops whose strands are
+    /// known, but whose `TaskParam` lists have not been built into `inputs`
+    /// yet: they are built only when something that reads the Step's or
+    /// loop's `TaskParam` or `TaskRawParam` is advanced, attached, or
+    /// evaluated, so a large parameter space is not enumerated for nothing,
+    /// and a consumer of a loop's outputs alone never holds a list over its
+    /// strands.
     tasks_known_pending: BTreeSet<String>,
     read: BTreeSet<String>,
     /// Bumped on every change of a Step's or loop's state that can make
@@ -624,9 +627,9 @@ pub(super) struct Simulator {
 }
 
 /// What the history budget is charged for a strand that ends:
-/// `job::strand_charge(1, 0)`, the one charge for a strand.
+/// `job::strand_charge(1, 0, 0)`, the one charge for a strand.
 fn strand_history_charge() -> usize {
-    usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap_or(usize::MAX)
+    usize::try_from(openjd_model::job::strand_charge(1, 0, 0)).unwrap_or(usize::MAX)
 }
 
 /// Print one line of the run's log.
@@ -1336,8 +1339,7 @@ impl Simulator {
                 tasks_known_pending.insert(step.name.clone());
             }
         }
-        let mut loop_records = loop_records;
-        for (li, l) in job.loops.iter().enumerate() {
+        for l in &job.loops {
             if !read.contains(&l.name) {
                 continue;
             }
@@ -1347,15 +1349,9 @@ impl Simulator {
                     .map_err(internal)?;
             } else if matches!(l.strands_known(), Some(Some(_))) {
                 // Its strands are known at Job creation, so its TaskParam
-                // lists are concrete before it runs.
-                inputs
-                    .add_loop_producer_within(
-                        l,
-                        LoopProducerState::StrandsKnown,
-                        vctx.caller_limits.max_eval_memory_bytes,
-                    )
-                    .map_err(internal)?;
-                loop_records[li].strands_given = true;
+                // lists are concrete before it runs; they are built when
+                // something reads them.
+                tasks_known_pending.insert(l.name.clone());
             }
         }
         let mut index_of: HashMap<String, Node> = job
@@ -1572,7 +1568,7 @@ impl Simulator {
                     let outputs = supplied_loop_outputs(&self.job.loops[li], nullable, &given)
                         .map_err(|e| format!("--step-inputs: Loop '{p}': {e}"))?;
                     self.inputs
-                        .add_loop_producer(
+                        .add_loop_outputs(
                             &self.job.loops[li],
                             LoopProducerState::Given { outputs: &outputs },
                         )
@@ -1957,20 +1953,22 @@ impl Simulator {
             let body: BTreeSet<String> = job_loop.body.iter().cloned().collect();
             let outside =
                 |s: &String| crate::common::step_of_symbol(s).is_some_and(|p| !body.contains(p));
-            let progresses: Vec<LoopProgress> = probe
-                .iter()
-                .filter_map(|&strand| LoopProgress::for_strand(&job_loop, strand, None))
-                .collect();
             let prior = std::mem::replace(&mut self.job.loops[li], job_loop);
             let mut failure = None;
-            for progress in &progresses {
+            // One strand's progress at a time, so its start values are
+            // copied for one strand only.
+            for &strand in &probe {
+                let Some(progress) = LoopProgress::for_strand(&self.job.loops[li], strand, None)
+                else {
+                    continue;
+                };
                 match openjd_model::start_iteration(
                     &self.jt,
                     &self.params,
                     &self.vctx,
                     &self.job,
                     li,
-                    progress,
+                    &progress,
                     &self.inputs,
                     0,
                 ) {
@@ -2062,23 +2060,36 @@ impl Simulator {
     ) -> Result<(), RunError> {
         for p in producers {
             if self.tasks_known_pending.remove(p) {
-                let pi = self
-                    .step_index(p)
-                    .ok_or_else(|| internal(format!("no Step '{p}'")))?;
-                // A list too large for any expression to read is refused
-                // before it is built (a run error, not an internal one).
-                self.inputs.add_tasks_known_within(
-                    &self.job.steps[pi],
-                    self.vctx.caller_limits.max_eval_memory_bytes,
-                )?;
+                let limit = self.vctx.caller_limits.max_eval_memory_bytes;
+                match self.node_of(p) {
+                    // A list too large for any expression to read is
+                    // refused before it is built (a run error, not an
+                    // internal one).
+                    Some(Node::Step(pi)) => self
+                        .inputs
+                        .add_tasks_known_within(&self.job.steps[pi], limit)?,
+                    // A loop's lists keep the outputs it already has; one
+                    // too large is refused as a Step's are.
+                    Some(Node::Loop(li)) => {
+                        self.inputs
+                            .add_loop_producer_within(
+                                &self.job.loops[li],
+                                LoopProducerState::StrandsKnown,
+                                limit,
+                            )
+                            .map_err(internal)?;
+                        self.loop_records[li].strands_given = true;
+                    }
+                    None => return Err(internal(format!("no Step or loop '{p}'"))),
+                }
             }
         }
         Ok(())
     }
 
     /// Whether `symbol` (`Steps.<Step>.<Member>.<Name>`) is concrete,
-    /// counting the `TaskParam` and `TaskRawParam` symbols of Steps in
-    /// `tasks_known_pending`.
+    /// counting the `TaskParam` and `TaskRawParam` symbols of the Steps and
+    /// loops in `tasks_known_pending`.
     fn is_concrete(&self, symbol: &str) -> bool {
         if self.inputs.is_concrete(symbol) {
             return true;
@@ -2277,15 +2288,13 @@ impl Simulator {
                 say(&format!("Loop '{name}' is ready"));
                 self.loop_records[li].state = SimStepState::Bound;
             }
-            if strands_known && self.read.contains(&name) && !self.loop_records[li].strands_given {
-                self.inputs
-                    .add_loop_producer_within(
-                        &job_loop,
-                        LoopProducerState::StrandsKnown,
-                        self.vctx.caller_limits.max_eval_memory_bytes,
-                    )
-                    .map_err(internal)?;
-                self.loop_records[li].strands_given = true;
+            if strands_known
+                && self.read.contains(&name)
+                && !self.loop_records[li].strands_given
+                && self.tasks_known_pending.insert(name.clone())
+            {
+                // Its TaskParam symbols are concrete now; the lists are
+                // built when something that reads them needs them.
                 self.mark_changed(&name);
                 opened = true;
             }
@@ -3179,11 +3188,12 @@ impl Simulator {
             say(&format!("Loop '{name}' outputs: {line}"));
         }
         if self.read.contains(&name) {
+            // Its outputs only: its TaskParam lists, built or pending,
+            // are kept as they are.
             self.inputs
-                .add_loop_producer_within(
+                .add_loop_outputs(
                     &self.job.loops[li],
                     LoopProducerState::Succeeded { outputs: &outputs },
-                    self.vctx.caller_limits.max_eval_memory_bytes,
                 )
                 .map_err(internal)?;
             self.mark_changed(&name);
@@ -4830,6 +4840,75 @@ steps:
         );
     }
 
+    /// A strand loop's `TaskParam` lists are built only when something that
+    /// reads them needs them: a consumer of its outputs alone builds none,
+    /// before or after the loop succeeds, and building them for a later
+    /// reader keeps the outputs.
+    #[test]
+    fn a_strand_loops_task_param_lists_are_built_only_for_a_reader() {
+        const STRANDS: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: J
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: T, type: INT, range: [1, 2]}
+  loop:
+    until: "true"
+    maxIterations: 2
+    steps:
+    - name: B
+      script: {actions: {onRun: {command: x}}}
+  outputVariables:
+  - {name: O, type: INT, collect: LAST, value: "{{Loop.Iteration}}"}
+- name: C
+  dependencies: [{dependsOn: L}]
+  script: {actions: {onRun: {command: x, args: ["{{Steps.L.Output.O}}"]}}}
+- name: D
+  dependencies: [{dependsOn: C}, {dependsOn: L}]
+  script: {actions: {onRun: {command: x, args: ["{{Steps.L.TaskParam.T}}"]}}}
+"#;
+        let mut sim = simulator(STRANDS, None);
+        let lists = |sim: &Simulator| {
+            sim.inputs
+                .get("Steps.L.TaskParam.T")
+                .map(|v| v.to_display_string())
+        };
+        assert_eq!(lists(&sim), None);
+        assert!(sim.is_concrete("Steps.L.TaskParam.T"));
+        sim.ensure_for_step(0).unwrap();
+        assert_eq!(lists(&sim), None, "C reads only the outputs");
+        let outputs: IndexMap<String, ExprValue> = [(
+            "O".to_string(),
+            ExprValue::make_list(
+                vec![ExprValue::Int(0), ExprValue::Int(0)],
+                openjd_expr::ExprType::INT,
+            )
+            .unwrap(),
+        )]
+        .into_iter()
+        .collect();
+        sim.succeed_loop(0, 1, outputs, "until").unwrap();
+        assert_eq!(lists(&sim), None, "succeeding adds only the outputs");
+        assert!(!sim.loop_records[0].strands_given);
+        let output = |sim: &Simulator| {
+            sim.inputs
+                .get("Steps.L.Output.O")
+                .map(|v| v.to_display_string())
+        };
+        assert_eq!(output(&sim).as_deref(), Some("[0, 0]"));
+        sim.ensure_for_step(1).unwrap();
+        assert_eq!(lists(&sim).as_deref(), Some("[1, 2]"), "D reads them");
+        assert_eq!(
+            output(&sim).as_deref(),
+            Some("[0, 0]"),
+            "the outputs are kept"
+        );
+        assert!(sim.loop_records[0].strands_given);
+    }
+
     /// A loop builds a dependency's `TaskParam` lists only when its groups,
     /// boundary, or body Steps read them.
     #[test]
@@ -5819,7 +5898,7 @@ steps:
     - name: B
       script: {actions: {onRun: {command: x}}}
 "#;
-        let strand = usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap();
+        let strand = usize::try_from(openjd_model::job::strand_charge(1, 0, 0)).unwrap();
         let mut sim = simulator_with(STRANDS, None, Default::default());
         let LoopBegin::NotRun = sim.begin_loop(0).unwrap() else {
             panic!("L ends without iterations")
@@ -5831,7 +5910,7 @@ steps:
     /// In a loop with a `parameterSpace`, whose iterations over every strand
     /// `maxIterations` does not bound, an iteration that keeps nothing past
     /// the history budget is dropped and counted, so the run holds nothing
-    /// for it; each ended strand is charged `strand_charge(1, 0)`.
+    /// for it; each ended strand is charged `strand_charge(1, 0, 0)`.
     #[test]
     fn strand_iterations_past_the_history_budget_are_dropped_and_counted() {
         const STRANDS: &str = r#"
@@ -5850,7 +5929,7 @@ steps:
     - name: B
       script: {actions: {onRun: {command: x}}}
 "#;
-        let strand = usize::try_from(openjd_model::job::strand_charge(1, 0)).unwrap();
+        let strand = usize::try_from(openjd_model::job::strand_charge(1, 0, 0)).unwrap();
         // An iteration's one instance, named `L[T=<n>][<i>].B` with its
         // strand's label `T=<n>`, and the label twice for the iteration.
         let iteration = instance_bytes("L[T=1][0].B") + 3 * "T=1".len();

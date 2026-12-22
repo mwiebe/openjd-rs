@@ -237,9 +237,14 @@ struct ProducerInputs {
 /// submission path context: a `PATH` or `LIST[PATH]` value is held only in
 /// its `Raw` form, and the `Output` or `TaskParam` form is derived from it on
 /// the worker host (RFC 0012 §Path values).
+///
+/// Each producer's values are shared, so a clone costs one pointer per
+/// producer, not a copy of its values: the CLI clones a loop's inputs for
+/// each iteration of each strand, and a strand loop's `TaskParam` lists
+/// hold a value per strand.
 #[derive(Debug, Clone, Default)]
 pub struct StepInputs {
-    producers: BTreeMap<String, ProducerInputs>,
+    producers: BTreeMap<String, std::sync::Arc<ProducerInputs>>,
 }
 
 impl StepInputs {
@@ -313,7 +318,8 @@ impl StepInputs {
         state: ProducerState<'_>,
     ) -> Result<(), ModelError> {
         let entry = Self::build_entry(producer, state, true, true, false)?;
-        self.producers.insert(producer.name.clone(), entry);
+        self.producers
+            .insert(producer.name.clone(), std::sync::Arc::new(entry));
         Ok(())
     }
 
@@ -548,8 +554,8 @@ impl StepInputs {
         producer: &Loop,
         state: LoopProducerState<'_>,
     ) -> Result<(), ModelError> {
-        let entry = Self::build_loop_entry(producer, state, None)?;
-        self.producers.insert(producer.name.clone(), entry);
+        let entry = Self::build_loop_entry(producer, state, LoopLists::Unbounded)?;
+        self.insert_loop_entry(producer, state, LoopLists::Unbounded, entry);
         Ok(())
     }
 
@@ -573,9 +579,74 @@ impl StepInputs {
             .filter(|(name, _)| **name != producer.name)
             .map(|(_, entry)| entry.list_bytes)
             .sum::<u128>();
-        let entry = Self::build_loop_entry(producer, state, Some((limit, held)))?;
-        self.producers.insert(producer.name.clone(), entry);
+        let lists = LoopLists::Within { limit, held };
+        let entry = Self::build_loop_entry(producer, state, lists)?;
+        self.insert_loop_entry(producer, state, lists, entry);
         Ok(())
+    }
+
+    /// Add loop `producer`'s outputs, as
+    /// [`add_loop_producer`](Self::add_loop_producer) does for
+    /// [`LoopProducerState::Succeeded`] and [`LoopProducerState::Given`],
+    /// without building its `TaskParam` and `TaskRawParam` lists: the lists
+    /// this `StepInputs` already holds for it (from
+    /// [`LoopProducerState::StrandsKnown`]) are kept, and otherwise its
+    /// `TaskParam` symbols stay not concrete, for a caller that builds the
+    /// lists only when something reads them. A later `StrandsKnown` add
+    /// keeps these outputs. Errors as `add_loop_producer` does, and for any
+    /// other state.
+    pub fn add_loop_outputs(
+        &mut self,
+        producer: &Loop,
+        state: LoopProducerState<'_>,
+    ) -> Result<(), ModelError> {
+        if !matches!(
+            state,
+            LoopProducerState::Succeeded { .. } | LoopProducerState::Given { .. }
+        ) {
+            return Err(misuse(format!(
+                "loop '{}': only a loop that succeeded or was given outputs can have its outputs added alone.",
+                producer.name
+            )));
+        }
+        let entry = Self::build_loop_entry(producer, state, LoopLists::NotBuilt)?;
+        self.insert_loop_entry(producer, state, LoopLists::NotBuilt, entry);
+        Ok(())
+    }
+
+    /// Insert a loop's entry. Under `StrandsKnown` the outputs of the entry
+    /// it replaces are kept, and when `lists` is
+    /// [`NotBuilt`](LoopLists::NotBuilt) its `TaskParam` lists (or their
+    /// refusal and bytes) are; otherwise the new entry replaces it whole.
+    fn insert_loop_entry(
+        &mut self,
+        producer: &Loop,
+        state: LoopProducerState<'_>,
+        lists: LoopLists,
+        mut entry: ProducerInputs,
+    ) {
+        let keep: Option<fn(&str) -> bool> = match (state, lists) {
+            (LoopProducerState::Skipped, _) => None,
+            (LoopProducerState::StrandsKnown, _) => Some(|k| !is_task_param_key(k)),
+            (_, LoopLists::NotBuilt) => Some(is_task_param_key),
+            _ => None,
+        };
+        if let (Some(keep), Some(old)) = (keep, self.producers.get(&producer.name)) {
+            if !old.skipped {
+                for (k, v) in old.values.iter().filter(|(k, _)| keep(k)) {
+                    entry.values.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+                entry
+                    .derived
+                    .extend(old.derived.iter().filter(|k| keep(k)).cloned());
+                if matches!(lists, LoopLists::NotBuilt) {
+                    entry.oversized.clone_from(&old.oversized);
+                    entry.list_bytes = old.list_bytes;
+                }
+            }
+        }
+        self.producers
+            .insert(producer.name.clone(), std::sync::Arc::new(entry));
     }
 
     /// The entry [`add_loop_producer`](Self::add_loop_producer) adds for
@@ -584,7 +655,7 @@ impl StepInputs {
     fn build_loop_entry(
         producer: &Loop,
         state: LoopProducerState<'_>,
-        bound: Option<(u128, u128)>,
+        lists: LoopLists,
     ) -> Result<ProducerInputs, ModelError> {
         let p = &producer.name;
         let mut entry = ProducerInputs::default();
@@ -594,8 +665,11 @@ impl StepInputs {
             let Some(Some(space)) = producer.strands_known() else {
                 return Ok(());
             };
+            if matches!(lists, LoopLists::NotBuilt) {
+                return Ok(());
+            }
             let strands = crate::step_param_space::StepParameterSpaceIterator::new(space)?.len();
-            if let Some((limit, held)) = bound {
+            if let LoopLists::Within { limit, held } = lists {
                 // The messages are a Step's (`task_param_bound_of`), for a loop.
                 match task_param_list_bytes(space, strands, limit) {
                     Some(needed) if fits_with(needed, held, limit) => entry.list_bytes = needed,
@@ -897,7 +971,8 @@ impl StepInputs {
             Bound::Fits(needed) => entry.list_bytes += needed,
             Bound::Refused(message) => entry.task_failed_refused = Some(message),
         }
-        self.producers.insert(producer.name.clone(), entry);
+        self.producers
+            .insert(producer.name.clone(), std::sync::Arc::new(entry));
         Ok(())
     }
 
@@ -1084,11 +1159,12 @@ impl StepInputs {
             })
             .flatten();
         let entry = match refused {
-            Some(message) => ProducerInputs {
+            Some(message) => std::sync::Arc::new(ProducerInputs {
                 oversized: Some(message),
                 ..Default::default()
-            },
-            None => entry.clone(),
+            }),
+            // Shared with the cache, not copied.
+            None => std::sync::Arc::clone(entry),
         };
         self.producers.insert(producer.name.clone(), entry);
         Ok(())
@@ -1328,6 +1404,19 @@ fn insert_task_failed(
     };
     entry.values.insert(TASK_FAILED.to_string(), value);
     Ok(())
+}
+
+/// Which `TaskParam` lists [`StepInputs::build_loop_entry`] builds for a
+/// loop with a `parameterSpace` whose strands are known.
+#[derive(Clone, Copy)]
+enum LoopLists {
+    /// Whatever their size.
+    Unbounded,
+    /// When they fit `limit` bytes with the `held` bytes of other
+    /// producers' lists; otherwise they are refused.
+    Within { limit: u128, held: u128 },
+    /// None: the symbols are left as they are.
+    NotBuilt,
 }
 
 fn insert(

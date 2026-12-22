@@ -804,36 +804,69 @@ fn enumerate_strands(
     let strands = crate::step_param_space::StepParameterSpaceIterator::new(&space)
         .map_err(|e| located(&ps_path, &e))?
         .len();
-    check_strand_limit(cx.ctx, l, strands).map_err(|m| error_at(&ps_path, m))?;
+    check_strand_limit(cx.ctx, l, &space, strands).map_err(|e| match e {
+        StrandLimit::Over(m) => error_at(&ps_path, m),
+        StrandLimit::Space(e) => located(&ps_path, &e),
+    })?;
     Ok(space)
 }
 
-/// The strand limit of RFC 0013 §Limits item 6: `strands` strands, charged
-/// [`job::strand_charge`] with `l`'s loop parameters and loop outputs as
-/// the values of each, fit the expression memory limit
-/// (`CallerLimits::max_eval_memory_bytes`, EXPR's default when unset).
-fn check_strand_limit(ctx: &ValidationContext, l: &StepLoop, strands: u64) -> Result<(), String> {
+/// Why [`check_strand_limit`] refused a loop's strands.
+enum StrandLimit {
+    /// They are over the limit, with this message.
+    Over(String),
+    /// The space could not be walked.
+    Space(ModelError),
+}
+
+/// The strand limit of RFC 0013 §Limits item 6: `strands` strands of
+/// `space`, charged [`job::strand_charge`] with `l`'s loop parameters and
+/// loop outputs as the elements of each and the strands' loop parameter
+/// values at their size ([`job::strand_parameter_value_bytes`]), fit the
+/// expression memory limit (`CallerLimits::max_eval_memory_bytes`, EXPR's
+/// default when unset). The count alone is checked first, so a space with
+/// more strands than could fit is refused without being walked.
+fn check_strand_limit(
+    ctx: &ValidationContext,
+    l: &StepLoop,
+    space: &job::StepParameterSpace,
+    strands: u64,
+) -> Result<(), StrandLimit> {
     let limit = ctx
         .caller_limits
         .max_eval_memory_bytes
         .unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
-    let values = l
+    let elements = l
         .parameter_space
         .as_ref()
         .map_or(0, |ps| ps.task_parameter_definitions.len())
         .saturating_add(l.output_variables_list().len());
-    let values = u64::try_from(values).unwrap_or(u64::MAX);
-    let charge = job::strand_charge(strands, values);
+    let elements = u64::try_from(elements).unwrap_or(u64::MAX);
+    let fixed = job::strand_charge(strands, elements, 0);
+    let value_bytes = if fixed <= limit {
+        job::strand_parameter_value_bytes(space).map_err(StrandLimit::Space)?
+    } else {
+        0
+    };
+    let charge = job::strand_charge(strands, elements, value_bytes);
     if charge <= limit {
         return Ok(());
     }
-    let per_strand = job::strand_charge(1, values);
-    Err(format!(
-        "Loop '{}' has {strands} strands, over this implementation's limit on strands: at {per_strand} bytes a strand ({} for the strand and {} for each of its {values} loop parameters and outputs) they are charged {charge} bytes, more than the expression memory limit of {limit} bytes (RFC 0013 §Limits item 6).",
+    let values = if value_bytes == 0 {
+        String::new()
+    } else {
+        format!(
+            ", and {} for each byte of their loop parameter values, {value_bytes} bytes together",
+            job::STRAND_VALUE_COPIES
+        )
+    };
+    Err(StrandLimit::Over(format!(
+        "Loop '{}' has {strands} strands, over this implementation's limit on strands: at {} bytes a strand ({} for the strand and {} for each of its {elements} loop parameters and outputs){values}, they are charged {charge} bytes, more than the expression memory limit of {limit} bytes (RFC 0013 §Limits item 6).",
         l.name,
+        job::strand_charge(1, elements, 0),
         job::STRAND_BYTES,
-        job::STRAND_VALUE_BYTES
-    ))
+        job::STRAND_ELEMENT_BYTES
+    )))
 }
 
 /// The bound group: `maxIterations`, an integer from 1 to 1,000.
