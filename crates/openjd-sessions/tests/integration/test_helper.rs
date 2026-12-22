@@ -1313,10 +1313,11 @@ fn test_helper_closed_stdin_during_run_does_not_spin_unix() {
 }
 
 /// A cancel written just before the helper's stdin closes still reaches the
-/// action: when `poll(2)` reports `POLLIN` and `POLLHUP` together, the run
-/// loop reads what is left on stdin before it treats the hang-up as the end
-/// of stdin. The helper is stopped while the cancel is written and stdin
-/// closed, so its next `poll(2)` sees both at once.
+/// action, even behind other lines: when `poll(2)` reports `POLLIN` and
+/// `POLLHUP` together, the run loop reads every line left on stdin before
+/// it treats the hang-up as the end of stdin. The helper is stopped while a
+/// line it ignores, the cancel, and the close are written, so the `poll(2)`
+/// it runs when it continues sees all of them at once.
 #[cfg(unix)]
 #[test]
 fn test_helper_cancel_then_closed_stdin_still_cancels_unix() {
@@ -1335,6 +1336,17 @@ fn test_helper_cancel_then_closed_stdin_still_cancels_unix() {
 
     let started = std::time::Instant::now();
     kill(helper_pid, Signal::SIGSTOP).expect("stop helper");
+    // Wait until it has stopped, so nothing below can wake its poll(2) first.
+    let stopped = nix::sys::wait::waitpid(helper_pid, Some(nix::sys::wait::WaitPidFlag::WUNTRACED))
+        .expect("wait for the helper to stop");
+    assert!(
+        matches!(
+            stopped,
+            nix::sys::wait::WaitStatus::Stopped(_, Signal::SIGSTOP)
+        ),
+        "{stopped:?}"
+    );
+    stdin.write_all(b"not json\n").expect("write ignored line");
     writeln!(
         stdin,
         r#"{{"token": "{TEST_TOKEN}", "cancel": "TERMINATE"}}"#

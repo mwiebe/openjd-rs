@@ -332,7 +332,8 @@ fn run_command(
             framer.finish(); return command_exit.code();
         }
         // Check BufReader buffer before poll — data may be buffered from main loop
-        let stdin_has_buffered = !stdin_buf.buffer().is_empty();
+        // stdin_open starts true and is cleared when stdin closes.
+        let stdin_has_buffered = stdin_open && !stdin_buf.buffer().is_empty();
         // Poll timeouts: 100ms after a kill, the remaining escalation/drain deadline,
         // otherwise 50ms so the direct command's exit is noticed without an fd event.
         // Child output is polled until EOF, so cancels still reach a running command,
@@ -464,7 +465,7 @@ does not parse, and does not end stdin.
 The action keeps running to completion. No cancel can arrive after stdin
 closes, because nothing can write to the pipe any more. When the action
 ends, the helper sends `{"exited": <code>}` (a write to a closed stdout is
-ignored), the main loop reads EOF, and the helper exits.
+ignored) and returns to its main loop, which exits when it reads EOF.
 
 The Windows runner does not poll stdin. Its stdin thread ends at EOF, which
 disconnects the cancel channel; the runner checks that channel with
