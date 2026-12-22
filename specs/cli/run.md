@@ -402,7 +402,7 @@ first wrapper's own `onEnter` can run. The session's enter-time check
 (`SessionError::MultipleWrapEnvironments`) remains as defense in depth for library callers.
 
 **Environment daemons (RFC 0014).** The Sessions run the daemons of the Environments they
-enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds three things:
+enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four things:
 
 - One `openjd_sessions::HostPorts` record for the run, given to every Task Session
   (`SessionSettings::host_ports`) and every Service Session (`ServiceSession::with_host_ports`),
@@ -425,6 +425,11 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds three 
   `FailureKind::DaemonFailedAfterFailure` when a relaunch in the same Service Session after a
   failed instance finds a daemon FAILED, which uses no restart and begins a new Service
   Session.
+- The `Entering Environment` and `Running Task` banners follow the daemon gate (§4.6 item 2):
+  before each, the runner calls `Session::wait_for_daemon_gate`, for an entry inside
+  `watch_services_while` and for a Task inside the future the in-Task watcher polls, so the
+  Services are watched during the wait as during the call (invariant W). An error of the wait
+  is left to the call that follows, which returns it (`the_banners_follow_the_daemon_gate`).
 
 Every entered environment — template, job, and step scoped — is tracked in an
 `entered_envs` list of `EnteredEnvironment` values containing its identifier,

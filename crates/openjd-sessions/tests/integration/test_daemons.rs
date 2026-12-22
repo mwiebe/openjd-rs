@@ -188,6 +188,116 @@ pub(super) fn read(s: &Session, name: &str) -> String {
     std::fs::read_to_string(s.working_directory().join(name)).unwrap_or_default()
 }
 
+/// `Session::wait_for_daemon_gate`, the wait `openjd run` makes before it
+/// logs an entry or a Task (§4.6 item 2): it returns once the daemon is
+/// READY, so the next Task does not wait; a cancel of it makes the next Task
+/// end `Canceled` without running; and an exit of an Environment after a
+/// canceled wait clears it, so a later entry is not canceled.
+#[tokio::test]
+async fn the_daemon_gate_wait_holds_and_cancels_the_next_call() {
+    let gated = || {
+        daemon_env(
+            "Slow",
+            "while [ ! -e go ]; do sleep 0.02; done; echo 'openjd_service_ready: up'; sleep 600",
+            serde_json::json!({ "type": "STDOUT" }),
+        )
+    };
+    let plain = || Environment {
+        script: Some(EnvironmentScript {
+            let_bindings: None,
+            actions: EnvironmentActions {
+                on_enter: Some(action("touch plain-entered")),
+                ..actions()
+            },
+            embedded_files: None,
+        }),
+        health_check: None,
+        ..daemon_env("Plain", "true", serde_json::json!({ "type": "STDOUT" }))
+    };
+
+    // READY: the wait returns once the daemon is, and the Task runs.
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let _id = s
+        .enter_environment(
+            &gated(),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let go = s.working_directory().join("go");
+    let started = Instant::now();
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(go, "").unwrap();
+    });
+    s.wait_for_daemon_gate().await.unwrap();
+    writer.await.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert_eq!(
+        task(&mut s, "echo ran").await,
+        (ActionState::Success, "ran".into())
+    );
+    s.cleanup();
+
+    // Canceled: the next Task is canceled without running.
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let id = s
+        .enter_environment(
+            &gated(),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let cancel = s.cancel_handle();
+    let canceler = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel(None, false);
+    });
+    s.wait_for_daemon_gate().await.unwrap();
+    canceler.await.unwrap();
+    assert_eq!(task(&mut s, "touch ran").await.0, ActionState::Canceled);
+    assert!(!s.working_directory().join("ran").exists());
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+
+    // A canceled wait, then an exit: a later entry is not canceled.
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let id = s
+        .enter_environment(
+            &gated(),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let cancel = s.cancel_handle();
+    let canceler = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel(None, false);
+    });
+    s.wait_for_daemon_gate().await.unwrap();
+    canceler.await.unwrap();
+    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.enter_environment(
+        &plain(),
+        &crate::symbol_tables::empty_symbol_table(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(s.working_directory().join("plain-entered").exists());
+    s.cleanup();
+}
+
 /// §4.6 items 1 and 2: the daemon launches after onEnter, and the Task runs
 /// only once a STDOUT probe has made it READY, so it sees what the daemon
 /// wrote before printing its ready line.
@@ -3163,6 +3273,50 @@ async fn an_openjd_fail_ready_with_the_exit_is_the_reason() {
     }
 }
 
+/// §4.6 item 4 case 2: a line of the daemon's own output ends at its
+/// newline, so an `openjd_fail` the daemon writes without one just before
+/// it exits is not honored: the failure is the plain exit. It holds when
+/// the end of the output is read before the exit is seen (the runtime
+/// runs on), when both are waiting together (the runtime blocked), and
+/// when a child that left the group holds the output, so the part goes to
+/// the drain.
+#[tokio::test]
+async fn an_openjd_fail_without_a_newline_before_the_exit_is_not_honored() {
+    for (child, block) in [("", false), ("", true), ("setsid sleep 3 & ", true)] {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let env = daemon_env(
+            "Fragile",
+            &format!(
+                "echo 'openjd_service_ready: up'; while [ ! -e go ]; do sleep 0.02; done; \
+                 {child}printf 'openjd_fail: broken'; exit 1"
+            ),
+            serde_json::json!({ "type": "STDOUT" }),
+        );
+        let id = s
+            .enter_environment(&env, &env.resolved_symtab, None, None)
+            .await
+            .unwrap();
+        assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
+        std::fs::write(s.working_directory().join("go"), "").unwrap();
+        if block {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            s.daemon_state(&id),
+            Some(DaemonState::Failed {
+                reason: "onDaemonRun exited (exit code: 1); 0 of 0 restart(s) used \
+                         (restartPolicy.maxRestarts)"
+                    .into()
+            }),
+            "child: {child:?}, block: {block}"
+        );
+        s.exit_environment(&id, None, false, None).await.unwrap();
+        s.cleanup();
+    }
+}
+
 /// §4.6 item 6: a daemon that exits after the Session has begun to exit
 /// its Environment has not failed, also while a child that left the
 /// process group holds its output.
@@ -3916,8 +4070,9 @@ async fn an_openjd_fail_within_the_minimum_read_at_the_exit_is_the_reason() {
     }
 }
 
-/// The prototype reads at most 65,536 lines at the exit (beyond case 2's
-/// minimum, which 65,536 lines of one byte or more cover): with the pipe
+/// The prototype reads at most the reader's held bytes plus 65,536 lines at
+/// the exit (case 2's minimum, which that many lines of one byte or more
+/// cover): with the pipe
 /// raised to 1 MiB, an `openjd_fail` after 200,000 empty lines is not read
 /// as the instance's own output, so the exit is the reason.
 #[cfg(target_os = "linux")]

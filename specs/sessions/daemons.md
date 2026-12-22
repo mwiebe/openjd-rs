@@ -107,10 +107,12 @@ The instance's **reader** task runs `onDaemonRun` as a daemon process
 (`SubprocessConfig::daemon_process`, [subprocess.md](subprocess.md#daemon-processes-daemon_process)):
 its exit is watched on its own, not inferred from the end of its output, so a daemon may
 redirect its output (`exec > daemon.log`) and go on running, and one that exits while a child
-holds its output open has exited; when one exits, the rest of its process group is killed.
-The run returns at the exit: what was written by the time the exit is seen (the bytes in the
-reader's buffer and the pipe, at most 65536 lines, ending at a newline) is read as output from
-before the exit, and what a child writes later goes to a drain task
+holds its output open has exited; when one exits, the rest of its process group (on Windows,
+its process tree) is killed first (Template Schemas §4.6 item 4 case 5). The run returns at the
+exit: what the pipe gives at once is then read as the instance's own output (case 2;
+`read_at_exit`: the reader's buffer and at least the first 65,536 bytes of the pipe's, lines
+ending only at a newline, see [subprocess.md](subprocess.md#daemon-processes-daemon_process)),
+and what a child writes later goes to a drain task
 (`SubprocessConfig::after_exit_drain`) that, for at most 1 s, logs and redacts each line and
 honors nothing but `openjd_redacted_env`. The reader sends its owner, on one ordered channel,
 `Spawned` after the run's first poll (which spawns the process before it reads anything),
@@ -120,7 +122,7 @@ cooperative budget, not the owner's. The channel holds at most 1024 events, and 
 forwards each message before it polls the run again, so a daemon whose output floods faster
 than the owner takes it is held back by its own pipe, as any action whose output is not read:
 the owner falls behind the output by at most the channel's capacity and what one poll of the
-run reads (at most 65536 lines at the exit). The owner takes up to 256 waiting messages in
+run reads (at the exit, at most the bytes the reader held plus 65,536 lines). The owner takes up to 256 waiting messages in
 one step, after one kernel check.
 
 Messages: `openjd_fail` is a failure (rule F below); `openjd_service_ready` with a `STDOUT`
@@ -261,7 +263,10 @@ sometimes earlier (an exit just after the Session began to exit the Environment 
 failure, and one just after the readiness deadline may be a re-entry). On the cross-user path,
 which records no process id, and where the kernel cannot be asked, the reader's end is the
 exit, and two events closer together than the runtime's latency are taken in the order the
-owner sees them. Template Schemas §4.6 items 2, 3, 5, 6 and 11 state this rule.
+owner sees them. On POSIX the cross-user helper ends the reader at the daemon's process's
+exit, not at the end of its output ([embedded-cross-user-helper.md](embedded-cross-user-helper.md)
+"Wire Protocol", `"daemon": true`); on Windows the helper still ends it when the output has
+closed. Template Schemas §4.6 items 2, 3, 5, 6 and 11 state this rule.
 
 Every published change bumps the Session's `daemon_changes` counter, which the Session waits
 on.
@@ -269,8 +274,15 @@ on.
 ## The wait
 
 `Session::wait_for_daemons` holds back what item 2 lists. `enter_environment`, `run_task`,
-and in a Service Session the Service's `onEnter` and every `launch` of its `onRun`
-(`wait_for_daemons_ready`), call it first. Each pass reads every daemon's state once, so a
+and in a Service Session each Environment's entry, the Service's `onEnter` and every `launch`
+of its `onRun` (`wait_for_daemons_ready`), call it first. A Service Session waits before it
+asks its `action_check` about an Environment, so the check is asked just before the entry
+begins, as for `onEnter` and `onRun` (`action_check_for_an_environment_follows_the_daemon_wait`).
+A caller that logs an entry or a Task before it makes the call, as `openjd run` logs
+"Entering Environment" and "Running Task", calls the public `Session::wait_for_daemon_gate`
+first (`the_daemon_gate_wait_holds_and_cancels_the_next_call`): it runs the same wait, and a
+cancel of it is kept (`gate_canceled`) and makes the next wait return canceled at once, so the
+call ends as if its own wait had been canceled; `exit_environment` clears it. Each pass reads every daemon's state once, so a
 change between two readings cannot be missed, and then:
 
 - a `Failed` daemon fails the Session: the failure is kept (`daemon_failure`), the Session is
@@ -368,10 +380,12 @@ In a cross-user Session each instance runs through a helper process of its own, 
 process id is recorded, so `kill_now` only cancels the instance: the kill is left to the
 instance's cancelation, and to the helper's own drop, which kills the `sudo` child. Whether
 that reaches the daemon's process tree when the runtime is gone is not verified (no
-cross-user test user on the development host). The helper path does not read
-`daemon_process` either: the helper waits for its child after the end of its output without
-reading commands, so a cross-user daemon that redirects its output may not be cancelable
-(also unverified).
+cross-user test user on the development host). On POSIX the helper runs a daemon's action
+with `"daemon": true`: it ends the run at the process's exit, ends the process group before
+it reads what is left, and keeps reading cancel commands once the output has closed, so a
+daemon that redirects its output stays cancelable (tested against the helper run as the
+current user, `test_helper_daemon_*`). The Windows helper ignores the flag: there a
+daemon's exit is still taken when its output closes.
 
 ## Ports and `HostPorts`
 

@@ -638,12 +638,19 @@ pub(crate) async fn run_via_helper(
         })
         .collect();
 
-    let cmd = serde_json::json!({
+    let mut cmd = serde_json::json!({
         "command": args[0],
         "args": &args[1..],
         "env": env,
         "cwd": config.working_dir,
     });
+    // A daemon's action (RFC 0014): on Unix the helper ends its run at its
+    // process's exit and reads what is left as Template Schemas §4.6 item 4
+    // says (helper/src/runner.rs `run_command`). Sent only for a daemon, so
+    // every other action's command is unchanged.
+    if config.daemon_process {
+        cmd["daemon"] = serde_json::Value::Bool(true);
+    }
 
     // Write Run through the action's gate, so a `cancel_action` /
     // `SessionCancelHandle` cancel that arrived before it is written to the
@@ -1015,6 +1022,35 @@ impl HelperResponses<'_> {
             if self.config.debug_collect_stdout {
                 self.stdout_collected.push_str(&display);
                 self.stdout_collected.push('\n');
+            }
+            return Ok(None);
+        }
+
+        // A line of a daemon's output that is not its own output (§4.6 item
+        // 4 cases 2 and 4): filtered, so a value to redact in it is
+        // registered and redacted, and logged, but no message in it is
+        // honored, as the same-user path's `log_line_unhonored` does.
+        if let Some(line) = resp.get("late").and_then(|v| v.as_str()) {
+            let line = crate::subprocess::truncate_line(line);
+            let (unhonored_tx, mut unhonored_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut saw_fail = false;
+            let (display, pass_through) = crate::subprocess::process_line(
+                line,
+                self.filter,
+                session_id,
+                &unhonored_tx,
+                &mut saw_fail,
+            );
+            while unhonored_rx.try_recv().is_ok() {}
+            if pass_through && self.filter.min_log_level() <= 20 {
+                crate::session_tagged_log!(
+                    info,
+                    session_id,
+                    tag,
+                    LogContent::COMMAND_OUTPUT,
+                    "{}",
+                    display
+                );
             }
             return Ok(None);
         }
@@ -1672,7 +1708,8 @@ mod run_via_helper_gate_tests {
         fn async_reader(&mut self) -> &mut dyn AsyncHelperReader {
             &mut self.reader
         }
-        /// A Run command is logged as `RUN <command>`; anything else (a
+        /// A Run command is logged as `RUN <command>`, with ` daemon` after it
+        /// for a daemon's (`"daemon": true`); anything else (a
         /// cancel) as its JSON with the token added, as the real
         /// `send_command` sends it.
         fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
@@ -1692,10 +1729,15 @@ mod run_via_helper_gate_tests {
                         .and_then(|a| a.as_array())
                         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
                         .unwrap_or_default();
-                    if args.is_empty() {
-                        writeln!(self.pipe, "RUN {command}").unwrap()
+                    let daemon = if cmd.get("daemon") == Some(&serde_json::Value::Bool(true)) {
+                        " daemon"
                     } else {
-                        writeln!(self.pipe, "RUN {command} {}", args.join(" | ")).unwrap()
+                        ""
+                    };
+                    if args.is_empty() {
+                        writeln!(self.pipe, "RUN {command}{daemon}").unwrap()
+                    } else {
+                        writeln!(self.pipe, "RUN {command} {}{daemon}", args.join(" | ")).unwrap()
                     }
                 }
                 None => writeln!(self.pipe, "{}", augment_with_token(cmd, TOKEN)?).unwrap(),
@@ -2148,6 +2190,101 @@ mod run_via_helper_gate_tests {
         canceller.join().unwrap();
         assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
         assert_eq!(r.state, ActionState::Canceled);
+    }
+
+    /// A daemon's action (`daemon_process`) is sent with `"daemon": true`,
+    /// and any other without it. A `late` line, a daemon's output that is
+    /// not its own (Template Schemas §4.6 item 4), is logged and its
+    /// `openjd_redacted_env` value registered, but no message in it is
+    /// honored: its `openjd_fail` neither fails the action nor reaches the
+    /// message channel.
+    #[test]
+    fn a_daemons_command_is_marked_and_its_late_lines_are_not_honored() {
+        // A current-thread runtime on this thread, so `testing_logger`,
+        // which records this thread's log, sees the run's records.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        let _ = rt.block_on(run(
+            &mut s,
+            Some(&HelperRunGate::new()),
+            &Default::default(),
+        ));
+        assert_eq!(pipe(&s), [run_line()]);
+
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.config.daemon_process = true;
+        s.config.debug_collect_stdout = true;
+        for r in [
+            serde_json::json!({"out": "line"}),
+            serde_json::json!({"late": "openjd_fail: late"}),
+            serde_json::json!({"late": "openjd_redacted_env: K=hidden-value"}),
+            serde_json::json!({"late": "late hidden-value"}),
+            serde_json::json!({"exited": 0}),
+        ] {
+            s.responses.send(r).unwrap();
+        }
+        testing_logger::setup();
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let r = rt
+            .block_on(run_via_helper(
+                &mut s.helper,
+                &s.config,
+                &mut filter,
+                "s",
+                tx,
+                Some(&HelperRunGate::new()),
+                &Default::default(),
+            ))
+            .unwrap();
+        assert_eq!(pipe(&s), [Line::Run("work daemon".into())]);
+        assert_eq!(r.state, ActionState::Success);
+        assert_eq!(r.stdout, "line\n");
+        assert!(rx.try_recv().is_err(), "a late line's message was honored");
+        assert!(filter.redacted_values().contains("hidden-value"));
+        testing_logger::validate(|logs| {
+            let bodies: Vec<&str> = logs.iter().map(|l| l.body.as_str()).collect();
+            assert!(bodies.contains(&"openjd_fail: late"), "{bodies:?}");
+            assert!(bodies.contains(&"late ********"), "{bodies:?}");
+            assert!(
+                !bodies.iter().any(|b| b.contains("hidden-value")),
+                "{bodies:?}"
+            );
+        });
+
+        // With directives not echoed, a late directive is not logged, while
+        // a late plain line still is.
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.config.daemon_process = true;
+        for r in [
+            serde_json::json!({"late": "openjd_fail: quiet"}),
+            serde_json::json!({"late": "plain late"}),
+            serde_json::json!({"exited": 0}),
+        ] {
+            s.responses.send(r).unwrap();
+        }
+        testing_logger::setup();
+        let mut filter = crate::action_filter::ActionFilter::new("s", false, false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.block_on(run_via_helper(
+            &mut s.helper,
+            &s.config,
+            &mut filter,
+            "s",
+            tx,
+            Some(&HelperRunGate::new()),
+            &Default::default(),
+        ))
+        .unwrap();
+        testing_logger::validate(|logs| {
+            let bodies: Vec<&str> = logs.iter().map(|l| l.body.as_str()).collect();
+            assert!(bodies.contains(&"plain late"), "{bodies:?}");
+            assert!(!bodies.iter().any(|b| b.contains("quiet")), "{bodies:?}");
+        });
     }
 
     /// A timeout that fires when the command's exit is already queued
