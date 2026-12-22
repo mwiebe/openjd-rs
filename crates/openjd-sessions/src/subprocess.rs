@@ -211,6 +211,46 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
+/// The read at a daemon's exit (RFC 0014, Template Schemas §4.6 item 4
+/// case 2), once the rest of its process group is ended: each line that
+/// ends within the bytes `reader` already holds plus the `in_pipe` bytes
+/// counted waiting in the pipe, up to `max_lines` lines, is handed to `emit`,
+/// in order. A line those bytes end
+/// inside is left in `line`, unfinished, for [`drain_after_exit`], so it is
+/// never filtered as two lines (a value to redact split in two would leak
+/// its second part). Where the bytes in the pipe cannot be counted
+/// (`in_pipe` `None`), only lines that complete at once are taken, up to
+/// [`READY_AT_EXIT_FALLBACK_LINES`]. Returns whether the output closed (EOF
+/// or a read error).
+fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    line: &mut BoundedLine,
+    in_pipe: Option<usize>,
+    max_lines: usize,
+    emit: &mut impl FnMut(&mut BoundedLine),
+) -> bool {
+    let (mut budget, mut lines) = match in_pipe {
+        Some(n) => (reader.buffer().len().saturating_add(n), max_lines),
+        None => (usize::MAX, READY_AT_EXIT_FALLBACK_LINES),
+    };
+    while budget > 0 && lines > 0 {
+        // The bytes counted are already there, so each read completes at
+        // once; `unconstrained` keeps the task's cooperative budget from
+        // cutting it short.
+        let read = tokio::task::unconstrained(read_line_capped_upto(reader, line, budget));
+        match futures_util::FutureExt::now_or_never(read) {
+            Some(Ok(ReadUpTo::Eof)) | Some(Err(_)) => return true,
+            Some(Ok(ReadUpTo::Limit)) | None => return false,
+            Some(Ok(ReadUpTo::Line(n))) => {
+                budget = budget.saturating_sub(n);
+                lines -= 1;
+                emit(line);
+            }
+        }
+    }
+    false
+}
+
 /// Truncate a line to at most `LOG_LINE_MAX_LENGTH` bytes on a valid UTF-8 char boundary.
 pub(crate) fn truncate_line(line: &str) -> &str {
     if line.len() > LOG_LINE_MAX_LENGTH {
@@ -1525,34 +1565,10 @@ pub async fn run_subprocess(
                                 let in_pipe = pipe_bytes_waiting(stdout_fd);
                                 #[cfg(not(unix))]
                                 let in_pipe: Option<usize> = None;
-                                let (mut budget, mut lines) = match in_pipe {
-                                    Some(n) => (reader.buffer().len().saturating_add(n), READY_AT_EXIT_LINES),
-                                    None => (usize::MAX, READY_AT_EXIT_FALLBACK_LINES),
+                                let mut emit = |line: &mut BoundedLine| {
+                                    emit_line(line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                                 };
-                                while budget > 0 && lines > 0 {
-                                    // The bytes counted are already there, so each
-                                    // read completes at once; `unconstrained` keeps
-                                    // the task's cooperative budget from cutting it
-                                    // short.
-                                    let read = tokio::task::unconstrained(read_line_capped_upto(&mut reader, &mut pending_line, budget));
-                                    match futures_util::FutureExt::now_or_never(read) {
-                                        Some(Ok(ReadUpTo::Eof)) | Some(Err(_)) => {
-                                            stdout_done = true;
-                                            break;
-                                        }
-                                        // A line the counted bytes end inside is
-                                        // left whole for the drain, so it is never
-                                        // filtered as two lines (a value to redact
-                                        // split in two would leak its second part).
-                                        Some(Ok(ReadUpTo::Limit)) => break,
-                                        Some(Ok(ReadUpTo::Line(n))) => {
-                                            budget = budget.saturating_sub(n);
-                                            lines -= 1;
-                                            emit_line(&mut pending_line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
-                                        }
-                                        None => break,
-                                    }
-                                }
+                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, READY_AT_EXIT_LINES, &mut emit);
                                 if !stdout_done {
                                     let drain = tokio::spawn(drain_after_exit(
                                         reader,
@@ -2000,6 +2016,85 @@ mod tests {
                 .await
                 .unwrap(),
             ReadUpTo::Eof
+        );
+    }
+
+    /// What `read_at_exit` hands on from `reader` with `in_pipe` bytes
+    /// counted and at most `max_lines` lines: the lines, whether the output
+    /// closed, and the line left unfinished.
+    fn at_exit<R: tokio::io::AsyncRead + Unpin>(
+        reader: &mut BufReader<R>,
+        in_pipe: Option<usize>,
+        max_lines: usize,
+    ) -> (Vec<Vec<u8>>, bool, Vec<u8>) {
+        let mut line = BoundedLine::default();
+        let mut lines = Vec::new();
+        let closed = read_at_exit(reader, &mut line, in_pipe, max_lines, &mut |l| {
+            lines.push(taken(l))
+        });
+        (lines, closed, line.bytes().to_vec())
+    }
+
+    /// The bytes the reader already holds count with those in the pipe, and
+    /// no line past them is read: with "b\n" held and the 2 bytes "c\n"
+    /// counted, `b` and `c` are read and `d` is not.
+    #[tokio::test]
+    async fn read_at_exit_reads_the_held_and_the_counted_bytes_only() {
+        let input = b"a\nb\nc\nd\n";
+        let mut reader = BufReader::with_capacity(4, &input[..]);
+        let mut line = BoundedLine::default();
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(taken(&mut line), b"a");
+        assert_eq!(reader.buffer(), b"b\n");
+        assert_eq!(
+            at_exit(&mut reader, Some(2), 100),
+            (vec![b"b".to_vec(), b"c".to_vec()], false, Vec::new())
+        );
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(taken(&mut line), b"d");
+    }
+
+    /// At most `max_lines` lines are read, however many bytes are counted.
+    #[tokio::test]
+    async fn read_at_exit_stops_at_its_line_cap() {
+        let mut reader = BufReader::new(&b"a\nb\nc\n"[..]);
+        assert_eq!(
+            at_exit(&mut reader, Some(100), 2),
+            (vec![b"a".to_vec(), b"b".to_vec()], false, Vec::new())
+        );
+    }
+
+    /// A line the counted bytes end inside is left in `line` for the
+    /// drain; a line that ends at EOF within them is read, and EOF is
+    /// reported as closed.
+    #[tokio::test]
+    async fn read_at_exit_leaves_a_line_the_count_ends_inside() {
+        let mut reader = BufReader::new(&b"ab\ncdef\n"[..]);
+        assert_eq!(
+            at_exit(&mut reader, Some(5), 100),
+            (vec![b"ab".to_vec()], false, b"cd".to_vec())
+        );
+        let mut reader = BufReader::new(&b"x\ny"[..]);
+        assert_eq!(
+            at_exit(&mut reader, Some(10), 100),
+            (vec![b"x".to_vec(), b"y".to_vec()], true, Vec::new())
+        );
+    }
+
+    /// Without a count, only lines that complete at once are read, at most
+    /// `READY_AT_EXIT_FALLBACK_LINES`; a read that would wait stops it.
+    #[tokio::test]
+    async fn read_at_exit_without_a_count_takes_what_completes_at_once() {
+        let input = b"z\n".repeat(READY_AT_EXIT_FALLBACK_LINES + 8);
+        let mut reader = BufReader::new(&input[..]);
+        let (lines, closed, rest) = at_exit(&mut reader, None, READY_AT_EXIT_LINES);
+        assert_eq!(lines.len(), READY_AT_EXIT_FALLBACK_LINES);
+        assert!(!closed && rest.is_empty());
+        let (_writer, empty) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(empty);
+        assert_eq!(
+            at_exit(&mut reader, Some(5), 100),
+            (Vec::new(), false, Vec::new())
         );
     }
 

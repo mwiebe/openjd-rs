@@ -3844,6 +3844,98 @@ async fn an_openjd_fail_after_many_lines_is_the_reason() {
     }
 }
 
+/// The daemon `Fragile`: once `go` exists it writes `python` (a Python
+/// expression for the bytes) to its stdout in one `os.write`, after
+/// `setup` (Python statements, such as one that sets the pipe's size), and
+/// exits 1, with a `setsid` child holding the output open. It touches
+/// `written` just before it exits.
+fn exit_after_one_write(setup: &str, python: &str) -> openjd_model::job::Environment {
+    daemon_env(
+        "Fragile",
+        &format!(
+            "echo 'openjd_service_ready: up'; while [ ! -e go ]; do sleep 0.02; done; \
+             setsid sleep 3 & python3 -c \"import os, fcntl; {setup}; os.write(1, {python})\"; \
+             touch written; exit 1"
+        ),
+        serde_json::json!({ "type": "STDOUT" }),
+    )
+}
+
+/// The reason the daemon `Fragile` of [`exit_after_one_write`] failed for,
+/// with the runtime blocked across its write and its exit.
+async fn reason_after_one_write(setup: &str, python: &str) -> Option<DaemonState> {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let id = s
+        .enter_environment(
+            &exit_after_one_write(setup, python),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
+    std::fs::write(s.working_directory().join("go"), "").unwrap();
+    // Block this (current-thread) runtime until the daemon has written
+    // everything and is exiting, so that the exit and all its output wait
+    // together, and the reader may already hold part of the output.
+    let written = s.working_directory().join("written");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !written.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(written.exists(), "the daemon wrote its output");
+    std::thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let state = s.daemon_state(&id);
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+    state
+}
+
+/// §4.6 item 4 case 2: the runtime reads at least the first 65,536 bytes
+/// waiting at the exit. An `openjd_fail` that ends 65,520 bytes into the
+/// output, after 32,750 two-byte lines or 65,500 empty ones, is the reason:
+/// the count of the bytes waiting includes those the reader already holds,
+/// and an empty line is a line.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_openjd_fail_within_the_minimum_read_at_the_exit_is_the_reason() {
+    for lines in ["b'x\\n' * 32750", "b'\\n' * 65500"] {
+        assert_eq!(
+            reason_after_one_write("pass", &format!("{lines} + b'openjd_fail: broken\\n'")).await,
+            Some(DaemonState::Failed {
+                reason: "onDaemonRun reported openjd_fail: broken; 0 of 0 restart(s) used \
+                         (restartPolicy.maxRestarts)"
+                    .into()
+            }),
+            "{lines}"
+        );
+    }
+}
+
+/// The prototype reads at most 65,536 lines at the exit (beyond case 2's
+/// minimum, which 65,536 lines of one byte or more cover): with the pipe
+/// raised to 1 MiB, an `openjd_fail` after 200,000 empty lines is not read
+/// as the instance's own output, so the exit is the reason.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_exit_read_stops_at_its_line_cap() {
+    assert_eq!(
+        reason_after_one_write(
+            "fcntl.fcntl(1, 1031, 1 << 20)",
+            "b'\\n' * 200000 + b'openjd_fail: beyond\\n'"
+        )
+        .await,
+        Some(DaemonState::Failed {
+            reason: "onDaemonRun exited (exit code: 1); 0 of 0 restart(s) used \
+                     (restartPolicy.maxRestarts)"
+                .into()
+        })
+    );
+}
+
 /// An `openjd_fail` after 20,000 two-byte lines, all written before the
 /// exit (within a default 64 KB pipe), is the reason.
 #[tokio::test]

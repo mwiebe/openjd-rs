@@ -298,11 +298,14 @@ drain deadline that ends the loop afterwards still hands it on.
 
 A daemon's output (RFC 0014) is read the same way, so a daemon that writes without a
 newline, such as `\r` progress output for the whole Session, holds at most 64KB of it. At
-the daemon's exit the loop reads with `read_line_capped_upto`, which takes the same
-`BoundedLine` steps but consumes at most a given number of bytes, the ones counted waiting
-in the pipe: a line whose newline comes after them stays unfinished in the `BoundedLine` and
-goes to the drain, never cut in two (see [daemons.md](daemons.md)). With no limit it reads
-what `read_line_capped` reads (`read_line_capped_upto_matches_read_line_capped`).
+the daemon's exit, `read_at_exit` reads the bytes the `BufReader` holds plus those counted
+waiting in the pipe (`FIONREAD`), at most 65,536 lines, with `read_line_capped_upto`, which
+takes the same `BoundedLine` steps but consumes at most a given number of bytes: a line whose
+newline comes after them stays unfinished in the `BoundedLine` and goes to the drain, never
+cut in two, and a line longer than 64KB within them is read to its newline and keeps its
+first 64KB (see [daemons.md](daemons.md); `read_at_exit_*`). With no limit
+`read_line_capped_upto` reads what `read_line_capped` reads
+(`read_line_capped_upto_matches_read_line_capped`).
 
 ### Decoding Undecodable Output Bytes
 
