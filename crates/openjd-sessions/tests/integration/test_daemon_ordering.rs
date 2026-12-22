@@ -252,7 +252,12 @@ fn session_with_token(root: &TempDir, token: CancellationToken) -> Session {
         path_mapping_rules: None,
         retain_working_dir: false,
         callback: None,
-        os_env_vars: None,
+        // Marks every process the Session starts, for the reaper
+        // (`orphans`), as the Service tests' Sessions do.
+        os_env_vars: Some(std::collections::HashMap::from([(
+            crate::orphans::TOKEN_VAR.to_string(),
+            crate::orphans::run_token().to_string(),
+        )])),
         user: None,
         profile: None,
         cancel_token: Some(token),
