@@ -1796,7 +1796,9 @@ Job Environment, Step Environment and Environment Template `environment`:
   `TCP_CONNECT` check's `ports` not empty, at most 10 entries (`must not contain more than 10
   elements.`, the Environment's own limit), no name twice (`duplicate port name '<name>'.` on
   the repeat), and naming only declared TCP ports, and a `STDOUT` check's `failureThreshold`
-  only with `healthIntervalSeconds`. The messages, and the bounds on them, are a Service's (see
+  only with `healthIntervalSeconds` (as written here; job creation also rejects one beside an
+  interval that resolves to `null`, as for a Service: job-creation.md "Resolved-value checks on
+  carried-forward fields"). The messages, and the bounds on them, are a Service's (see
   "Health-check consistency" and "Bounded `ports` errors" in pass 12): each echoed name is
   shortened to 64 characters, the declared ports are listed once with
   `helpers::capped_name_list` (or "no ports are declared"), and after ten errors of one kind the

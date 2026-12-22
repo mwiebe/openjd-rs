@@ -621,6 +621,7 @@ re-run on the result:
 | deferred cancelation `mode` (FB1) | `TERMINATE` / `NOTIFY_THEN_TERMINATE`; `null` = unset (spec-mandated) |
 | a daemon's `healthCheck` numbers (ENV_DAEMON) | coerced integer > 0; `null` = the default (spec-mandated, Template Schemas §4.6 constraint 5) |
 | a daemon's `restartPolicy.maxRestarts` (ENV_DAEMON) | coerced integer >= 0; `null` = 0 (spec-mandated) |
+| a daemon's `STDOUT` `failureThreshold` beside its `healthIntervalSeconds` (ENV_DAEMON) | a threshold that resolves to a number beside an interval that resolves to `null` (not provided, §9.5.1) is `a STDOUT health check gives failureThreshold only together with healthIntervalSeconds; …` at `healthCheck -> failureThreshold`, as `instantiate_service` reports it for a Service (Template Schemas §4.6 item 2 reads §9.4 item 6); a field that fails its own row adds nothing. Job creation only (`check_daemon_stdout_threshold`); pass 8 checks the pair as written |
 
 The three FB1 rows run through the same helper pass 8 uses
 (`validate_action_timing_fs`, with `TIMEOUT_CONSTRAINT`,
