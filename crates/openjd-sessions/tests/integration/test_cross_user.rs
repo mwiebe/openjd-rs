@@ -2059,9 +2059,9 @@ fn process_is_live(pid: u32) -> bool {
 /// The child role of
 /// [`test_cross_user_helper_does_not_spin_after_session_process_killed`]:
 /// runs one action through the helper that writes the helper's PID (the
-/// action's parent) to the file the parent names, then sleeps 6 s. The
-/// parent kills this process with SIGKILL during the sleep. When the parent
-/// did not start it, it does nothing.
+/// action's parent) to the file the parent names, sleeps 6 s, then writes
+/// `finished` next to it. The parent kills this process with SIGKILL during
+/// the sleep. When the parent did not start it, it does nothing.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn cross_user_helper_stdin_eof_child_role() {
@@ -2069,9 +2069,11 @@ async fn cross_user_helper_stdin_eof_child_role() {
         return;
     };
     let mut session = make_session(require_target_user());
+    let pid_file = PathBuf::from(pid_file);
     let script = format!(
-        "echo $PPID > '{}'; sleep 6",
-        PathBuf::from(pid_file).display()
+        "echo $PPID > '{}'; sleep 6; echo done > '{}'",
+        pid_file.display(),
+        pid_file.with_file_name("finished").display()
     );
     let args = ["-c".to_string(), script];
     let _ = session
@@ -2161,4 +2163,8 @@ async fn test_cross_user_helper_does_not_spin_after_session_process_killed() {
         "the helper used {used:?} of CPU in 2 s with its stdin closed"
     );
     assert!(exited, "the helper must exit after its action ends");
+    assert!(
+        dir.path().join("finished").exists(),
+        "the action must run to its end after its session is killed"
+    );
 }
