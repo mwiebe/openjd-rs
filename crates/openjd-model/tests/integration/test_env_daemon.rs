@@ -2017,3 +2017,194 @@ environment:
         "{err}"
     );
 }
+
+/// Template Schemas §9.4 item 6 with §9.5.1, through §4.6 item 2: a
+/// daemon's `STDOUT` `healthIntervalSeconds` that resolves to `null` is not
+/// provided, so a `failureThreshold` beside it that resolves to a number is
+/// rejected when the Job is created, with template validation's message for
+/// an absent interval, as for a Service. Template validation accepts the
+/// template, since it can check only the fields as written. Checked for a
+/// Step Environment, a Job Environment and an attached Environment
+/// Template's Environment.
+#[test]
+fn a_daemon_stdout_failure_threshold_is_rejected_when_the_interval_resolves_to_null() {
+    const MESSAGE: &str = "a STDOUT health check gives failureThreshold only together with \
+                           healthIntervalSeconds; without a heartbeat interval there is no probe \
+                           for it to count.";
+    let check = |interval: &str, threshold: &str| {
+        format!(
+            "healthCheck: {{ type: STDOUT, healthIntervalSeconds: '{interval}', \
+             failureThreshold: '{threshold}' }}"
+        )
+    };
+    let params = |hb: i64, ft: i64| {
+        format!(
+            "parameterDefinitions:\n- {{ name: HB, type: INT, default: {hb} }}\n\
+             - {{ name: FT, type: INT, default: {ft} }}\n"
+        )
+    };
+    let interval = "{{ Param.HB if Param.HB > 0 else null }}";
+    let threshold = "{{ Param.FT if Param.FT > 0 else null }}";
+    let step_env = |hb: i64, ft: i64, threshold: &str| {
+        format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_DAEMON]
+name: J
+{}steps:
+- name: S
+  stepEnvironments:
+  - name: D
+    {}
+    script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+  script: {{ actions: {{ onRun: {{ command: run }} }} }}
+",
+            params(hb, ft),
+            check(interval, threshold)
+        )
+    };
+    let job_env = |hb: i64, ft: i64| {
+        format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_DAEMON]
+name: J
+{}jobEnvironments:
+- name: D
+  {}
+  script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+steps:
+- name: S
+  script: {{ actions: {{ onRun: {{ command: run }} }} }}
+",
+            params(hb, ft),
+            check(interval, threshold)
+        )
+    };
+    let attached = |hb: i64, ft: i64| {
+        format!(
+            "specificationVersion: environment-2023-09
+extensions: [EXPR, ENV_DAEMON]
+{}environment:
+  name: D
+  {}
+  script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+",
+            params(hb, ft),
+            check(interval, threshold)
+        )
+    };
+    let step_path = "steps[0] -> stepEnvironments[0] -> healthCheck -> failureThreshold";
+    let rejected = |result: Result<openjd_model::job::Job, String>, path: &str| {
+        let err = result.expect_err("expected the threshold to be rejected");
+        assert!(
+            err.contains(&format!("{path}:\n\t{MESSAGE}")),
+            "missing the threshold error in:\n{err}"
+        );
+        assert_eq!(err.matches(MESSAGE).count(), 1, "{err}");
+    };
+
+    // A threshold that resolves to a number beside an interval that
+    // resolves to `null`.
+    rejected(create(&step_env(0, 3, threshold)), step_path);
+    rejected(
+        create(&job_env(0, 3)),
+        "jobEnvironments[0] -> healthCheck -> failureThreshold",
+    );
+    rejected(
+        create_attached(
+            &step_env_job("EXPR", "variables: { A: b }"),
+            &[&attached(0, 3)],
+        ),
+        "EnvironmentTemplate[0] -> environment -> healthCheck -> failureThreshold",
+    );
+    // A literal threshold counts as a number too.
+    rejected(create(&step_env(0, 0, "3")), step_path);
+    // An interval that resolves to a number keeps the threshold.
+    let job = create(&step_env(5, 3, threshold)).unwrap();
+    let env = &job.steps[0].step_environments.as_ref().unwrap()[0];
+    assert!(env.health_check.is_some());
+    create(&job_env(5, 3)).unwrap();
+    create_attached(
+        &step_env_job("EXPR", "variables: { A: b }"),
+        &[&attached(5, 3)],
+    )
+    .unwrap();
+    // A threshold that resolves to `null` is not provided either, so beside
+    // a `null` interval nothing is given.
+    create(&step_env(0, 0, threshold)).unwrap();
+    create(&job_env(0, 0)).unwrap();
+    create_attached(
+        &step_env_job("EXPR", "variables: { A: b }"),
+        &[&attached(0, 0)],
+    )
+    .unwrap();
+    // An interval that fails its own check has its own error, and the
+    // threshold adds none.
+    let err = create(&step_env(-1, 3, threshold).replace(
+        "Param.HB if Param.HB > 0 else null",
+        "Param.HB if Param.HB != 0 else null",
+    ))
+    .unwrap_err();
+    assert!(
+        err.contains("steps[0] -> stepEnvironments[0] -> healthCheck -> healthIntervalSeconds:\n\tmust be > 0."),
+        "{err}"
+    );
+    assert!(!err.contains(MESSAGE), "{err}");
+    // A threshold that fails its own check adds no second error.
+    let err = create(&step_env(0, -2, threshold).replace(
+        "Param.FT if Param.FT > 0 else null",
+        "Param.FT if Param.FT != 0 else null",
+    ))
+    .unwrap_err();
+    assert!(
+        err.contains(
+            "steps[0] -> stepEnvironments[0] -> healthCheck -> failureThreshold:\n\tmust be > 0."
+        ),
+        "{err}"
+    );
+    assert!(!err.contains(MESSAGE), "{err}");
+    // An interval that is `null` whatever the parameters passes template
+    // validation (which checks only the fields as written) and is
+    // rejected when the Job is created.
+    let static_null = step_env(0, 3, "3").replace(interval, "{{ null }}");
+    expect_job_ok(&static_null);
+    rejected(create(&static_null), step_path);
+}
+
+/// Template validation of an Environment Template rejects a daemon's
+/// `STDOUT` `failureThreshold` given without `healthIntervalSeconds`, as it
+/// does in a Job Template ([`health_check_numbers_and_stdout_rules`]).
+#[test]
+fn an_environment_template_daemon_gives_failure_threshold_only_with_an_interval() {
+    let et = |check: &str| {
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09
+extensions: [EXPR, ENV_DAEMON]
+environment:
+  name: D
+  healthCheck: {check}
+  script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+"
+        ))
+    };
+    let err = decode_environment_template(
+        et("{ type: STDOUT, failureThreshold: 2 }"),
+        Some(DAEMON_EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(
+            "environment -> healthCheck -> failureThreshold:\n\ta STDOUT health check gives \
+             failureThreshold only together with healthIntervalSeconds; without a heartbeat \
+             interval there is no probe for it to count."
+        ),
+        "{err}"
+    );
+    decode_environment_template(
+        et("{ type: STDOUT, healthIntervalSeconds: 5, failureThreshold: 2 }"),
+        Some(DAEMON_EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+}
