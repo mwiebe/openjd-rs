@@ -1178,6 +1178,8 @@ fn owner_probe(
     ready: bool,
     request_tx: Option<&mpsc::UnboundedSender<ProbeRequest>>,
 ) -> ProbeFuture {
+    #[cfg(test)]
+    LAST_OWNER_PROBE_READY.set(Some(ready));
     let probe = start_probe(plan, ready, request_tx);
     if !matches!(plan.probe, ProbePlan::TcpConnect { .. }) {
         return probe;
@@ -1189,6 +1191,14 @@ fn owner_probe(
             ProbeResult::Failed(format!("the probe task ended without a result: {e}"))
         })
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The phase (`ready`) the last [`owner_probe`] on this thread was
+    /// started with, for the tests.
+    static LAST_OWNER_PROBE_READY: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// A task that is aborted when its handle is dropped.
@@ -1279,14 +1289,24 @@ impl DaemonOwner {
         }
     }
 
-    /// Start a probe of the current instance ([`owner_probe`]): a health
-    /// probe once its health check has made it READY, a readiness probe
-    /// before, so that a `TCP_CONNECT` probe is bounded by the daemon's
-    /// `healthIntervalSeconds` or `readinessIntervalSeconds` (Template
-    /// Schemas §9.4 item 1), as a Service's probe is by `tracker.is_ready()`.
+    /// Whether a probe started now is a health probe: once the health check
+    /// has made the instance READY, whatever the count of failed probes
+    /// below `failureThreshold`, and not before. It picks a `TCP_CONNECT`
+    /// probe's bound, the daemon's `healthIntervalSeconds` or
+    /// `readinessIntervalSeconds` (Template Schemas §9.4 item 1), as
+    /// `tracker.is_ready()` does for a Service's probe.
+    fn probe_ready(&self) -> bool {
+        matches!(self.health, HealthPhase::Ready { .. })
+    }
+
+    /// Start a probe of the current instance ([`owner_probe`]) in the phase
+    /// [`Self::probe_ready`] gives.
     fn start_probe(&self) -> ProbeFuture {
-        let ready = matches!(self.health, HealthPhase::Ready { .. });
-        owner_probe(&self.spec.plan, ready, self.request_tx.as_ref())
+        owner_probe(
+            &self.spec.plan,
+            self.probe_ready(),
+            self.request_tx.as_ref(),
+        )
     }
 
     fn log_tag(&self) -> LogTag<'_> {
@@ -3114,6 +3134,62 @@ mod tests {
                 targets: vec![("main".into(), "127.0.0.1".into(), port)],
                 readiness_interval: Duration::from_secs(1),
             }
+        }
+
+        /// Template Schemas §9.4 item 1: each probe the owner starts, at a
+        /// `ProbeDue` or at `Act::StartProbing`, gets the phase from the
+        /// owner's own state, so a `TCP_CONNECT` probe is bounded by
+        /// `readinessIntervalSeconds` (3 s) before READY and by
+        /// `healthIntervalSeconds` (7 s) once READY, also after a failed
+        /// probe below `failureThreshold` (2), and by the readiness interval
+        /// again for the next instance. The test reads the phase each start
+        /// passed to `owner_probe` (on the test's thread: the test is on a
+        /// current-thread runtime). The probes target a port that refuses.
+        #[tokio::test]
+        async fn each_probe_start_gets_the_phase_from_the_owner_s_state() {
+            let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+            reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let port = reserved.local_addr().unwrap().port();
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner_with(
+                &session,
+                1,
+                ProbePlan::TcpConnect {
+                    targets: vec![("main".into(), "127.0.0.1".into(), port)],
+                    readiness_interval: Duration::from_secs(3),
+                },
+            );
+            owner.spec.plan.health_interval = Some(Duration::from_secs(7));
+            owner.spec.plan.failure_threshold = 2;
+            // The bound of the probe the owner started last.
+            let started = |owner: &DaemonOwner| {
+                let ready = LAST_OWNER_PROBE_READY.take().expect("a probe started");
+                crate::service_session::tcp_probe_bound(&owner.spec.plan, ready)
+            };
+            // Before READY.
+            owner.act(Act::StartProbing);
+            assert_eq!(started(&owner), Duration::from_secs(3));
+            owner.step(&tx, Raw::ProbeDue);
+            assert_eq!(started(&owner), Duration::from_secs(3));
+            // READY.
+            owner.step(&tx, Raw::Probe(ProbeResult::Ok));
+            assert_eq!(owner.core.phase, Phase::Ready);
+            owner.step(&tx, Raw::ProbeDue);
+            assert_eq!(started(&owner), Duration::from_secs(7));
+            // READY after a failed probe below the threshold.
+            owner.step(&tx, Raw::Probe(ProbeResult::Failed("refused".into())));
+            assert_eq!(owner.core.phase, Phase::Ready);
+            assert_eq!(owner.health, HealthPhase::Ready { failed_probes: 1 });
+            owner.step(&tx, Raw::ProbeDue);
+            assert_eq!(started(&owner), Duration::from_secs(7));
+            // The next instance (a relaunch in place, the instance having
+            // been READY), once its process has spawned, as `spawn_reader`
+            // leaves the owner.
+            assert_eq!(exit(&mut owner, &tx, 1), Phase::Paused);
+            owner.health = HealthPhase::Pending;
+            owner.act(Act::StartProbing);
+            assert_eq!(started(&owner), Duration::from_secs(3));
         }
 
         /// A step that stops probing twice, a stop after `kill_now` (which

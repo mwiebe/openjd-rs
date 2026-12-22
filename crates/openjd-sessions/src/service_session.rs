@@ -2621,7 +2621,7 @@ pub(crate) type ProbeFuture =
 /// without validation can carry an interval of 0, and a zero bound can
 /// abandon a probe before a hostname target resolves. `Duration::ZERO` for
 /// a plan of another type, which has no such probe.
-fn tcp_probe_bound(plan: &HealthPlan, ready: bool) -> Duration {
+pub(crate) fn tcp_probe_bound(plan: &HealthPlan, ready: bool) -> Duration {
     let ProbePlan::TcpConnect {
         readiness_interval, ..
     } = &plan.probe

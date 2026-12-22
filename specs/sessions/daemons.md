@@ -60,9 +60,17 @@ The code is in two places:
    - a `TCP_CONNECT` check's targets: each named TCP port, or every TCP port when none is
      named, on `127.0.0.1` with its allocated number. A named port that is not a TCP port of
      the Environment, or no TCP port at all (the probe would succeed without connecting), fails
-     the action. The probe is a Service's (`service_session::tcp_probe`), so it has the same
-     time bound: 1 s per connection, not the phase's interval that Template Schemas §9.4 item 1
-     gives the whole probe (`specs/service-extension-status.md` "Gaps");
+     the action. The probe is a Service's (`service_session::start_probe`, through the owner's
+     `owner_probe`), so it has the same time bound: its connections are made at once, and the
+     probe as a whole is abandoned when they have not all succeeded within the daemon's own
+     `readinessIntervalSeconds` of its start before READY, or `healthIntervalSeconds` after
+     (Template Schemas §9.4 item 1; `tcp_probe_bound`). There is no bound per connection
+     (`specs/sessions/service-session.md` "Health"). The phase is the one the probe starts in:
+     `DaemonOwner::start_probe` passes `probe_ready`, which is true when the owner's health phase
+     is READY, whatever the count of failed probes below `failureThreshold` (unit test
+     `daemon::tests::owner::each_probe_start_gets_the_phase_from_the_owner_s_state`). `tcp_probe_bound`'s 1 s floor never
+     applies to a daemon, whose intervals are at least 1 s (a smaller value fails the action,
+     above);
    - the actions. Unwrapped, `onDaemonRun` and `onDaemonHealthCheck` run in the Environment's
      own scope, with its `let` evaluated and its embedded files written once
      (`build_wrapped_inner_scope`), shared by every instance (item 8, rule 1). When a
@@ -406,7 +414,9 @@ allocation until its Environment's `onExit` has run.
 
 1. the gate for a `STDOUT` daemon, its closing while a READY daemon fails and relaunches, and
    two daemons' order;
-2. port allocation and `TCP_CONNECT`, 10 ports and a check that names all 10, and the
+2. port allocation and `TCP_CONNECT`, a `TCP_CONNECT` probe bounded by the readiness interval
+   before READY and by the health interval after, also after a failed probe below the
+   threshold (Linux), 10 ports and a check that names all 10, and the
    refusals of an Environment that did not come from job creation (empty, too many or
    duplicate ports, a name that is not an identifier, a check with no TCP port, a check that
    gives no, more than 10 or a repeated port name, COMMAND without `onDaemonHealthCheck`, a

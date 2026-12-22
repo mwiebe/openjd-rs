@@ -3055,6 +3055,248 @@ async fn a_tcp_probe_due_after_the_exit_is_not_started() {
     s.cleanup();
 }
 
+/// A listener for the daemon's port that a `TCP_CONNECT` probe can connect
+/// to only after more than 1 s. Run by the Environment's onEnter, in a group
+/// of its own, as `python3 <script> <port> <mode> <delay> [<gap>]`.
+///
+/// 1. It binds the port with an accept queue of one, writes its pid to
+///    `listener.pid` beside the script, and writes `listening`.
+/// 2. In mode `health` it accepts one connection, the probe that makes the
+///    daemon READY, then closes the port, so that the next probe is refused,
+///    and binds it again `gap` seconds later.
+/// 3. It fills the queue with connections of its own until one hangs (Linux
+///    drops its SYN), closes that one, and writes `filled`. If none hangs it
+///    exits 1 without writing `filled`.
+/// 4. In mode `ready` it waits for the daemon to write `launched`.
+/// 5. It frees the queue `delay` seconds later: a probe's pending connection
+///    completes on its next SYN retransmit after the free (Linux retransmits
+///    a SYN after 1 s, then at gaps of 1 or 2 s for the first few). It writes
+///    to `late.txt` how many connections beyond its own it accepted after
+///    the free, and exits 40 s after it.
+#[cfg(target_os = "linux")]
+const SLOW_LISTENER: &str = r#"import os, socket, sys, time
+port, mode, delay = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
+def listen():
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port))
+    s.listen(0)
+    return s
+s = listen()
+open(os.path.join(os.path.dirname(sys.argv[0]), "listener.pid"), "w").write(str(os.getpid()))
+open("listening", "w").close()
+if mode == "health":
+    s.accept()[0].close()
+    s.close()
+    time.sleep(float(sys.argv[4]))
+    s = listen()
+held, hung = [], False
+for _ in range(8):
+    c = socket.socket()
+    c.settimeout(0.3)
+    try:
+        c.connect(("127.0.0.1", port))
+    except OSError:
+        c.close()
+        hung = True
+        break
+    held.append(c)
+if not hung:
+    sys.exit(1)
+open("filled", "w").close()
+if mode == "ready":
+    for _ in range(200):
+        if os.path.exists("launched"):
+            break
+        time.sleep(0.05)
+time.sleep(delay)
+s.settimeout(0.2)
+late, end = 0, time.time() + 40
+while time.time() < end:
+    try:
+        s.accept()[0].close()
+    except socket.timeout:
+        continue
+    late += 1
+    open("late.txt", "w").write(str(late - len(held)))
+"#;
+
+/// A daemon (`sleep 600`, which first writes `launched`) whose port is
+/// held by [`SLOW_LISTENER`], started by onEnter with `args`, which returns
+/// once the listener has written `wait_for`.
+#[cfg(target_os = "linux")]
+fn slow_listener_env(
+    script: &std::path::Path,
+    args: &str,
+    wait_for: &str,
+    health_check: serde_json::Value,
+) -> Environment {
+    with_actions(
+        with_ports(
+            daemon_env("Slow", "touch launched; exec sleep 600", health_check),
+            serde_json::json!([{ "name": "main" }]),
+        ),
+        |a| {
+            a.on_enter = Some(action(&format!(
+                "setsid python3 '{}' {{{{ Env.Port.main }}}} {args} >/dev/null 2>&1 < /dev/null & \
+                 for _ in $(seq 100); do [ -e {wait_for} ] && exit 0; sleep 0.1; done; exit 1",
+                script.display()
+            )))
+        },
+    )
+}
+
+/// Kills a [`SLOW_LISTENER`] by the pid it wrote to the given file, when
+/// dropped, so that a failed test does not leave it running.
+#[cfg(target_os = "linux")]
+struct SlowListener(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Drop for SlowListener {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(&self.0)
+            .unwrap_or_default()
+            .trim()
+            .parse::<i32>()
+        {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+}
+
+/// How many probe connections the [`SLOW_LISTENER`] accepted after it freed
+/// its queue, once it had filled it.
+#[cfg(target_os = "linux")]
+fn late_probes(s: &Session) -> i64 {
+    assert!(
+        s.working_directory().join("filled").exists(),
+        "the listener did not fill its queue"
+    );
+    read(s, "late.txt").trim().parse().unwrap_or(0)
+}
+
+/// Template Schemas §9.4 item 1, a daemon's `TCP_CONNECT` probe before READY
+/// is bounded by its own `readinessIntervalSeconds` (6 s), as a Service's is,
+/// not by 1 s per connection nor by `healthIntervalSeconds` (2 s). The
+/// listener's queue is full before the daemon launches, so the first probe,
+/// which runs at launch, hangs until the listener frees the queue 2.5 s
+/// after the daemon has started: 0.5 s after a 2 s bound would have ended
+/// the probe, and before the SYN retransmit at about 3 s (at 2 and 3 s on
+/// a kernel with linear SYN timeouts, at 3 s on one without), on which the
+/// connection completes. A later start only moves the free later after the
+/// probe began. With `readinessTimeoutSeconds` 5, a probe abandoned after 1
+/// or 2 s would be followed by the next only at 7 or 8 s, after the
+/// deadline, so the daemon would be FAILED.
+///
+/// This is end-to-end evidence, and its power depends on timing; the unit
+/// test `daemon::tests::owner::each_probe_start_gets_the_phase_from_the_owner_s_state`
+/// pins the phase without sockets. Measured on a Linux host with linear SYN
+/// timeouts: the probe connects about 3.1 s after the launch, 1.9 s before
+/// the deadline, and a 2 s bound is caught unless the runtime stalls for
+/// more than about 1 s just before it ends (0.5 s between that bound and
+/// the free, plus the retransmit after it).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_daemon_tcp_probe_before_ready_is_bounded_by_its_readiness_interval() {
+    let root = TempDir::new().unwrap();
+    let scripts = TempDir::new().unwrap();
+    let script = scripts.path().join("listener.py");
+    std::fs::write(&script, SLOW_LISTENER).unwrap();
+    let mut s = session(&root);
+    let _listener = SlowListener(scripts.path().join("listener.pid"));
+    // The daemon launches once the queue is full.
+    let env = slow_listener_env(
+        &script,
+        "ready 2.5",
+        "filled",
+        serde_json::json!({
+            "type": "TCP_CONNECT",
+            "readinessIntervalSeconds": 6,
+            "readinessTimeoutSeconds": 5,
+            "healthIntervalSeconds": 2
+        }),
+    );
+    let started = Instant::now();
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    let (state, _) = task(&mut s, "true").await;
+    let elapsed = started.elapsed();
+    assert_eq!(state, ActionState::Success);
+    assert_eq!(s.daemon_state(&id), Some(DaemonState::Ready));
+    assert!(late_probes(&s) >= 1, "no probe connected after the free");
+    assert!(elapsed > Duration::from_secs(2), "{elapsed:?}");
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+}
+
+/// Template Schemas §9.4 item 1, a daemon's `TCP_CONNECT` probe after READY
+/// is bounded by its own `healthIntervalSeconds` (6 s), including a probe
+/// that follows a failed one below `failureThreshold` (2). The first probe
+/// makes the daemon READY. The listener then closes the port, so the health
+/// probe at about 6 s is refused (1 of 2); it binds the port again and fills
+/// its queue at about 9.3 s, and frees it at about 13.8 s, so the health probe
+/// that starts at about 12 s connects on a SYN retransmit after the free, by
+/// about 15 s, within its 6 s bound. A probe abandoned after
+/// 1 s, the readiness interval, would be the second failure, and the daemon
+/// would be FAILED at about 13 s, canceling the Task that spans it.
+///
+/// This is end-to-end evidence, and its power depends on timing; the unit
+/// test `daemon::tests::owner::each_probe_start_gets_the_phase_from_the_owner_s_state`
+/// pins the phase without sockets. Measured on a Linux host with linear SYN
+/// timeouts: the free came at about 13.9 s and the probe connected at about
+/// 14.1 s, 3.9 s before its bound ends; a 1 s bound is caught unless the
+/// owner falls about 1.7 s behind the listener.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_daemon_tcp_health_probe_is_bounded_by_its_health_interval() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let scripts = TempDir::new().unwrap();
+    let script = scripts.path().join("listener.py");
+    std::fs::write(&script, SLOW_LISTENER).unwrap();
+    let mut s = session(&root);
+    let _listener = SlowListener(scripts.path().join("listener.pid"));
+    let env = slow_listener_env(
+        &script,
+        "health 4.5 9",
+        "listening",
+        serde_json::json!({
+            "type": "TCP_CONNECT",
+            "readinessIntervalSeconds": 1,
+            "readinessTimeoutSeconds": 10,
+            "healthIntervalSeconds": 6,
+            "failureThreshold": 2
+        }),
+    );
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    let (state, _) = task(&mut s, "sleep 17").await;
+    assert_eq!(state, ActionState::Success);
+    assert_eq!(s.daemon_state(&id), Some(DaemonState::Ready));
+    assert!(
+        late_probes(&s) >= 1,
+        "no health probe connected after the free"
+    );
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+    testing_logger::validate(|logs| {
+        let refused: Vec<&str> = logs
+            .iter()
+            .map(|l| l.body.as_str())
+            .filter(|b| b.contains("health probe failed (1 of 2): TCP connect to port 'main'"))
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].contains("failed: "), "{refused:?}");
+    });
+}
+
 /// §4.6 item 6: once `exit_environment` begins to stop a READY daemon,
 /// its health check is not run again while the daemon takes its notify
 /// period to exit.
@@ -4082,6 +4324,7 @@ async fn an_openjd_fail_after_many_lines_is_the_reason() {
 /// exits 1, with a `setsid` child holding the output open. It touches
 /// `written` just before it exits, only when the write succeeded, so a
 /// failed setup or write fails the test's wait rather than passing it.
+#[cfg(target_os = "linux")]
 fn exit_after_one_write(setup: &str, python: &str) -> openjd_model::job::Environment {
     daemon_env(
         "Fragile",
@@ -4096,6 +4339,7 @@ fn exit_after_one_write(setup: &str, python: &str) -> openjd_model::job::Environ
 
 /// The reason the daemon `Fragile` of [`exit_after_one_write`] failed for,
 /// with the runtime blocked across its write and its exit.
+#[cfg(target_os = "linux")]
 async fn reason_after_one_write(setup: &str, python: &str) -> Option<DaemonState> {
     let root = TempDir::new().unwrap();
     let mut s = session(&root);
