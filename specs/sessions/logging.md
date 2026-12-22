@@ -161,14 +161,21 @@ tracker hold): the health-check description, the ignored-message notices, the
 READY, UNHEALTHY, readiness-timeout and exited-before-READY verdicts, the
 cancels it makes and `onRun`'s exit. So in a tagged Service Session every action's records, including the
 `Action failed to run: …` record of an action that cannot be started, and the
-runtime's own records carry the tag. Records logged with `session_log!` or a plain
+runtime's own records carry the tag. The daemon runtime (RFC 0014) does the same in any
+tagged Session: every record of a daemon's owner (`Launching …`, the probe results and
+verdicts, `… exited`, `… is FAILED: …`, the relaunch and re-entry notices, a launch that
+could not be made, and the cancel of the running action a FAILED daemon makes) carries the
+Session's tag before the daemon's own `[<Environment> <action>]` tag, and the daemon
+records the Session logs (`Environment '<name>' daemon ports: …`, `Waiting for … to be
+READY`, the gate's cancels, `Entering Environment '<name>' again …`) carry the Session's
+tag alone. Records logged with `session_log!` or a plain
 `log::warn!` do not, as in a Task Session: those the underlying `Session` logs
 about itself, such as its initialization records (library version, platform,
 architecture, `Initializing Open Job Description Session: …` and its two
 directories), its embedded-file records (`Writing embedded files for … to disk.`,
 `Reusing embedded file paths for … scope.`, `Writing: …`, `Contents:`),
-`Deleting working directory: …` and the warning that an exiting Environment's
-symbol table could not be built; the action filter's
+`Deleting working directory: …`, the `Cleaning up with N daemon(s) …` warning, and the
+warning that an exiting Environment's symbol table could not be built; the action filter's
 `Malformed openjd_redacted_env command: …` notice; and the operator warnings
 (below), such as that a `ServiceSession` or a `Session` was dropped without
 `end()` or `cleanup()`.

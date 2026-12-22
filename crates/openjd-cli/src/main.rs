@@ -108,7 +108,9 @@ fn shows_tagged_record(
 /// Whether `text`, a record attributed to `tag`, is a health probe result
 /// of [`shows_tagged_record`]: once the record's own prefix
 /// ([`LogTag::prefix`], from its `openjd_session_tag` and `openjd_action`
-/// fields) is removed, `Service '<name>' ` followed by one of
+/// fields) is removed, `Service '<name>' `, or for a daemon (RFC 0014)
+/// `Environment '<Environment>' daemon ` where the record's action tag is
+/// `<Environment> onDaemonRun`, followed by one of
 ///
 /// - `health probe ok`, alone or with `; failure count reset from <n>`;
 /// - `health probe failed (<n> of <m>): …`;
@@ -127,11 +129,19 @@ fn is_probe_result(text: &str, tag: LogTag<'_>) -> bool {
     let Some(message) = text.strip_prefix(tag.prefix().as_str()) else {
         return false;
     };
-    let Some(after_name) = message
+    let after_service = message
         .strip_prefix("Service '")
         .and_then(|rest| rest.split_once('\''))
-        .and_then(|(_name, rest)| rest.strip_prefix(' '))
-    else {
+        .and_then(|(_name, rest)| rest.strip_prefix(' '));
+    // A daemon's subject (`daemon_subject` in openjd-sessions' daemon.rs)
+    // names its Environment, which the record's action tag also names
+    // (`daemon_action_tag`), so the subject is matched whole rather than
+    // split at a `'` the name may hold.
+    let after_daemon = || {
+        let environment = tag.action?.strip_suffix(" onDaemonRun")?;
+        message.strip_prefix(format!("Environment '{environment}' daemon ").as_str())
+    };
+    let Some(after_name) = after_service.or_else(after_daemon) else {
         return false;
     };
     after_name == "health probe ok"
@@ -460,5 +470,68 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A daemon (RFC 0014) in a Service Session: its probe results carry
+    /// the Session's tag and the daemon's `[<Environment> onDaemonRun]`
+    /// tag, and the subject `Environment '<Environment>' daemon ` names the
+    /// Environment the action tag names, even when that name holds `'` or
+    /// a probe phrase. The daemon's READY and UNHEALTHY records, a subject
+    /// naming another Environment, another action's tag, and no action tag
+    /// are not probe results.
+    #[test]
+    fn a_daemons_probe_results_are_shown_with_verbose() {
+        let pc = log::kv::Value::from(32u64);
+        let record = |tag: &str, action: &str, body: &str, verbose: bool| {
+            let text = format!("[{tag}] [{action}] {body}");
+            let kvs = [
+                ("openjd_log_content", pc.clone()),
+                ("openjd_session_tag", log::kv::Value::from(tag)),
+                ("openjd_action", log::kv::Value::from(action)),
+            ];
+            (text.clone(), shown(&text, &kvs, verbose))
+        };
+        for tag in TAGS {
+            for env in ["Helper", "it's ] [x] y", "E' daemon health probe ok"] {
+                let action = format!("{env} onDaemonRun");
+                let subject = format!("Environment '{env}' daemon");
+                for probe in [
+                    "health probe ok",
+                    "health probe ok; failure count reset from 2",
+                    "health probe failed (1 of 2): onDaemonHealthCheck exit code: 1",
+                    "is not yet READY: onDaemonHealthCheck exit code: 1",
+                ] {
+                    let body = format!("{subject} {probe}");
+                    let (text, got) = record(tag, &action, &body, true);
+                    assert_eq!(got, Some(text.clone()), "{text}");
+                    assert_eq!(record(tag, &action, &body, false).1, None, "{text}");
+                    for other in ["Other onDaemonRun", &format!("{env} onDaemonHealthCheck")] {
+                        let (text, got) = record(tag, other, &body, true);
+                        assert_eq!(got, None, "{text}");
+                    }
+                    let other_subject = format!("Environment 'Other' daemon {probe}");
+                    let (text, got) = record(tag, &action, &other_subject, true);
+                    assert_eq!(got, None, "{text}");
+                }
+                for body in [
+                    format!("{subject} is READY: health probe ok"),
+                    format!(
+                        "{subject} is UNHEALTHY: 2 consecutive health probes failed \
+                         (failureThreshold: 2); last probe: health probe ok"
+                    ),
+                    format!("{subject} health probe okay"),
+                ] {
+                    let (text, got) = record(tag, &action, &body, true);
+                    assert_eq!(got, None, "{text}");
+                }
+                // No action tag: the subject alone is not enough.
+                let text = format!("[{tag}] {subject} health probe ok");
+                let kvs = [
+                    ("openjd_log_content", pc.clone()),
+                    ("openjd_session_tag", log::kv::Value::from(*tag)),
+                ];
+                assert_eq!(shown(&text, &kvs, true), None, "{text}");
+            }
+        }
     }
 }

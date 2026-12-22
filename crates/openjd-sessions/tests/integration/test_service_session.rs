@@ -7721,8 +7721,9 @@ async fn a_daemon_failure_published_after_the_end_is_decided_is_no_service_failu
     // daemon would only be Stopping and the test would check nothing.
     testing_logger::validate(|logs| {
         assert!(
-            logs.iter()
-                .any(|l| l.body.starts_with("Environment 'Helper' daemon is FAILED")),
+            logs.iter().any(|l| l
+                .body
+                .starts_with("[Helper onDaemonRun] Environment 'Helper' daemon is FAILED")),
             "the daemon's exit was not taken before the decision"
         );
     });
