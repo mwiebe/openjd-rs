@@ -60,7 +60,9 @@ The code is in two places:
    - a `TCP_CONNECT` check's targets: each named TCP port, or every TCP port when none is
      named, on `127.0.0.1` with its allocated number. A named port that is not a TCP port of
      the Environment, or no TCP port at all (the probe would succeed without connecting), fails
-     the action;
+     the action. The probe is a Service's (`service_session::tcp_probe`), so it has the same
+     time bound: 1 s per connection, not the phase's interval that Template Schemas §9.4 item 1
+     gives the whole probe (`specs/service-extension-status.md` "Gaps");
    - the actions. Unwrapped, `onDaemonRun` and `onDaemonHealthCheck` run in the Environment's
      own scope, with its `let` evaluated and its embedded files written once
      (`build_wrapped_inner_scope`), shared by every instance (item 8, rule 1). When a

@@ -9,9 +9,9 @@
 //! mutation-testing run kills at its timeout, would leave it running. The
 //! Service tests' Session configurations (`session_config` in
 //! `test_service_session.rs` and `test_environment_profile.rs`), and the
-//! daemon tests' (`session_config` in `test_daemons.rs`,
-//! `session_with_token` in `test_daemon_ordering.rs`; a daemon's
-//! `onDaemonRun` also runs in a process group of its own), give every
+//! daemon tests' (`session_config` in `test_daemons.rs`, which
+//! `test_daemon_ordering.rs` builds on; a daemon's `onDaemonRun` also runs
+//! in a process group of its own), give every
 //! Session [`TOKEN_VAR`] set to this test process's token, which every
 //! process the Session starts inherits. On Linux the first Session starts a
 //! reaper, a `sh` in a process group of its own that reads its stdin until
