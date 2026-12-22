@@ -2116,8 +2116,9 @@ extensions: [EXPR, ENV_DAEMON]
         ),
         "EnvironmentTemplate[0] -> environment -> healthCheck -> failureThreshold",
     );
-    // A literal threshold counts as a number too, and so does one that
-    // resolves to a float or a string the integer target coerces.
+    // A literal threshold counts as a number too, and so do one that
+    // resolves to a float, which only the integer target coerces, and one
+    // that resolves to a string.
     rejected(create(&step_env(0, 0, "3")), step_path);
     rejected(create(&step_env(0, 0, "{{ 3.0 }}")), step_path);
     rejected(create(&step_env(0, 0, "{{ ''3'' }}")), step_path);

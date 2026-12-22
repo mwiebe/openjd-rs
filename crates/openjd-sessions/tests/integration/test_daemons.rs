@@ -4328,7 +4328,8 @@ fn tagged_session(root: &TempDir, tag: &str) -> Session {
 /// wait for an earlier daemon, the gate's wait
 /// and its cancel, the FAILED verdict and the cancel it makes. The owner's records also carry the
 /// daemon's action tag; the Session's carry only the Session's. Every record that names a daemon or
-/// a daemon's Environment carries the tag. In a Session with no tag, as a Task Session is, the same
+/// a daemon's Environment carries the tag, except the Session's records about itself, such as
+/// the cleanup warning (specs/sessions/logging.md). In a Session with no tag, as a Task Session is, the same
 /// records carry only the daemon's action tag, or none.
 #[tokio::test]
 async fn a_tagged_sessions_daemon_records_carry_its_tag() {
