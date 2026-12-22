@@ -54,11 +54,17 @@ pub fn run_command(
     let mut escalation_deadline: Option<std::time::Instant> = None;
     let mut command_exit_status: Option<ExitStatus> = None;
     let mut command_exit_deadline: Option<std::time::Instant> = None;
-    // Set once child stdout reached EOF or hung up. The loop then polls only stdin, so a
+    // Set once child stdout reached EOF or hung up. The loop then stops polling it, so a
     // cancel still reaches a command that closed its output and kept running. Output EOF
     // alone does not terminate the command: it runs until it exits or a cancel arrives.
     // The parent sends a cancel when the action times out.
     let mut stdout_done = false;
+    // Cleared once stdin reaches EOF, hangs up or fails. The loop then stops
+    // polling it, because a closed pipe reports POLLHUP on every poll(2) and
+    // would make every poll return at once, so the loop would never wait out
+    // its timeout. The action runs on; no cancel can arrive after that, since
+    // nothing can write to stdin any more.
+    let mut stdin_open = true;
 
     // A bounded framer rather than read_line: non-UTF-8 does not abort the run,
     // per-line memory is bounded, and cancel is not starved by a blocking read.
@@ -109,22 +115,31 @@ pub fn run_command(
         // Check if the BufReader already has buffered data from a previous
         // read in the main loop. If so, skip poll() — the data is in userspace
         // and poll() on the raw fd won't see it.
-        let stdin_has_buffered = !stdin_buf.buffer().is_empty();
+        let stdin_has_buffered = stdin_open && !stdin_buf.buffer().is_empty();
 
+        // Only the descriptors still open are polled: child output until it is done,
+        // so cancel commands still reach a command that closed its output and kept
+        // running, and stdin until it closes. With neither, poll(2) only waits out
+        // the timeout, after which the loop checks the command's exit.
+        let mut child_idx = None;
+        let mut stdin_idx = None;
         let pollfds = if stdin_has_buffered {
             // Don't poll — we already know stdin has data
             None
         } else {
-            // Once child output is finished, only stdin is polled, so cancel commands
-            // still reach a command that closed its output and kept running.
             Some(unsafe {
-                let mut fds = vec![PollFd::new(
-                    BorrowedFd::borrow_raw(stdin_raw),
-                    PollFlags::POLLIN,
-                )];
+                let mut fds = Vec::with_capacity(2);
                 if !stdout_done {
+                    child_idx = Some(fds.len());
                     fds.push(PollFd::new(
                         BorrowedFd::borrow_raw(child_raw),
+                        PollFlags::POLLIN,
+                    ));
+                }
+                if stdin_open {
+                    stdin_idx = Some(fds.len());
+                    fds.push(PollFd::new(
+                        BorrowedFd::borrow_raw(stdin_raw),
                         PollFlags::POLLIN,
                     ));
                 }
@@ -132,17 +147,29 @@ pub fn run_command(
                 fds
             })
         };
+        let stdin_revents = pollfds
+            .as_ref()
+            .zip(stdin_idx)
+            .and_then(|(fds, i)| fds[i].revents())
+            .unwrap_or(PollFlags::empty());
 
-        // Check for cancel on stdin
-        let stdin_ready = stdin_has_buffered
-            || pollfds.as_ref().is_some_and(|fds| {
-                fds[0]
-                    .revents()
-                    .is_some_and(|r| r.contains(PollFlags::POLLIN))
-            });
-        if stdin_ready {
+        // Check for cancel on stdin. Read while POLLIN reports data, even
+        // alongside POLLHUP, so a cancel written just before the writers
+        // closed is still read.
+        if stdin_has_buffered || stdin_revents.contains(PollFlags::POLLIN) {
             let mut line = String::new();
-            if stdin_buf.read_line(&mut line).unwrap_or(0) > 0 {
+            let read = stdin_buf.read_line(&mut line);
+            // EOF ends stdin, and so does a read error, which would repeat on
+            // every pass. A line that is not UTF-8 is the exception: read_line
+            // consumes it, and it is ignored like any line that does not parse.
+            if matches!(read, Ok(0))
+                || read
+                    .as_ref()
+                    .is_err_and(|e| e.kind() != std::io::ErrorKind::InvalidData)
+            {
+                stdin_open = false;
+            }
+            if read.unwrap_or(0) > 0 {
                 if let Ok(parsed_cmd) = serde_json::from_str::<HelperCommand>(&line) {
                     // Every cancel command must carry the shared token.
                     // Cancels with a wrong/missing token are rejected with an
@@ -172,16 +199,21 @@ pub fn run_command(
                     // only Cancel is meaningful inside the runner.
                 }
             }
+        } else if stdin_revents
+            .intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
+        {
+            // Every writer closed with nothing left to read, or the fd failed.
+            stdin_open = false;
         }
 
         // Check for child output (only if we actually polled)
-        if !stdout_done
-            && pollfds.as_ref().is_some_and(|fds| {
-                fds[1]
+        if child_idx.is_some_and(|i| {
+            pollfds.as_ref().is_some_and(|fds| {
+                fds[i]
                     .revents()
                     .is_some_and(|r| r.contains(PollFlags::POLLIN))
             })
-        {
+        }) {
             // Non-blocking: one fill_buf per POLLIN, framed, then back to
             // poll() so cancel is never starved by a partial line.
             let data = match child_buf.fill_buf() {
@@ -203,13 +235,13 @@ pub fn run_command(
         }
 
         // Check for child stdout closed (only if we actually polled)
-        if !stdout_done
-            && pollfds.as_ref().is_some_and(|fds| {
-                fds[1]
+        if child_idx.is_some_and(|i| {
+            pollfds.as_ref().is_some_and(|fds| {
+                fds[i]
                     .revents()
                     .is_some_and(|r| r.intersects(PollFlags::POLLHUP | PollFlags::POLLERR))
             })
-        {
+        }) {
             // Drain buffered output through the framer, then flush the partial
             // line. POLLHUP fires only after all writers closed, so EOF is
             // guaranteed and this loop terminates.

@@ -2019,3 +2019,146 @@ async fn test_cross_user_eof_partial_line_preserved() {
     );
     session.cleanup();
 }
+
+// === Cross-user helper with its stdin closed ===
+
+/// Names the file that [`cross_user_helper_stdin_eof_child_role`] writes the
+/// helper's PID to. Only the parent test sets it.
+const HELPER_PID_FILE_ENV: &str = "OPENJD_TEST_HELPER_STDIN_EOF_PID_FILE";
+
+/// The CPU time (user plus system) a process has used, from
+/// `/proc/<pid>/stat`, which any user can read.
+fn proc_cpu_time(pid: u32) -> Option<Duration> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the command name, which is in parentheses and may hold
+    // spaces: state is field 3, utime field 14 and stime field 15.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let ticks: u64 = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let ticks_per_sec = unsafe { nix::libc::sysconf(nix::libc::_SC_CLK_TCK) };
+    assert!(ticks_per_sec > 0, "sysconf(_SC_CLK_TCK) = {ticks_per_sec}");
+    Some(Duration::from_secs_f64(ticks as f64 / ticks_per_sec as f64))
+}
+
+/// Whether `pid` is still a live process (not gone and not a zombie).
+fn process_is_live(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let state = stat
+                .rsplit_once(')')?
+                .1
+                .split_whitespace()
+                .next()?
+                .to_string();
+            Some(state != "Z")
+        })
+        .unwrap_or(false)
+}
+
+/// The child role of
+/// [`test_cross_user_helper_does_not_spin_after_session_process_killed`]:
+/// runs one action through the helper that writes the helper's PID (the
+/// action's parent) to the file the parent names, then sleeps 6 s. The
+/// parent kills this process with SIGKILL during the sleep. When the parent
+/// did not start it, it does nothing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn cross_user_helper_stdin_eof_child_role() {
+    let Some(pid_file) = std::env::var_os(HELPER_PID_FILE_ENV) else {
+        return;
+    };
+    let mut session = make_session(require_target_user());
+    let script = format!(
+        "echo $PPID > '{}'; sleep 6",
+        PathBuf::from(pid_file).display()
+    );
+    let args = ["-c".to_string(), script];
+    let _ = session
+        .run_subprocess("bash", Some(&args), None, None, true, None)
+        .await;
+}
+
+/// When the process that owns a session is killed with SIGKILL during a
+/// cross-user action, the helper's stdin closes. The action keeps running
+/// to completion, and the helper waits for it without using the CPU, then
+/// exits. A run loop that keeps polling a closed stdin gets POLLHUP on every
+/// `poll(2)`, never blocks, and spins at 100% CPU until the action ends.
+///
+/// The session runs in a copy of this test binary (the child role above),
+/// so that killing it closes every writer of the helper's stdin, as killing
+/// `openjd` does. The helper's CPU time is read from `/proc` over 2 s of the
+/// action's 6 s sleep. A spinning helper uses about 2 s in that window; one
+/// that blocks uses almost none. The 0.5 s threshold sits between them with
+/// room for a loaded host on either side. The test starts one child test
+/// process, which starts sudo, the helper and the action; all of them end
+/// within about 6 s of the action starting, and the test waits at most 45 s.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_helper_does_not_spin_after_session_process_killed() {
+    use std::os::unix::fs::PermissionsExt;
+    require_target_user();
+    let dir = tempfile::TempDir::new().unwrap();
+    // The action runs as the target user and writes the PID file here.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let pid_file = dir.path().join("helper.pid");
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "test_cross_user::cross_user_helper_stdin_eof_child_role",
+            "--include-ignored",
+            "--test-threads=1",
+        ])
+        .env(HELPER_PID_FILE_ENV, &pid_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // The helper starts through `sudo -i`, so allow it 30 s.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let helper_pid = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+        {
+            break pid;
+        }
+        if std::time::Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child session never started the action");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let cmdline = std::fs::read(format!("/proc/{helper_pid}/cmdline")).unwrap_or_default();
+    assert!(
+        String::from_utf8_lossy(&cmdline).contains("--auth-token"),
+        "PID {helper_pid} must be the helper: {:?}",
+        String::from_utf8_lossy(&cmdline)
+    );
+
+    // Killing the session's process closes every writer of the helper's stdin.
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let before = proc_cpu_time(helper_pid).expect("the helper must outlive its session");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = proc_cpu_time(helper_pid).expect("the helper must wait for the action");
+    let used = after.saturating_sub(before);
+
+    // The helper exits once the action ends (about 4 s after the window).
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while process_is_live(helper_pid) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let exited = !process_is_live(helper_pid);
+
+    assert!(
+        used < Duration::from_millis(500),
+        "the helper used {used:?} of CPU in 2 s with its stdin closed"
+    );
+    assert!(exited, "the helper must exit after its action ends");
+}
