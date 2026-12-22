@@ -157,7 +157,12 @@ pub(super) fn session_config(root: &TempDir) -> SessionConfig {
         path_mapping_rules: None,
         retain_working_dir: false,
         callback: None,
-        os_env_vars: None,
+        // Marks every process the Session starts, for the reaper
+        // (`orphans`), as the Service tests' Sessions do.
+        os_env_vars: Some(HashMap::from([(
+            crate::orphans::TOKEN_VAR.to_string(),
+            crate::orphans::run_token().to_string(),
+        )])),
         user: None,
         profile: None,
         cancel_token: None,
@@ -4596,4 +4601,30 @@ async fn a_tagged_sessions_daemon_records_carry_its_tag() {
             );
         }
     });
+}
+
+/// The daemon tests' Sessions mark what they start for the reaper
+/// (`orphans`): a daemon's `onDaemonRun`, in a process group of its own,
+/// carries this test process's token, so a test killed at a timeout leaves
+/// no daemon running.
+#[tokio::test]
+async fn a_daemon_carries_the_orphan_token() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let env = daemon_env(
+        "Marked",
+        &format!(
+            "printenv {} > token.txt; echo 'openjd_service_ready: up'; sleep 600",
+            crate::orphans::TOKEN_VAR
+        ),
+        serde_json::json!({ "type": "STDOUT" }),
+    );
+    let id = s
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+    assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
+    assert_eq!(read(&s, "token.txt").trim(), crate::orphans::run_token());
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
 }
