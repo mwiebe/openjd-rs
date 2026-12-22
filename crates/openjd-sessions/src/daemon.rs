@@ -45,8 +45,8 @@ use crate::service_session::{
     SERVICE_DEFAULT_NOTIFY_PERIOD,
 };
 use crate::session::{ActionStatusFields, DetachedRunnerFactory, SessionCancelHandle};
+use crate::session_tagged_log;
 use crate::subprocess::{recorded_exit, terminate_recorded, PidSlot};
-use crate::{session_log, session_tagged_log};
 
 /// Why an environment-variable message from a daemon is ignored, for its
 /// log line (Template Schemas §4.6 item 7).
@@ -1397,9 +1397,10 @@ impl DaemonOwner {
         if holding {
             if !self.waiting_logged {
                 self.waiting_logged = true;
-                session_log!(
+                session_tagged_log!(
                     info,
                     &self.ctx.session_id,
+                    self.log_tag(),
                     LogContent::PROCESS_CONTROL,
                     "{} waits for the daemon of an earlier Environment to be READY",
                     self.subject
@@ -1499,9 +1500,10 @@ impl DaemonOwner {
 
     /// Log a launch that could not be made, and return its reason.
     fn launch_failure(&self, action_name: &str, e: &SessionError) -> String {
-        session_log!(
+        session_tagged_log!(
             error,
             &self.ctx.session_id,
+            self.log_tag(),
             LogContent::EXCEPTION_INFO,
             "{} {action_name} could not be started: {e}",
             self.subject
@@ -1645,9 +1647,10 @@ impl DaemonOwner {
                     // `openjd_redacted_env` lines in the Session's shared
                     // redaction set as it filtered them.
                     Ok(_) => {}
-                    Err(e) => session_log!(
+                    Err(e) => session_tagged_log!(
                         error,
                         &self.ctx.session_id,
+                        self.log_tag(),
                         LogContent::EXCEPTION_INFO,
                         "{} onDaemonHealthCheck driver task failed: {e}",
                         self.subject
@@ -1988,9 +1991,10 @@ impl DaemonOwner {
                 );
             }
             Act::LogReenter(reason) => {
-                session_log!(
+                session_tagged_log!(
                     info,
                     &self.ctx.session_id,
+                    self.log_tag(),
                     LogContent::PROCESS_CONTROL,
                     "{} exited before it was READY ({reason}); the Session enters its \
                      Environment again with new port numbers (restart {} of {})",
@@ -2214,9 +2218,15 @@ async fn read_instance(
 fn declare_failed(spec: &DaemonSpec, ctx: &SupervisorContext, reason: &str) {
     let subject = spec.subject();
     let session_id = &ctx.session_id;
-    session_log!(
+    let run_tag = daemon_action_tag(&spec.environment, spec.run.name);
+    let tag = LogTag {
+        session: ctx.session_tag.as_deref(),
+        action: Some(&run_tag),
+    };
+    session_tagged_log!(
         error,
         session_id,
+        tag,
         LogContent::PROCESS_CONTROL,
         "{subject} is FAILED: {reason}"
     );
@@ -2228,9 +2238,10 @@ fn declare_failed(spec: &DaemonSpec, ctx: &SupervisorContext, reason: &str) {
         true
     });
     if ctx.main_cancel.cancel_for_daemon_failure() {
-        session_log!(
+        session_tagged_log!(
             info,
             session_id,
+            tag,
             LogContent::PROCESS_CONTROL,
             "Canceling the running action: {subject} is FAILED"
         );

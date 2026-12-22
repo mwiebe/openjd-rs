@@ -1530,6 +1530,15 @@ tagged records are not probe results, so none is printed beside the CLI's own li
 UNHEALTHY record (`Service '<name>' is UNHEALTHY: …`), and the READY and `openjd_fail` records
 (`Service '<name>' is READY: <message>`, `Canceling Service '<name>' onRun: it reported
 openjd_fail: <reason>`), even when the text the Service wrote holds one of those phrases.
+A daemon (RFC 0014) of an Environment a Service Session enters is probed the same way, and
+its records carry the Service Session's tag and the daemon's (`[Service <name>] [<Environment>
+onDaemonRun] Environment '<Environment>' daemon health probe ok`). After the prefix,
+`is_probe_result` also takes `Environment '<Environment>' daemon ` followed by the same
+phrases, where `<Environment>` is the action tag's name before ` onDaemonRun`, so an
+Environment name holding `'` changes nothing. `--verbose` prints a daemon's probe results and,
+as for a Service, not the runtime's UNHEALTHY and FAILED records of it, whose reasons the CLI's
+failure lines carry (`verbose_prints_a_service_session_daemons_probe_results_once`). The Task
+Session has no tag, so the probe results of a daemon there are not printed.
 
 A FAILED Service is reported **once in the log** (`… is FAILED: <reason>`) **and once in
 the Results** (`Failed Service: <name> (scope: <scope>): <reason>`; the result message

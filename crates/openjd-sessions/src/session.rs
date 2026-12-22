@@ -218,7 +218,8 @@ pub struct SessionConfig {
     /// line instead of four. A concurrently running action's own tag
     /// follows it: `[Service Files] [onHealthCheck] …`, and so do the
     /// `Action failed to run: …` record of an action that cannot be started
-    /// and, in a Service Session, the Service runtime's own records. The
+    /// and, in a Service Session, the Service runtime's own records, and in
+    /// any Session the daemon runtime's records (RFC 0014). The
     /// Session's records about itself (initialization, embedded files, the
     /// working directory, cleanup failures) are not tagged. With `None` (the
     /// default) no record carries a session tag. See
@@ -5064,9 +5065,13 @@ impl Session {
                 return Ok(DaemonGate::Clear);
             };
             if announced.as_deref() != Some(holding.as_str()) {
-                session_log!(
+                crate::session_tagged_log!(
                     info,
                     &self.session_id,
+                    crate::logging::LogTag {
+                        session: self.log_tag.as_deref(),
+                        action: None,
+                    },
                     LogContent::PROCESS_CONTROL,
                     "Waiting for {} to be READY",
                     daemon_subject(&holding)
@@ -5084,9 +5089,13 @@ impl Session {
             let mark_failed = self.cancel.lock().mark_failed;
             self.cancel.reset();
             if canceled {
-                session_log!(
+                crate::session_tagged_log!(
                     info,
                     &self.session_id,
+                    crate::logging::LogTag {
+                        session: self.log_tag.as_deref(),
+                        action: None,
+                    },
                     LogContent::PROCESS_CONTROL,
                     "Canceled while waiting for a daemon to be READY"
                 );
@@ -5180,9 +5189,13 @@ impl Session {
         let last = daemon.published();
         if canceled || matches!(last, Supervision::Stopping) {
             self.daemons.insert(index, daemon);
-            session_log!(
+            crate::session_tagged_log!(
                 info,
                 &self.session_id,
+                crate::logging::LogTag {
+                    session: self.log_tag.as_deref(),
+                    action: None,
+                },
                 LogContent::PROCESS_CONTROL,
                 "Canceled while waiting to enter Environment '{}' again",
                 self.daemons[index].environment
@@ -5234,9 +5247,13 @@ impl Session {
             .environment_profiles
             .get(&identifier)
             .map(|p| p.profile.clone());
-        session_log!(
+        crate::session_tagged_log!(
             info,
             &self.session_id,
+            crate::logging::LogTag {
+                session: self.log_tag.as_deref(),
+                action: None,
+            },
             LogContent::PROCESS_CONTROL,
             "Entering Environment '{}' again with new port numbers (restart {restarts_used}): {reason}",
             env.name
@@ -5397,9 +5414,13 @@ impl Session {
                 return Err(e);
             }
         };
-        session_log!(
+        crate::session_tagged_log!(
             info,
             &self.session_id,
+            crate::logging::LogTag {
+                session: self.log_tag.as_deref(),
+                action: None,
+            },
             LogContent::PROCESS_CONTROL,
             "Environment '{}' daemon ports: {}",
             env.name,

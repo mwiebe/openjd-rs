@@ -4305,3 +4305,237 @@ async fn an_exit_seen_late_but_before_the_exit_began_is_a_failure() {
         s.cleanup();
     }
 }
+
+/// A [`session`] whose `SessionConfig::log_tag` is `tag`, as `openjd run`
+/// gives a Service Session.
+fn tagged_session(root: &TempDir, tag: &str) -> Session {
+    start_jitter();
+    Session::with_config(SessionConfig {
+        limits: Default::default(),
+        session_id: "daemons-tagged".into(),
+        job_parameter_values: JobParameterValues::new(),
+        session_root_directory: Some(root.path().to_path_buf()),
+        path_mapping_rules: None,
+        retain_working_dir: false,
+        callback: None,
+        os_env_vars: None,
+        user: None,
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: true,
+        echo_openjd_directives: true,
+        log_tag: Some(tag.into()),
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    })
+    .unwrap()
+}
+
+/// In a Session with a log tag, as a Service Session of `openjd run` is, the daemon runtime's own
+/// records carry the Session's tag, as the Service runtime's do: the ports, an ignored message, a
+/// launch that could not be made, an exit before READY and the re-entry it starts, the gate's wait
+/// and its cancel, the FAILED verdict and the cancel it makes. The owner's records also carry the
+/// daemon's action tag; the Session's carry only the Session's. Every record that names a daemon or
+/// a daemon's Environment carries the tag. In a Session with no tag, as a Task Session is, the same
+/// records carry only the daemon's action tag, or none.
+#[tokio::test]
+async fn a_tagged_sessions_daemon_records_carry_its_tag() {
+    testing_logger::setup();
+    const TAG: &str = "[Service svc] ";
+    // An exit before READY with a restart left re-enters the Environment
+    // (§4.6 item 4), and the Task's gate waits for the second instance.
+    let reenter = || {
+        with_max_restarts(
+            with_ports(
+                daemon_env(
+                    "Cache",
+                    "if [ ! -e once ]; then touch once; exit 1; fi; sleep 0.5; \
+                     echo 'openjd_service_ready: up'; sleep 600",
+                    serde_json::json!({ "type": "STDOUT" }),
+                ),
+                serde_json::json!([{ "name": "main" }]),
+            ),
+            "1",
+        )
+    };
+    // An ignored message, READY, then an exit with no restarts left while
+    // a Task runs.
+    let fails = || {
+        daemon_env(
+            "Flaky",
+            "echo 'openjd_env: A=1'; echo 'openjd_service_ready: up'; \
+             while [ ! -e go ]; do sleep 0.05; done; exit 3",
+            serde_json::json!({ "type": "STDOUT" }),
+        )
+    };
+    // onDaemonRun cannot be started: its timeout does not resolve.
+    let unstartable = || {
+        let mut env = daemon_env("Broken", "true", serde_json::json!({ "type": "STDOUT" }));
+        env.script
+            .as_mut()
+            .unwrap()
+            .actions
+            .on_daemon_run
+            .as_mut()
+            .unwrap()
+            .timeout = Some(fs("not-a-number"));
+        env
+    };
+    // Never READY, so the gate's wait is canceled.
+    let never = || {
+        daemon_env(
+            "Never",
+            "sleep 600",
+            serde_json::json!({ "type": "STDOUT" }),
+        )
+    };
+
+    for tag in [Some("Service svc"), None] {
+        let new_session = |root: &TempDir| match tag {
+            Some(t) => tagged_session(root, t),
+            None => session(root),
+        };
+        let root = TempDir::new().unwrap();
+        let mut s = new_session(&root);
+        let id = s
+            .enter_environment(
+                &reenter(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
+        s.exit_environment(&id, None, false, None).await.unwrap();
+        s.cleanup();
+
+        let root = TempDir::new().unwrap();
+        let mut s = new_session(&root);
+        let id = s
+            .enter_environment(
+                &fails(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (state, _) = task(&mut s, "touch go; sleep 30").await;
+        assert_ne!(state, ActionState::Success);
+        let _ = s.exit_environment(&id, None, false, None).await;
+        s.cleanup();
+
+        let root = TempDir::new().unwrap();
+        let mut s = new_session(&root);
+        if let Ok(id) = s
+            .enter_environment(
+                &unstartable(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+        {
+            let _ = s
+                .run_task(
+                    "Task",
+                    &step("true"),
+                    None,
+                    &crate::symbol_tables::empty_symbol_table(),
+                    None,
+                )
+                .await;
+            let _ = s.exit_environment(&id, None, false, None).await;
+        }
+        s.cleanup();
+
+        let root = TempDir::new().unwrap();
+        let mut s = new_session(&root);
+        let id = s
+            .enter_environment(
+                &never(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let cancel = s.cancel_handle();
+        let canceler = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel.cancel(None, false);
+        });
+        s.wait_for_daemon_gate().await.unwrap();
+        canceler.await.unwrap();
+        s.exit_environment(&id, None, true, None).await.unwrap();
+        s.cleanup();
+    }
+
+    testing_logger::validate(|logs| {
+        let tagged: Vec<&str> = logs
+            .iter()
+            .filter(|l| l.body.starts_with(TAG))
+            .map(|l| l.body.as_str())
+            .collect();
+        for expected in [
+            "[Service svc] Environment 'Cache' daemon ports: main = 127.0.0.1:",
+            "[Service svc] [Cache onDaemonRun] Environment 'Cache' daemon exited before it was \
+             READY (",
+            "[Service svc] Entering Environment 'Cache' again with new port numbers (restart 1)",
+            "[Service svc] Waiting for Environment 'Cache' daemon to be READY",
+            "[Service svc] [Flaky onDaemonRun] Ignoring openjd_env from Environment 'Flaky' \
+             daemon onDaemonRun",
+            "[Service svc] [Flaky onDaemonRun] Environment 'Flaky' daemon is FAILED: ",
+            "[Service svc] [Flaky onDaemonRun] Canceling the running action: Environment 'Flaky' \
+             daemon is FAILED",
+            "[Service svc] [Broken onDaemonRun] Environment 'Broken' daemon onDaemonRun could not \
+             be started: ",
+            "[Service svc] Canceled while waiting for a daemon to be READY",
+        ] {
+            assert!(
+                tagged.iter().any(|b| b.starts_with(expected)),
+                "missing {expected:?} in {tagged:#?}"
+            );
+        }
+        // The tagged Sessions run first: up to the first record of the
+        // untagged ones, every record that names a daemon or one of the
+        // daemons' Environments carries the tag, except the Session's
+        // records about itself, which are untagged in every Session
+        // (specs/sessions/logging.md).
+        let split = logs
+            .iter()
+            .position(|l| l.body == "Initializing Open Job Description Session: daemons")
+            .expect("the untagged Sessions' records");
+        for body in logs[..split].iter().map(|l| l.body.as_str()) {
+            let names_a_daemon = ["daemon", "Cache", "Flaky", "Broken", "Never"]
+                .iter()
+                .any(|n| body.contains(n));
+            let about_itself = [
+                "Initializing Open Job Description Session: ",
+                "Session Working Directory: ",
+                "Session's Embedded Files Directory: ",
+                "Deleting working directory: ",
+            ]
+            .iter()
+            .any(|p| body.starts_with(p));
+            assert!(
+                !names_a_daemon || about_itself || body.starts_with(TAG),
+                "untagged: {body}"
+            );
+        }
+        // The same records of the untagged Sessions carry no session tag.
+        for expected in [
+            "Environment 'Cache' daemon ports: main = 127.0.0.1:",
+            "[Cache onDaemonRun] Environment 'Cache' daemon exited before it was READY (",
+            "Entering Environment 'Cache' again with new port numbers (restart 1)",
+            "Waiting for Environment 'Cache' daemon to be READY",
+            "[Flaky onDaemonRun] Environment 'Flaky' daemon is FAILED: ",
+            "Canceled while waiting for a daemon to be READY",
+        ] {
+            assert!(
+                logs[split..].iter().any(|l| l.body.starts_with(expected)),
+                "missing untagged {expected:?}"
+            );
+        }
+    });
+}
