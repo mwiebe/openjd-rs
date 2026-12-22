@@ -167,8 +167,8 @@ verdicts, `… exited`, `… is FAILED: …`, the relaunch and re-entry notices,
 could not be made, and the cancel of the running action a FAILED daemon makes) carries the
 Session's tag before the daemon's own `[<Environment> <action>]` tag, and the daemon
 records the Session logs (`Environment '<name>' daemon ports: …`, `Waiting for … to be
-READY`, the gate's cancels, `Entering Environment '<name>' again …`) carry the Session's
-tag alone. Records logged with `session_log!` or a plain
+READY`, the gate's cancels, `Entering Environment '<name>' again …`, and the
+`… owner task failed: …` error of an owner task that panicked) carry the Session's tag alone. Records logged with `session_log!` or a plain
 `log::warn!` do not, as in a Task Session: those the underlying `Session` logs
 about itself, such as its initialization records (library version, platform,
 architecture, `Initializing Open Job Description Session: …` and its two

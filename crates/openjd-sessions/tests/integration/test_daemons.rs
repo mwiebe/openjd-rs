@@ -147,9 +147,9 @@ fn start_jitter() {
     });
 }
 
-pub(super) fn session(root: &TempDir) -> Session {
-    start_jitter();
-    Session::with_config(SessionConfig {
+/// The configuration of a [`session`], with no log tag.
+pub(super) fn session_config(root: &TempDir) -> SessionConfig {
+    SessionConfig {
         limits: Default::default(),
         session_id: "daemons".into(),
         job_parameter_values: JobParameterValues::new(),
@@ -165,8 +165,12 @@ pub(super) fn session(root: &TempDir) -> Session {
         echo_openjd_directives: true,
         log_tag: None,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
-    })
-    .unwrap()
+    }
+}
+
+pub(super) fn session(root: &TempDir) -> Session {
+    start_jitter();
+    Session::with_config(session_config(root)).unwrap()
 }
 
 /// The Task's stdout, trimmed.
@@ -4311,28 +4315,17 @@ async fn an_exit_seen_late_but_before_the_exit_began_is_a_failure() {
 fn tagged_session(root: &TempDir, tag: &str) -> Session {
     start_jitter();
     Session::with_config(SessionConfig {
-        limits: Default::default(),
         session_id: "daemons-tagged".into(),
-        job_parameter_values: JobParameterValues::new(),
-        session_root_directory: Some(root.path().to_path_buf()),
-        path_mapping_rules: None,
-        retain_working_dir: false,
-        callback: None,
-        os_env_vars: None,
-        user: None,
-        profile: None,
-        cancel_token: None,
-        debug_collect_stdout: true,
-        echo_openjd_directives: true,
         log_tag: Some(tag.into()),
-        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+        ..session_config(root)
     })
     .unwrap()
 }
 
 /// In a Session with a log tag, as a Service Session of `openjd run` is, the daemon runtime's own
 /// records carry the Session's tag, as the Service runtime's do: the ports, an ignored message, a
-/// launch that could not be made, an exit before READY and the re-entry it starts, the gate's wait
+/// launch that could not be made, an exit before READY and the re-entry it starts, a relaunch's
+/// wait for an earlier daemon, the gate's wait
 /// and its cancel, the FAILED verdict and the cancel it makes. The owner's records also carry the
 /// daemon's action tag; the Session's carry only the Session's. Every record that names a daemon or
 /// a daemon's Environment carries the tag. In a Session with no tag, as a Task Session is, the same
@@ -4379,6 +4372,33 @@ async fn a_tagged_sessions_daemon_records_carry_its_tag() {
             .unwrap()
             .timeout = Some(fs("not-a-number"));
         env
+    };
+    // Two READY daemons that fail once `go` exists: the earlier relaunches
+    // in place and takes 3 s to be READY again, and the later's relaunch,
+    // 0.3 s after its exit, waits for it (§4.6 item 2).
+    let earlier = || {
+        with_max_restarts(
+            daemon_env(
+                "Slow",
+                "echo x >> slow.txt; if [ $(wc -l < slow.txt) -ge 2 ]; then sleep 3; \
+                 echo 'openjd_service_ready: up'; sleep 600; fi; echo 'openjd_service_ready: up'; \
+                 while [ ! -e go ]; do sleep 0.02; done; echo 'openjd_fail: broken'; sleep 600",
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            "1",
+        )
+    };
+    let later = || {
+        with_max_restarts(
+            daemon_env(
+                "Later",
+                "echo x >> later.txt; echo 'openjd_service_ready: up'; \
+                 if [ $(wc -l < later.txt) -ge 2 ]; then sleep 600; fi; \
+                 while [ ! -e go ]; do sleep 0.02; done; sleep 0.3; exit 1",
+                serde_json::json!({ "type": "STDOUT" }),
+            ),
+            "1",
+        )
     };
     // Never READY, so the gate's wait is canceled.
     let never = || {
@@ -4451,6 +4471,39 @@ async fn a_tagged_sessions_daemon_records_carry_its_tag() {
 
         let root = TempDir::new().unwrap();
         let mut s = new_session(&root);
+        let a = s
+            .enter_environment(
+                &earlier(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let b = s
+            .enter_environment(
+                &later(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let _ = s
+            .run_task(
+                "Task",
+                &step("touch go; sleep 5"),
+                None,
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+            )
+            .await;
+        let _ = s.exit_environment(&b, None, false, None).await;
+        let _ = s.exit_environment(&a, None, false, None).await;
+        s.cleanup();
+
+        let root = TempDir::new().unwrap();
+        let mut s = new_session(&root);
         let id = s
             .enter_environment(
                 &never(),
@@ -4491,6 +4544,8 @@ async fn a_tagged_sessions_daemon_records_carry_its_tag() {
             "[Service svc] [Broken onDaemonRun] Environment 'Broken' daemon onDaemonRun could not \
              be started: ",
             "[Service svc] Canceled while waiting for a daemon to be READY",
+            "[Service svc] [Later onDaemonRun] Environment 'Later' daemon waits for the daemon of \
+             an earlier Environment to be READY",
         ] {
             assert!(
                 tagged.iter().any(|b| b.starts_with(expected)),
@@ -4531,6 +4586,8 @@ async fn a_tagged_sessions_daemon_records_carry_its_tag() {
             "Waiting for Environment 'Cache' daemon to be READY",
             "[Flaky onDaemonRun] Environment 'Flaky' daemon is FAILED: ",
             "Canceled while waiting for a daemon to be READY",
+            "[Later onDaemonRun] Environment 'Later' daemon waits for the daemon of an earlier \
+             Environment to be READY",
         ] {
             assert!(
                 logs[split..].iter().any(|l| l.body.starts_with(expected)),

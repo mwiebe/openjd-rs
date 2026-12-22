@@ -4840,11 +4840,24 @@ impl Session {
     }
 }
 
-/// Log a daemon owner's task that ended other than by returning.
-fn log_owner_end(environment: &str, r: Result<(), tokio::task::JoinError>) {
+/// Log a daemon owner's task that ended other than by returning, with the
+/// Session's `session_id` and log tag, as the Service runtime logs its
+/// `onRun` driver's.
+fn log_owner_end(
+    session_id: &str,
+    log_tag: Option<&str>,
+    environment: &str,
+    r: Result<(), tokio::task::JoinError>,
+) {
     if let Err(e) = r {
-        log::error!(
-            target: "openjd.sessions",
+        crate::session_tagged_log!(
+            error,
+            session_id,
+            crate::logging::LogTag {
+                session: log_tag,
+                action: None,
+            },
+            LogContent::EXCEPTION_INFO,
             "{} owner task failed: {e}",
             daemon_subject(environment)
         );
@@ -5158,7 +5171,7 @@ impl Session {
             let limit = tokio::select! {
                 biased;
                 r = handle => {
-                    log_owner_end(&daemon.environment, r);
+                    log_owner_end(&self.session_id, self.log_tag.as_deref(), &daemon.environment, r);
                     break;
                 }
                 () = token.cancelled(), if !canceled => {
@@ -5316,7 +5329,7 @@ impl Session {
             let limit = tokio::select! {
                 biased;
                 r = handle => {
-                    log_owner_end(&environment, r);
+                    log_owner_end(&self.session_id, self.log_tag.as_deref(), &environment, r);
                     break;
                 }
                 () = token.cancelled(), if !canceled => {
