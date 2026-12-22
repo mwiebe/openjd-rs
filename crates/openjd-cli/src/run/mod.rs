@@ -453,9 +453,9 @@ impl RunContext {
         // RFC 0014 (Template Schemas §4.6 item 2): the entry waits for the
         // daemons of the Environments entered before it to be READY; the
         // banner follows that wait. The Services are watched during it
-        // (invariant W). An error of the wait is the entry's own, and
-        // `enter_environment_with_profile` returns it below.
-        let (_, service_failed) = {
+        // (invariant W). An error of the wait is the entry's own error: it
+        // is handled below as the entry's, and nothing is entered.
+        let (waited, service_failed) = {
             let Self {
                 session,
                 services,
@@ -469,48 +469,54 @@ impl RunContext {
         if service_failed {
             self.collect_finished_service_failures().await;
         }
-        self.print_action_banner(&format!("Entering Environment: {}", env.name));
-        // The values travel to the Session in the symbol table it enters
-        // with ([`EnvironmentParameterValues::environment_symbol_table`]),
-        // written onto `resolved`.
-        let resolved = match values {
-            None => resolved,
-            Some(values) => {
-                println!("{}\tEnvironment parameter values:", self.timestamp());
-                for (name, ty, value) in crate::common::environment_parameter_entries(values) {
-                    println!("{}\t{name}({ty}) = {value}", self.timestamp());
-                }
-                match values.environment_symbol_table(&resolved) {
-                    Ok(table) => table,
-                    Err(e) => {
-                        // `run` gets its Job only from `create_job`, whose
-                        // values always give a symbol table (the fuzz crate's model
-                        // target checks this on every Job it creates), so
-                        // this is not reached; it fails the run rather than
-                        // enter without the values.
-                        eprintln!("ERROR: Environment setup failed: {e}");
-                        self.fail_run();
-                        return;
+        let (entered, resolved, service_failed) = if let Err(e) = waited {
+            (Err(e), resolved, false)
+        } else {
+            self.print_action_banner(&format!("Entering Environment: {}", env.name));
+            // The values travel to the Session in the symbol table it enters
+            // with ([`EnvironmentParameterValues::environment_symbol_table`]),
+            // written onto `resolved`.
+            let resolved = match values {
+                None => resolved,
+                Some(values) => {
+                    println!("{}\tEnvironment parameter values:", self.timestamp());
+                    for (name, ty, value) in crate::common::environment_parameter_entries(values) {
+                        println!("{}\t{name}({ty}) = {value}", self.timestamp());
+                    }
+                    match values.environment_symbol_table(&resolved) {
+                        Ok(table) => table,
+                        Err(e) => {
+                            // `run` gets its Job only from `create_job`, whose
+                            // values always give a symbol table (the fuzz crate's model
+                            // target checks this on every Job it creates), so
+                            // this is not reached; it fails the run rather than
+                            // enter without the values.
+                            eprintln!("ERROR: Environment setup failed: {e}");
+                            self.fail_run();
+                            return;
+                        }
                     }
                 }
-            }
-        };
-        // The Services stay watched while the Environment is entered
-        // (invariant W): one that fails now is handled as during an exit,
-        // and the next Environment that lists it is not entered before a
-        // gate has run.
-        let (entered, service_failed) = {
-            let Self {
-                session,
-                services,
-                pending_rerun,
-                session_failed,
-                ..
-            } = self;
-            let mut enter = Box::pin(
-                session.enter_environment_with_profile(env, &resolved, None, None, profile),
-            );
-            watch_services_while(&mut enter, services, pending_rerun.as_ref(), session_failed).await
+            };
+            // The Services stay watched while the Environment is entered
+            // (invariant W): one that fails now is handled as during an exit,
+            // and the next Environment that lists it is not entered before a
+            // gate has run.
+            let (entered, service_failed) = {
+                let Self {
+                    session,
+                    services,
+                    pending_rerun,
+                    session_failed,
+                    ..
+                } = self;
+                let mut enter = Box::pin(
+                    session.enter_environment_with_profile(env, &resolved, None, None, profile),
+                );
+                watch_services_while(&mut enter, services, pending_rerun.as_ref(), session_failed)
+                    .await
+            };
+            (entered, resolved, service_failed)
         };
         if service_failed {
             self.collect_finished_service_failures().await;
@@ -1125,10 +1131,10 @@ impl RunContext {
             // the daemons to be READY, and the banner follows that wait.
             // Both are inside the one future the Services are watched over,
             // so a Service event during the wait is handled as during the
-            // Task. An error of the wait is the Task's own, and `run_task`
-            // returns it.
+            // Task. An error of the wait is the Task's own error, and the
+            // Task does not run.
             let mut task = Box::pin(async {
-                let _ = session.wait_for_daemon_gate().await;
+                session.wait_for_daemon_gate().await?;
                 print_banner("Running Task");
                 if !param_lines.is_empty() {
                     println!("{}\tParameter values:", crate::format_log_timestamp());

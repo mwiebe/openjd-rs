@@ -4889,7 +4889,10 @@ impl Session {
     ///
     /// [`SessionError::EnvironmentDaemonFailed`] when a daemon is FAILED,
     /// which makes the Session ending-only; an error of a re-entry's
-    /// `onExit` or `onEnter`. The next call would return the same.
+    /// `onExit` or `onEnter`. The caller handles it as the error of the
+    /// call it waited for, and does not make that call: after a failed
+    /// re-entry the Session is ending-only, and the call would return
+    /// `InvalidState` instead.
     pub async fn wait_for_daemon_gate(&mut self) -> Result<(), SessionError> {
         if self.gate_canceled.is_some() {
             return Ok(());

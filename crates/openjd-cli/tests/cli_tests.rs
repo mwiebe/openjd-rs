@@ -14676,6 +14676,49 @@ steps:
         assert!(ready < at("Running Task"), "{stdout}");
     }
 
+    /// An error of the daemon gate's wait is reported as the call's own: a
+    /// re-entry (§4.6 item 4) whose onEnter fails names that failure, for a
+    /// Task (with no "Running Task" banner) and for the next entry (with no
+    /// "Entering Environment" banner for it).
+    #[test]
+    fn a_failed_re_entry_in_the_gate_is_the_calls_error() {
+        let env = r#"  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 2 }
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "import os, sys\nif os.path.exists('entered'): sys.exit(7)\nopen('entered', 'w').close()"] }
+      onDaemonRun: { command: python, args: ["-c", "raise SystemExit(1)"] }
+"#;
+        for (jobenv, expect, banner) in [
+            (
+                false,
+                "ERROR: Step 'S': Environment 'Cache' onEnter failed: exit code: 7",
+                "Running Task",
+            ),
+            (
+                true,
+                "ERROR: Environment setup failed: Environment 'Cache' onEnter failed: exit code: 7",
+                "Entering Environment: Next",
+            ),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let template = dir.path().join("daemon.yaml");
+            let text = if jobenv {
+                format!("specificationVersion: jobtemplate-2023-09\nextensions: [ENV_DAEMON, EXPR]\nname: J\njobEnvironments:\n- name: Cache\n{env}steps:\n- name: S\n  stepEnvironments:\n  - name: Next\n    script: {{ actions: {{ onEnter: {{ command: python, args: [\"-c\", \"print(1)\"] }} }} }}\n  script: {{ actions: {{ onRun: {{ command: python, args: [\"-c\", \"print('TaskBody Ran')\"] }} }} }}\n")
+            } else {
+                format!("specificationVersion: jobtemplate-2023-09\nextensions: [ENV_DAEMON, EXPR]\nname: J\nsteps:\n- name: S\n  stepEnvironments:\n  - name: Cache\n{}  script: {{ actions: {{ onRun: {{ command: python, args: [\"-c\", \"print('TaskBody Ran')\"] }} }} }}\n", env.lines().map(|l| format!("  {l}\n")).collect::<String>())
+            };
+            std::fs::write(&template, text).unwrap();
+            let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+            assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+            let all = format!("{stdout}{stderr}");
+            assert!(all.contains(expect), "{all}");
+            assert!(!stdout.contains(banner), "{stdout}");
+            assert!(!stdout.contains("TaskBody Ran"), "{stdout}");
+        }
+    }
+
     /// A daemon that fails with no restarts left fails the run: no Task of
     /// its Step runs, and the Environment's onExit and the earlier
     /// Environment's run. A run that selects only an earlier Step does not

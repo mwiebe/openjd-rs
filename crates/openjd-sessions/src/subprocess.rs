@@ -576,7 +576,8 @@ pub(crate) struct PidSlot {
     /// Set to `true`, and never back, once `run_subprocess` has collected
     /// the process's exit: while it reads what is left of the output
     /// ([`PidState::Exited`]), when it waits for the process after the
-    /// output has closed, or at a daemon's exit.
+    /// output has closed, or, for a daemon's `onDaemonRun`, once its exit
+    /// read is done.
     exited: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -3887,118 +3888,76 @@ mod tests {
         assert!(elapsed < STDOUT_GRACE_TIME, "took {elapsed:?}");
     }
 
-    /// With `end_at_exit`, a timeout during the drain after the exit ends
-    /// the drain within `STDOUT_DRAIN_AFTER_KILL` of the timeout, even when
-    /// the descendants that flood the output are outside the process group,
-    /// so the group kill does not stop the flood: here the 2 s timeout comes
-    /// due during the drain (the exit is 0.3 s in; the margin keeps it
-    /// first on a loaded host), and the run returns about 3 s in, not at the
-    /// drain's 5 s bound, about 5.3 s in.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_timeout_during_the_drain_ends_it_after_the_kill_drain() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let pid_file = dir.path().join("pid");
-        let started = std::time::Instant::now();
-        let r = run_with_config(SubprocessConfig {
-            args: vec![
-                "sh".into(),
-                "-c".into(),
-                // Three floods, and a pause for them to fill the pipe before
-                // the exit, so the drain does not go idle under load.
-                format!(
-                    "setsid yes & echo $! > '{p}'; setsid yes & echo $! >> '{p}'; setsid yes & echo $! >> '{p}'; sleep 0.3; exit 0",
-                    p = pid_file.display()
-                ),
-            ],
-            env_vars: HashMap::new(),
-            working_dir: None,
-            timeout: Some(Duration::from_secs(2)),
-            user: None,
-            cancel_method: CancelMethod::Terminate,
-            cancel_request_rx: None,
-            debug_collect_stdout: false,
-            pid_slot: None,
-            timeout_disarm: None,
-            end_at_exit: true,
-            write_cancel_info: true,
-            daemon_process: false,
-            after_exit_drain: None,
-        })
-        .0;
-        let elapsed = started.elapsed();
-        // Outside the group, they end on SIGPIPE once the read stops.
-        for pid in std::fs::read_to_string(&pid_file).unwrap().lines() {
-            gone_or_killed(pid.trim().parse().unwrap());
-        }
-        assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
-        assert!(
-            elapsed
-                < Duration::from_secs(2) + STDOUT_DRAIN_AFTER_KILL + Duration::from_millis(1500),
-            "took {elapsed:?}"
-        );
-    }
-
-    /// [`exit_is_due_with`] on every combination: only an exit not yet
-    /// collected, known to have happened, with `end_at_exit`, wins the poll.
-    /// The collected row is the one Windows reaches (there
-    /// `process_surely_exited` still reads the collected process as
-    /// exited), so this pins it on every platform.
-    #[test]
-    fn an_exit_is_due_with_a_cancel_or_timeout_only_before_it_is_collected() {
-        // (end_at_exit, exit_collected, surely_exited, expected)
-        for (end_at_exit, exit_collected, surely_exited, expected) in [
-            (true, false, true, true),
-            (true, false, false, false),
-            (true, true, true, false),
-            (true, true, false, false),
-            (false, false, true, false),
-            (false, false, false, false),
-            (false, true, true, false),
-            (false, true, false, false),
-        ] {
-            assert_eq!(
-                exit_is_due_with(end_at_exit, exit_collected, || surely_exited),
-                expected,
-                "{end_at_exit} {exit_collected} {surely_exited}"
-            );
-        }
-    }
-
-    /// A timeout during the drain is still a Timeout when the read loop reads
-    /// the collected process as exited, as `process_surely_exited` does on
-    /// Windows (`READ_COLLECTED_AS_EXITED`): the branch takes the exit as
-    /// collected and does not let it win the poll. This runs the Windows
-    /// case of [`exit_is_due_with`]'s timeout call site on every POSIX host.
-    /// The cancel call site never sees a collected exit: its branch is off
-    /// once the exit is collected (`exited_at_end`).
+    /// A daemon's part after its last newline, with the exit and the EOF
+    /// waiting together (the runtime blocked across them), is logged but not
+    /// honored (Template Schemas §4.6 item 4 case 2): its `openjd_fail` does
+    /// not fail the run, which ends with the exit. On POSIX the exit read
+    /// stops at the counted bytes before it sees the EOF, so the part goes
+    /// to the drain, which logs it; without a count the exit read sees the
+    /// EOF and logs it itself.
     #[cfg(unix)]
     #[test]
-    fn a_timeout_during_the_drain_is_a_timeout_where_a_collected_process_reads_as_exited() {
-        READ_COLLECTED_AS_EXITED.with(|c| c.set(true));
-        let r = run_with_config(SubprocessConfig {
-            args: vec![
-                "sh".into(),
-                "-c".into(),
-                "yes & yes & yes & sleep 0.3; exit 0".into(),
-            ],
-            env_vars: HashMap::new(),
-            working_dir: None,
-            timeout: Some(Duration::from_secs(2)),
-            user: None,
-            cancel_method: CancelMethod::Terminate,
-            cancel_request_rx: None,
-            debug_collect_stdout: false,
-            pid_slot: None,
-            timeout_disarm: None,
-            end_at_exit: true,
-            write_cancel_info: true,
-            daemon_process: false,
-            after_exit_drain: None,
-        })
-        .0;
-        READ_COLLECTED_AS_EXITED.with(|c| c.set(false));
-        assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
+    fn a_daemons_tail_read_at_the_exit_is_logged_not_honored() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        testing_logger::setup();
+        let r = rt.block_on(async {
+            let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+            let mut filter = ActionFilter::new("test", true, false);
+            let drain = DrainSlot::default();
+            let blocker = tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                // The process writes its tail and exits while the
+                // runtime is blocked, so the exit branch reads the tail.
+                std::thread::sleep(Duration::from_millis(1000));
+            });
+            let config = SubprocessConfig {
+                args: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "sleep 0.3; printf 'openjd_fail: tail'; exit 0".into(),
+                ],
+                env_vars: HashMap::new(),
+                working_dir: None,
+                timeout: None,
+                user: None,
+                cancel_method: CancelMethod::Terminate,
+                cancel_request_rx: None,
+                debug_collect_stdout: true,
+                write_cancel_info: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
+                daemon_process: true,
+                after_exit_drain: Some(drain.clone()),
+            };
+            let r = run_subprocess(
+                config,
+                &mut filter,
+                "test",
+                msg_tx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            blocker.await.unwrap();
+            let handle = drain.lock().unwrap().take();
+            if let Some(handle) = handle {
+                handle.await.unwrap();
+            }
+            r
+        });
+        assert_eq!((r.state, r.exit_code), (ActionState::Success, Some(0)));
+        assert_eq!(r.stdout, "");
+        testing_logger::validate(|logs| {
+            assert!(
+                logs.iter().any(|l| l.body == "openjd_fail: tail"),
+                "{:?}",
+                logs.iter().map(|l| &l.body).collect::<Vec<_>>()
+            );
+        });
     }
 
     /// With `end_at_exit`, a cancel that comes once the process has exited

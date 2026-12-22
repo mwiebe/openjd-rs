@@ -589,7 +589,8 @@ it is unaffected.
 A daemon's actions (RFC 0014, [daemons.md](daemons.md)) set `SubprocessConfig::daemon_process`.
 Like every action's, its exit is seen while a child it started still holds its output open, and
 at the end of its output the loop waits for it, so a daemon may redirect its output and go on
-running. Beyond that:
+running. `onDaemonHealthCheck` also sets `end_at_exit`, whose read ("Ending at the process's
+exit") ends its invocations. For `onDaemonRun`, beyond that:
 
 1. a cancel's drain deadline does not end its loop: the loop waits for the exit, which the
    cancelation method's terminate brings;
@@ -597,7 +598,7 @@ running. Beyond that:
    is killed before its output is read (Template Schemas §4.6 item 4 case 5), so a child it
    left in the background does not outlive it or write into that read, and the run returns
    (below). A line read
-   after the exit is logged, but its message is not honored (Template Schemas §4.6 item 2),
+   after the exit is logged, but its message is not honored (Template Schemas §4.6 item 4 case 4),
    except that an `openjd_redacted_env` value is still redacted. The group is signaled by
    the reaped leader's pid; a pid is not reused while a group with that id has members.
 

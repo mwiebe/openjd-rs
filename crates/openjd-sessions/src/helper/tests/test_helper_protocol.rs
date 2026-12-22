@@ -656,6 +656,68 @@ fn test_helper_daemon_reads_its_lines_up_to_the_exit() {
     );
 }
 
+/// A daemon that has closed its output does not make the helper spin: over
+/// 2 s of such a daemon the helper uses well under a second of CPU (it
+/// polls only stdin and the exit watch).
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_daemon_with_closed_output_does_not_spin() {
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let cmd = serde_json::json!({
+        "token": TEST_TOKEN, "command": "sh",
+        "args": ["-c", "exec >/dev/null 2>&1; sleep 2.5"],
+        "cwd": std::env::current_dir().unwrap(), "daemon": true,
+    });
+    send_cmd(&mut stdin, &cmd.to_string());
+    assert!(read_line(&mut stdout).contains("pid"));
+    let ticks = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let fields: Vec<&str> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    let before = ticks();
+    std::thread::sleep(Duration::from_secs(2));
+    let used = ticks() - before;
+    assert!(read_line(&mut stdout).contains("exited"));
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    let _ = child.wait_timeout_or_kill(Duration::from_secs(5));
+    assert!(used < 50, "the helper used {used} ticks of CPU in 2 s");
+}
+
+/// A process outside the group that floods the output after the exit does
+/// not hold the run: the exit read stops and the exit is reported.
+#[cfg(unix)]
+#[test]
+fn test_helper_daemon_exit_read_stops_at_the_count() {
+    let dir = tempfile_dir();
+    let pid_file = dir.join("pid");
+    let (responses, _) = run_daemon_command(
+        &format!(
+            "setsid sh -c 'echo $$ > \"{}\"; exec yes' & sleep 0.5; exit 3",
+            pid_file.display()
+        ),
+        true,
+        None,
+    );
+    gone_or_kill(&pid_file);
+    assert_eq!(
+        responses
+            .last()
+            .unwrap()
+            .get("exited")
+            .and_then(|v| v.as_i64()),
+        Some(3)
+    );
+}
+
 /// A fresh directory under the system temporary directory, for a test's
 /// pid files.
 #[cfg(unix)]
