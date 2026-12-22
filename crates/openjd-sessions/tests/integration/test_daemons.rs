@@ -3848,13 +3848,14 @@ async fn an_openjd_fail_after_many_lines_is_the_reason() {
 /// expression for the bytes) to its stdout in one `os.write`, after
 /// `setup` (Python statements, such as one that sets the pipe's size), and
 /// exits 1, with a `setsid` child holding the output open. It touches
-/// `written` just before it exits.
+/// `written` just before it exits, only when the write succeeded, so a
+/// failed setup or write fails the test's wait rather than passing it.
 fn exit_after_one_write(setup: &str, python: &str) -> openjd_model::job::Environment {
     daemon_env(
         "Fragile",
         &format!(
             "echo 'openjd_service_ready: up'; while [ ! -e go ]; do sleep 0.02; done; \
-             setsid sleep 3 & python3 -c \"import os, fcntl; {setup}; os.write(1, {python})\"; \
+             setsid sleep 3 & python3 -c \"import os, fcntl; {setup}; os.write(1, {python})\" && \
              touch written; exit 1"
         ),
         serde_json::json!({ "type": "STDOUT" }),
