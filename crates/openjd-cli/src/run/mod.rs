@@ -284,6 +284,7 @@ impl RunContext {
                         // enter without the values.
                         eprintln!("ERROR: Environment setup failed: {e}");
                         self.session_failed = true;
+                        self.failures.enter = true;
                         self.failed_environment =
                             Some(format!("its Environment '{name}' failed to enter"));
                         return;
