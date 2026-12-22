@@ -15071,6 +15071,10 @@ steps:
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains("after the instance had failed; no further failure of the Service")
+                && out.contains(
+                    "Relaunching Service 'Store' in a new Service Session (1 of 1 relaunch(es) \
+                     used): the daemon of Environment 'Helper' is FAILED"
+                )
                 && out.contains("Store Session 2")
                 && out.contains("Task 2 Ran"),
             "{out}"

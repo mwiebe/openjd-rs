@@ -1079,9 +1079,10 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   READY). A relaunch, after an instance failure or after a launch that failed before READY, is
   checked after the `maxRestarts` check: a failure with no attempt left is FAILED as usual, and a
   held relaunch has used its attempt. The relaunch for a daemon failure that uses no restart
-  (RFC 0014 §4.6 item 11, `FailureKind::DaemonFailedAfterFailure`) is checked the same way and
-  has used none, so its line reads `(1 of 1 relaunch(es) used)` where the other reads `(relaunch 1 of 1
-  used)`. Both go through `hold_relaunch`. A held relaunch logs `Service 'B' (scope: Step
+  (RFC 0014 §4.6 item 11, `FailureKind::DaemonFailedAfterFailure`) has no `maxRestarts` check and
+  uses no attempt; it is checked against the rule before it begins, and its line counts only the
+  relaunches earlier failures used, as `(1 of 1 relaunch(es) used)` where the other reads
+  `(relaunch 1 of 1 used)`. Both go through `hold_relaunch`. A held relaunch logs `Service 'B' (scope: Step
   T) is not relaunched until Step 'S1' has completed again: Step 'S1' it lists is being returned
   to the queue (relaunch 1 of 1 used); it starts again in a new Service Session then` (for a
   Service held because it depends on a held one, the reason reads `Service 'B', which it depends

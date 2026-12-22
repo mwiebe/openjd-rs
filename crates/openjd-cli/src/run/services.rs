@@ -4266,8 +4266,9 @@ mod tests {
 
     /// Lifecycle constraint 2 holds the relaunch decided for a daemon failure
     /// that uses no restart (RFC 0014, §4.6 item 11) as it holds any other:
-    /// a Service that depends on a held Service is held, ends its Service
-    /// Session, and has used no relaunch. The CLI cannot reach this branch
+    /// a Service that depends on a held Service is held and has used no
+    /// relaunch. (The instance here has no Service Session to end; the
+    /// restart branch's CLI hold tests cover `end_instance` on a hold.) The CLI cannot reach this branch
     /// with a hold in place on demand (it needs a daemon failure after an
     /// instance failure while a `RERUN` returns a Step), so the decision is
     /// driven here through `start_or_recover` itself.
@@ -4307,7 +4308,6 @@ mod tests {
             }
         );
         assert_eq!(inst.relaunches, 0);
-        assert!(inst.session.is_none());
         assert_eq!(
             manager.shared.holds.lock().unwrap().held.get(&inst.key),
             Some(&"B".to_string())
