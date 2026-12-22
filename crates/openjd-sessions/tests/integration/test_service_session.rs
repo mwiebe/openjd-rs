@@ -3984,8 +3984,8 @@ async fn wrap_hooks_replace_the_service_actions_and_forward_messages() {
         "svc",
         &["main", "metrics"],
         sh(&format!(
-            "echo from-enter=$FROM_ENTER; echo openjd_service_ready: up on {{{{Service.svc.main.port}}}}; \
-             echo run >> {t}; sleep 60"
+            "echo from-enter=$FROM_ENTER; echo run >> {t}; \
+             echo openjd_service_ready: up on {{{{Service.svc.main.port}}}}; sleep 60"
         )),
     )
     .health(stdout_check(300))
@@ -4409,7 +4409,7 @@ async fn wrapping_scope_environment_wraps_inner_environments_and_the_service_act
         "svc",
         &["main", "metrics"],
         sh(&format!(
-            "echo openjd_service_ready: up; echo run >> {t}; sleep 60"
+            "echo run >> {t}; echo openjd_service_ready: up; sleep 60"
         )),
     )
     .health(stdout_check(300))

@@ -429,7 +429,8 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   before each, the runner calls `Session::wait_for_daemon_gate`, for an entry inside
   `watch_services_while` and for a Task inside the future the in-Task watcher polls, so the
   Services are watched during the wait as during the call (invariant W). An error of the wait
-  is left to the call that follows, which returns it (`the_banners_follow_the_daemon_gate`).
+  is reported as the call's own, with no banner and without making the call
+  (`the_banners_follow_the_daemon_gate`, `a_failed_re_entry_in_the_gate_is_the_calls_error`).
 
 Every entered environment — template, job, and step scoped — is tracked in an
 `entered_envs` list of `EnteredEnvironment` values containing its identifier,

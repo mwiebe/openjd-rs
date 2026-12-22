@@ -466,7 +466,8 @@ impl Session {
     /// wait (`openjd run`). A canceled wait returns `Ok(())` and makes the
     /// next of those calls end canceled at once; an `exit_environment`
     /// clears that. Errors as that call's wait (`EnvironmentDaemonFailed`,
-    /// a re-entry's `onExit` or `onEnter`).
+    /// a re-entry's `onExit` or `onEnter`); the caller treats one as the
+    /// call's error and does not make the call.
     pub async fn wait_for_daemon_gate(&mut self) -> Result<(), SessionError>;
 
     /// The session-wide log tag (`SessionConfig::log_tag`).
