@@ -591,15 +591,30 @@ fn runs_every_task(
         return Ok(explicit_tasks_complete(ctx, step, space, &iter, &typed));
     }
     let maximum_tasks = args.maximum_tasks.unwrap_or(-1);
-    Ok(covers_the_rest(maximum_tasks, maximum_tasks, &mut iter))
+    Ok(covers_the_rest(
+        ctx,
+        step,
+        maximum_tasks,
+        maximum_tasks,
+        &mut iter,
+    ))
 }
+
+/// The most Actions of an adaptively chunked space [`covers_the_rest`]
+/// walks to count them, about 0.1 s of walking.
+const ADAPTIVE_WALK_CAP: u64 = 1_000_000;
 
 /// Whether the Actions of `iter` that a run with `--maximum-tasks`
 /// `maximum_tasks` (`-1`, or any value not above 0, for all) still had
-/// `budget` of are all of them. Walks at most `budget` Actions, without
-/// running them, so the cost is what the run would have taken to reach
-/// them; with no maximum nothing is walked.
+/// `budget` of are all of them, for Step `step`. Nothing is walked without
+/// a maximum, nor for a space whose remaining count is known. An
+/// adaptively chunked space has no count, so its Actions are walked,
+/// without running them, up to `budget` or [`ADAPTIVE_WALK_CAP`], whichever
+/// is fewer: past the cap the run does not decide, says so, and takes the
+/// Step as not having run all of its Tasks.
 fn covers_the_rest(
+    ctx: &RunContext,
+    step: &Step,
     maximum_tasks: i64,
     budget: i64,
     iter: &mut openjd_model::StepParameterSpaceIterator,
@@ -607,9 +622,33 @@ fn covers_the_rest(
     if maximum_tasks <= 0 {
         return true;
     }
-    let budget = usize::try_from(budget.max(0)).unwrap_or(usize::MAX);
-    iter.by_ref().take(budget).for_each(drop);
-    iter.next().is_none()
+    let budget = u64::try_from(budget.max(0)).unwrap_or(0);
+    if !iter.chunks_adaptive() {
+        // Exact whenever it fits a usize; a larger count is more than any
+        // budget.
+        let remaining = match iter.size_hint() {
+            (n, Some(m)) if n == m => n as u64,
+            _ => u64::MAX,
+        };
+        return remaining <= budget;
+    }
+    let cap = budget.min(ADAPTIVE_WALK_CAP);
+    let walked = iter
+        .by_ref()
+        .take(usize::try_from(cap).unwrap_or(usize::MAX))
+        .count() as u64;
+    if walked < cap || iter.next().is_none() {
+        return true;
+    }
+    if cap < budget {
+        println!(
+            "{}\tStep '{}' is not known to have run all of its Tasks: after its Environment failed to enter, openjd run counted at least {} Actions of its adaptive chunks left, its limit for counting them, and does not decide whether --maximum-tasks {maximum_tasks} covers them",
+            ctx.timestamp(),
+            step.name,
+            cap + 1
+        );
+    }
+    false
 }
 
 /// The option that gives this run's Tasks: `--task-param` or `--tasks`.
@@ -1088,34 +1127,9 @@ fn given_tasks_complete(
     if iter.chunks_adaptive() || !values_are_distinct(space) {
         return None;
     }
-    let distinct: std::collections::HashSet<Vec<String>> = given.iter().map(set_key).collect();
+    let distinct: std::collections::HashSet<Vec<String>> =
+        given.iter().map(super::simulator::set_key).collect();
     Some(distinct.len() as u64 == iter.len())
-}
-
-/// A Task parameter set's key: every parameter's name and value, sorted by
-/// name, compared as `validate_containment` compares them. A FLOAT is
-/// compared by number, not spelling (`Float64` holds `-0.0` as `0.0`), and
-/// a `CHUNK[INT]` value by its values (the runs of its canonical form).
-fn set_key(values: &TaskParameterSet) -> Vec<String> {
-    let mut key: Vec<String> = values
-        .iter()
-        .map(|(name, v)| match &v.value {
-            openjd_expr::ExprValue::Float(f) => {
-                format!("{name}={:#x}", f.value().to_bits())
-            }
-            openjd_expr::ExprValue::RangeExpr(r) => {
-                let runs: Vec<String> = r
-                    .ranges()
-                    .iter()
-                    .map(|run| format!("{}:{}:{}", run.start(), run.end(), run.step()))
-                    .collect();
-                format!("{name}=[{}]", runs.join(","))
-            }
-            other => format!("{name}={}", other.to_display_string()),
-        })
-        .collect();
-    key.sort_unstable();
-    key
 }
 
 /// Whether every Task parameter of `space` has distinct values: a range
@@ -1173,7 +1187,13 @@ async fn execute_parameter_space_tasks(
                 // included: the Step ran all of its Tasks unless
                 // --maximum-tasks leaves some it would not have run.
                 Resume::RestFailed => {
-                    return Ok(covers_the_rest(maximum_tasks, remaining_tasks - 1, iter));
+                    return Ok(covers_the_rest(
+                        ctx,
+                        step,
+                        maximum_tasks,
+                        remaining_tasks - 1,
+                        iter,
+                    ));
                 }
                 Resume::Stopped => return Ok(false),
             }

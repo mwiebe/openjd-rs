@@ -446,21 +446,33 @@ run all of them, it is `Succeeded`, and the simulator gives its consumers:
 
 * `ProducerState::Succeeded`, when every Task succeeded, with `TaskFailed` `false` for each
   Task;
-* `ProducerState::SucceededWithFailedTasks`, when one or more failed, with the per-Task
-  indices of the Tasks that succeeded: its `Output` and `RawOutput` values are `null`, and
-  `TaskFailed` is `true` for each Task that did not succeed, in per-Task iteration order.
-  The run prints `Step 'S' succeeded with 1 of its 3 tasks failed: its onFailure is
-  CONTINUE`. The model bounds the `TaskFailed` list at the CLI's `max_eval_memory_bytes`
-  as it bounds `TaskParam` lists, so a Step of very many Tasks whose Sessions failed to
-  enter an Environment, each of whose Tasks failed, has a refused `TaskFailed`: an
-  expression that reads it fails with the model's message, and the run builds no list of
-  that size (`job::task_failed_list_bytes`).
+* `ProducerState::SucceededWithFailedTasks`, when one or more failed: its `Output` and
+  `RawOutput` values are `null`, and `TaskFailed` is `true` for each Task that did not
+  succeed, in per-Task iteration order. The run prints `Step 'S' succeeded with 1 of its 3
+  tasks failed: its onFailure is CONTINUE`.
 
-To know which Tasks succeeded, the simulator places each successful Action's Tasks for such
-a Step even when it declares no output variables (`ran_tasks`: one per `CHUNK[INT]` value
-of a chunk), and a failed Action advances an in-order placement past its Task
-(`Simulator::record_failed_action`). Every Task without a placed success failed: in a
-chunked Step, a chunk that fails fails each of its Tasks (RFC 0012 §Chunked Steps). A
+What the run records of which Tasks failed is bounded by the Actions it ran and by the CLI's
+`max_eval_memory_bytes`, never by the Task count alone, since a Step whose Sessions could
+not enter an Environment has failed Tasks that never ran:
+
+* A Step that declares output variables places each Task's outputs, as any Step does, and
+  a failed Action advances an in-order placement past its Task
+  (`Simulator::record_failed_action`). A Step without them records each successful Action
+  once (`Placement::Successes`, one entry per Action however many Tasks its chunk holds,
+  with the Tasks it covers counted from its `CHUNK[INT]` value); a Task given more than
+  once with `--tasks` counts once. Every Task without a success failed: in a chunked Step, a
+  chunk that fails fails each of its Tasks (RFC 0012 §Chunked Steps).
+* When a Task failed, the flags are built only when `job::task_failed_fits` says the
+  `TaskFailed` value fits that limit: from the placed outputs, or by walking a
+  `ChunkTaskIndex` for the successful Actions. Over it no flags are built, the Step's
+  consumers get `SucceededWithFailedTasks { task_failed: None }`, and the model refuses
+  `TaskFailed`: an expression that reads it fails with the model's message. The model also
+  bounds the list it builds with the lists it holds.
+* The flags kept for the `--output json|yaml` result are charged to the run's one history
+  budget (`max_loop_value_bytes`, shared with the loop history, **Limits** below) at the
+  size the result tree gives them, one JSON value per flag, for top-level Steps and loop
+  body instances alike, once each when the Step finishes. Past the budget, or over the
+  limit above, the Step's entry has `task_failed_omitted: true` in place of `task_failed`. A
 caught failure is not a failure of the run, so a Job whose only failures were caught ends
 `Session ended successfully` and exits 0, unless a job output fails to evaluate, such as
 a reduction over the `null` outputs, which fails the run as any job output does. A body
@@ -471,10 +483,19 @@ the loop's boundary and the iteration's other instances read its `TaskFailed`.
 incomplete as any Step (above). An Environment that fails to enter fails every Task this run
 was still to run, and the Step is complete only if those are all of its Tasks, whether it
 fails before the Step's first Task or after a caught failure (`runs_every_task`,
-`covers_the_rest`): with `--maximum-tasks`, the Tasks past the maximum leave it incomplete
-(the run walks at most the maximum's Actions to tell, without running them, and walks none
-without a maximum); with `--tasks` or `--task-param`, every given Task fails, and the Step
-is complete only when they are known to be all of its Tasks (`given_tasks_complete`). `--step-inputs` cannot give a `Steps.P.TaskFailed` value: a key for one
+`covers_the_rest`):
+
+* With `--maximum-tasks`, the Tasks past the maximum leave it incomplete. The run counts
+  the Actions left from the parameter space without walking them, and walks nothing without
+  a maximum. Adaptive chunks have no count, so their Actions are walked, without running
+  them, up to the maximum or 1,000,000 Actions (`ADAPTIVE_WALK_CAP`), whichever is fewer;
+  past that limit the run prints `Step 'P' is not known to have run all of its Tasks: after
+  its Environment failed to enter, openjd run counted at least 1000001 Actions of its
+  adaptive chunks left, its limit for counting them, and does not decide whether
+  --maximum-tasks M covers them`, and the Step is incomplete. `--maximum-tasks 0` runs
+  every Task, as elsewhere.
+* With `--tasks` or `--task-param`, every given Task fails, and the Step is complete only
+  when they are known to be all of its Tasks (`given_tasks_complete`). `--step-inputs` cannot give a `Steps.P.TaskFailed` value: a key for one
 is refused with `--step-inputs: 'Steps.P.TaskFailed' says which Tasks of Step 'P' failed,
 which --step-inputs cannot simulate; use --run-dependencies.`, and a missing one is listed
 as `whether each Task of Step 'P' failed, known only once it runs; --step-inputs cannot
@@ -567,7 +588,10 @@ list elements keep (which that count leaves out), and a JSON value's size for ev
 it, which bounds the tree `--output json|yaml` builds from them, in run order; from the first that does not
 fit, nothing later is kept: such an iteration has `values_omitted: true` in
 `iteration_values` in place of its `variables` and `outputs`, such an instance has
-`outputs_omitted: true` in place of its `outputs`, and each instance's own entry (its reduced
+`outputs_omitted: true` in place of its `outputs`, the `TaskFailed` flags of a Step or
+instance whose `onFailure` is `CONTINUE`, charged when it finishes, are kept only while they
+fit too (one JSON value's size per flag; `task_failed_omitted: true` past it), and each
+instance's own entry (its reduced
 Step, record and result entry, about 1.5 KB) counts too: an iteration whose instances do not
 fit keeps none of them, and its `iteration_values` entry has `instances_omitted: <n>`. The
 Task-count limit counts the Tasks of every instance, kept or not, from a running total. A loop's last iteration is counted when
@@ -1055,9 +1079,11 @@ output matches the Python CLI's):
   `--step-inputs` gave has `inputs_supplied: true` and stays `READY`, since it did not
   run. A Step whose `onFailure` is `CONTINUE` that ran all of its Tasks has `task_failed`,
   its `Steps.<S>.TaskFailed`: a `bool` without a `parameterSpace`, otherwise a list with one
-  per Task, or `task_failed_omitted: true` in its place when the list is over the CLI's
-  expression memory limit (`job::task_failed_list_bytes`) or, for an ended iteration's
-  instance, past the history budget. Its `outputs`, when one of its Tasks failed, lists them
+  per Task, or `task_failed_omitted: true` in its place when the flags are over the CLI's
+  expression memory limit (`job::task_failed_fits`) or past the history budget, which every
+  Step's and body Step instance's flags share with the loop history (see
+  [`onFailure: CONTINUE`](#control_flow-on-failure)). The key follows the result's other
+  `*_omitted` keys, such as `outputs_omitted` and `values_omitted`, in snake case. Its `outputs`, when one of its Tasks failed, lists them
   as for an incomplete Step: up to the last Task that succeeded, `null` for one before it
   that failed.
 

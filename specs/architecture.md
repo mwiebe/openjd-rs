@@ -142,6 +142,10 @@ Core template library. Depends on openjd-expr. Provides:
   as upstream values arrive (assembled with `StepInputs::add_producer`) and fails the Step at
   the first error; `attach_step_inputs` supplies a bound Step's host-scope `Steps.*` values
   before its Tasks run
+- `CONTROL_FLOW` `onFailure: CONTINUE`: a Step's `onFailure` and its `Steps.<S>.TaskFailed`
+  symbol, typed and checked in template validation; a caller gives the consumers of a Step
+  one of whose Tasks failed `ProducerState::SucceededWithFailedTasks` (`null` outputs, and
+  the flags, which `StepInputs::add_producer_within` bounds at the expression memory limit)
 - `CONTROL_FLOW` job outputs: `create_job` evaluates each `jobOutputDefinitions` entry whose
   `Steps.*` inputs are concrete at creation (failing Job creation on an error), and a caller
   evaluates the rest with `evaluate_job_output` as the Steps they read finish
@@ -175,6 +179,10 @@ For a `CONTROL_FLOW` Job, `run` simulates a scheduler: it advances pending Steps
 `advance_step_binding` as their producers finish, attaches `Steps.*` inputs, records each
 Task's outputs, and evaluates job outputs as their inputs become concrete; `summary` reports
 what is known of each pending Step and job output (see `cli/run.md`, `cli/summary.md`).
+For a Step whose `onFailure` is `CONTINUE`, `run` catches a failed Task, and an Environment
+that fails to enter, runs the Step's other Tasks in a Session whose work it ends and starts
+again, and gives its consumers the flags of the Tasks that failed, recording no more than
+the Actions it ran and the expression memory limit allow.
 `run` runs a loop's iterations one after another with `start_iteration`,
 `advance_body_step_binding`, and `evaluate_iteration_boundary`, naming each body Step
 instance `<Loop>[<N>].<Step>`; `summary` shows a loop's condition, bound, and body

@@ -684,7 +684,7 @@ pub openjd_model::job::ProducerState::Skipped
 pub openjd_model::job::ProducerState::Succeeded
 pub openjd_model::job::ProducerState::Succeeded::task_outputs: &'a [openjd_model::outputs::TaskOutputs]
 pub openjd_model::job::ProducerState::SucceededWithFailedTasks
-pub openjd_model::job::ProducerState::SucceededWithFailedTasks::succeeded: &'a [u64]
+pub openjd_model::job::ProducerState::SucceededWithFailedTasks::task_failed: core::option::Option<&'a [bool]>
 pub openjd_model::job::ProducerState::TasksKnown
 impl<'a> core::clone::Clone for openjd_model::job::ProducerState<'a>
 pub fn openjd_model::job::ProducerState<'a>::clone(&self) -> openjd_model::job::ProducerState<'a>
@@ -1556,7 +1556,7 @@ impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::SupersedingEnv
 pub fn openjd_model::job::SupersedingEnvironment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
 pub fn openjd_model::job::is_environment_parameter_symbol(&str) -> bool
-pub fn openjd_model::job::task_failed_list_bytes(u64) -> u128
+pub fn openjd_model::job::task_failed_fits(&openjd_model::job::Step, core::option::Option<usize>) -> bool
 pub type openjd_model::job::MapPath<'a, E> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<openjd_expr::value::ExprValue, E>
 pub mod openjd_model::outputs
 pub enum openjd_model::outputs::OutputDirective<'a>

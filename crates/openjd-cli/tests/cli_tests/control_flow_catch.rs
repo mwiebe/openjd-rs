@@ -497,6 +497,10 @@ fn an_environment_that_fails_to_enter_first_leaves_a_partial_run_incomplete() {
         (&step_fails, &["--step", "P", "--tasks", some][..], false),
         (&step_fails, &["--step", "P", "--tasks", all][..], true),
         (&step_fails, &[][..], true),
+        (&job_fails, &[][..], true),
+        (&job_fails, &["--maximum-tasks", "2"][..], true),
+        (&job_fails, &["--step", "P", "--tasks", all][..], true),
+        (&step_fails, &["--maximum-tasks", "0"][..], true),
     ] {
         let mut args = extra.to_vec();
         args.extend(["--output", "json"]);
@@ -566,6 +570,7 @@ fn an_exit_that_fails_after_a_caught_failure_is_the_reason() {
     assert_eq!(p["reason"], "Environment 'S' failed to exit", "{p}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_task_failed_list_too_large_to_read_is_not_built() {
     // P has 10^11 Tasks, every one of which fails when its Step Environment
@@ -576,7 +581,7 @@ fn a_task_failed_list_too_large_to_read_is_not_built() {
         python("print('P_RAN')"),
         print_task_failed()
     );
-    let (code, stdout, stderr) = run(&template, &["--output", "json"]);
+    let (code, stdout, stderr) = run_bounded(&template, &["--output", "json"]);
     assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
     assert_lines_in_order(
         &stdout,
@@ -589,4 +594,295 @@ fn a_task_failed_list_too_large_to_read_is_not_built() {
     let p = step_entry(&stdout, "P");
     assert_eq!(p["task_failed_omitted"], true, "{p}");
     assert!(p.get("task_failed").is_none(), "{p}");
+}
+
+/// Run `openjd run` on `template` with `extra`, under `timeout 120` (with
+/// SIGKILL 10 s after, since `openjd run` treats SIGTERM as an interruption
+/// it handles) and `prlimit --as=4 GiB`, so that a run whose memory or time
+/// grows with the Task count fails here instead of exhausting the host.
+/// Linux only, where both tools are.
+#[cfg(target_os = "linux")]
+fn run_bounded(template: &str, extra: &[&str]) -> (i32, String, String) {
+    let job = write(template);
+    let mut args = vec!["run", job.path().to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let inner = cli_command(&args);
+    let mut cmd = std::process::Command::new("timeout");
+    cmd.args(["-k", "10", "120"])
+        .arg("prlimit")
+        .arg(format!("--as={}", 4u64 << 30))
+        .arg(inner.get_program())
+        .args(inner.get_args());
+    for (key, value) in inner.get_envs() {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+    let output = cmd.output().expect("timeout and prlimit run");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+/// What the record of which Tasks failed costs is bounded by the Actions a
+/// run ran and the expression memory limit, never by the Task count alone:
+/// every path that records it, for a Step and a loop body instance, chunked
+/// and not, with an Environment that fails to enter before the first Task
+/// or after a caught failure, and the count of the Tasks left after it.
+/// Each row would exhaust 4 GiB, or run past 120 s, if its path were sized
+/// by the Task count.
+#[cfg(target_os = "linux")]
+#[test]
+fn recording_which_tasks_failed_is_bounded_by_the_work_done() {
+    fn space(range: &str, chunk: Option<(&str, &str)>) -> String {
+        match chunk {
+            None => format!("  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: '{range}'}}]}}\n"),
+            Some((count, constraint)) => format!(
+                "  parameterSpace:\n    taskParameterDefinitions:\n    - name: F\n      type: CHUNK[INT]\n      range: '{range}'\n      chunks: {{defaultTaskCount: {count}, rangeConstraint: {constraint}}}\n"
+            ),
+        }
+    }
+    fn step_env(fails: bool) -> String {
+        let code = if fails {
+            "import sys; sys.exit(1)"
+        } else {
+            "print('S')"
+        };
+        format!(
+            "  stepEnvironments:\n  - name: S\n    script:\n      actions:\n        onEnter: {{command: python, args: ['-c', {}]}}\n",
+            serde_json::to_string(code).unwrap()
+        )
+    }
+    let continue_step = |name: &str, space: &str, env: &str, code: &str| {
+        format!(
+            "- name: {name}\n  onFailure: CONTINUE\n{env}{space}{}",
+            python(code)
+        )
+    };
+    let job = |steps: &str| format!("{HEADER}steps:\n{steps}");
+    // A chunk whose values include 50,000,000 fails.
+    let chunk_code = "import sys; sys.exit(3 if '50000000' in '{{Task.Param.F}}' else 0)";
+    let big_chunks = space("0-99999999", Some(("10000000", "CONTIGUOUS")));
+    let in_loop = |body: &str| {
+        format!(
+            "- name: L\n  loop:\n    until: 'Loop.Iteration >= 1'\n    maxIterations: 3\n    steps:\n{}",
+            body.lines()
+                .map(|l| format!("    {l}\n"))
+                .collect::<String>()
+        )
+    };
+
+    struct Row {
+        name: &'static str,
+        template: String,
+        extra: &'static [&'static str],
+        code: i32,
+        lines: Vec<&'static str>,
+    }
+    let rows = vec![
+        // Path 1: a chunk of 10^7 Tasks is one record entry, top level and in
+        // a loop. All succeed, or one chunk fails.
+        Row {
+            name: "chunks, all succeed",
+            template: job(&continue_step("P", &big_chunks, "", "print('ok')")),
+            extra: &[],
+            code: 0,
+            lines: vec!["All actions completed successfully!"],
+        },
+        Row {
+            name: "chunks, one fails",
+            template: job(&continue_step("P", &big_chunks, "", chunk_code)),
+            extra: &[],
+            code: 0,
+            lines: vec!["Step 'P' succeeded with 10000000 of its 100000000 tasks failed: its onFailure is CONTINUE"],
+        },
+        Row {
+            name: "chunks in a loop body, one fails",
+            template: job(&in_loop(&continue_step("W", &big_chunks, "", chunk_code))),
+            extra: &[],
+            code: 0,
+            lines: vec![
+                "Step 'L[0].W' succeeded with 10000000 of its 100000000 tasks failed: its onFailure is CONTINUE",
+                "Step 'L[1].W' succeeded with 10000000 of its 100000000 tasks failed: its onFailure is CONTINUE",
+            ],
+        },
+        // Path 2: two Steps of 9 * 10^7 Tasks whose Environment fails to
+        // enter, each within the expression memory limit, are over the
+        // result's budget together.
+        Row {
+            name: "two Steps' flags in the result",
+            template: job(&format!(
+                "{}{}",
+                continue_step("P", &space("0-89999999", None), &step_env(true), "print('ok')"),
+                continue_step("Q", &space("0-89999999", None), &step_env(true), "print('ok')")
+            )),
+            extra: &["--output", "json"],
+            code: 0,
+            lines: vec![
+                "Step 'P' succeeded with 90000000 of its 90000000 tasks failed: its onFailure is CONTINUE",
+                "Step 'Q' succeeded with 90000000 of its 90000000 tasks failed: its onFailure is CONTINUE",
+            ],
+        },
+        // Path 5: a loop body instance whose Environment fails to enter,
+        // in each iteration.
+        Row {
+            name: "a loop body instance's Environment fails to enter",
+            template: job(&in_loop(&continue_step(
+                "W",
+                &space("0-89999999", None),
+                &step_env(true),
+                "print('ok')",
+            ))),
+            extra: &["--output", "json"],
+            code: 0,
+            lines: vec![
+                "Step 'L[0].W' succeeded with 90000000 of its 90000000 tasks failed: its onFailure is CONTINUE",
+                "Step 'L[1].W' succeeded with 90000000 of its 90000000 tasks failed: its onFailure is CONTINUE",
+            ],
+        },
+        // Path 6: the Tasks left after an Environment fails to enter are
+        // counted, not walked, before the first Task and after a caught
+        // failure, unless the space has adaptive chunks.
+        Row {
+            name: "a maximum below 10^11 Tasks, before the first Task",
+            template: job(&continue_step("P", &space("0-99999999999", None), &step_env(true), "print('ok')")),
+            extra: &["--maximum-tasks", "99999999999", "--output", "json"],
+            code: 0,
+            lines: vec!["Step 'P': an Environment failed to enter, so each of its Tasks that has not run fails; its onFailure is CONTINUE"],
+        },
+        Row {
+            name: "a maximum that covers 10^11 Tasks",
+            template: job(&continue_step("P", &space("0-99999999999", None), &step_env(true), "print('ok')")),
+            extra: &["--maximum-tasks", "100000000000", "--output", "json"],
+            code: 0,
+            lines: vec!["Step 'P' succeeded with 100000000000 of its 100000000000 tasks failed: its onFailure is CONTINUE"],
+        },
+        Row {
+            name: "a maximum after a caught failure",
+            template: job(&continue_step(
+                "P",
+                &space("0-99999999999", None),
+                &step_env(false).replace(
+                    "print('S')",
+                    "import os, sys; e = os.path.exists('entered'); open('entered', 'w').close(); sys.exit(1 if e else 0)",
+                ),
+                "import sys; sys.exit(3)",
+            )),
+            extra: &["--maximum-tasks", "99999999999"],
+            code: 0,
+            lines: vec!["Task failed; Step 'P' continues with its other Tasks: its onFailure is CONTINUE"],
+        },
+        Row {
+            name: "adaptive chunks past the count limit",
+            template: job(&continue_step(
+                "P",
+                &space("0-99999999999", None).replace(
+                    "{name: I, type: INT, range: '0-99999999999'}",
+                    "{name: F, type: 'CHUNK[INT]', range: '0-99999999999', chunks: {defaultTaskCount: 1, targetRuntimeSeconds: 10, rangeConstraint: CONTIGUOUS}}",
+                ),
+                &step_env(true),
+                "print('ok')",
+            )),
+            extra: &["--maximum-tasks", "99999999999"],
+            code: 0,
+            lines: vec!["Step 'P' is not known to have run all of its Tasks: after its Environment failed to enter, openjd run counted at least 1000001 Actions of its adaptive chunks left, its limit for counting them, and does not decide whether --maximum-tasks 99999999999 covers them"],
+        },
+    ];
+    let mut failures = Vec::new();
+    for row in &rows {
+        let (code, stdout, stderr) = run_bounded(&row.template, row.extra);
+        let found = lines(&stdout);
+        let missing: Vec<_> = row.lines.iter().filter(|l| !found.contains(l)).collect();
+        if code != row.code || !missing.is_empty() {
+            failures.push(format!(
+                "row '{}': exit {code} (want {}), missing {missing:?}\nstderr: {}",
+                row.name,
+                row.code,
+                stderr.lines().take(5).collect::<Vec<_>>().join("\n")
+            ));
+            continue;
+        }
+        if row.extra.contains(&"json") {
+            let result = json_result(&stdout);
+            for entry in result["steps"].as_array().unwrap() {
+                if entry["state"] == "SUCCEEDED" && entry.get("incomplete").is_none() {
+                    // Over the result's budget, or over the limit: omitted.
+                    if entry.get("task_failed").is_some() {
+                        failures.push(format!(
+                            "row '{}': {} kept its flags",
+                            row.name, entry["name"]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A `NONCONTIGUOUS` `CHUNK[INT]` parameter that is not the space's last,
+/// so a chunk's Tasks are not consecutive in per-Task order: `TaskFailed`
+/// still names exactly the Tasks of the failed chunk, aligned with
+/// `TaskParam`.
+#[test]
+fn a_failed_noncontiguous_chunk_marks_its_tasks_wherever_they_are() {
+    let template = format!(
+        "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  parameterSpace:\n    taskParameterDefinitions:\n    - name: F\n      type: CHUNK[INT]\n      range: [5, 1, 3, 2]\n      chunks: {{defaultTaskCount: 2, rangeConstraint: NONCONTIGUOUS}}\n    - name: J\n      type: INT\n      range: 0-1\n{}- name: C\n  dependencies: [{{dependsOn: P}}]\n{}",
+        python("import sys; sys.exit(3 if 3 in {{repr_py(list(Task.Param.F))}} else 0)"),
+        python("print('FAILED:' + str(sorted({{repr_py([[Steps.P.TaskParam.F[i], Steps.P.TaskParam.J[i]] for i in range(len(Steps.P.TaskFailed)) if Steps.P.TaskFailed[i]])}})))")
+    );
+    let (code, stdout, stderr) = run(&template, &[]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Step 'P' succeeded with 4 of its 8 tasks failed: its onFailure is CONTINUE",
+            "FAILED:[[2, 0], [2, 1], [3, 0], [3, 1]]",
+        ],
+    );
+}
+
+#[test]
+fn an_exit_that_fails_while_a_caught_enter_failure_ends_is_the_reason() {
+    // J1 enters and fails to exit; J2 fails to enter for P. P's catch of
+    // J2 ends the Session's work, where J1 fails to exit: P fails with
+    // that reason, and C never runs.
+    let template = format!(
+        "{HEADER}jobEnvironments:\n- name: J1\n  script:\n    actions:\n      onEnter: {{command: python, args: ['-c', 'print(1)']}}\n      onExit: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\n- name: J2\n  script:\n    actions:\n      onEnter: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\nsteps:\n- name: P\n  onFailure: CONTINUE\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-1}}]}}\n{}{}",
+        python("print('P_RAN')"),
+        print_task_failed()
+    );
+    let (code, stdout, _) = run(&template, &["--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let p = step_entry(&stdout, "P");
+    assert_eq!(p["state"], "FAILED", "{p}");
+    assert_eq!(p["reason"], "Environment 'J1' failed to exit", "{p}");
+    assert_eq!(step_entry(&stdout, "C")["state"], "BLOCKED");
+}
+
+#[test]
+fn a_single_task_step_whose_environment_fails_to_enter_is_complete() {
+    let template = with_environments("import sys; sys.exit(1)", "print('S_EXIT')")
+        .replace(
+            "  parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: 0-1}]}\n",
+            "",
+        )
+        .replace("P_{{Task.Param.I}}", "P_RAN")
+        .replace("{{Task.Param.I}} == 0", "True");
+    for extra in [
+        &[][..],
+        &["--maximum-tasks", "1"][..],
+        &["--maximum-tasks", "0"][..],
+    ] {
+        let mut args = extra.to_vec();
+        args.extend(["--output", "json"]);
+        let (code, stdout, stderr) = run(&template, &args);
+        assert_eq!(code, 0, "{extra:?}: {stdout}\nstderr: {stderr}");
+        let p = step_entry(&stdout, "P");
+        assert_eq!(p["task_failed"], true, "{extra:?}: {p}");
+        assert_lines_in_order(&stdout, &["TF:true"]);
+    }
 }
