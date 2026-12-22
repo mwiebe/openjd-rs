@@ -517,7 +517,9 @@ reference in either field (§7.3.1), so only a hand-built `job::Environment` can
 Environment until it is exited. `exit_environment` binds the stored values for `onExit`,
 ignoring any `Env.Param.*` or `Env.RawParam.*` entry of the symbol table it is given, and every
 wrap hook of the Environment binds them, so its `onEnter`, its wrap hooks for every Task,
-and its `onExit` see the same unmapped values (§3.2.2). Path mapping is applied at each use
+and its `onExit` see the same unmapped values (§3.2.2). An RFC 0014 re-entry of the
+Environment ([daemons.md](daemons.md)) enters it with the stored entries put back into its
+stored symbol table, so it binds them again. Path mapping is applied at each use
 with the Session's current rules, as for `Param.*`, so after `extend_path_mapping_rules` an
 `onExit` sees a PATH value mapped by the new rules while `Env.RawParam.*` is unchanged. The
 Session does not report the values back: a scheduler that keeps a Session between Steps

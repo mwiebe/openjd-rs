@@ -291,8 +291,9 @@ change between two readings cannot be missed, and then:
   owner's task to end, under its cancel slot, then reads the owner's final snapshot. If a
   cancel came during the wait, or the final state is `Stopping`, the re-entry is dropped and
   the wait returns as a canceled one. Otherwise the Session exits the Environment (its
-  `onExit`, then the numbers are released), enters it again under the same identifier with
-  its stored parameters, profile and `os_env_vars` (new numbers, variables, `let` and
+  `onExit`, then the numbers are released), enters it again under the same identifier, with
+  the stored Environment's symbol table and its stored Environment parameter entries put back
+  into it (ENV_PARAMS), its profile and its `os_env_vars` (new numbers, variables, `let` and
   embedded files, `onEnter`), and starts a new owner with the restarts used so far. The Environment is always the innermost one, since nothing is entered after a daemon
   that has not been READY; should it not be, the daemon is recorded as FAILED instead. A
   failure of the re-entry's `onExit` or `onEnter` is returned, as from those calls;
