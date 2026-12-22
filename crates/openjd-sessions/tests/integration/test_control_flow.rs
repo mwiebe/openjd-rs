@@ -1191,6 +1191,42 @@ async fn loop_path_variables_are_mapped_forward_and_raw_forms_kept() {
     assert_eq!(get("Loop.Iteration"), ExprValue::Int(0));
 }
 
+/// A strand's `PATH` loop parameter (RFC 0013 §Strands), stored by the model
+/// as `RawLoop.Param.<N>`, is a `path` in its stored form there, and its
+/// twin `Loop.Param.<N>` is mapped forward.
+#[tokio::test]
+async fn a_path_loop_parameter_is_mapped_forward_and_its_raw_form_kept() {
+    let f = fixture_with(
+        true,
+        true,
+        Some(vec![rule("/src", "/mnt/dst")]),
+        Default::default(),
+    );
+    let mut st = SymbolTable::new();
+    st.set("RawLoop.Param.F", ExprValue::String("/src/a".into()))
+        .unwrap();
+    st.set("Loop.Param.T", ExprValue::Int(2)).unwrap();
+    let base = openjd_expr::SerializedSymbolTable::from_symtab(&st);
+    let inputs = vec![PathInput {
+        symbol: "RawLoop.Param.F".into(),
+        ty: ExprType::PATH,
+    }];
+    let st = f
+        .session
+        .build_symbol_table(None, Some(&base), &inputs)
+        .unwrap();
+    let get = |k: &str| st.get_value(k).cloned().unwrap();
+    assert_eq!(
+        get("RawLoop.Param.F"),
+        ExprValue::new_path("/src/a", PathFormat::host())
+    );
+    assert_eq!(
+        get("Loop.Param.F"),
+        ExprValue::new_path("/mnt/dst/a", PathFormat::host())
+    );
+    assert_eq!(get("Loop.Param.T"), ExprValue::Int(2));
+}
+
 #[tokio::test]
 async fn task_script_reads_loop_path_variables() {
     let mut f = fixture_with(
@@ -1770,14 +1806,21 @@ async fn path_input_errors_name_the_symbol() {
     assert_eq!(
         err(vec![input("Steps.P.Output.X", ExprType::PATH)], Some(&base)),
         "Path input 'Steps.P.Output.X' in resolved_symtab: not a \
-         Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, or RawLoop.<Name> symbol"
+         Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, RawLoop.<Name>, or RawLoop.Param.<Name> symbol"
     );
-    for symbol in ["Loop.V", "RawLoop.V.name", "RawLoop."] {
+    for symbol in [
+        "Loop.V",
+        "RawLoop.V.name",
+        "RawLoop.",
+        "RawLoop.Param.",
+        "RawLoop.Param.F.name",
+        "Loop.Param.F",
+    ] {
         assert_eq!(
             err(vec![input(symbol, ExprType::PATH)], Some(&base)),
             format!(
                 "Path input '{symbol}' in resolved_symtab: not a \
-                 Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, or RawLoop.<Name> symbol"
+                 Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, RawLoop.<Name>, or RawLoop.Param.<Name> symbol"
             )
         );
     }

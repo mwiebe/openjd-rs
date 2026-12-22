@@ -304,11 +304,27 @@ fn check_loop(
             );
         }
     }
+    // Item 1: a loop's parameterSpace has no CHUNK[INT] Task parameter.
+    if let Some(ps) = &l.parameter_space {
+        let tpd_path = path_field(
+            &path_field(entry_path, "parameterSpace"),
+            "taskParameterDefinitions",
+        );
+        for (k, tp) in ps.task_parameter_definitions.iter().enumerate() {
+            if matches!(tp, TaskParameterDefinition::CHUNK_INT(_)) {
+                errors.add(
+                    &path_index(&tpd_path, k),
+                    "a loop's parameterSpace may not have a CHUNK[INT] Task parameter: a strand runs no Action, so there is nothing to group into chunks (RFC 0013).",
+                );
+            }
+        }
+    }
     if let Some(vars) = &def.variables {
         check_loop_variables(vars, &path_field(&loop_path, "variables"), limits, errors);
     }
     if let Some(outputs) = &l.output_variables {
         check_loop_outputs(
+            l,
             outputs,
             &path_field(entry_path, "outputVariables"),
             limits,
@@ -318,8 +334,9 @@ fn check_loop(
 }
 
 /// Item 5: 1 to 32 elements with unique `<Identifier>` names other than
-/// `Iteration`, an `<OutputVariableType>` each, and constraint properties
-/// valid for the type. `LIST[LIST[INT]]` is allowed.
+/// `Iteration` and `Param`, in any loop, an `<OutputVariableType>` each, and
+/// constraint properties valid for the type. `LIST[LIST[INT]]` is allowed,
+/// also in a loop with a `parameterSpace`, since a variable is per strand.
 fn check_loop_variables(
     vars: &[LoopVariableDefinition],
     list_path: &[PathElement],
@@ -334,6 +351,12 @@ fn check_loop_variables(
             errors.add(
                 &path_field(&path, "name"),
                 "'Iteration' is reserved: Loop.Iteration is the index of the current iteration.",
+            );
+        }
+        if var.name() == "Param" {
+            errors.add(
+                &path_field(&path, "name"),
+                "'Param' is reserved, in any loop: Loop.Param.<Name> is a strand's loop parameter.",
             );
         }
         check_definition(
@@ -353,9 +376,13 @@ fn check_loop_variables(
 /// Item 6: 1 to 32 elements with unique `<Identifier>` names; `collect`
 /// present and `LAST` or `APPEND`, and `APPEND` only with a `LIST[...]`
 /// type; types, constraint properties, and `unit` as for RFC 0012's
-/// `outputVariables`. `LIST[LIST[INT]]` is allowed: a loop has no
-/// `parameterSpace`. (A missing `value` fails to parse.)
+/// `outputVariables`. `LIST[LIST[INT]]` is allowed in a loop without a
+/// `parameterSpace`. In a loop `l` with one, every output is a list over the
+/// strands, so no output is `LIST[LIST[INT]]`, and, with `while`, none is
+/// `LAST`, since a strand with zero iterations has no `LAST` value and a
+/// list cannot hold `null`. (A missing `value` fails to parse.)
 fn check_loop_outputs(
+    l: &StepLoop,
     outputs: &[LoopOutputVariableDefinition],
     list_path: &[PathElement],
     limits: &EffectiveLimits,
@@ -392,6 +419,22 @@ fn check_loop_outputs(
                 format!("APPEND requires a LIST[...] type; '{ty}' is not a list type."),
             ),
             Some(_) => {}
+        }
+        if l.parameter_space.is_some() {
+            if ty == JobParameterType::ListListInt {
+                errors.add(
+                    &path_field(&path, "type"),
+                    "LIST[LIST[INT]] is not allowed for an output of a loop with a parameterSpace: each loop output is collected into a list over the strands, and EXPR allows two levels of list nesting (RFC 0013).",
+                );
+            }
+            if ov.collect() == Some(OutputCollectMode::Last)
+                && l.loop_definition.while_condition.is_some()
+            {
+                errors.add(
+                    &collect_path,
+                    "LAST is not allowed for an output of a while loop with a parameterSpace: a strand whose first while is false has no LAST value, and a list over the strands cannot hold null. Use APPEND, or write the loop with until (RFC 0013).",
+                );
+            }
         }
         check_unit(ov.unit(), &path, errors);
     }

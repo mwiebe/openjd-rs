@@ -25,13 +25,23 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
         );
     }
 
-    // Loops (RFC 0013): the name, as for a Step
+    // Loops (RFC 0013): the name, and the parameterSpace's Task parameter
+    // names, as for a Step
     for (i, entry) in jt.steps.iter().enumerate() {
         if let StepEntry::Loop(l) = entry {
+            let entry_path = path_index(&path_field(&root, "steps"), i);
             if l.name.chars().count() > limits.max_step_name_len {
                 errors.add(
-                    &path_field(&path_index(&path_field(&root, "steps"), i), "name"),
+                    &path_field(&entry_path, "name"),
                     format!("exceeds {} characters.", limits.max_step_name_len),
+                );
+            }
+            if let Some(ps) = &l.parameter_space {
+                enforce_task_parameter_name_limits(
+                    ps,
+                    &path_field(&entry_path, "parameterSpace"),
+                    limits,
+                    errors,
                 );
             }
         }
@@ -84,17 +94,12 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
 
         // Task parameter names
         if let Some(ps) = &step.parameter_space {
-            let ps_path = path_field(&step_path, "parameterSpace");
-            let tpd_path = path_field(&ps_path, "taskParameterDefinitions");
-            for (j, tp) in ps.task_parameter_definitions.iter().enumerate() {
-                let tp_path = path_index(&tpd_path, j);
-                if tp.name().chars().count() > limits.max_identifier_len {
-                    errors.add(
-                        &tp_path,
-                        format!("name exceeds {} characters.", limits.max_identifier_len),
-                    );
-                }
-            }
+            enforce_task_parameter_name_limits(
+                ps,
+                &path_field(&step_path, "parameterSpace"),
+                limits,
+                errors,
+            );
         }
     }
 
@@ -153,6 +158,25 @@ fn enforce_environment_limits(
                     }
                 }
             }
+        }
+    }
+}
+
+/// The length of each Task parameter name of the `parameterSpace` at
+/// `ps_path`, a Step's or a loop's.
+fn enforce_task_parameter_name_limits(
+    ps: &StepParameterSpaceDefinition,
+    ps_path: &[PathElement],
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let tpd_path = path_field(ps_path, "taskParameterDefinitions");
+    for (j, tp) in ps.task_parameter_definitions.iter().enumerate() {
+        if tp.name().chars().count() > limits.max_identifier_len {
+            errors.add(
+                &path_index(&tpd_path, j),
+                format!("name exceeds {} characters.", limits.max_identifier_len),
+            );
         }
     }
 }

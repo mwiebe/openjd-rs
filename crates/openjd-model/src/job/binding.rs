@@ -47,8 +47,11 @@ pub enum MaterializationGroup {
     Remaining,
     /// A loop's `maxIterations` (RFC 0013 §Loop binding item 2).
     LoopBound,
-    /// A loop's `initial` values, then its first `while` (RFC 0013 §Loop
-    /// binding item 3).
+    /// A loop's `parameterSpace`, which enumerates its strands (RFC 0013
+    /// §Loop binding item 3).
+    StrandEnumeration,
+    /// A loop's `initial` values, then its first `while`, for each strand
+    /// (RFC 0013 §Loop binding item 4).
     LoopStart,
 }
 
@@ -60,6 +63,7 @@ impl fmt::Display for MaterializationGroup {
             Self::HostSelection => "host selection",
             Self::Remaining => "remaining",
             Self::LoopBound => "bound",
+            Self::StrandEnumeration => "strand enumeration",
             Self::LoopStart => "start",
         })
     }
@@ -505,36 +509,121 @@ impl StepInputs {
         Ok(entry)
     }
 
-    /// Add (or replace) loop `producer`'s outputs (RFC 0013 §`Steps.*` in and
+    /// Add (or replace) loop `producer`'s values (RFC 0013 §`Steps.*` in and
     /// around a loop): `Output.<V>` and `RawOutput.<V>` for each declared
-    /// loop output, set to the value itself, since a loop has no Tasks and
-    /// its outputs are never wrapped in a per-Task list.
+    /// loop output, set to the value itself for a loop without a
+    /// `parameterSpace`, which has no Tasks, and for a loop with one the
+    /// list over its strands; and, for a loop with one, `TaskParam.<N>` and
+    /// `TaskRawParam.<N>` for each loop parameter, a list with one element
+    /// per strand in parameter-space iteration order.
     ///
+    /// * [`LoopProducerState::StrandsKnown`]: the `TaskParam` lists of a
+    ///   loop with a `parameterSpace` whose strands are known
+    ///   ([`Loop::strands_known`]).
     /// * [`LoopProducerState::Succeeded`]: each value of `outputs`, converted
-    ///   to its output's declared type. A `LAST` output may be `null` only
-    ///   for a `while` loop (after zero iterations): an `until` loop that
-    ///   succeeded ran at least one. For a type that is or contains
-    ///   `path`, only `RawOutput` gets the value, and `Output` is derived on
-    ///   the worker host, as for a Step's output; a `null` sets both.
+    ///   to its output's type ([`Loop::output_expr_type`]), and the
+    ///   `TaskParam` lists. A `LAST` output may be `null` only for a `while`
+    ///   loop without a `parameterSpace` (after zero iterations): an `until`
+    ///   loop that succeeded ran at least one. For a type that is or
+    ///   contains `path`, only `RawOutput` gets the value, and `Output` is
+    ///   derived on the worker host, as for a Step's output; a `null` sets
+    ///   both.
     /// * [`LoopProducerState::Given`]: as `Succeeded`, but only for the
     ///   outputs `outputs` holds; any other declared output is not concrete.
     /// * [`LoopProducerState::Skipped`]: every symbol of the loop is `null`.
     ///
     /// Errors, each a [`ModelError::Compatibility`] (a caller error), when the
     /// state does not match the loop's binding (`Succeeded` and `Given` need
-    /// a bound loop, `Skipped` a skipped one), when `outputs` lacks a
-    /// declared output under `Succeeded`, when it holds a name the loop does
-    /// not declare, when it holds an [`ExprValue::Unresolved`] value, at any
-    /// depth of a list, or when it holds a value that does
-    /// not convert to its type.
+    /// a bound loop, `StrandsKnown` known strands, `Skipped` a skipped one),
+    /// when `outputs` lacks a declared output under `Succeeded`, when it
+    /// holds a name the loop does not declare, when it holds an
+    /// [`ExprValue::Unresolved`] value, at any depth of a list, or when it
+    /// holds a value that does not convert to its type.
+    ///
+    /// The `TaskParam` lists are built whatever their size; use
+    /// [`add_loop_producer_within`](Self::add_loop_producer_within) to bound
+    /// them.
     pub fn add_loop_producer(
         &mut self,
         producer: &Loop,
         state: LoopProducerState<'_>,
     ) -> Result<(), ModelError> {
+        let entry = Self::build_loop_entry(producer, state, None)?;
+        self.producers.insert(producer.name.clone(), entry);
+        Ok(())
+    }
+
+    /// [`add_loop_producer`](Self::add_loop_producer), except that the
+    /// loop's `TaskParam` and `TaskRawParam` lists are not built when they
+    /// could need more than the expression memory limit
+    /// `max_eval_memory_bytes` (`None` is EXPR's default), alone or with the
+    /// lists this `StepInputs` already holds, counted as a Step's are
+    /// ([`add_producer_within`](Self::add_producer_within)): the symbols are
+    /// then concrete and refused ([`refusal`](Self::refusal)).
+    pub fn add_loop_producer_within(
+        &mut self,
+        producer: &Loop,
+        state: LoopProducerState<'_>,
+        max_eval_memory_bytes: Option<usize>,
+    ) -> Result<(), ModelError> {
+        let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
+        let held = self
+            .producers
+            .iter()
+            .filter(|(name, _)| **name != producer.name)
+            .map(|(_, entry)| entry.list_bytes)
+            .sum::<u128>();
+        let entry = Self::build_loop_entry(producer, state, Some((limit, held)))?;
+        self.producers.insert(producer.name.clone(), entry);
+        Ok(())
+    }
+
+    /// The entry [`add_loop_producer`](Self::add_loop_producer) adds for
+    /// `producer`, with its `TaskParam` lists bounded by `bound`, the limit
+    /// and the bytes other producers' lists hold, when it is given.
+    fn build_loop_entry(
+        producer: &Loop,
+        state: LoopProducerState<'_>,
+        bound: Option<(u128, u128)>,
+    ) -> Result<ProducerInputs, ModelError> {
         let p = &producer.name;
         let mut entry = ProducerInputs::default();
+        // A loop with a parameterSpace whose strands are known has
+        // `TaskParam` lists, in every state but `Skipped`.
+        let add_strand_params = |entry: &mut ProducerInputs| -> Result<(), ModelError> {
+            let Some(Some(space)) = producer.strands_known() else {
+                return Ok(());
+            };
+            let strands = crate::step_param_space::StepParameterSpaceIterator::new(space)?.len();
+            if let Some((limit, held)) = bound {
+                // The messages are a Step's (`task_param_bound_of`), for a loop.
+                match task_param_list_bytes(space, strands, limit) {
+                    Some(needed) if fits_with(needed, held, limit) => entry.list_bytes = needed,
+                    Some(needed) => {
+                        entry.oversized = Some(format!(
+                            "loop '{p}' has {strands} strands, so its Steps.{p}.TaskParam lists need {needed} bytes together, and with the {held} bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression memory limit of {limit} bytes; they are not built, and no expression can read them."
+                        ));
+                        return Ok(());
+                    }
+                    None => {
+                        entry.oversized = Some(format!(
+                            "loop '{p}' has {strands} strands, so its Steps.{p}.TaskParam lists need more than the expression memory limit of {limit} bytes together; they are not built, and no expression can read them."
+                        ));
+                        return Ok(());
+                    }
+                }
+            }
+            add_task_params(entry, Some(space))
+        };
         match state {
+            LoopProducerState::StrandsKnown => {
+                if !matches!(producer.strands_known(), Some(Some(_))) {
+                    return Err(misuse(format!(
+                        "loop '{p}' has no parameterSpace whose strands are known, so it cannot be added as a loop whose strands are known."
+                    )));
+                }
+                add_strand_params(&mut entry)?;
+            }
             LoopProducerState::Skipped => {
                 if !matches!(producer.binding, LoopBinding::Skipped) {
                     return Err(misuse(format!(
@@ -564,6 +653,7 @@ impl StepInputs {
                     )));
                 }
                 for ov in &producer.output_variables {
+                    let ty = producer.output_expr_type(ov);
                     let Some(v) = outputs.get(&ov.name) else {
                         // Under Given, an output not given stays unknown.
                         if given {
@@ -590,7 +680,10 @@ impl StepInputs {
                         // iteration, so its LAST outputs have values. A
                         // caller simulating it (`Given`) may still give
                         // `null` for the type `T?` an `enableIf` gives it.
-                        if !given && producer.condition == super::LoopCondition::Until {
+                        if !given
+                            && (producer.condition == super::LoopCondition::Until
+                                || producer.has_parameter_space)
+                        {
                             return Err(misuse(format!(
                                 "loop '{p}': LAST output '{}' is null; an until loop that succeeded ran at least one iteration, so it has a value.",
                                 ov.name
@@ -617,19 +710,23 @@ impl StepInputs {
                         );
                         continue;
                     }
-                    let value = conform(v.clone(), &ov.param_type.expr_type()).map_err(|e| {
+                    let value = conform(v.clone(), &ty).map_err(|e| {
+                        let to = if producer.has_parameter_space {
+                            format!("a list over the strands of {}", ov.param_type.as_spec_str())
+                        } else {
+                            ov.param_type.as_spec_str().to_string()
+                        };
                         misuse(format!(
-                            "loop '{p}': output '{}' does not convert to {}: {e}",
-                            ov.name,
-                            ov.param_type.as_spec_str()
+                            "loop '{p}': output '{}' does not convert to {to}: {e}",
+                            ov.name
                         ))
                     })?;
                     insert(&mut entry, "Output", "RawOutput", &ov.name, value, is_path);
                 }
+                add_strand_params(&mut entry)?;
             }
         }
-        self.producers.insert(p.clone(), entry);
-        Ok(())
+        Ok(entry)
     }
 
     /// The concrete value of `symbol` (`Steps.<Step>.<Member>.<Name>`, or

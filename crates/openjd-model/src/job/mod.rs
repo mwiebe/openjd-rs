@@ -54,9 +54,10 @@ pub(crate) use step_loop::{
     empty_outputs as step_loop_empty_outputs, instance_name as step_loop_instance_name,
 };
 pub use step_loop::{
-    BoundLoop, BoundaryOutcome, Loop, LoopBinding, LoopBindingReport, LoopCondition, LoopEnd,
-    LoopError, LoopErrorField, LoopExpression, LoopIteration, LoopProducerState, LoopProgress,
-    LoopResult, LoopStart, PendingLoopBinding,
+    strand_charge, strand_label, BoundLoop, BoundaryOutcome, Loop, LoopBinding, LoopBindingReport,
+    LoopCondition, LoopEnd, LoopError, LoopErrorField, LoopExpression, LoopIteration,
+    LoopProducerState, LoopProgress, LoopResult, LoopStart, LoopStrandResults, PendingLoopBinding,
+    STRAND_BYTES, STRAND_VALUE_BYTES,
 };
 
 use std::collections::HashMap;

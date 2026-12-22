@@ -338,8 +338,8 @@ For a template that lists `CONTROL_FLOW`:
 
 A loop (RFC 0013, plan L8) is listed in template order among the Steps, as `N. 'Refine'
 (loop; Tasks determined at run time)` (`loop; pending inputs; Tasks determined at run
-time`, `loop; SKIPPED, 0 total Tasks`, or `loop; 0 iterations, 0 total Tasks` when its
-first `while` is false), followed by:
+time`, `loop; SKIPPED, 0 total Tasks`, or `loop; 0 iterations, 0 total Tasks` when the
+first `while` of every strand is false, or it has no strands), followed by:
 
 ```
 1. 'Refine' (loop; Tasks determined at run time)
@@ -361,7 +361,11 @@ first `while` is false), followed by:
 
 A pending loop shows its group lines (`common::loop_binding_lines`, as in the run log)
 before `Condition:`, in place of the `maxIterations:` line; a skipped loop shows
-`maxIterations: not evaluated (the loop is skipped)`. Each loop output shows its type,
+`maxIterations: not evaluated (the loop is skipped)`. A loop with a `parameterSpace` (RFC
+0013 §Strands) shows its loop parameters, after `maxIterations:`, as `Loop parameters (one
+strand per combination):` with `- T (INT)` lines, then `Strands: 3` once its strands are
+known (`Strands: not evaluated (the loop is skipped)` for a skipped loop; a pending loop's
+`Strands:` group line takes its place). Each loop output shows its type,
 `collect`, and unit. A body Step shows its Task parameters, Step Environment count, and
 dependency count, from its template, since no instance exists before the loop runs. Its
 Step Environments are listed under Environments as `Name (from body Step 'S' of loop
@@ -370,9 +374,11 @@ Step Environments are listed under Environments as `Name (from body Step 'S' of 
 `Total steps` counts each top-level Step, each loop, and each body Step once (RFC 0013
 §Limits item 3, as `CallerLimits::max_step_count` counts them), and `Total loops: N` follows it when the Job has loops (`total_loops` in JSON). In
 JSON, a loop's entry in `steps` is `{name, kind: "loop", description?, total_tasks, state,
-binding?, condition, max_iterations?, variables?, outputs?, body, dependencies?}`, where
-`total_tasks` is `null` unless the loop has 0 Tasks, `binding` has `enablement`, `bound`,
-and `start` as a Step's groups are reported, `outputs` is a list of `{name, type, collect,
+binding?, condition, max_iterations?, loop_parameters?, strands?, variables?, outputs?,
+body, dependencies?}`, where `total_tasks` is `null` unless the loop has 0 Tasks, `binding`
+has `enablement`, `bound`, `start`, and for a loop with a `parameterSpace`
+`strand_enumeration`, as a Step's groups are reported, `loop_parameters` is a list of
+`{name, type}`, `strands` the strand count once known, `outputs` is a list of `{name, type, collect,
 unit?}`, and `body` a list of `{name, parameter_definitions?, environments?,
 dependencies?}`.
 

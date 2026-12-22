@@ -164,15 +164,18 @@ fn check_literal_job_output(
 /// | Field | Target type | Reads, besides `Param.*` (minus `PATH`), `RawParam.*`, and `Job.Name` |
 /// |---|---|---|
 /// | `enableIf` | `bool` | `Step.Name`, the loop's dependencies |
+/// | `parameterSpace` ranges | as a Step's | `Step.Name`, the loop's dependencies |
 /// | `maxIterations` | `int`, 1 to 1,000 | nothing else |
-/// | each `initial` | the variable's type | the loop's dependencies |
+/// | each `initial` | the variable's type | the loop's dependencies, and with a `parameterSpace` `Loop.Param.*` and `RawLoop.Param.*` |
 /// | `while` | `bool` | the loop's dependencies, `Loop.*` |
 /// | `until` | `bool` | the loop's dependencies, its body Steps, `Loop.*` |
 /// | each `next` | the variable's type | as `until` |
 /// | each output `value` | the output's type, or under `APPEND` its element type | as `until` |
 ///
 /// None of them may read `Task.*`, `Session.*`, or `let` names, and only
-/// `enableIf` reads `Step.Name` (the loop's name). Each target type is not
+/// `enableIf` and the `parameterSpace` read `Step.Name` (the loop's name).
+/// With a `parameterSpace`, every field that reads `Loop.*` also reads
+/// `Loop.Param.*` and `RawLoop.Param.*`. Each target type is not
 /// made optional, so a `null` result is an error. `enableIf`, `while`, and
 /// `until` are expression fields (RFC 0010's Template Schemas §7.6), checked
 /// by [`validate_condition`]; the others are format strings.
@@ -199,7 +202,7 @@ pub(super) fn validate_loop_expressions(
     let scope_of = |field: LoopField| {
         let reader = StepsReader::Loop { entry, field };
         let mut symtab = f.job_scope();
-        if f.expr && field == LoopField::EnableIf {
+        if f.expr && matches!(field, LoopField::EnableIf | LoopField::ParameterSpace) {
             symtab
                 .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
                 .expect("symtab");
@@ -217,6 +220,19 @@ pub(super) fn validate_loop_expressions(
             l.enable_if.as_ref(),
             &symtab,
             &path_field(&entry_path, "enableIf"),
+            errors,
+        );
+    }
+
+    // The strand enumeration group (RFC 0013 §`<StepLoop>` item 5), checked
+    // as a Step's parameterSpace is, in its own scope.
+    if let Some(ps) = &l.parameter_space {
+        let (symtab, fl) = scope_of(LoopField::ParameterSpace);
+        super::validate_parameter_space(
+            &fl,
+            ps,
+            &symtab,
+            &path_field(&entry_path, "parameterSpace"),
             errors,
         );
     }

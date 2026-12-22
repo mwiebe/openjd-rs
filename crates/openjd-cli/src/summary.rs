@@ -298,11 +298,15 @@ fn loop_state(job_loop: &job::Loop) -> &'static str {
 /// Step's.
 fn loop_binding_json(job_loop: &job::Loop) -> Option<serde_json::Value> {
     let report = job_loop.binding_report()?;
-    Some(serde_json::json!({
+    let mut json = serde_json::json!({
         "enablement": group_json(&report.enablement),
         "bound": group_json(&report.bound),
         "start": group_json(&report.start),
-    }))
+    });
+    if job_loop.has_parameter_space {
+        json["strand_enumeration"] = group_json(&report.strand_enumeration);
+    }
+    Some(json)
 }
 
 /// What the summary shows of loop `l` (plan L8, Reporting): its condition,
@@ -351,8 +355,24 @@ fn loop_info(
         },
         job::LoopBinding::Skipped => None,
     };
-    let zero_iterations = matches!(&l.binding, job::LoopBinding::Bound(b) if !b.has_iterations());
+    // Every strand's first while is false (or there are no strands).
+    let zero_iterations = matches!(&l.binding, job::LoopBinding::Bound(b)
+        if b.strands.iter().all(|s| !s.has_iterations()));
+    let parameters = jt
+        .steps
+        .get(l.entry_index)
+        .and_then(|e| e.as_loop())
+        .and_then(|t| t.parameter_space.as_ref())
+        .map(|ps| {
+            ps.task_parameter_definitions
+                .iter()
+                .map(|tp| (tp.name().to_string(), tp.task_param_type().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     LoopInfo {
+        parameters,
+        strands: crate::common::strand_count(l),
         name: l.name.clone(),
         description: l.description.clone(),
         state: loop_state(l),
@@ -1358,8 +1378,14 @@ struct LoopInfo {
     condition: &'static str,
     /// `maxIterations`, once known.
     max_iterations: Option<u32>,
-    /// Whether its first `while` is false at Job creation.
+    /// Whether the first `while` of every strand is false at Job creation.
     zero_iterations: bool,
+    /// Each loop parameter's name and type, for a loop with a
+    /// `parameterSpace` (RFC 0013 §Implementation Impact).
+    parameters: Vec<(String, String)>,
+    /// The number of strands, once known, for a loop with a
+    /// `parameterSpace`.
+    strands: Option<u64>,
     /// Each loop variable's name and type.
     variables: Vec<(String, String)>,
     outputs: Vec<LoopOutputInfo>,
@@ -1387,9 +1413,9 @@ struct BodyStepInfo {
 }
 
 impl LoopInfo {
-    /// The loop's Task count at Job creation: 0 when it is skipped or its
-    /// first `while` is false, and `None` otherwise, since it is not known
-    /// until the loop ends (RFC 0013 §Iterations).
+    /// The loop's Task count at Job creation: 0 when it is skipped or the
+    /// first `while` of every strand is false, and `None` otherwise, since
+    /// it is not known until the loop ends (RFC 0013 §Iterations).
     fn total_tasks(&self) -> Option<u64> {
         (self.state == "SKIPPED" || self.zero_iterations).then_some(0)
     }
@@ -1424,6 +1450,18 @@ impl LoopInfo {
                     f,
                     "{indent}maxIterations: not evaluated (the loop is skipped)"
                 )?,
+            }
+        }
+        if !self.parameters.is_empty() {
+            writeln!(f, "{indent}Loop parameters (one strand per combination):")?;
+            for (name, ty) in &self.parameters {
+                writeln!(f, "{indent}  - {name} ({ty})")?;
+            }
+            if self.binding_lines.is_empty() {
+                match self.strands {
+                    Some(n) => writeln!(f, "{indent}Strands: {n}")?,
+                    None => writeln!(f, "{indent}Strands: not evaluated (the loop is skipped)")?,
+                }
             }
         }
         if !self.variables.is_empty() {
@@ -1489,6 +1527,19 @@ impl LoopInfo {
         m.insert("condition".into(), self.condition.into());
         if let Some(n) = self.max_iterations {
             m.insert("max_iterations".into(), n.into());
+        }
+        if !self.parameters.is_empty() {
+            m.insert(
+                "loop_parameters".into(),
+                serde_json::json!(self
+                    .parameters
+                    .iter()
+                    .map(|(n, t)| serde_json::json!({"name": n, "type": t}))
+                    .collect::<Vec<_>>()),
+            );
+            if let Some(n) = self.strands {
+                m.insert("strands".into(), n.into());
+            }
         }
         if !self.variables.is_empty() {
             m.insert(

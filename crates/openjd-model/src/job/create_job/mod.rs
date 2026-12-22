@@ -39,8 +39,9 @@ pub(crate) use binding::host_scope_symbols;
 pub use binding::{advance_step_binding, attach_step_inputs, step_group_inputs};
 pub use job_outputs::{evaluate_job_output, job_output_inputs};
 pub use loops::{
-    advance_body_step_binding, advance_loop_binding, end_without_iterations,
-    evaluate_iteration_boundary, loop_inputs, start_iteration,
+    advance_body_step_binding, advance_loop_binding, collect_loop_outputs, end_strand,
+    end_without_iterations, evaluate_iteration_boundary, loop_inputs, loop_strand_results,
+    start_iteration,
 };
 use staged::{Stage, StagedErrors};
 

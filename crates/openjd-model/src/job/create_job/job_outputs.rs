@@ -394,10 +394,19 @@ fn creation_inputs(
     }
     let mut inputs = StepInputs::new();
     for p in &read {
-        // A loop's outputs are concrete at creation only when it is skipped.
+        // A loop's outputs are concrete at creation only when it is skipped,
+        // and its `TaskParam` lists once its strands are known.
         if let Some(job_loop) = loops.iter().find(|l| &l.name == p) {
             if matches!(job_loop.binding, job::LoopBinding::Skipped) {
                 inputs.add_loop_producer(job_loop, job::LoopProducerState::Skipped)?;
+            } else if reads_task_params.contains(p)
+                && matches!(job_loop.strands_known(), Some(Some(_)))
+            {
+                inputs.add_loop_producer_within(
+                    job_loop,
+                    job::LoopProducerState::StrandsKnown,
+                    memory,
+                )?;
             }
             continue;
         }

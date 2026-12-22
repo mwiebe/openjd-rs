@@ -803,7 +803,9 @@ A consumer Step's path-typed `Steps.*` values arrive in `base` only in their `Ra
 listed in `path_inputs` (`job::Step::path_inputs`). A loop body Step instance's
 path-typed loop variable (RFC 0013 §`<LoopVariableDefinition>`) arrives the same way, as
 `RawLoop.V` (`string` or `list[string]`), stored by the model when the instance is bound;
-its twin is `Loop.V`. These values are stored as strings for the same reason `RawParam.*`
+its twin is `Loop.V`. A `PATH` loop parameter of its strand, in a loop with a
+`parameterSpace` (RFC 0013 §Strands), arrives as `RawLoop.Param.N`, a `string`, and its twin
+is `Loop.Param.N`. These values are stored as strings for the same reason `RawParam.*`
 is: `to_symtab(PathFormat::host())` rewrites `/` to `\` in every
 `path`-typed entry on a Windows worker, so a POSIX submission path would no longer match a
 POSIX rule. A body Step instance is otherwise a Step for the Session: its Step
@@ -817,7 +819,7 @@ Environments are entered and exited around its Tasks as any Step's are (RFC 0013
   that matches the model's. On a Windows host `ExprValue::new_path` turns `/` into `\`,
   as it does for `RawParam.*`, so a POSIX submitter's `/a/b` reads as `\a\b`. A URI keeps
   its text: EXPR recognizes a URI by its value whatever its format;
-- its twin (`Steps.P.Output.V`, `Steps.P.TaskParam.N`, `Loop.V`) is set to the forward-mapped
+- its twin (`Steps.P.Output.V`, `Steps.P.TaskParam.N`, `Loop.V`, `Loop.Param.N`) is set to the forward-mapped
   `path` values in the host format, element by element, with the Session's rules;
 - a `null` (from a skipped producer) is left as `null` and gets no twin.
 
@@ -831,8 +833,8 @@ mapping), so it fails every Session that reads it. The message does not say whic
 list element is too long.
 
 Each is a `SessionError::Runtime` naming the symbol: a symbol of another form (`not a
-Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, or RawLoop.<Name>
-symbol`), one
+Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, RawLoop.<Name>, or
+RawLoop.Param.<Name> symbol`), one
 missing from `base`, a type that is not `path`, `list[path]`, or `list[list[path]]`, a
 stored value whose shape does not match that type. Step Environments receive the same
 inputs through `EnvironmentOptions::path_inputs`.

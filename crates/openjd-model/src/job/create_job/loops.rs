@@ -4,20 +4,27 @@
 
 //! Running a loop (`CONTROL_FLOW`, RFC 0013 §Running a loop).
 //!
-//! A loop is bound like a Step, by [`bind_loop`], with three groups in
-//! order: enablement (`enableIf`), bound (`maxIterations`), and start (each
-//! `initial`, then the first `while`). `create_job` calls it for every loop
-//! with the values concrete then, and [`advance_loop_binding`] with more.
+//! A loop is bound like a Step, by [`bind_loop`], with four groups in
+//! order: enablement (`enableIf`), bound (`maxIterations`), strand
+//! enumeration (the `parameterSpace`, of a loop that has one), and start
+//! (each `initial`, then the first `while`, for each strand). `create_job`
+//! calls it for every loop with the values concrete then, and
+//! [`advance_loop_binding`] with more.
 //!
-//! A bound loop runs one iteration after another. [`start_iteration`] creates
+//! A bound loop runs one strand of iterations, or one per combination of its
+//! `parameterSpace` (RFC 0013 §Strands), each named by its position. Each
+//! strand runs one iteration after another. [`start_iteration`] creates
 //! an instance of every body Step for one iteration, bound through the Step
 //! binding core with the iteration's `Loop.*` values as one more layer of its
 //! symbol table, and [`advance_body_step_binding`] advances an instance as
 //! `advance_step_binding` advances a Step. When every instance has succeeded
 //! or been skipped, [`evaluate_iteration_boundary`] evaluates the loop
 //! outputs, `until`, `next`, `while`, and the bound, in that order, and
-//! decides whether the loop continues. [`end_without_iterations`] ends a loop
-//! whose first `while` is `false`.
+//! decides whether the strand continues. [`end_without_iterations`] ends a
+//! strand whose first `while` is `false`. [`end_strand`] records each
+//! strand's result as it ends, and [`collect_loop_outputs`] turns them into
+//! the loop's outputs, lists over the strands for a loop with a
+//! `parameterSpace`.
 //!
 //! The model never sees a Task attempt, so every error these functions return
 //! for the loop is final (RFC 0013 §Failure). A caller that sees a body Task
@@ -41,8 +48,8 @@ use crate::error::{path_field, path_index, ModelError, PathElement, ValidationEr
 use crate::job::{
     self, binding::steps_key, BindingError, BindingSubject, BoundLoop, BoundaryOutcome, GroupState,
     LoopBinding, LoopCondition, LoopEnd, LoopError, LoopErrorField, LoopExpression, LoopIteration,
-    LoopProgress, LoopResult, LoopStart, MaterializationGroup, OutputVariable, PendingLoopBinding,
-    StepBinding, StepInputs,
+    LoopProgress, LoopResult, LoopStart, LoopStrandResults, MaterializationGroup, OutputVariable,
+    PendingLoopBinding, StepBinding, StepInputs,
 };
 use crate::template::expr_field;
 use crate::template::validate_v2023_09::steps_scope::StepLocation;
@@ -50,7 +57,10 @@ use crate::template::validate_v2023_09::EffectiveLimits;
 use crate::template::{
     ExprField, IntOrFormatString, JobTemplate, StepEntry, StepLoop, StepTemplate,
 };
-use crate::types::{JobParameterType, JobParameterValues, OutputCollectMode, ValidationContext};
+use crate::types::{
+    JobParameterType, JobParameterValues, OutputCollectMode, TaskParameterSet, TaskParameterType,
+    ValidationContext,
+};
 
 /// The largest `maxIterations` (RFC 0013 §Limits item 1).
 const MAX_ITERATIONS: i64 = 1000;
@@ -107,22 +117,27 @@ fn is_path_type(ty: JobParameterType) -> bool {
 
 // ── The `Loop.*` layer ────────────────────────────────────────────
 
-/// The `Loop.*` and `RawLoop.*` values of one iteration of a loop, as one more
-/// layer of a body Step instance's symbol table (RFC 0013 §The `Loop.*`
-/// scope).
+/// The `Loop.*` and `RawLoop.*` values of one iteration of one strand of a
+/// loop, as one more layer of a body Step instance's symbol table (RFC 0013
+/// §The `Loop.*` scope).
 pub(super) struct LoopLayer<'a> {
     pub(super) step_loop: &'a StepLoop,
     pub(super) iteration: u32,
     pub(super) values: &'a IndexMap<String, ExprValue>,
+    /// The strand's loop parameter values (empty without a
+    /// `parameterSpace`).
+    pub(super) params: &'a TaskParameterSet,
 }
 
 impl LoopLayer<'_> {
-    /// Set `Loop.Iteration`, and `Loop.<V>` and `RawLoop.<V>` for each
-    /// variable, in `symtab`. A variable whose type is or contains `path`
-    /// gets only `RawLoop.<V>`: the model resolves nothing on the worker
-    /// host, where `Loop.<V>` is derived from it.
+    /// Set `Loop.Iteration`, `Loop.<V>` and `RawLoop.<V>` for each variable,
+    /// and `Loop.Param.<N>` and `RawLoop.Param.<N>` for each loop parameter,
+    /// in `symtab`. A value whose type is or contains `path` gets only its
+    /// `RawLoop` form: the model resolves nothing on the worker host, where
+    /// the `Loop` form is derived from it.
     pub(super) fn set_symbols(&self, symtab: &mut SymbolTable) -> Result<(), SymbolTableError> {
-        set_loop_symbols(symtab, self.step_loop, self.iteration, self.values)
+        set_loop_symbols(symtab, self.step_loop, self.iteration, self.values)?;
+        set_param_symbols(symtab, self.params)
     }
 
     /// Store each path-typed loop variable that bound Step `step`'s
@@ -149,6 +164,16 @@ impl LoopLayer<'_> {
             })
         };
         let mut stored = Vec::new();
+        for (name, v) in self.params {
+            if v.param_type != TaskParameterType::Path || !reads(&format!("Param.{name}")) {
+                continue;
+            }
+            stored.push((
+                format!("RawLoop.Param.{name}"),
+                ExprValue::String(v.value.to_display_string()),
+                ExprType::PATH,
+            ));
+        }
         for var in self.step_loop.variables() {
             if !is_path_type(var.job_param_type()) || !reads(var.name()) {
                 continue;
@@ -182,6 +207,28 @@ impl LoopLayer<'_> {
         step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&symtab));
         Ok(())
     }
+}
+
+/// Set `Loop.Param.<N>` and `RawLoop.Param.<N>` for each of a strand's loop
+/// parameters `params`: a `PATH` parameter only as `RawLoop.Param.<N>`, a
+/// `path` in the submission path context.
+fn set_param_symbols(
+    symtab: &mut SymbolTable,
+    params: &TaskParameterSet,
+) -> Result<(), SymbolTableError> {
+    for (name, v) in params {
+        if v.param_type == TaskParameterType::Path {
+            let text = v.value.to_display_string();
+            symtab.set(
+                &format!("RawLoop.Param.{name}"),
+                ExprValue::new_path(text, PathFormat::Posix),
+            )?;
+        } else {
+            symtab.set(&format!("Loop.Param.{name}"), v.value.clone())?;
+            symtab.set(&format!("RawLoop.Param.{name}"), v.value.clone())?;
+        }
+    }
+    Ok(())
 }
 
 fn set_loop_symbols(
@@ -427,12 +474,15 @@ fn outputs_size(job_loop: &job::Loop, outputs: &IndexMap<String, ExprValue>) -> 
 }
 
 /// Check RFC 0013 §Limits item 4, `CallerLimits::max_loop_value_bytes`, on
-/// `variables` and `outputs`. The error is at the loop's path.
+/// `variables` and `outputs`, a strand's (labeled `strand` in a loop with a
+/// `parameterSpace`): the limit applies per strand. The error is at the
+/// loop's path.
 /// `outputs_bytes` is [`outputs_size`] of the loop's outputs, measured once
 /// by a caller that checks them with more than one set of variables.
 fn check_size(
     ctx: &ValidationContext,
     job_loop: &job::Loop,
+    strand: Option<&str>,
     variables: &IndexMap<String, ExprValue>,
     outputs_bytes: usize,
 ) -> Result<(), ModelError> {
@@ -443,11 +493,14 @@ fn check_size(
     let total = variables.values().map(json_len).sum::<usize>() + outputs_bytes;
     if total > max {
         let bytes = |n: usize| format!("{n} byte{}", if n == 1 { "" } else { "s" });
+        let whose = match strand {
+            Some(s) => format!("Loop '{}' strand [{s}]: the strand's", job_loop.name),
+            None => format!("Loop '{}': its", job_loop.name),
+        };
         return Err(error_at(
             &entry_path(job_loop.entry_index),
             format!(
-                "Loop '{}': its loop variable and loop output values total {}, over the limit of {}.",
-                job_loop.name,
+                "{whose} loop variable and loop output values total {}, over the limit of {}.",
                 bytes(total),
                 bytes(max)
             ),
@@ -462,6 +515,7 @@ fn check_size(
 /// (template validation guarantees it).
 struct LoopGroups {
     enablement: BTreeSet<String>,
+    strands: BTreeSet<String>,
     start: BTreeSet<String>,
 }
 
@@ -474,6 +528,16 @@ impl LoopGroups {
             .as_ref()
             .map(|f| steps_symbols(expr_field::accessed_symbols_with_profile(f, &profile)))
             .unwrap_or_default();
+        let mut strands = BTreeSet::new();
+        for tp in l
+            .parameter_space
+            .iter()
+            .flat_map(|ps| &ps.task_parameter_definitions)
+        {
+            for fs in instantiate::task_parameter_format_strings(tp) {
+                strands.extend(steps_symbols(fs.accessed_symbols()));
+            }
+        }
         let mut start = BTreeSet::new();
         for var in l.variables() {
             start.extend(steps_symbols(var.initial().accessed_symbols()));
@@ -483,11 +547,18 @@ impl LoopGroups {
                 f, &profile,
             )));
         }
-        Self { enablement, start }
+        Self {
+            enablement,
+            strands,
+            start,
+        }
     }
 
     fn all(&self) -> impl Iterator<Item = &String> {
-        self.enablement.iter().chain(&self.start)
+        self.enablement
+            .iter()
+            .chain(&self.strands)
+            .chain(&self.start)
     }
 
     fn producers(&self) -> Vec<String> {
@@ -523,6 +594,7 @@ fn loop_shell(l: &StepLoop, entry: usize) -> job::Loop {
         } else {
             LoopCondition::While
         },
+        has_parameter_space: l.parameter_space.is_some(),
         variables: l
             .variables()
             .iter()
@@ -569,7 +641,7 @@ pub(super) fn bind_loop(
     prior: Option<&job::Loop>,
     inputs: &StepInputs,
 ) -> Result<job::Loop, GroupFailure> {
-    use MaterializationGroup::{Enablement, LoopBound, LoopStart as Start};
+    use MaterializationGroup::{Enablement, LoopBound, LoopStart as Start, StrandEnumeration};
     let groups = LoopGroups::of(cx.jt, l);
     let mut job_loop = loop_shell(l, entry);
     // The body Steps' Environment selections are worked out once, by
@@ -602,8 +674,20 @@ pub(super) fn bind_loop(
             job_loop.binding = LoopBinding::PendingInputs(PendingLoopBinding {
                 enablement: GroupState::Waiting { on: waiting },
                 bound: GroupState::Waiting { on: Vec::new() },
+                strand_enumeration: if l.parameter_space.is_some() {
+                    GroupState::Waiting {
+                        on: missing(&groups.strands, inputs),
+                    }
+                } else {
+                    GroupState::Known(None)
+                },
                 start: GroupState::Waiting {
-                    on: missing(&groups.start, inputs),
+                    on: missing(&groups.strands, inputs)
+                        .into_iter()
+                        .chain(missing(&groups.start, inputs))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                 },
                 producers: groups.producers(),
             });
@@ -629,25 +713,128 @@ pub(super) fn bind_loop(
         _ => evaluate_max_iterations(cx, l, entry, &symtab)
             .map_err(|e| GroupFailure::abort(LoopBound, e))?,
     };
+    let pending = |strand_enumeration, start| {
+        LoopBinding::PendingInputs(PendingLoopBinding {
+            enablement: GroupState::Known(()),
+            bound: GroupState::Known(max_iterations),
+            strand_enumeration,
+            start,
+            producers: groups.producers(),
+        })
+    };
+
+    // ── Strand enumeration ──
+    let space = match prior_pending.map(|p| &p.strand_enumeration) {
+        Some(GroupState::Known(space)) => space.clone(),
+        _ if l.parameter_space.is_none() => None,
+        _ => {
+            let waiting = missing(&groups.strands, inputs);
+            if !waiting.is_empty() {
+                // The start group's inputs include strand enumeration's
+                // result, so it waits on what that group waits on too.
+                let start: BTreeSet<String> = waiting
+                    .iter()
+                    .cloned()
+                    .chain(missing(&groups.start, inputs))
+                    .collect();
+                job_loop.binding = pending(
+                    GroupState::Waiting { on: waiting },
+                    GroupState::Waiting {
+                        on: start.into_iter().collect(),
+                    },
+                );
+                return Ok(job_loop);
+            }
+            Some(
+                enumerate_strands(cx, l, entry, &symtab)
+                    .map_err(|e| GroupFailure::abort(StrandEnumeration, e))?,
+            )
+        }
+    };
 
     // ── Start ──
     let waiting = missing(&groups.start, inputs);
     if !waiting.is_empty() {
-        job_loop.binding = LoopBinding::PendingInputs(PendingLoopBinding {
-            enablement: GroupState::Known(()),
-            bound: GroupState::Known(max_iterations),
-            start: GroupState::Waiting { on: waiting },
-            producers: groups.producers(),
-        });
+        job_loop.binding = pending(
+            GroupState::Known(space),
+            GroupState::Waiting { on: waiting },
+        );
         return Ok(job_loop);
     }
-    let start = evaluate_start(cx, l, entry, &job_loop, &symtab)
+    let strands = evaluate_start(cx, l, entry, &job_loop, space.as_ref(), &symtab)
         .map_err(|e| GroupFailure::abort(Start, e))?;
     job_loop.binding = LoopBinding::Bound(BoundLoop {
         max_iterations,
-        start,
+        parameter_space: space,
+        strands,
     });
     Ok(job_loop)
+}
+
+/// The strand enumeration group of loop `l` with a `parameterSpace`, entry
+/// `entry` (RFC 0013 §Loop binding item 3): the space, resolved as a Step's
+/// Task enumeration group is, with the same checks of its ranges and
+/// associations, and then the strand limit: [`job::strand_charge`] of its
+/// strands within the expression memory limit (RFC 0013 §Limits item 6).
+/// A strand is not a Task, so the Task-count limits do not count it.
+fn enumerate_strands(
+    cx: &BindContext<'_>,
+    l: &StepLoop,
+    entry: usize,
+    symtab: &SymbolTable,
+) -> Result<job::StepParameterSpace, ModelError> {
+    let ps_path = path_field(&entry_path(entry), "parameterSpace");
+    let tpd_path = path_field(&ps_path, "taskParameterDefinitions");
+    let Some(ps) = &l.parameter_space else {
+        return Err(ModelError::Compatibility(format!(
+            "loop '{}' has no parameterSpace.",
+            l.name
+        )));
+    };
+    let space = super::ranges::resolve_parameter_space_by_field(
+        ps,
+        symtab,
+        cx.limits,
+        cx.budgets,
+        super::ranges::RangeRules {
+            expr: cx.has_expr,
+            control_flow: true,
+        },
+    )
+    .map_err(|(k, e)| located(&path_field(&path_index(&tpd_path, k), e.field), &e.error))?;
+    let strands = crate::step_param_space::StepParameterSpaceIterator::new(&space)
+        .map_err(|e| located(&ps_path, &e))?
+        .len();
+    check_strand_limit(cx.ctx, l, strands).map_err(|m| error_at(&ps_path, m))?;
+    Ok(space)
+}
+
+/// The strand limit of RFC 0013 §Limits item 6: `strands` strands, charged
+/// [`job::strand_charge`] with `l`'s loop parameters and loop outputs as
+/// the values of each, fit the expression memory limit
+/// (`CallerLimits::max_eval_memory_bytes`, EXPR's default when unset).
+fn check_strand_limit(ctx: &ValidationContext, l: &StepLoop, strands: u64) -> Result<(), String> {
+    let limit = ctx
+        .caller_limits
+        .max_eval_memory_bytes
+        .unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
+    let values = l
+        .parameter_space
+        .as_ref()
+        .map_or(0, |ps| ps.task_parameter_definitions.len())
+        .saturating_add(l.output_variables_list().len());
+    let values = u64::try_from(values).unwrap_or(u64::MAX);
+    let charge = job::strand_charge(strands, values);
+    if charge <= limit {
+        return Ok(());
+    }
+    let per_strand = job::strand_charge(1, values);
+    Err(format!(
+        "Loop '{}' has {strands} strands, over this implementation's limit on strands: at {per_strand} bytes a strand ({} for the strand and {} for each of its {values} loop parameters and outputs) they are charged {charge} bytes, more than the expression memory limit of {limit} bytes (RFC 0013 §Limits item 6).",
+        l.name,
+        job::STRAND_BYTES,
+        job::STRAND_VALUE_BYTES
+    ))
 }
 
 /// The bound group: `maxIterations`, an integer from 1 to 1,000.
@@ -695,27 +882,93 @@ fn evaluate_max_iterations(
     Ok(n as u32)
 }
 
-/// The start group: each `initial` in declaration order, converted and
-/// checked against its variable's constraints, the size limit, then the first
-/// `while` with `Loop.Iteration` 0 and the initial values.
+/// The start group, for each strand of `space` in parameter-space
+/// iteration order (one strand, with no loop parameters, when `space` is
+/// `None`): each `initial` in declaration order, with `Loop.Param.*` and
+/// `RawLoop.Param.*` holding the strand's values, converted and checked
+/// against its variable's constraints, then the size limit on the strand's
+/// values, then the first `while` with `Loop.Iteration` 0 and the initial
+/// values. `CallerLimits::max_loop_memory_bytes` counts every strand's
+/// values so far. An error names the strand.
 fn evaluate_start(
     cx: &BindContext<'_>,
     l: &StepLoop,
     entry: usize,
     job_loop: &job::Loop,
+    space: Option<&job::StepParameterSpace>,
     symtab: &SymbolTable,
-) -> Result<LoopStart, ModelError> {
-    let mut initial = IndexMap::new();
+) -> Result<Vec<LoopStart>, ModelError> {
+    let iter = space
+        .map(crate::step_param_space::StepParameterSpaceIterator::new)
+        .transpose()?;
+    let count = match &iter {
+        Some(it) => usize::try_from(it.len()).map_err(|_| {
+            ModelError::Compatibility(format!(
+                "loop '{}' has more strands than this platform can address.",
+                l.name
+            ))
+        })?,
+        None => 1,
+    };
     // openjd-rs's memory limit, checked as each value is evaluated, so a loop
     // over it fails without holding more than the value it has just made.
     let memory = LoopMemory::of(cx.ctx);
     let empty_outputs = job::step_loop_empty_outputs(job_loop);
-    let mut held = memory
+    let empty_len = memory
         .as_ref()
         .map_or(0, |_| LoopMemory::values_len(&empty_outputs));
+    let mut held = 0usize;
+    let mut strands = Vec::new();
+    for strand in 0..count {
+        let params = match &iter {
+            Some(it) => it.get(strand as u64).ok_or_else(|| {
+                ModelError::Compatibility(format!(
+                    "loop '{}' has no strand {strand} in its parameter space.",
+                    l.name
+                ))
+            })?,
+            None => TaskParameterSet::new(),
+        };
+        let label = space.map(|_| job::strand_label(&params));
+        let mut strand_symtab = symtab.clone();
+        set_param_symbols(&mut strand_symtab, &params)?;
+        held = held.saturating_add(empty_len);
+        let start = evaluate_strand_start(
+            cx,
+            l,
+            entry,
+            job_loop,
+            label.as_deref(),
+            &strand_symtab,
+            &empty_outputs,
+            memory.as_ref().map(|m| (m, &mut held)),
+        )?;
+        strands.push(start);
+    }
+    Ok(strands)
+}
+
+/// The start group of one strand, labeled `label` in a loop with a
+/// `parameterSpace`, in `symtab`, which holds its loop parameters. `memory`
+/// is the memory limit with the bytes every strand's values so far take.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_strand_start(
+    cx: &BindContext<'_>,
+    l: &StepLoop,
+    entry: usize,
+    job_loop: &job::Loop,
+    label: Option<&str>,
+    symtab: &SymbolTable,
+    empty_outputs: &IndexMap<String, ExprValue>,
+    mut memory: Option<(&LoopMemory, &mut usize)>,
+) -> Result<LoopStart, ModelError> {
+    let in_strand = label
+        .map(|s| format!(", in strand [{s}]"))
+        .unwrap_or_default();
+    let mut initial = IndexMap::new();
     for (k, (var, decl)) in l.variables().iter().zip(&job_loop.variables).enumerate() {
         let path = variable_path(entry, k, "initial");
-        let subject = format!("{VARIABLE_LABEL} '{}'", var.name());
+        let subject = format!("{VARIABLE_LABEL} '{}'{in_strand}", var.name());
         let Typed { value, checked } = evaluate_typed(
             var.initial(),
             &decl.param_type.expr_type(),
@@ -725,38 +978,62 @@ fn evaluate_start(
             cx.budgets,
             &path,
         )?;
-        OutputVariable::relabel(decl.check_constraints(&checked), VARIABLE_LABEL)
-            .map_err(|m| error_at(&path, with_expression(m, var.initial())))?;
-        if let Some(memory) = &memory {
-            held = held.saturating_add(LoopMemory::value_len(&value));
-            memory.check(job_loop, held, &entry_path(entry))?;
+        OutputVariable::relabel(decl.check_constraints(&checked), VARIABLE_LABEL).map_err(|m| {
+            let m = match label {
+                Some(s) => format!("{m} (strand [{s}])"),
+                None => m,
+            };
+            error_at(&path, with_expression(m, var.initial()))
+        })?;
+        if let Some((memory, held)) = memory.as_mut() {
+            **held = held.saturating_add(LoopMemory::value_len(&value));
+            memory.check(job_loop, **held, &entry_path(entry))?;
         }
         initial.insert(var.name().to_string(), value);
     }
     check_size(
         cx.ctx,
         job_loop,
+        label,
         &initial,
-        outputs_size(job_loop, &empty_outputs),
+        outputs_size(job_loop, empty_outputs),
     )?;
     let first_while = match &l.loop_definition.while_condition {
         None => None,
         Some(condition) => {
             let mut symtab = symtab.clone();
             set_loop_symbols(&mut symtab, l, 0, &initial)?;
-            Some(evaluate_condition(
-                cx.jt,
-                Some(condition),
-                &symtab,
-                cx.budgets,
-                &loop_field_path(entry, "while"),
-            )?)
+            Some(
+                evaluate_condition(
+                    cx.jt,
+                    Some(condition),
+                    &symtab,
+                    cx.budgets,
+                    &loop_field_path(entry, "while"),
+                )
+                .map_err(|e| in_strand_error(e, label))?,
+            )
         }
     };
     Ok(LoopStart {
         initial,
         first_while,
     })
+}
+
+/// `e` with each message of a `ModelValidation` error followed by the
+/// strand it is about, `(strand [<label>])`, for a strand of a loop with a
+/// `parameterSpace`; `e` as it is otherwise.
+fn in_strand_error(e: ModelError, label: Option<&str>) -> ModelError {
+    match (e, label) {
+        (ModelError::ModelValidation(mut errors), Some(s)) => {
+            for err in &mut errors.errors {
+                err.message = format!("{} (strand [{s}])", err.message);
+            }
+            ModelError::ModelValidation(errors)
+        }
+        (e, _) => e,
+    }
 }
 
 /// The loop at `loop_index` of `job`, with its template, or the caller error.
@@ -821,16 +1098,19 @@ fn misuse_of(name: &str, subject: BindingSubject, e: ModelError) -> BindingError
 /// Evaluates every group of the loop that has not evaluated and whose inputs
 /// are now concrete, in RFC 0013's order: enablement (`enableIf`) first, and
 /// nothing else until it is `true`; then the bound (`maxIterations`, which
-/// must be from 1 to 1,000); then the start group (each variable's `initial`
-/// in declaration order, converted and checked against its type and
-/// constraints, and then `CallerLimits::max_loop_memory_bytes` on the values
-/// so far; then `CallerLimits::max_loop_value_bytes` on the initial values,
-/// then the first `while` with `Loop.Iteration` 0). It stops at the
-/// first group that fails and returns it: the loop is `FAILED`, finally.
+/// must be from 1 to 1,000); then, for a loop with a `parameterSpace`, strand
+/// enumeration (the space, checked as a Step's, then the strand limit); then
+/// the start group, for each strand in parameter-space iteration order (each
+/// variable's `initial` in declaration order, converted and checked against
+/// its type and constraints, and then `CallerLimits::max_loop_memory_bytes`
+/// on every strand's values so far; then `CallerLimits::max_loop_value_bytes`
+/// on the strand's initial values, then the first `while` with
+/// `Loop.Iteration` 0). It stops at the first group that fails and returns
+/// it: the loop is `FAILED`, finally.
 ///
 /// Returns the loop with more known, `Bound` once every group has evaluated,
-/// or `Skipped` when `enableIf` is `false`. A bound loop whose first `while`
-/// is `false` has zero iterations ([`BoundLoop::has_iterations`]); call
+/// or `Skipped` when `enableIf` is `false`. A strand whose first `while` is
+/// `false` has zero iterations ([`LoopStart::has_iterations`]); call
 /// [`end_without_iterations`] once its dependencies are satisfied. Called on a
 /// bound or skipped loop, or with no new inputs, it returns the loop
 /// unchanged. The caller swaps the result into its Job.
@@ -876,25 +1156,32 @@ pub fn advance_loop_binding(
 
 // ── Iterations ────────────────────────────────────────────────────
 
-/// The bound loop at `loop_index`, its template, and its bound, checked
+/// A running strand: the bound loop at a `loop_index`, its template, its
+/// bound, and the strand's loop parameters and label.
+struct RunningStrand<'a> {
+    job_loop: &'a job::Loop,
+    l: &'a StepLoop,
+    bound: &'a BoundLoop,
+    /// The strand's loop parameter values (empty without a
+    /// `parameterSpace`).
+    params: TaskParameterSet,
+    /// The strand's label, in a loop with a `parameterSpace`.
+    label: Option<String>,
+}
+
+/// The strand of bound loop `loop_index` that `progress` is of, checked
 /// against `progress`; or the caller error.
 fn running_loop<'a>(
     job_template: &'a JobTemplate,
     job: &'a job::Job,
     loop_index: usize,
     progress: &LoopProgress,
-) -> Result<(&'a job::Loop, &'a StepLoop, &'a BoundLoop), ModelError> {
-    let (job_loop, l) = job_loop_and_template(job_template, job, loop_index)?;
-    let LoopBinding::Bound(bound) = &job_loop.binding else {
+) -> Result<RunningStrand<'a>, ModelError> {
+    let (job_loop, l, bound, start) = bound_strand(job_template, job, loop_index, progress.strand)?;
+    if !start.has_iterations() {
         return Err(ModelError::Compatibility(format!(
-            "loop '{}' is not bound, so it has no iterations.",
-            job_loop.name
-        )));
-    };
-    if !bound.has_iterations() {
-        return Err(ModelError::Compatibility(format!(
-            "loop '{}' has zero iterations: its first while is false; end it with end_without_iterations.",
-            job_loop.name
+            "{} has zero iterations: its first while is false; end it with end_without_iterations.",
+            strand_noun(job_loop, progress.strand)
         )));
     }
     if progress.iteration >= bound.max_iterations {
@@ -904,7 +1191,59 @@ fn running_loop<'a>(
         )));
     }
     check_progress(job_loop, progress)?;
-    Ok((job_loop, l, bound))
+    let params = bound.strand_parameters(progress.strand).ok_or_else(|| {
+        ModelError::Compatibility(format!(
+            "loop '{}' has no strand {} in its parameter space.",
+            job_loop.name, progress.strand
+        ))
+    })?;
+    let label = bound
+        .parameter_space
+        .as_ref()
+        .map(|_| job::strand_label(&params));
+    Ok(RunningStrand {
+        job_loop,
+        l,
+        bound,
+        params,
+        label,
+    })
+}
+
+/// Bound loop `loop_index` of `job`, its template, and strand `strand`'s
+/// start values; or the caller error.
+fn bound_strand<'a>(
+    job_template: &'a JobTemplate,
+    job: &'a job::Job,
+    loop_index: usize,
+    strand: usize,
+) -> Result<(&'a job::Loop, &'a StepLoop, &'a BoundLoop, &'a LoopStart), ModelError> {
+    let (job_loop, l) = job_loop_and_template(job_template, job, loop_index)?;
+    let LoopBinding::Bound(bound) = &job_loop.binding else {
+        return Err(ModelError::Compatibility(format!(
+            "loop '{}' is not bound, so it has no iterations.",
+            job_loop.name
+        )));
+    };
+    let Some(start) = bound.strands.get(strand) else {
+        let n = bound.strands.len();
+        return Err(ModelError::Compatibility(format!(
+            "loop '{}' has {n} strand{}, so it has no strand {strand}.",
+            job_loop.name,
+            if n == 1 { "" } else { "s" }
+        )));
+    };
+    Ok((job_loop, l, bound, start))
+}
+
+/// `loop 'L'`, or `strand <i> of loop 'L'` for a loop with a
+/// `parameterSpace`, for a caller error's message.
+fn strand_noun(job_loop: &job::Loop, strand: usize) -> String {
+    if job_loop.has_parameter_space {
+        format!("strand {strand} of loop '{}'", job_loop.name)
+    } else {
+        format!("loop '{}'", job_loop.name)
+    }
 }
 
 /// Check that `progress` has the shape a loop function gave it: exactly the
@@ -1020,12 +1359,15 @@ fn body_order(l: &StepLoop) -> Vec<usize> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn body_site<'a>(
     l: &'a StepLoop,
     entry: usize,
     j: usize,
     iteration: u32,
     values: &'a IndexMap<String, ExprValue>,
+    params: &'a TaskParameterSet,
+    label: Option<&str>,
     selection: Option<&'a job::EnvironmentSelection>,
 ) -> StepSite<'a> {
     StepSite {
@@ -1036,11 +1378,12 @@ fn body_site<'a>(
             body: Some(j),
         },
         path: body_path(entry, j),
-        name: job::step_loop_instance_name(&l.name, iteration, &l.body()[j].name),
+        name: job::step_loop_instance_name(&l.name, label, iteration, &l.body()[j].name),
         loop_layer: Some(LoopLayer {
             step_loop: l,
             iteration,
             values,
+            params,
         }),
     }
 }
@@ -1094,7 +1437,9 @@ pub fn start_iteration(
         .map_or(format!("#{loop_index}"), |l| l.name.clone());
     // A caller error before the body Steps are built is the loop's.
     let misuse = |e| binding_misuse(&name, e);
-    let (job_loop, l, _) = running_loop(job_template, job, loop_index, progress).map_err(misuse)?;
+    let strand = running_loop(job_template, job, loop_index, progress).map_err(misuse)?;
+    let (job_loop, l) = (strand.job_loop, strand.l);
+    let label = strand.label.as_deref();
     let (symtab, has_expr) =
         job_symbol_table(job_template, job_parameter_values, ctx, job).map_err(misuse)?;
     let limits = EffectiveLimits::from_context(ctx);
@@ -1112,10 +1457,7 @@ pub fn start_iteration(
     // openjd-rs's memory limit, checked as each instance is built: the
     // iteration's values and the instances' symbol tables so far.
     let memory = LoopMemory::of(ctx);
-    let values = memory.as_ref().map_or(0, |_| {
-        LoopMemory::values_len(&progress.values)
-            .saturating_add(LoopMemory::values_len(&progress.outputs))
-    });
+    let values = memory.as_ref().map_or(0, |_| progress_len(progress));
     let mut tables = loop_memory::Tables::default();
     for j in body_order(l) {
         let site = body_site(
@@ -1124,9 +1466,11 @@ pub fn start_iteration(
             j,
             n,
             &progress.values,
+            &strand.params,
+            label,
             job_loop.body_environment_selections.get(j),
         );
-        let instance = job::step_loop_instance_name(&l.name, n, &site.st.name);
+        let instance = job::step_loop_instance_name(&l.name, label, n, &site.st.name);
         add_body_producers(
             job_template,
             site.st,
@@ -1165,9 +1509,19 @@ pub fn start_iteration(
     let steps = built.into_iter().flatten().collect();
     Ok(LoopIteration {
         loop_name: l.name.clone(),
+        strand: progress.strand,
+        strand_label: strand.label.clone(),
         index: n,
         steps,
     })
+}
+
+/// The memory `progress` takes for `CallerLimits::max_loop_memory_bytes`:
+/// its values and outputs, and what the loop's other strands hold.
+fn progress_len(progress: &LoopProgress) -> usize {
+    LoopMemory::values_len(&progress.values)
+        .saturating_add(LoopMemory::values_len(&progress.outputs))
+        .saturating_add(progress.other_strands_bytes)
 }
 
 /// Add to `out` (a copy of `inputs`, the loop's dependencies, made the first
@@ -1259,12 +1613,30 @@ pub fn advance_body_step_binding(
     // A caller error about the loop or the iteration is the loop's, and one
     // about the instance is the instance's, a Step's.
     let misuse = |e| binding_misuse(&name, e);
-    let (job_loop, l, _) = running_loop(job_template, job, loop_index, progress).map_err(misuse)?;
-    if iteration.loop_name != job_loop.name || iteration.index != progress.iteration {
-        return Err(misuse(ModelError::Compatibility(format!(
-            "the iteration is {}[{}], but the progress is of loop '{}' at iteration {}.",
-            iteration.loop_name, iteration.index, job_loop.name, progress.iteration
-        ))));
+    let strand = running_loop(job_template, job, loop_index, progress).map_err(misuse)?;
+    let (job_loop, l) = (strand.job_loop, strand.l);
+    let label = strand.label.as_deref();
+    if iteration.loop_name != job_loop.name
+        || iteration.index != progress.iteration
+        || iteration.strand != progress.strand
+    {
+        let message = if job_loop.has_parameter_space {
+            format!(
+                "the iteration is iteration {} of strand {} of loop '{}', but the progress is of iteration {} of strand {} of loop '{}'.",
+                iteration.index,
+                iteration.strand,
+                iteration.loop_name,
+                progress.iteration,
+                progress.strand,
+                job_loop.name
+            )
+        } else {
+            format!(
+                "the iteration is {}[{}], but the progress is of loop '{}' at iteration {}.",
+                iteration.loop_name, iteration.index, job_loop.name, progress.iteration
+            )
+        };
+        return Err(misuse(ModelError::Compatibility(message)));
     }
     let (Some(step), Some(st)) = (iteration.steps.get(body_index), l.body().get(body_index)) else {
         return Err(misuse(ModelError::Compatibility(format!(
@@ -1273,7 +1645,7 @@ pub fn advance_body_step_binding(
             l.body().len()
         ))));
     };
-    let instance = job::step_loop_instance_name(&l.name, iteration.index, &st.name);
+    let instance = job::step_loop_instance_name(&l.name, label, iteration.index, &st.name);
     let instance_err = |e| instance_misuse(&instance, e);
     if step.name != st.name {
         return Err(instance_err(ModelError::Compatibility(format!(
@@ -1295,6 +1667,8 @@ pub fn advance_body_step_binding(
         body_index,
         iteration.index,
         &progress.values,
+        &strand.params,
+        label,
         None,
     );
     let bound = binding::bind_step(
@@ -1318,9 +1692,7 @@ pub fn advance_body_step_binding(
         for (i, s) in iteration.steps.iter().enumerate() {
             tables.add(if i == body_index { &bound } else { s });
         }
-        let held = LoopMemory::values_len(&progress.values)
-            .saturating_add(LoopMemory::values_len(&progress.outputs))
-            .saturating_add(tables.len());
+        let held = progress_len(progress).saturating_add(tables.len());
         memory
             .check_iteration(
                 job_loop,
@@ -1483,14 +1855,19 @@ pub fn evaluate_iteration_boundary(
         .get(loop_index)
         .map_or(format!("#{loop_index}"), |l| l.name.clone());
     let attached = binding::has_attachments(job_template, job);
-    let fail = |field: LoopErrorField, e: ModelError| LoopError {
+    let mut strand_label: Option<String> = None;
+    let fail = |label: &Option<String>, field: LoopErrorField, e: ModelError| LoopError {
         loop_name: name.clone(),
+        strand: label.clone(),
         iteration: Some(n),
         field,
         errors: vec![binding::for_submission(e, attached)],
     };
-    let (job_loop, l, bound) = running_loop(job_template, job, loop_index, progress)
-        .map_err(|e| fail(LoopErrorField::Inputs, e))?;
+    let strand = running_loop(job_template, job, loop_index, progress)
+        .map_err(|e| fail(&strand_label, LoopErrorField::Inputs, e))?;
+    strand_label.clone_from(&strand.label);
+    let fail = |field: LoopErrorField, e: ModelError| fail(&strand_label, field, e);
+    let (job_loop, l, bound) = (strand.job_loop, strand.l, strand.bound);
     let entry = job_loop.entry_index;
     let budgets = EvalBudgets::from_ctx(ctx);
 
@@ -1517,6 +1894,8 @@ pub fn evaluate_iteration_boundary(
             }
         }
     }
+    set_param_symbols(&mut base, &strand.params)
+        .map_err(|e| fail(LoopErrorField::Inputs, e.into()))?;
     let mut symtab = base.clone();
     set_loop_symbols(&mut symtab, l, n, &progress.values)
         .map_err(|e| fail(LoopErrorField::Inputs, e.into()))?;
@@ -1524,10 +1903,7 @@ pub fn evaluate_iteration_boundary(
     // openjd-rs's memory limit, checked as each value is evaluated, each new
     // value counted in place of the one it replaces.
     let memory = LoopMemory::of(ctx);
-    let mut held = memory.as_ref().map_or(0, |_| {
-        LoopMemory::values_len(&progress.values)
-            .saturating_add(LoopMemory::values_len(&progress.outputs))
-    });
+    let mut held = memory.as_ref().map_or(0, |_| progress_len(progress));
 
     // 1. Loop outputs.
     let mut outputs = progress.outputs.clone();
@@ -1602,11 +1978,18 @@ pub fn evaluate_iteration_boundary(
     } else {
         0
     };
-    check_size(ctx, job_loop, &progress.values, outputs_bytes)
-        .map_err(|e| fail(LoopErrorField::ValueSize, e))?;
+    check_size(
+        ctx,
+        job_loop,
+        strand_label.as_deref(),
+        &progress.values,
+        outputs_bytes,
+    )
+    .map_err(|e| fail(LoopErrorField::ValueSize, e))?;
 
     let succeed = |outputs: IndexMap<String, ExprValue>, ended_by: LoopEnd| {
-        check_min_lengths(job_loop, entry, &outputs).map_err(|(f, e)| fail(f, e))?;
+        check_min_lengths(job_loop, entry, strand_label.as_deref(), &outputs)
+            .map_err(|(f, e)| fail(f, e))?;
         Ok(BoundaryOutcome::Succeeded(LoopResult {
             iterations: n + 1,
             ended_by,
@@ -1665,8 +2048,14 @@ pub fn evaluate_iteration_boundary(
         }
         values.insert(var.name().to_string(), value);
     }
-    check_size(ctx, job_loop, &values, outputs_bytes)
-        .map_err(|e| fail(LoopErrorField::ValueSize, e))?;
+    check_size(
+        ctx,
+        job_loop,
+        strand_label.as_deref(),
+        &values,
+        outputs_bytes,
+    )
+    .map_err(|e| fail(LoopErrorField::ValueSize, e))?;
 
     // Iteration N's table is not read again, and holds two copies of each of
     // its values.
@@ -1692,9 +2081,13 @@ pub fn evaluate_iteration_boundary(
 
     // 5. The bound.
     if n + 1 >= bound.max_iterations {
+        let whose = match &strand_label {
+            Some(label) => format!("Loop '{}' strand [{label}]", l.name),
+            None => format!("Loop '{}'", l.name),
+        };
         let mut message = format!(
-            "Loop '{}' has run maxIterations ({}) iterations without ending, so it fails.",
-            l.name, bound.max_iterations
+            "{whose} has run maxIterations ({}) iterations without ending, so it fails.",
+            bound.max_iterations
         );
         if let IntOrFormatString::FormatString(fs) = &l.loop_definition.max_iterations {
             message = with_expression(message, fs);
@@ -1705,6 +2098,8 @@ pub fn evaluate_iteration_boundary(
         ));
     }
     Ok(BoundaryOutcome::Continue(LoopProgress {
+        strand: progress.strand,
+        other_strands_bytes: progress.other_strands_bytes,
         iteration: n + 1,
         values,
         outputs,
@@ -1716,6 +2111,7 @@ pub fn evaluate_iteration_boundary(
 fn check_min_lengths(
     job_loop: &job::Loop,
     entry: usize,
+    strand: Option<&str>,
     outputs: &IndexMap<String, ExprValue>,
 ) -> Result<(), (LoopErrorField, ModelError)> {
     for (k, decl) in job_loop.output_variables.iter().enumerate() {
@@ -1727,6 +2123,10 @@ fn check_min_lengths(
             .and_then(ExprValue::list_elements)
             .map_or(0, |e| e.len());
         OutputVariable::relabel(decl.check_length(len, true), OUTPUT_LABEL).map_err(|m| {
+            let m = match strand {
+                Some(s) => format!("{m} (strand [{s}])"),
+                None => m,
+            };
             (
                 LoopErrorField::MinLength(decl.name.clone()),
                 error_at(&path_field(&output_path(entry, k), "minLength"), m),
@@ -1736,10 +2136,12 @@ fn check_min_lengths(
     Ok(())
 }
 
-/// End bound loop `loop_index` of `job`, whose first `while` is `false`, once
-/// its dependencies are satisfied (RFC 0013 §Loop binding): check each
-/// `APPEND` output's `minLength` against `[]`, and succeed with zero
-/// iterations, each `LAST` output `null` and each `APPEND` output `[]`.
+/// End strand `strand` of bound loop `loop_index` of `job` (strand 0, the
+/// only one, of a loop without a `parameterSpace`), whose first `while` is
+/// `false`, once the loop's dependencies are satisfied (RFC 0013 §Loop
+/// binding, §Strands item 3): check each `APPEND` output's `minLength`
+/// against `[]`, and end it with zero iterations, each `LAST` output `null`
+/// and each `APPEND` output `[]`.
 ///
 /// A violated `minLength` fails the loop, finally; it is shaped as the
 /// other loop functions' errors are (for `Submission` when `job` was created
@@ -1747,11 +2149,13 @@ fn check_min_lengths(
 /// `job` was created from. This check is not a materialization group, and
 /// is never part of `create_job`. Caller errors, a [`LoopError`] whose error
 /// is a [`ModelError::Compatibility`]: a `loop_index` past the Job's loops,
-/// or a loop that is not bound with a `false` first `while`.
+/// a loop that is not bound, a strand past its strands, or a strand whose
+/// first `while` is not `false`.
 pub fn end_without_iterations(
     job_template: &JobTemplate,
     job: &job::Job,
     loop_index: usize,
+    strand: usize,
 ) -> Result<LoopResult, LoopError> {
     let name = job
         .loops
@@ -1759,6 +2163,7 @@ pub fn end_without_iterations(
         .map_or(format!("#{loop_index}"), |l| l.name.clone());
     let misuse = |message: String| LoopError {
         loop_name: name.clone(),
+        strand: None,
         iteration: None,
         field: LoopErrorField::Inputs,
         errors: vec![ModelError::Compatibility(message)],
@@ -1770,30 +2175,241 @@ pub fn end_without_iterations(
             if n == 1 { "" } else { "s" }
         )));
     };
-    match &job_loop.binding {
-        LoopBinding::Bound(b) if !b.has_iterations() => {}
+    let bound = match &job_loop.binding {
+        LoopBinding::Bound(b) if b.strands.get(strand).is_some_and(|s| !s.has_iterations()) => b,
         _ => {
-            return Err(misuse(format!(
-                "loop '{}' is not a bound loop whose first while is false.",
-                job_loop.name
-            )))
+            return Err(misuse(if job_loop.has_parameter_space {
+                format!(
+                    "{} is not a bound strand whose first while is false.",
+                    strand_noun(job_loop, strand)
+                )
+            } else {
+                format!(
+                    "loop '{}' is not a bound loop whose first while is false.",
+                    job_loop.name
+                )
+            }))
         }
-    }
+    };
+    let label = bound
+        .parameter_space
+        .as_ref()
+        .and_then(|_| bound.strand_parameters(strand))
+        .map(|p| job::strand_label(&p));
     let outputs = job::step_loop_empty_outputs(job_loop);
     let attached = binding::has_attachments(job_template, job);
-    check_min_lengths(job_loop, job_loop.entry_index, &outputs).map_err(|(field, e)| {
-        LoopError {
+    check_min_lengths(job_loop, job_loop.entry_index, label.as_deref(), &outputs).map_err(
+        |(field, e)| LoopError {
             loop_name: name.clone(),
+            strand: label.clone(),
             iteration: None,
             field,
             errors: vec![binding::for_submission(e, attached)],
-        }
-    })?;
+        },
+    )?;
     Ok(LoopResult {
         iterations: 0,
         ended_by: LoopEnd::ZeroIterations,
         outputs,
     })
+}
+
+/// The strand results of bound loop `loop_index` of `job` before any strand
+/// has ended, for [`end_strand`] and [`collect_loop_outputs`]: one slot per
+/// strand, and every strand's start values counted for
+/// `CallerLimits::max_loop_memory_bytes`, since the bound loop holds them
+/// while any strand runs. Caller errors, each a
+/// [`ModelError::Compatibility`]: a `loop_index` past the Job's loops, or a
+/// loop that is not bound.
+pub fn loop_strand_results(
+    job: &job::Job,
+    loop_index: usize,
+) -> Result<LoopStrandResults, ModelError> {
+    let Some(job_loop) = job.loops.get(loop_index) else {
+        let n = job.loops.len();
+        return Err(ModelError::Compatibility(format!(
+            "the Job has {n} loop{}, so it has no loop {loop_index}.",
+            if n == 1 { "" } else { "s" }
+        )));
+    };
+    let LoopBinding::Bound(bound) = &job_loop.binding else {
+        return Err(ModelError::Compatibility(format!(
+            "loop '{}' is not bound, so it has no strands.",
+            job_loop.name
+        )));
+    };
+    let held_bytes = bound
+        .strands
+        .iter()
+        .map(|s| LoopMemory::values_len(&s.initial))
+        .fold(0, usize::saturating_add);
+    Ok(LoopStrandResults {
+        outputs: vec![None; bound.strands.len()],
+        held_bytes,
+        ended: 0,
+    })
+}
+
+/// Record that strand `strand` of bound loop `loop_index` of `job` ended
+/// with `result` (from [`evaluate_iteration_boundary`] or
+/// [`end_without_iterations`]), in `results`, the loop's strand results
+/// from [`loop_strand_results`]. Strands may end in any order.
+///
+/// `CallerLimits::max_loop_memory_bytes` is checked with the strand's
+/// outputs added to what `results` holds: over it, the loop fails, finally,
+/// in [`LoopErrorField::ValueSize`], and `results` is left as it was.
+/// Caller errors, a [`LoopError`] whose error is a
+/// [`ModelError::Compatibility`]: a `loop_index` past the Job's loops, a
+/// loop that is not bound, `results` with another number of strands, a
+/// strand past them or already ended, or outputs that are not the loop's.
+pub fn end_strand(
+    ctx: &ValidationContext,
+    job: &job::Job,
+    loop_index: usize,
+    results: &mut LoopStrandResults,
+    strand: usize,
+    result: LoopResult,
+) -> Result<(), LoopError> {
+    let name = job
+        .loops
+        .get(loop_index)
+        .map_or(format!("#{loop_index}"), |l| l.name.clone());
+    let misuse = |message: String| LoopError {
+        loop_name: name.clone(),
+        strand: None,
+        iteration: None,
+        field: LoopErrorField::Inputs,
+        errors: vec![ModelError::Compatibility(message)],
+    };
+    let Some(job_loop) = job.loops.get(loop_index) else {
+        return Err(misuse(format!("the Job has no loop {loop_index}.")));
+    };
+    let LoopBinding::Bound(bound) = &job_loop.binding else {
+        return Err(misuse(format!("loop '{name}' is not bound.")));
+    };
+    if results.outputs.len() != bound.strands.len() {
+        return Err(misuse(format!(
+            "the strand results are for {} strands, but loop '{name}' has {}.",
+            results.outputs.len(),
+            bound.strands.len()
+        )));
+    }
+    match results.outputs.get(strand) {
+        None => return Err(misuse(format!("loop '{name}' has no strand {strand}."))),
+        Some(Some(_)) => {
+            return Err(misuse(format!(
+                "{} has already ended.",
+                strand_noun(job_loop, strand)
+            )))
+        }
+        Some(None) => {}
+    }
+    if result.outputs.len() != job_loop.output_variables.len()
+        || job_loop
+            .output_variables
+            .iter()
+            .any(|o| !result.outputs.contains_key(&o.name))
+    {
+        return Err(misuse(format!(
+            "the result of {} does not have exactly the loop's outputs.",
+            strand_noun(job_loop, strand)
+        )));
+    }
+    if let Some(memory) = LoopMemory::of(ctx) {
+        let held = results
+            .held_bytes
+            .saturating_add(LoopMemory::values_len(&result.outputs));
+        let label = bound
+            .parameter_space
+            .as_ref()
+            .and_then(|_| bound.strand_parameters(strand))
+            .map(|p| job::strand_label(&p));
+        memory
+            .check(job_loop, held, &entry_path(job_loop.entry_index))
+            .map_err(|e| LoopError {
+                loop_name: name.clone(),
+                strand: label,
+                iteration: result.iterations.checked_sub(1),
+                field: LoopErrorField::ValueSize,
+                errors: vec![e],
+            })?;
+        results.held_bytes = held;
+    }
+    results.outputs[strand] = Some(result.outputs);
+    results.ended += 1;
+    Ok(())
+}
+
+/// The outputs of bound loop `loop_index` of `job` once every strand has
+/// ended, from `results` ([`end_strand`]), for
+/// [`StepInputs::add_loop_producer`](job::StepInputs::add_loop_producer)
+/// (RFC 0013 §Loop outputs): for a loop without a `parameterSpace`, its one
+/// strand's outputs; for a loop with one, each output the list of the
+/// strands' values in parameter-space iteration order (`[]` for zero
+/// strands), so an `APPEND` output is a list of each strand's list.
+///
+/// Caller errors, a [`LoopError`] whose error is a
+/// [`ModelError::Compatibility`]: a `loop_index` past the Job's loops, a
+/// loop that is not bound, `results` with another number of strands, or a
+/// strand that has not ended.
+pub fn collect_loop_outputs(
+    job: &job::Job,
+    loop_index: usize,
+    results: LoopStrandResults,
+) -> Result<IndexMap<String, ExprValue>, LoopError> {
+    let name = job
+        .loops
+        .get(loop_index)
+        .map_or(format!("#{loop_index}"), |l| l.name.clone());
+    let misuse = |message: String| LoopError {
+        loop_name: name.clone(),
+        strand: None,
+        iteration: None,
+        field: LoopErrorField::Inputs,
+        errors: vec![ModelError::Compatibility(message)],
+    };
+    let Some(job_loop) = job.loops.get(loop_index) else {
+        return Err(misuse(format!("the Job has no loop {loop_index}.")));
+    };
+    let LoopBinding::Bound(bound) = &job_loop.binding else {
+        return Err(misuse(format!("loop '{name}' is not bound.")));
+    };
+    if results.outputs.len() != bound.strands.len() {
+        return Err(misuse(format!(
+            "the strand results are for {} strands, but loop '{name}' has {}.",
+            results.outputs.len(),
+            bound.strands.len()
+        )));
+    }
+    if let Some(strand) = results.outputs.iter().position(Option::is_none) {
+        return Err(misuse(format!(
+            "{} has not ended.",
+            strand_noun(job_loop, strand)
+        )));
+    }
+    let mut strands: Vec<IndexMap<String, ExprValue>> =
+        results.outputs.into_iter().flatten().collect();
+    if !job_loop.has_parameter_space {
+        return strands
+            .pop()
+            .ok_or_else(|| misuse(format!("loop '{name}' has no strand.")));
+    }
+    let mut collected = IndexMap::new();
+    for decl in &job_loop.output_variables {
+        let element = decl.param_type.expr_type();
+        let mut values = Vec::with_capacity(strands.len());
+        for outputs in &mut strands {
+            values.push(outputs.shift_remove(&decl.name).unwrap_or(ExprValue::Null));
+        }
+        let list = ExprValue::make_list(values, element).map_err(|e| {
+            misuse(format!(
+                "the list of loop output '{}' over the strands of loop '{name}' cannot be built: {e}",
+                decl.name
+            ))
+        })?;
+        collected.insert(decl.name.clone(), list);
+    }
+    Ok(collected)
 }
 
 // ── Consumption ───────────────────────────────────────────────────
@@ -1807,8 +2423,9 @@ impl job::Loop {
     /// each `initial`, and each loop output `value` as consumers of every
     /// `Steps.*` output they reference, once evaluated; a scheduler that
     /// allows re-runs marks these consumed when it evaluates the field, so it
-    /// can apply RFC 0012 §Retries and re-runs rule 3. `enableIf` is a
-    /// materialization expression, consumed as a Step's is.
+    /// can apply RFC 0012 §Retries and re-runs rule 3. `enableIf` and the
+    /// `parameterSpace` are materialization expressions, consumed as a
+    /// Step's are.
     ///
     /// `job_template` is the one the Job was created from. Errors, each a
     /// [`ModelError::Compatibility`], when it does not have the loop at its
@@ -1838,6 +2455,13 @@ impl job::Loop {
         };
         let symbols: std::collections::HashSet<String> = match expression {
             LoopExpression::EnableIf => condition(&l.enable_if),
+            LoopExpression::ParameterSpace => l
+                .parameter_space
+                .iter()
+                .flat_map(|ps| &ps.task_parameter_definitions)
+                .flat_map(instantiate::task_parameter_format_strings)
+                .flat_map(|fs| fs.accessed_symbols())
+                .collect(),
             LoopExpression::While => condition(&l.loop_definition.while_condition),
             LoopExpression::Until => condition(&l.loop_definition.until_condition),
             LoopExpression::Initial(n) | LoopExpression::Next(n) => {

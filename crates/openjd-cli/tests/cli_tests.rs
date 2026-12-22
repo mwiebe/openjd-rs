@@ -5311,6 +5311,10 @@ steps:
 #[path = "cli_tests/control_flow_catch.rs"]
 mod control_flow_catch;
 
+/// `CONTROL_FLOW` loop strands end to end; see the module.
+#[path = "cli_tests/control_flow_strands.rs"]
+mod control_flow_strands;
+
 /// Every YAML document the CLI reads goes through openjd-model's YAML parser
 /// (specs/model/parsing.md, "Pass 1: Raw Parsing"): it takes an anchor
 /// aliased any number of times in job and environment templates for

@@ -218,7 +218,12 @@ limit, so a loop's values, by that measure, are about what one expression may bu
 without a cap they grow with every iteration.
 The two measures differ (a string of `"` characters is twice as long in JSON), so a value an
 expression can read may still be over it. A loop over it fails with `Loop 'L': its loop variable and loop output
-values total <n> bytes, over the limit of 100000000 bytes.`
+values total <n> bytes, over the limit of 100000000 bytes.` In a loop with a `parameterSpace`
+the limit applies to each strand's values, as RFC 0013's floor does (`Loop 'L' strand [T=2]:
+the strand's loop variable and loop output values total <n> bytes, ...`). The strand limit of
+RFC 0013 §Limits item 6 is the strands' `job::strand_charge` within EXPR's memory limit,
+`max_eval_memory_bytes` (`specs/model/job-creation.md` § Loops, Limits): at the CLI's default,
+10,850 strands for a loop with one loop parameter and one loop output.
 
 It sets `max_job_output_bytes` to `common::DEFAULT_MAX_JOB_OUTPUT_BYTES`, the same
 100,000,000 bytes, for `CONTROL_FLOW` job outputs (RFC 0011 §Job outputs item 7 requires
@@ -243,7 +248,7 @@ than a stored `LIST[INT]` (8 bytes) or `LIST[BOOL]` (1 byte) element takes, so s
 refused well before they hold 16 GiB: 16 `LIST[INT]` variables of about 29 MB as JSON in all
 are refused at about 2 GB of real memory. The `Steps.*` values added to a body Step instance
 before its Tasks run, values a Session computes as it runs an action (such as script-level
-`let` bindings), and path mapping's growth of a path are not counted. The limit is per loop: a Job
+`let` bindings), and path mapping's growth of a path are not counted. The limit is per loop, over every strand of it: a Job
 holds every bound loop's start values at once. A loop over it fails as soon as the values
 evaluated so far are over it, before they all take the memory, with `Loop 'L': its loop
 variable and loop output values take <n> bytes of memory, counting each copy this

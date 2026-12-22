@@ -167,6 +167,17 @@ pub fn validate_structure(
                     ctx,
                     errors,
                 );
+                // RFC 0013 §`<StepLoop>` item 5: a loop's parameterSpace has
+                // the schema and constraints of a Step's.
+                if let Some(ps) = &l.parameter_space {
+                    validate_step_param_space(
+                        ps,
+                        &path_field(&entry_path, "parameterSpace"),
+                        limits,
+                        rules,
+                        errors,
+                    );
+                }
                 let body_path = path_field(&path_field(&entry_path, "loop"), "steps");
                 // RFC 0013 §<LoopDefinition> item 5.1.
                 if l.body().is_empty() {

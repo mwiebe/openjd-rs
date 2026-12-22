@@ -752,6 +752,7 @@ pub struct StepLoop {
     pub description: Option<Description>,
     pub enable_if: Option<ExprField>,
     pub dependencies: Option<Vec<StepDependency>>,
+    pub parameter_space: Option<StepParameterSpaceDefinition>, // its strands
     pub loop_definition: LoopDefinition,                       // `loop`
     pub output_variables: Option<Vec<LoopOutputVariableDefinition>>,
 }
@@ -765,7 +766,13 @@ pub struct LoopDefinition {
 }
 ```
 
-Both use `deny_unknown_fields`, so a loop with `script`, `parameterSpace`,
+`parameter_space` is a Step's `StepParameterSpaceDefinition` (RFC 0013 §`<StepLoop>` item
+5): with it the loop runs one strand per combination ([job-creation.md](job-creation.md)
+§ Loops, Strands). Pass 6 checks its structure as a Step's, pass 5 its parameter names'
+length, pass 12 that it has no `CHUNK[INT]` parameter, and pass 8 its ranges in their own
+scope ([validation.md](validation.md) § Loops).
+
+Both use `deny_unknown_fields`, so a loop with `script`,
 `hostRequirements`, `stepEnvironments`, or `let` fails as an unknown field of a loop, and
 a missing `maxIterations` as `loop 'L': missing field `maxIterations``. `while` and
 `until` are both optional here so that pass 12 can report "exactly one" at

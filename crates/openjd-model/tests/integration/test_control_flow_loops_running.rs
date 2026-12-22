@@ -137,8 +137,8 @@ fn run_loop(
         outcome: Outcome::LoopFailed("not run".into()),
     };
     match &job_loop.binding {
-        LoopBinding::Bound(b) if !b.has_iterations() => {
-            run.outcome = match end_without_iterations(&fx.jt, job, li) {
+        LoopBinding::Bound(b) if !b.strands[0].has_iterations() => {
+            run.outcome = match end_without_iterations(&fx.jt, job, li, 0) {
                 Ok(r) => Outcome::Succeeded(r),
                 Err(e) => Outcome::LoopFailed(e.to_string()),
             };
@@ -429,8 +429,8 @@ fn conformance_while_zero_iterations() {
     let LoopBinding::Bound(bound) = &job.loops[0].binding else {
         panic!("{:?}", job.loops[0].binding)
     };
-    assert!(!bound.has_iterations());
-    assert_eq!(bound.start.first_while, Some(false));
+    assert!(!bound.strands[0].has_iterations());
+    assert_eq!(bound.strands[0].first_while, Some(false));
     let run = run_loop(&fx, &job, "L", &StepInputs::new(), nothing);
     assert!(run.iterations.is_empty());
     let r = run.result();
@@ -1157,7 +1157,7 @@ fn a_pending_loop_and_body_step_read_job_env_names() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!("expected L to be bound, got {:?}", bound.binding)
     };
-    assert_eq!(b.start.initial["Num"], ExprValue::Int(3));
+    assert_eq!(b.strands[0].initial["Num"], ExprValue::Int(3));
     job.loops[li] = bound;
     let mut seen = Vec::new();
     let run = run_loop(&fx, &job, "L", &deps, |call| {
@@ -1348,9 +1348,9 @@ fn create_job_records_loops_beside_steps_in_template_order() {
         panic!("{:?}", l.binding)
     };
     assert_eq!(b.max_iterations, 4);
-    assert_eq!(b.start.initial["N"], ExprValue::Int(2));
-    assert_eq!(b.start.first_while, None);
-    assert!(b.has_iterations());
+    assert_eq!(b.strands[0].initial["N"], ExprValue::Int(2));
+    assert_eq!(b.strands[0].first_while, None);
+    assert!(b.strands[0].has_iterations());
     assert_eq!(l.tasks_known(), None);
     assert_eq!(l.binding_report(), None);
     // The graph has the loop as a node, in template order.
@@ -1366,8 +1366,8 @@ fn create_job_records_loops_beside_steps_in_template_order() {
     assert_eq!(json["loops"][0]["binding"]["state"], "BOUND");
     assert_eq!(json["loops"][0]["binding"]["maxIterations"], 4);
     assert_eq!(
-        json["loops"][0]["binding"]["start"],
-        serde_json::json!({"initial": {"N": {"Int": 2}}})
+        json["loops"][0]["binding"]["strands"],
+        serde_json::json!([{"initial": {"N": {"Int": 2}}}])
     );
     assert_eq!(json["loops"][0]["entryIndex"], 1);
     assert_eq!(json["loops"][0]["condition"], "UNTIL");
@@ -1430,6 +1430,7 @@ fn loop_binding_waits_for_its_inputs_and_advances() {
         format!("{report:?}"),
         "LoopBindingReport { enablement: Waiting { on: [\"Steps.P.Output.V\"], for_enablement: false }, \
          bound: Waiting { on: [], for_enablement: true }, \
+         strand_enumeration: Known, \
          start: Waiting { on: [\"Steps.P.Output.V\"], for_enablement: true } }"
     );
     // With no new inputs it is unchanged.
@@ -1441,8 +1442,8 @@ fn loop_binding_waits_for_its_inputs_and_advances() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!("{:?}", bound.binding)
     };
-    assert_eq!(b.start.initial["N"], ExprValue::Int(1));
-    assert_eq!(b.start.first_while, Some(true));
+    assert_eq!(b.strands[0].initial["N"], ExprValue::Int(1));
+    assert_eq!(b.strands[0].first_while, Some(true));
     // Decided false: skipped.
     let skipped =
         advance_loop_binding(&fx.jt, &fx.params, &fx.ctx, &job, 0, &p_succeeded(&job, 0)).unwrap();
@@ -1480,7 +1481,7 @@ fn loop_bound_and_start_groups_progress_separately() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!()
     };
-    assert!(!b.has_iterations());
+    assert!(!b.strands[0].has_iterations());
 }
 
 fn binding_error(e: BindingError) -> (String, MaterializationGroup, String) {
@@ -3004,7 +3005,7 @@ fn loop_functions_refuse_caller_errors() {
         start(&job, 0, &no_values),
         "Compatibility error: the progress of loop 'L' has no value for variable 'N'; pass the progress the loop functions returned."
     );
-    let e = end_without_iterations(&fx.jt, &job, 0).unwrap_err();
+    let e = end_without_iterations(&fx.jt, &job, 0, 0).unwrap_err();
     assert!(e.is_caller_error());
     assert_eq!(
         e.to_string(),
@@ -3521,8 +3522,7 @@ fn only_the_path_variables_an_instance_reads_are_stored() {
     let LoopBinding::Bound(b) = &job.loops[0].binding else {
         panic!()
     };
-    let types: Vec<String> = b
-        .start
+    let types: Vec<String> = b.strands[0]
         .initial
         .values()
         .map(|v| v.expr_type().to_string())
@@ -3978,7 +3978,7 @@ fn loop_functions_refuse_a_mismatched_template_or_zero_iteration_loop() {
             .to_string(),
         "Compatibility error: the template has no loop 'L' at entry 0 of its steps; pass the template the Job was created from."
     );
-    let e = end_without_iterations(&fx.jt, &job, 2).unwrap_err();
+    let e = end_without_iterations(&fx.jt, &job, 2, 0).unwrap_err();
     assert_eq!(
         e.errors[0].to_string(),
         "Compatibility error: the Job has 1 loop, so it has no loop 2."
@@ -4533,6 +4533,7 @@ fn advance_body_step_binding_failures_name_the_instance() {
 #[test]
 fn loop_error_is_caller_error_needs_an_error() {
     let e = openjd_model::job::LoopError {
+        strand: None,
         loop_name: "L".into(),
         iteration: Some(0),
         field: openjd_model::job::LoopErrorField::Until,
@@ -4887,7 +4888,7 @@ fn a_loop_binds_at_creation_from_producers_known_then() {
     let LoopBinding::Bound(b) = &job.loops[0].binding else {
         panic!("{:?}", job.loops[0].binding)
     };
-    assert_eq!(b.start.initial["Count"], ExprValue::Int(3));
+    assert_eq!(b.strands[0].initial["Count"], ExprValue::Int(3));
 }
 
 #[test]
@@ -5115,7 +5116,7 @@ fn a_first_while_reading_steps_waits_in_the_start_group() {
     let LoopBinding::Bound(b) = &bound.binding else {
         panic!()
     };
-    assert_eq!(b.start.first_while, Some(false));
+    assert_eq!(b.strands[0].first_while, Some(false));
 }
 
 #[test]
