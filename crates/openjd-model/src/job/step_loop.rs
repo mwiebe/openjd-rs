@@ -420,37 +420,69 @@ impl LoopProgress {
 }
 
 /// What one strand of a loop with a `parameterSpace` is charged, in bytes,
-/// besides [`STRAND_VALUE_BYTES`] for each of its values in a list over the
-/// strands ([`strand_charge`]): the worst cost per strand measured on the
-/// paths a strand travels with one iteration, rounded up. The worst is
-/// `openjd run --output json`, at about 7,100 bytes a strand (binding alone,
-/// every strand's start values held at once, is about 1,000); see
-/// `specs/model/job-creation.md` § Loops, Limits for the measurements.
+/// besides [`STRAND_ELEMENT_BYTES`] for each of its elements of a list over
+/// the strands and its loop parameter values at their size
+/// ([`strand_charge`]): the worst cost per strand measured, rounded up, on
+/// the paths a strand travels with one iteration and `INT` values, whose
+/// size does not vary; see `specs/model/job-creation.md` § Loops, Limits
+/// for the measurements.
 pub const STRAND_BYTES: u128 = 8192;
 
-/// What each value a strand adds to a list over the strands is charged, in
-/// bytes ([`strand_charge`]): one element of a `Steps.<L>.TaskParam.<N>` list
-/// or of a loop output's list, for each loop parameter and loop output. Its
-/// worst measured cost, rounded up, is an element of an `APPEND` output on a
-/// path where a consumer's `resolved_symtab` and Step Environment, a job
-/// output, and `--output json` all hold the lists: about 1,300 bytes.
-pub const STRAND_VALUE_BYTES: u128 = 2048;
+/// What each element a strand adds to a list over the strands is charged,
+/// in bytes ([`strand_charge`]), besides its value's size: one element of a
+/// `Steps.<L>.TaskParam.<N>` list or of a loop output's list, for each loop
+/// parameter and loop output. Its worst measured cost with `INT` values,
+/// rounded up, is an element of an `APPEND` output on a path where a
+/// consumer's `resolved_symtab` and Step Environment, a job output, and
+/// `--output json` all hold the lists.
+pub const STRAND_ELEMENT_BYTES: u128 = 2048;
 
-/// The bytes `strands` strands of a loop are charged, each holding
-/// `values_per_strand` values in lists over the strands (its loop
-/// parameters and loop outputs): [`STRAND_BYTES`] and
-/// [`STRAND_VALUE_BYTES`] for each value, per strand. The one charge for
+/// How many times a strand's loop parameter values are charged
+/// ([`strand_charge`]), at their size as EXPR counts it
+/// (`ExprValue::memory_size`): the most copies of a value measured on the
+/// paths a strand travels, rounded up, so that a long `STRING` or `PATH`
+/// value is charged what holding it costs. The most measured is 11.0, for
+/// `PATH` values read through a consumer's `TaskParam` lists with
+/// `--output json` (a Step's `TaskParam` lists cost the same there); a body
+/// Step that reads them costs about one.
+pub const STRAND_VALUE_COPIES: u128 = 12;
+
+/// The bytes `strands` strands of a loop are charged, each with
+/// `elements_per_strand` elements in lists over the strands (one per loop
+/// parameter and loop output), whose loop parameter values take
+/// `parameter_value_bytes` together, over every strand
+/// ([`strand_parameter_value_bytes`]): [`STRAND_BYTES`] and
+/// [`STRAND_ELEMENT_BYTES`] for each element, per strand, and
+/// [`STRAND_VALUE_COPIES`] times the values' size. The one charge for
 /// strands: loop binding charges a loop's strands against the expression
 /// memory limit (`CallerLimits::max_eval_memory_bytes`) when its strand
 /// enumeration group is evaluated, which is this implementation's limit on
 /// strands (RFC 0013 §Limits item 6), and a caller charges what it keeps of
-/// an ended strand against its history budget (`strand_charge(1, 0)`).
+/// an ended strand against its history budget (`strand_charge(1, 0, 0)`).
 /// Saturates rather than overflowing.
 #[must_use]
-pub fn strand_charge(strands: u64, values_per_strand: u64) -> u128 {
+pub fn strand_charge(strands: u64, elements_per_strand: u64, parameter_value_bytes: u128) -> u128 {
     let per_strand = STRAND_BYTES
-        .saturating_add(u128::from(values_per_strand).saturating_mul(STRAND_VALUE_BYTES));
-    u128::from(strands).saturating_mul(per_strand)
+        .saturating_add(u128::from(elements_per_strand).saturating_mul(STRAND_ELEMENT_BYTES));
+    u128::from(strands)
+        .saturating_mul(per_strand)
+        .saturating_add(parameter_value_bytes.saturating_mul(STRAND_VALUE_COPIES))
+}
+
+/// The size, as EXPR counts it (`ExprValue::memory_size`), of every
+/// strand's loop parameter values together: the sum over the combinations
+/// of `space`, each value counted once for each strand that has it, since
+/// each strand holds its own copy as it runs. Walks the space, so a caller
+/// checks the strand count first ([`strand_charge`] with no value bytes).
+pub fn strand_parameter_value_bytes(space: &StepParameterSpace) -> Result<u128, ModelError> {
+    let iter = crate::step_param_space::StepParameterSpaceIterator::new(space)?;
+    Ok(iter
+        .map(|set| {
+            set.values()
+                .map(|v| v.value.memory_size() as u128)
+                .fold(0u128, u128::saturating_add)
+        })
+        .fold(0u128, u128::saturating_add))
 }
 
 /// The outputs of a loop's strands that have ended, by strand position,

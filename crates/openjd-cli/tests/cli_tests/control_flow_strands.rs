@@ -683,3 +683,179 @@ steps:
     assert_eq!(failed["strand_index"], 1);
     assert_eq!(failed["iteration"], 0);
 }
+
+/// A Step `P` with `strands` Tasks and 15 Task parameters of 1,024
+/// characters, and a strand loop over its `TaskParam` list, one strand per
+/// Task of `P`, each with `iterations` iterations of a skipped body Step
+/// (so no process runs in the loop). The loop's inputs hold `P`'s
+/// `TaskParam` lists, a value per strand, while every strand runs.
+fn long_strands(strands: u32, iterations: u32) -> String {
+    let params: String = (0..15)
+        .map(|k| {
+            format!(
+                "    - {{name: S{k}, type: STRING, range: [\"{k:02}{}\"]}}\n",
+                "x".repeat(1022)
+            )
+        })
+        .collect();
+    format!(
+        r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Long
+steps:
+- name: P
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: I, type: INT, range: "1-{strands}"}}
+{params}  script: {{actions: {{onRun: {{command: "true"}}}}}}
+- name: L
+  dependencies: [{{dependsOn: P}}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: I, type: INT, range: "{{{{Steps.P.TaskParam.I}}}}"}}
+  loop:
+    until: "Loop.Iteration >= {last}"
+    maxIterations: {max}
+    steps:
+    - name: B
+      enableIf: "false"
+      script: {{actions: {{onRun: {{command: "true"}}}}}}
+"#,
+        last = iterations - 1,
+        max = iterations + 1,
+    )
+}
+
+/// The work of an iteration does not grow with the strand count: with
+/// twice the strands a run takes well under three times as long. It took
+/// more when each iteration copied the loop's inputs, which here hold a
+/// value per strand. The best of two runs of each is compared, to keep a
+/// slow moment of the host from deciding it.
+#[test]
+fn an_iterations_work_does_not_grow_with_the_strand_count() {
+    let time = |strands: u32| {
+        let job = write(&long_strands(strands, 3));
+        (0..2)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+                assert_eq!(code, 0, "{stdout}\n{stderr}");
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (small, large) = (time(200), time(400));
+    assert!(
+        large < small * 3,
+        "200 strands took {small:?} and 400 took {large:?}"
+    );
+}
+
+/// A value only a later iteration of one strand reads, of a dependency
+/// `--step-inputs` gave other outputs of, fails the loop there, and the
+/// message names the iteration's strand.
+#[test]
+fn a_mid_run_missing_input_names_the_strand() {
+    let job = write(
+        r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Strands
+steps:
+- name: A
+  outputVariables: [{name: X, type: INT}, {name: Y, type: INT}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["openjd_output_var: X=1", "openjd_output_var: Y=2"]
+- name: L
+  dependencies: [{dependsOn: A}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: T, type: INT, range: [1, 2]}
+  loop:
+    until: "Loop.Iteration >= 1"
+    maxIterations: 3
+    steps:
+    - name: B
+      script:
+        actions:
+          onRun:
+            command: echo
+            args: ["B_{{Steps.A.Output.X}}"]
+    - name: C
+      enableIf: "Loop.Param.T == 2 and Loop.Iteration == 1"
+      script:
+        actions:
+          onRun:
+            command: echo
+            args: ["C_{{Steps.A.Output.Y}}"]
+"#,
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        "run",
+        job.path().to_str().unwrap(),
+        "--step",
+        "L",
+        "--step-inputs",
+        r#"{"Steps.A.Output.X": 1}"#,
+    ]);
+    assert_eq!(code, 1, "{stdout}\n{stderr}");
+    let all = format!("{stdout}\n{stderr}");
+    assert!(
+        all.contains("Loop 'L' reads, in iteration 1 of strand [T=2], Steps.* values that --step-inputs does not give (the first ones it found):"),
+        "{all}"
+    );
+}
+
+/// Zero-iteration strands end before `Running loop 'L'`, which is printed
+/// only when a strand has iterations to run.
+#[test]
+fn zero_iteration_strands_end_before_the_loop_runs() {
+    let template = |range: &str| {
+        format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Z
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: T, type: INT, range: {range}}}
+  loop:
+    variables: [{{name: V, type: INT, initial: "{{{{Loop.Param.T}}}}", next: "{{{{Loop.V - 1}}}}"}}]
+    while: "Loop.V > 0"
+    maxIterations: 3
+    steps:
+    - name: W
+      script: {{actions: {{onRun: {{command: "true"}}}}}}
+"#
+        )
+    };
+    let loop_lines = |range: &str| {
+        let job = write(&template(range));
+        let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        lines(&stdout)
+            .into_iter()
+            .filter(|l| l.contains("loop 'L'") || l.starts_with("Loop 'L'"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let ended = "Loop 'L' strand [T=0] ended after 0 iterations (the first while is false)";
+    assert_eq!(
+        loop_lines("[0, 1]"),
+        [
+            ended,
+            "Running loop 'L'",
+            "Loop 'L' strand [T=1] iteration 0: V = 1",
+            "Loop 'L' strand [T=1] ended after 1 iteration (while is false)",
+            "Loop 'L' succeeded after 1 iteration (2 strands)",
+        ]
+    );
+    assert_eq!(
+        loop_lines("[0]"),
+        [ended, "Loop 'L' succeeded after 0 iterations (1 strand)"]
+    );
+}

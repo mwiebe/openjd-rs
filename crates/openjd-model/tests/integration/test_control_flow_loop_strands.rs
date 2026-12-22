@@ -736,20 +736,28 @@ fn a_strand_enumeration_error_fails_the_loop() {
 /// memory limit; one more strand does not.
 #[test]
 fn the_strand_limit_is_the_strand_charge_within_the_memory_limit() {
-    use openjd_model::job::{strand_charge, STRAND_BYTES, STRAND_VALUE_BYTES};
+    use openjd_model::job::{
+        strand_charge, STRAND_BYTES, STRAND_ELEMENT_BYTES, STRAND_VALUE_COPIES,
+    };
     assert_eq!(
-        strand_charge(3, 2),
-        3 * (STRAND_BYTES + 2 * STRAND_VALUE_BYTES)
+        strand_charge(3, 2, 100),
+        3 * (STRAND_BYTES + 2 * STRAND_ELEMENT_BYTES) + 100 * STRAND_VALUE_COPIES
     );
-    assert_eq!(strand_charge(u64::MAX, u64::MAX), u128::MAX);
-    // One parameter and one output: 2 values a strand.
-    let per = u64::try_from(strand_charge(1, 2)).unwrap();
-    let fixture = |strands: u64| {
+    assert_eq!(strand_charge(u64::MAX, u64::MAX, 0), u128::MAX);
+    assert_eq!(strand_charge(1, 0, u128::MAX), u128::MAX);
+    // One parameter and one output: 2 elements a strand, and the `INT`
+    // value's size.
+    let int = ExprValue::Int(0).memory_size() as u128;
+    let per = u64::try_from(strand_charge(1, 2, int)).unwrap();
+    assert!(strand_charge(11, 2, 0) > u128::from(10 * per));
+    let fixture = |range: &str, ty: &str, limit: u64| {
         Fixture::with_limits(
             &template(
                 "",
                 &strand_loop(
-                    &t_space(&format!("\"1-{strands}\"")),
+                    &format!(
+                        "{{taskParameterDefinitions: [{{name: T, type: {ty}, range: {range}}}]}}"
+                    ),
                     "    until: \"true\"\n    maxIterations: 5\n",
                     "",
                     "  outputVariables: [{name: O, type: INT, collect: LAST, value: \"1\"}]\n",
@@ -757,25 +765,73 @@ fn the_strand_limit_is_the_strand_charge_within_the_memory_limit() {
             ),
             &[],
             CallerLimits {
-                max_eval_memory_bytes: Some(usize::try_from(10 * per).unwrap()),
+                max_eval_memory_bytes: Some(usize::try_from(limit).unwrap()),
                 ..Default::default()
             },
         )
     };
     assert!(matches!(
-        fixture(10).job().loops[0].binding,
+        fixture("\"1-10\"", "INT", 10 * per).job().loops[0].binding,
         LoopBinding::Bound(_)
     ));
     assert_eq!(
-        fixture(11).create().unwrap_err().to_string(),
+        fixture("\"1-11\"", "INT", 10 * per).create().unwrap_err().to_string(),
         expected(&[(
             "steps[0] -> parameterSpace",
             &format!(
-                "Loop 'L' has 11 strands, over this implementation's limit on strands: at {per} bytes a strand ({STRAND_BYTES} for the strand and {STRAND_VALUE_BYTES} for each of its 2 loop parameters and outputs) they are charged {} bytes, more than the expression memory limit of {} bytes (RFC 0013 §Limits item 6).",
-                11 * per,
+                // The count alone is over the limit, so the space is not
+                // walked for the values' size.
+                "Loop 'L' has 11 strands, over this implementation's limit on strands: at {} bytes a strand ({STRAND_BYTES} for the strand and {STRAND_ELEMENT_BYTES} for each of its 2 loop parameters and outputs), they are charged {} bytes, more than the expression memory limit of {} bytes (RFC 0013 §Limits item 6).",
+                strand_charge(1, 2, 0),
+                strand_charge(11, 2, 0),
                 10 * per
             ),
         )])
+    );
+    // Strands whose values are long are charged their size: two strands
+    // that fit as `INT`s do not as strings of 1,000 characters.
+    let long = |c: char| format!("\"{}\"", c.to_string().repeat(1000));
+    let range = format!("[{}, {}]", long('a'), long('b'));
+    let string = ExprValue::String("a".repeat(1000)).memory_size() as u128;
+    let charge = strand_charge(2, 2, 2 * string);
+    let limit = u64::try_from(charge).unwrap() - 1;
+    assert!(u128::from(2 * per) <= u128::from(limit));
+    assert_eq!(
+        fixture(&range, "STRING", limit).create().unwrap_err().to_string(),
+        expected(&[(
+            "steps[0] -> parameterSpace",
+            &format!(
+                "Loop 'L' has 2 strands, over this implementation's limit on strands: at {} bytes a strand ({STRAND_BYTES} for the strand and {STRAND_ELEMENT_BYTES} for each of its 2 loop parameters and outputs), and {STRAND_VALUE_COPIES} for each byte of their loop parameter values, {} bytes together, they are charged {charge} bytes, more than the expression memory limit of {limit} bytes (RFC 0013 §Limits item 6).",
+                strand_charge(1, 2, 0),
+                2 * string,
+            ),
+        )])
+    );
+    assert!(matches!(
+        fixture(&range, "STRING", limit + 1).job().loops[0].binding,
+        LoopBinding::Bound(_)
+    ));
+}
+
+/// Every strand's loop parameter values are counted at their size, once
+/// for each strand that has them.
+#[test]
+fn strand_parameter_value_bytes_count_each_strands_values() {
+    let fx = Fixture::new(&template(
+        "",
+        &strand_loop(
+            "{taskParameterDefinitions: [{name: A, type: INT, range: [1, 2, 3]}, {name: S, type: STRING, range: [xyz]}]}",
+            "    until: \"true\"\n    maxIterations: 5\n",
+            "",
+            "",
+        ),
+    ), &[]);
+    let job = fx.job();
+    let space = job.loops[0].strands_known().flatten().unwrap();
+    let each = ExprValue::Int(1).memory_size() + ExprValue::String("xyz".into()).memory_size();
+    assert_eq!(
+        openjd_model::job::strand_parameter_value_bytes(space).unwrap(),
+        3 * each as u128
     );
 }
 
@@ -1433,6 +1489,96 @@ fn a_strand_loops_outputs_are_one_value_per_strand() {
         .add_loop_producer(l, LoopProducerState::Given { outputs: &ok })
         .unwrap();
     assert_eq!(inputs.get("Steps.L.Output.O"), Some(&ints(&[7, 8, 9])));
+    // One strand, and one value, are singular.
+    let one = Fixture::new(
+        &template(
+            "",
+            &strand_loop(
+                &t_space("[1]"),
+                UNTIL,
+                "",
+                "  outputVariables: [{name: O, type: INT, collect: LAST, value: \"{{Loop.Iteration}}\"}]\n",
+            ),
+        ),
+        &[],
+    );
+    let one_job = one.job();
+    let two = given(ints(&[1, 2]));
+    assert_eq!(
+        StepInputs::new()
+            .add_loop_producer(
+                &one_job.loops[0],
+                LoopProducerState::Given { outputs: &two }
+            )
+            .unwrap_err()
+            .to_string(),
+        "Compatibility error: loop 'L' has 1 strand, but output 'O' was given 2 values."
+    );
+}
+
+/// `add_loop_outputs` adds a strand loop's outputs without its `TaskParam`
+/// lists, checked as `add_loop_producer` checks them, and keeps the lists
+/// already built; lists built later keep the outputs.
+#[test]
+fn loop_outputs_are_added_without_the_task_param_lists() {
+    let fx = Fixture::new(
+        &template(
+            "",
+            &strand_loop(
+                &t_space("[1, 2, 3]"),
+                UNTIL,
+                "",
+                "  outputVariables: [{name: O, type: INT, collect: LAST, value: \"{{Loop.Iteration}}\"}]\n",
+            ),
+        ),
+        &[],
+    );
+    let job = fx.job();
+    let l = &job.loops[0];
+    let o: IndexMap<String, ExprValue> =
+        [("O".to_string(), ints(&[7, 8, 9]))].into_iter().collect();
+    let mut inputs = StepInputs::new();
+    inputs
+        .add_loop_outputs(l, LoopProducerState::Succeeded { outputs: &o })
+        .unwrap();
+    assert_eq!(inputs.get("Steps.L.Output.O"), Some(&ints(&[7, 8, 9])));
+    assert_eq!(inputs.get("Steps.L.TaskParam.T"), None);
+    assert!(!inputs.is_concrete("Steps.L.TaskParam.T"));
+    inputs
+        .add_loop_producer(l, LoopProducerState::StrandsKnown)
+        .unwrap();
+    assert_eq!(inputs.get("Steps.L.TaskParam.T"), Some(&ints(&[1, 2, 3])));
+    assert_eq!(inputs.get("Steps.L.Output.O"), Some(&ints(&[7, 8, 9])));
+    // Outputs added after the lists keep them.
+    let later: IndexMap<String, ExprValue> =
+        [("O".to_string(), ints(&[4, 5, 6]))].into_iter().collect();
+    inputs
+        .add_loop_outputs(l, LoopProducerState::Given { outputs: &later })
+        .unwrap();
+    assert_eq!(inputs.get("Steps.L.TaskParam.T"), Some(&ints(&[1, 2, 3])));
+    assert_eq!(inputs.get("Steps.L.Output.O"), Some(&ints(&[4, 5, 6])));
+    // A clone shares the values rather than copying them, and is equal.
+    let copy = inputs.clone();
+    assert!(std::ptr::eq(
+        copy.get("Steps.L.TaskParam.T").unwrap(),
+        inputs.get("Steps.L.TaskParam.T").unwrap()
+    ));
+    // The state and the outputs are checked as for the whole entry.
+    let short: IndexMap<String, ExprValue> = [("O".to_string(), ints(&[1]))].into_iter().collect();
+    assert_eq!(
+        StepInputs::new()
+            .add_loop_outputs(l, LoopProducerState::Succeeded { outputs: &short })
+            .unwrap_err()
+            .to_string(),
+        "Compatibility error: loop 'L' has 3 strands, but output 'O' was given 1 value."
+    );
+    assert_eq!(
+        StepInputs::new()
+            .add_loop_outputs(l, LoopProducerState::StrandsKnown)
+            .unwrap_err()
+            .to_string(),
+        "Compatibility error: loop 'L': only a loop that succeeded or was given outputs can have its outputs added alone."
+    );
 }
 
 /// A loop's parameterSpace may read `Step.Name`, the loop's name, as its
