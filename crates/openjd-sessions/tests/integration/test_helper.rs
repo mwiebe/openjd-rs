@@ -1202,6 +1202,191 @@ fn test_helper_crash_during_execution_unix() {
     // The key assertion: we got here without hanging.
 }
 
+/// The CPU time a stopped child used, from `wait4`'s resource usage. Reaps
+/// the child, so it must be called once instead of `Child::wait`.
+#[cfg(unix)]
+fn reap_with_cpu_time(pid: u32) -> (i32, std::time::Duration) {
+    let mut status: nix::libc::c_int = 0;
+    // SAFETY: `rusage` is a plain C struct that `wait4` fills in.
+    let mut usage: nix::libc::rusage = unsafe { std::mem::zeroed() };
+    let waited = unsafe { nix::libc::wait4(pid as i32, &mut status, 0, &mut usage) };
+    assert_eq!(
+        waited,
+        pid as i32,
+        "wait4: {}",
+        std::io::Error::last_os_error()
+    );
+    let tv = |t: nix::libc::timeval| {
+        std::time::Duration::from_secs(t.tv_sec as u64)
+            + std::time::Duration::from_micros(t.tv_usec as u64)
+    };
+    (status, tv(usage.ru_utime) + tv(usage.ru_stime))
+}
+
+/// When the helper's stdin closes during a run (the session dropped its
+/// writers, or the process that owns them was killed), the action keeps
+/// running to completion and the helper waits for it without using the CPU.
+/// A closed pipe reports `POLLHUP` on every `poll(2)`, so a run loop that
+/// keeps polling stdin after its EOF never blocks and spins at 100% CPU for
+/// the rest of the action.
+///
+/// The session gives the helper a pipe. A socket is checked too: at EOF it
+/// reports `POLLIN` and the read returns 0, where an empty pipe on Linux
+/// reports only `POLLHUP`, so the two reach the end of stdin by different
+/// paths.
+///
+/// The action sleeps 2 s. A spinning helper uses about 2 s of CPU in that
+/// time; one that blocks uses a few milliseconds (startup, two responses,
+/// one `wait`). The 500 ms threshold sits between them with room for a
+/// slow or loaded host on either side.
+#[cfg(unix)]
+#[test]
+fn test_helper_closed_stdin_during_run_does_not_spin_unix() {
+    for use_socket in [false, true] {
+        let kind = if use_socket { "socket" } else { "pipe" };
+        let mut command = Command::new(helper_path());
+        command
+            .args(["--auth-token", TEST_TOKEN])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let socket = if use_socket {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socketpair");
+            command.stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)));
+            Some(ours)
+        } else {
+            command.stdin(Stdio::piped());
+            None
+        };
+        #[expect(
+            clippy::zombie_processes,
+            reason = "reap_with_cpu_time reaps the helper with wait4"
+        )]
+        let mut child = command.spawn().expect("failed to spawn helper");
+        // The command keeps the helper's end of the socket until it is dropped.
+        drop(command);
+        let mut writer: Box<dyn Write> = match socket {
+            Some(ours) => Box::new(ours),
+            None => Box::new(child.stdin.take().unwrap()),
+        };
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        writeln!(
+            writer,
+            r#"{{"token": "{TEST_TOKEN}", "command": "sleep", "args": ["2"], "env": {{}}, "cwd": "{}"}}"#,
+            tmp_cwd()
+        )
+        .expect("write run");
+        writer.flush().expect("flush run");
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read pid response");
+        assert!(
+            line.contains("\"pid\""),
+            "{kind}: expected a pid response: {line}"
+        );
+
+        let started = std::time::Instant::now();
+        drop(writer);
+
+        // The helper reports the action's exit, sees EOF on stdin, and exits,
+        // which closes its stdout.
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut rest).expect("read helper output");
+        let elapsed = started.elapsed();
+        let (status, cpu) = reap_with_cpu_time(child.id());
+
+        assert!(
+            rest.contains(r#"{"exited":0}"#),
+            "{kind}: the action must run to completion: {rest}"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_millis(1500),
+            "{kind}: the action must keep running after stdin closes, took {elapsed:?}"
+        );
+        assert!(
+            nix::libc::WIFEXITED(status) && nix::libc::WEXITSTATUS(status) == 0,
+            "{kind}: helper wait status {status:#x}"
+        );
+        assert!(
+            cpu < std::time::Duration::from_millis(500),
+            "{kind}: the helper used {cpu:?} of CPU in {elapsed:?} with its stdin closed"
+        );
+    }
+}
+
+/// A cancel written just before the helper's stdin closes still reaches the
+/// action: when `poll(2)` reports `POLLIN` and `POLLHUP` together, the run
+/// loop reads what is left on stdin before it treats the hang-up as the end
+/// of stdin. The helper is stopped while the cancel is written and stdin
+/// closed, so its next `poll(2)` sees both at once.
+#[cfg(unix)]
+#[test]
+fn test_helper_cancel_then_closed_stdin_still_cancels_unix() {
+    use nix::sys::signal::{kill, Signal};
+    let Helper {
+        mut child,
+        mut stdin,
+        mut reader,
+    } = Helper::spawn();
+    let helper_pid = nix::unistd::Pid::from_raw(child.id() as i32);
+    writeln!(stdin, "{}", long_running_run_json()).expect("write run");
+    stdin.flush().expect("flush run");
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read pid response");
+    assert!(line.contains("\"pid\""), "expected a pid response: {line}");
+
+    let started = std::time::Instant::now();
+    kill(helper_pid, Signal::SIGSTOP).expect("stop helper");
+    writeln!(
+        stdin,
+        r#"{{"token": "{TEST_TOKEN}", "cancel": "TERMINATE"}}"#
+    )
+    .expect("cancel");
+    drop(stdin);
+    kill(helper_pid, Signal::SIGCONT).expect("continue helper");
+
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut rest).expect("read helper output");
+    let elapsed = started.elapsed();
+    assert!(child.wait().expect("wait for helper").success());
+    assert!(
+        rest.contains(r#""exited":"#) && !rest.contains(r#"{"exited":0}"#),
+        "the cancel must stop the action: {rest}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "the cancel must stop the 30 s action at once, took {elapsed:?}"
+    );
+}
+
+/// A line that is not UTF-8 during a run is ignored, and a cancel after it
+/// still stops the action: the run loop keeps reading stdin after it.
+#[cfg(unix)]
+#[test]
+fn test_helper_cancel_after_non_utf8_line_still_cancels_unix() {
+    let mut h = Helper::spawn();
+    h.send(&long_running_run_json());
+    assert!(h.read_line().get("pid").is_some(), "should get pid");
+
+    let started = std::time::Instant::now();
+    h.stdin
+        .write_all(b"\xff\xfe not utf-8\n")
+        .expect("write bad line");
+    h.send(&format!(
+        r#"{{"token": "{TEST_TOKEN}", "cancel": "TERMINATE"}}"#
+    ));
+    let resp = h.read_until_done();
+    let elapsed = started.elapsed();
+    let last = resp.last().unwrap();
+    assert!(
+        last.get("exited").is_some_and(|code| code != 0),
+        "the cancel must stop the action: {resp:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "the cancel must stop the 30 s action at once, took {elapsed:?}"
+    );
+    assert!(h.shutdown().success());
+}
+
 // ════════════════════════════════════════════════════════════════════
 // Windows-only tests
 // ════════════════════════════════════════════════════════════════════

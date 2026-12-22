@@ -335,14 +335,16 @@ fn run_command(
         let stdin_has_buffered = !stdin_buf.buffer().is_empty();
         // Poll timeouts: 100ms after a kill, the remaining escalation/drain deadline,
         // otherwise 50ms so the direct command's exit is noticed without an fd event.
-        // After EOF only stdin is polled, so cancels still reach a running command.
-        if !stdin_has_buffered { poll(if stdout_done { [stdin_fd] } else { [stdin_fd, child_fd] }, timeout); }
+        // Child output is polled until EOF, so cancels still reach a running command,
+        // and stdin only until it closes (see "Stdin closed during a run").
+        if !stdin_has_buffered { poll([child_fd if !stdout_done, stdin_fd if stdin_open], timeout); }
 
         // Cancel on stdin → parse, verify token, then killpg(child_pgid, signal).
         // A cancel with a bad token is dropped (send {"error":"invalid token"})
         // so an attacker with write access to the pipe cannot unauthenticatedly
         // cancel a running action.
         if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
+        if stdin read EOF or failed, or hung up with nothing to read { stdin_open = false }
 
         // Direct command output → send {"out": line}; EOF/HUP → flush the partial
         // line and set stdout_done. The loop keeps waiting for command exit.
@@ -359,11 +361,13 @@ fn run_command(
 Key details:
 - `stdin(Stdio::null())` prevents child processes from reading cancel messages
 - Checks `stdin_buf.buffer()` before `poll(2)` to handle buffered data
+- Stops polling stdin once it closes, so the loop still waits out its `poll(2)`
+  timeout (see "Stdin closed during a run")
 - Polls the direct command independently of its output descriptor, so a background
   descendant that inherited stdout cannot hold the Action open
 - After direct command exit, forwards output for at most 5 seconds, then returns the
   direct command's exit code and leaves descendants running for later Actions
-- After output EOF, keeps polling stdin so a cancel still reaches a command that closed
+- After output EOF, keeps polling stdin while it is open, so a cancel still reaches a command that closed
   its output. EOF alone does not end the Action or kill the command; it keeps running
   until it exits, times out, or is canceled
 - Passes a 50 ms timeout to `poll(2)` normally (100 ms after a kill, or less
@@ -440,6 +444,39 @@ runner's.
 Every kill passes the command's creation time read at spawn as the root identity, so a
 kill issued after the command exited still reaches its descendants (see subprocess.md
 § Root identity).
+
+### Stdin closed during a run
+
+The helper's stdin closes when every writer of the pipe is gone: the session
+dropped its `CrossUserHelper` and every cancel writer, or the process that
+owns the session exited or was killed with SIGKILL. A closed pipe reports
+`POLLHUP` on every `poll(2)`, so a loop that kept polling it would never
+wait out its poll timeout, and would spin at 100% CPU for as long as the
+action runs.
+
+So the POSIX runner stops polling stdin, and polls only the child's output
+until it is done, once stdin reaches EOF, fails with a read error, or reports `POLLHUP`,
+`POLLERR` or `POLLNVAL` without `POLLIN`. While `POLLIN` reports data it
+reads stdin first, so a cancel written just before the writers closed still
+reaches the action. A line that is not UTF-8 is ignored like any line that
+does not parse, and does not end stdin.
+
+The action keeps running to completion. No cancel can arrive after stdin
+closes, because nothing can write to the pipe any more. When the action
+ends, the helper sends `{"exited": <code>}` (a write to a closed stdout is
+ignored), the main loop reads EOF, and the helper exits.
+
+The Windows runner does not poll stdin. Its stdin thread ends at EOF, which
+disconnects the cancel channel; the runner checks that channel with
+`try_recv` and waits on child output with a 50 ms `recv_timeout`, so a
+closed stdin does not make it spin there.
+
+Tests: `test_helper_closed_stdin_during_run_does_not_spin_unix`,
+`test_helper_cancel_then_closed_stdin_still_cancels_unix` and
+`test_helper_cancel_after_non_utf8_line_still_cancels_unix` in
+`tests/integration/test_helper.rs`, and
+`test_cross_user_helper_does_not_spin_after_session_process_killed` in
+`tests/integration/test_cross_user.rs`.
 
 ### Windows runner: Job Object kill-on-close
 
