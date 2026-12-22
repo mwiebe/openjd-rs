@@ -39,6 +39,7 @@ const EXTS: &[&str] = &[
     "SERVICE",
     "COLOCATED_SERVICE",
     "ENV_DAEMON",
+    "WRAP_ACTIONS",
 ];
 
 /// The extensions a template of these tests lists.
@@ -748,6 +749,74 @@ services:
     assert_errors(&msg, "Submission", &[&expected]);
     let msg = check(&used, &attached).expect_err("expected an error");
     assert_errors(&msg, "Submission", &[&expected]);
+}
+
+/// An attached WITH_CONSUMERS Service whose scope is empty has no Sessions
+/// (§1.2.2): the Environments they would enter are not decided, so its
+/// Sessions add no edge and no §4.6.3 wrapped-daemon check. `NodeCache`, of
+/// the second attachment, requests that attachment's daemon Environment
+/// `Dmn`, which the first attachment's BY_DEFAULT wrapper `W` would wrap
+/// without the daemon hooks, and nothing lists `NodeCache`. Neither job
+/// creation nor `check_environment_templates` reports anything; once a Step
+/// lists `NodeCache`, both report its wrapped daemon. (An unused attached
+/// ANY_HOST Service: `an_attached_service_with_an_empty_scope_is_not_checked`.)
+#[test]
+fn an_unused_attached_with_consumers_service_is_not_checked() {
+    let wrapper = expect_env_ok(
+        "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, WRAP_ACTIONS]
+environment:
+  name: W
+  script:
+    actions:
+      onWrapEnvEnter: { command: w }
+      onWrapTaskRun: { command: w }
+      onWrapEnvExit: { command: w }
+      onWrapServiceEnter: { command: w }
+      onWrapServiceRun: { command: w }
+      onWrapServiceHealthCheck: { command: w }
+      onWrapServiceExit: { command: w }
+",
+    );
+    let cache = expect_env_ok(&format!(
+        "specificationVersion: environment-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_DAEMON, ENV_PARAMS, EXPR]
+environment:
+  name: Dmn
+  activation: ON_REQUEST
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onDaemonRun: {{ command: d }} }} }}
+services:
+{}",
+        service(
+            "NodeCache",
+            "placement: WITH_CONSUMERS\ndependencies: [{ environment: Dmn }]"
+        )
+    ));
+    let attached = [wrapper, cache];
+    let unused = expect_job_ok(&job("[ENV_PARAMS, EXPR]", &[], &[step("S", "")], ""));
+    let created = create(&unused, &attached, &[]).unwrap();
+    let services = created.services.unwrap();
+    assert_eq!(services[0].name, "NodeCache");
+    assert_eq!(services[0].placement, ServicePlacement::WithConsumers);
+    assert!(services[0].scope.step_names().is_some_and(|s| s.is_empty()));
+    check(&unused, &attached).unwrap();
+
+    let used = expect_job_ok(&job(
+        "[SERVICE, ENV_PARAMS, EXPR]",
+        &[],
+        &[step("S", "dependencies: [{ service: NodeCache }]")],
+        "externalServices: [{ name: NodeCache, ports: [{ name: main }] }]\n",
+    ));
+    let expected = "env0.yaml -> environment -> script -> actions:\n\tthe Sessions of Service \
+                    'NodeCache' (env1.yaml) enter wrapping Environment 'W', defined by env0.yaml, \
+                    and then the Environment 'Dmn', defined by env1.yaml, which defines \
+                    onDaemonRun, so the wrapper must define onWrapDaemonRun and \
+                    onWrapDaemonHealthCheck; missing: onWrapDaemonRun, onWrapDaemonHealthCheck";
+    let msg = create(&used, &attached, &[]).expect_err("expected an error");
+    assert_errors(&msg, "Submission", &[expected]);
+    let msg = check(&used, &attached).expect_err("expected an error");
+    assert_errors(&msg, "Submission", &[expected]);
 }
 
 // ── 5. §9.10's combined attribute check ─────────────────────────────

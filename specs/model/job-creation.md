@@ -2056,7 +2056,8 @@ the graph has a cycle:
   combined dependency graph `composition::analyze` builds, with every edge: each `service:`
   entry, a Job Template's resolved through the requirement bindings to the attached Service it
   names, and each Environment of the Job, inline or attached, a Step's or Service's Sessions
-  enter. Each edge from a used `ANY_HOST` Service to a `WITH_CONSUMERS` one is an error at the
+  enter (for an attached Service, only once a Step reaches it, so an unused one adds no edge
+  through an Environment). Each edge from a used `ANY_HOST` Service to a `WITH_CONSUMERS` one is an error at the
   depending Service's path, with template validation's message
   (`service_scope::any_host_on_with_consumers`), the attached Service named with its document:
   `Service Central, whose placement is ANY_HOST, depends on Service NodeCache (env.yaml), whose
@@ -2080,8 +2081,12 @@ the graph has a cycle:
   set, so it is not reported again here.
 
 `check_environment_templates` makes the first with what is certain before the Job Parameter
-values are known: constraint 1 over the edges `certain_graph` gives (the graph of its cycle
-check), for each ANY_HOST Service known to be used, whether or not the Service it depends on is.
+values are known: constraint 1 over the edges `certain_graph` gives, without the edges of the
+Sessions of an attached Service not known to be used (`CertainGraph::without_unused_sessions`,
+the graph its cycle check reads), for each ANY_HOST Service known to be used, whether or not the
+Service it depends on is. The §4.6.3 wrapped-daemon check (`check_wrapped_daemons`) likewise
+skips a Service not known to be used, at job creation one whose scope is empty
+(`an_unused_attached_with_consumers_service_is_not_checked`).
 Fewer edges can only find fewer violations, so each one it reports is one job creation reports
 too, named or, past the cap below, counted: job creation may reach the cap on edges that are not
 certain, and then names other Services than `check_environment_templates` does.
