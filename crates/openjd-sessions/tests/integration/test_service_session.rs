@@ -7068,6 +7068,81 @@ fn daemon_env(name: &str, daemon: &str) -> Environment {
     e
 }
 
+/// ENV_PARAMS with RFC 0014: an Environment a Service Session enters with
+/// its `environment_parameters` reads its own `Env.Param.*` /
+/// `Env.RawParam.*` in onEnter, in a variable beside `Env.Port.*`, in its
+/// onDaemonRun and in its onDaemonHealthCheck, as in a Task Session.
+#[tokio::test]
+async fn a_daemon_environment_of_a_service_session_reads_its_parameter_values() {
+    let root = TempDir::new().unwrap();
+    let mut helper = daemon_env(
+        "Helper",
+        "echo \"run {{Env.Param.Mode}} {{Env.RawParam.Mode}} $HELPER_ADDR\" >> record.txt; sleep 600",
+    );
+    helper.script.as_mut().unwrap().actions.on_enter =
+        Some(sh("echo enter {{Env.Param.Mode}} >> record.txt"));
+    helper
+        .script
+        .as_mut()
+        .unwrap()
+        .actions
+        .on_daemon_health_check = Some(sh(
+        "echo check {{Env.Param.Mode}} >> record.txt; grep -q '^run' record.txt",
+    ));
+    helper.health_check = Some(
+        serde_json::from_value(
+            serde_json::json!({ "type": "COMMAND", "readinessIntervalSeconds": 1 }),
+        )
+        .unwrap(),
+    );
+    helper.ports = Some(serde_json::from_value(serde_json::json!([{ "name": "main" }])).unwrap());
+    helper.variables = env_with_vars(
+        "unused",
+        &[("HELPER_ADDR", "{{Env.Param.Mode}}:{{Env.Port.main}}")],
+    )
+    .variables;
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 30"),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut ss = ServiceSession::with_config(ServiceSessionConfig {
+        session: session_config(&root, "svc-test:daemon-env-params"),
+        service,
+        environments: vec![helper],
+        environment_profiles: vec![],
+        environment_parameters: vec![Some(openjd_model::job::EnvironmentParameterValues {
+            document: openjd_model::job::Document::JobTemplate,
+            environment: "Helper".to_string(),
+            values: SerializedSymbolTable::from_value(serde_json::json!([
+                {"name": "Mode", "type": "string", "value": "svc-mode"}
+            ])),
+        })],
+        endpoints: endpoints("svc", &[("main", free_port())]),
+        in_scope_endpoints: vec![],
+        decide_end_on: None,
+        action_check: None,
+    })
+    .unwrap();
+    assert!(ss.start().await.unwrap().is_ready());
+    let wd = ss.session().working_directory().to_path_buf();
+    let record = std::fs::read_to_string(wd.join("record.txt")).unwrap();
+    let lines: Vec<&str> = record.lines().collect();
+    assert_eq!(lines.first(), Some(&"enter svc-mode"), "{record}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("run svc-mode svc-mode svc-mode:")),
+        "{record}"
+    );
+    assert!(lines.contains(&"check svc-mode"), "{record}");
+    ss.cancel_run(Some(Duration::ZERO));
+    ss.wait_exit().await.unwrap();
+    ss.end().await.unwrap();
+}
+
 /// RFC 0014 (§4.6 items 2 and 11) with invariant W: the `action_check` for
 /// an Environment is asked just before its entry begins, after the daemon of
 /// an Environment entered before it is READY, as for onEnter and onRun, so a

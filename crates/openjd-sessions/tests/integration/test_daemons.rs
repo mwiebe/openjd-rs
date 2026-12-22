@@ -569,6 +569,75 @@ async fn a_daemon_that_exits_before_ready_is_re_entered() {
     s.cleanup();
 }
 
+/// ENV_PARAMS: a daemon's Environment reads its own `Env.Param.*` /
+/// `Env.RawParam.*`, from the values in the symbol table it is entered with,
+/// in onEnter, in a variable beside `Env.Port.*`, in onDaemonRun and in
+/// onDaemonHealthCheck. A re-entry (§4.6 item 4) binds the same values, and
+/// the rest of that symbol table, again.
+#[tokio::test]
+async fn a_daemon_environment_reads_its_parameter_values_on_entry_and_re_entry() {
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let env = with_max_restarts(
+        with_variables(
+            with_actions(
+                with_ports(
+                    daemon_env(
+                        "Cache",
+                        // The first instance exits before its check can pass,
+                        // so the Environment is entered again.
+                        "echo \"run {{ Env.Param.Mode }} {{ Env.RawParam.Mode }} $CACHE_ADDR {{ Job.Name }}\" >> record.txt; \
+                         if [ ! -e first ]; then touch first; exit 1; fi; sleep 600",
+                        serde_json::json!({ "type": "COMMAND", "readinessIntervalSeconds": 1 }),
+                    ),
+                    serde_json::json!([{ "name": "main" }]),
+                ),
+                |a| {
+                    a.on_enter = Some(action(
+                        "echo enter {{ Env.Param.Mode }} {{ Job.Name }} >> record.txt",
+                    ));
+                    a.on_daemon_health_check = Some(action(
+                        "echo check {{ Env.Param.Mode }} >> checks.txt; \
+                         test \"$(grep -c '^run' record.txt)\" -ge 2",
+                    ));
+                },
+            ),
+            &[("CACHE_ADDR", "{{ Env.Param.Mode }}:{{ Env.Port.main }}")],
+        ),
+        "1",
+    );
+    let base = openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Job.Name", "type": "string", "value": "J"}
+    ]));
+    let values = openjd_model::job::EnvironmentParameterValues {
+        document: openjd_model::job::Document::JobTemplate,
+        environment: "Cache".to_string(),
+        values: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Mode", "type": "string", "value": "fast"}
+        ])),
+    };
+    let symtab = values.environment_symbol_table(&base).unwrap();
+    let id = s
+        .enter_environment(&env, &symtab, None, None)
+        .await
+        .unwrap();
+    assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
+    assert_eq!(s.daemon_state(&id), Some(DaemonState::Ready));
+    let record = read(&s, "record.txt");
+    let lines: Vec<&str> = record.lines().collect();
+    assert_eq!(lines.len(), 4, "{record}");
+    for entry in [0, 2] {
+        assert_eq!(lines[entry], "enter fast J", "{record}");
+        let run = lines[entry + 1];
+        assert!(run.starts_with("run fast fast fast:"), "{record}");
+        assert!(run.ends_with(" J"), "{record}");
+    }
+    assert!(read(&s, "checks.txt").lines().all(|l| l == "check fast"));
+    assert!(!read(&s, "checks.txt").is_empty());
+    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+}
+
 /// §4.6 items 2 and 9: a second daemon launches only once the first is
 /// READY, and the exits stop them in reverse order.
 #[tokio::test]
