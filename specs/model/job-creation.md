@@ -1998,25 +1998,29 @@ producer. `add_producer(producer, state)` fills them, typed as RFC 0011 §The
   value for a producer without a `parameterSpace`, otherwise a list with one
   element per Task in iteration order (chunking disabled), typed by the
   declared type, so zero Tasks give a typed `[]`. Each value is converted to
-  the declared type with EXPR coercion. For a producer whose `onFailure` is
+  the declared type with EXPR coercion. A producer that declares no output
+  variables may give no maps at all, so a caller need not build one per Task.
+  For a producer whose `onFailure` is
   `CONTINUE`, `TaskFailed` too, `false` for every Task: `false` itself
   without a `parameterSpace`, otherwise a `list[bool]` with one element per
   Task (`[]` for zero Tasks). Plus its `TaskParam`s.
-* `ProducerState::SucceededWithFailedTasks { succeeded }` (a bound producer
+* `ProducerState::SucceededWithFailedTasks { task_failed }` (a bound producer
   whose `onFailure` is `CONTINUE`, one or more of whose Tasks failed finally;
   RFC 0011 §Continuing after Task failures items 3 to 5): `Output.<V>` and
   `RawOutput.<V>` are `null` for each declared output, in both forms, as for a
-  skipped producer, whatever their type; and `TaskFailed` is `false` for each
-  Task of `succeeded`, the per-Task indices (in the order of `Succeeded`'s
-  `task_outputs`) of the Tasks that succeeded, and `true` for every other,
-  shaped as under `Succeeded`. Plus its `TaskParam`s. The succeeded Tasks'
-  values are not given, because no other Step and no job output reads them.
-  The caller names what succeeded rather than giving a flag per Task, so it
-  holds no more than the Tasks that ran: a Step whose Sessions could not enter
-  an Environment has failed Tasks that never ran. It refuses a producer whose
-  `onFailure` is not `CONTINUE` or that is not bound, and a `succeeded` that is
-  not increasing, names a Task past the last, or names every Task (a producer
-  whose Tasks all succeeded is added as `Succeeded`, with its outputs).
+  skipped producer, whatever their type; and `TaskFailed` is the given flags,
+  one per Task in the order of `Succeeded`'s `task_outputs`, shaped as under
+  `Succeeded`. Plus its `TaskParam`s. The succeeded Tasks' values are not
+  given, because no other Step and no job output reads them. `task_failed` is
+  `None` when the caller did not build the flags because they are over the
+  expression memory limit (`job::task_failed_fits` is `false`): a Step whose
+  Sessions could not enter an Environment has a failed flag for every Task,
+  including the ones that never ran, so the Task count alone sets their size.
+  Only `add_producer_within` takes `None`, and only over the limit, where it
+  refuses `TaskFailed` (below). It refuses a producer whose `onFailure` is not
+  `CONTINUE` or that is not bound, flags not one per Task, and flags none of
+  which is `true` (a producer whose Tasks all succeeded is added as
+  `Succeeded`, with its outputs).
 * `ProducerState::TasksKnown` (bound, or pending with `tasks: Known`):
   `TaskParam.<N>` and `TaskRawParam.<N>` for each Task parameter, a list
   with one element per Task from `StepParameterSpaceIterator::
@@ -2087,13 +2091,18 @@ whatever the number of parameters and the length of their values; the lists are 
 walk of the space, an `INT` or `CHUNK[INT]` column as its `i64`s. A `CONTINUE` producer's `TaskFailed` list has one `bool` per Task, including the Tasks that
 never ran because an Environment failed to enter, so its Task count alone sets its size.
 `add_producer_within` bounds it as the `TaskParam` lists are bounded, counted as EXPR
-counts it (`job::task_failed_list_bytes`: 64 bytes and one per Task), after the producer's
-own `TaskParam` lists and with every list the `StepInputs` holds: over the limit it is not
-built, and `Steps.P.TaskFailed` is concrete and refused (`StepInputs::refusal`), with
-`Step 'P' has N Tasks, so its Steps.P.TaskFailed list needs B bytes, more than the
-expression memory limit of L bytes; it is not built, and no expression can read it.` (or,
-with lists already held, `... needs B bytes, and with the H bytes of TaskParam and TaskFailed
-lists already built that is more than ...`). One `StepInputs` also holds at most that limit of such lists in all:
+counts it (a `list[bool]` is 64 bytes and one per Task; the `bool` of a Step without a
+`parameterSpace` is 64), after the producer's own `TaskParam` lists and with every list the
+`StepInputs` holds: over the limit it is not built, and `Steps.P.TaskFailed` is concrete and
+refused (`StepInputs::refusal`), with `Step 'P' has N Tasks, so its Steps.P.TaskFailed list
+needs B bytes, more than the expression memory limit of L bytes; it is not built, and no
+expression can read it.` (`Step 'P' has one Task, so its Steps.P.TaskFailed value needs 64
+bytes, ...` without a `parameterSpace`; and, with lists already held, `... needs B bytes,
+and with the H bytes of TaskParam and TaskFailed lists already built that is more than
+...`). `job::task_failed_fits(producer, max_eval_memory_bytes)` is the same rule with
+nothing held, for a caller that would build the flags first: it builds them only when it is
+`true`. The `TaskParam` refusal's held bytes count `TaskFailed` lists too, and its message
+says `other Steps' TaskParam and TaskFailed lists`. One `StepInputs` also holds at most that limit of such lists in all:
 a producer whose lists fit alone but would take the lists the `StepInputs` already holds from
 other producers over the limit is refused too. The bound applies to every way a producer's
 lists are added: `add_tasks_known_within` (`TasksKnown`), and `add_producer_within` for any
@@ -2112,7 +2121,7 @@ in the safe direction, never with a wrong value. Such a producer's `TaskParam` a
 has <n> Tasks, so its Steps.P.TaskParam lists need more than the expression memory limit of
 <m> bytes together; they are not built, and no expression can read them.`, or, for the total,
 `Step 'P' has <n> Tasks, so its Steps.P.TaskParam lists need <b> bytes together, and with the
-<h> bytes of other Steps' TaskParam lists already built that is more than the expression
+<h> bytes of other Steps' TaskParam and TaskFailed lists already built that is more than the expression
 memory limit of <m> bytes; they are not built, and no expression can read them.` Each reader puts such a symbol in its symbol table
 as a refused symbol (`SymbolTable::set_refused`, through the crate-private `StepInputs::put`),
 so an expression fails only when it reads it, as EXPR's memory limit would fail it if the
