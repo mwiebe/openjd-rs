@@ -59,11 +59,13 @@ pub fn run_command(
     // alone does not terminate the command: it runs until it exits or a cancel arrives.
     // The parent sends a cancel when the action times out.
     let mut stdout_done = false;
-    // Cleared once stdin reaches EOF, hangs up or fails. The loop then stops
+    // Cleared once stdin ends (see `stdin_ended`). The loop then stops
     // polling it, because a closed pipe reports POLLHUP on every poll(2) and
     // would make every poll return at once, so the loop would never wait out
-    // its timeout. The action runs on; no cancel can arrive after that, since
-    // nothing can write to stdin any more.
+    // its timeout. The action runs on, and no later cancel is acted on: after
+    // EOF or a hang-up nothing can write to stdin any more, and after a read
+    // error or POLLERR/POLLNVAL stdin is treated as closed for the rest of the
+    // run.
     let mut stdin_open = true;
 
     // A bounded framer rather than read_line: non-UTF-8 does not abort the run,
@@ -159,14 +161,7 @@ pub fn run_command(
         if stdin_has_buffered || stdin_revents.contains(PollFlags::POLLIN) {
             let mut line = String::new();
             let read = stdin_buf.read_line(&mut line);
-            // EOF ends stdin, and so does a read error, which would repeat on
-            // every pass. A line that is not UTF-8 is the exception: read_line
-            // consumes it, and it is ignored like any line that does not parse.
-            if matches!(read, Ok(0))
-                || read
-                    .as_ref()
-                    .is_err_and(|e| e.kind() != std::io::ErrorKind::InvalidData)
-            {
+            if stdin_ended(Some(&read), stdin_revents) {
                 stdin_open = false;
             }
             if read.unwrap_or(0) > 0 {
@@ -199,10 +194,7 @@ pub fn run_command(
                     // only Cancel is meaningful inside the runner.
                 }
             }
-        } else if stdin_revents
-            .intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
-        {
-            // Every writer closed with nothing left to read, or the fd failed.
+        } else if stdin_ended(None, stdin_revents) {
             stdin_open = false;
         }
 
@@ -326,6 +318,26 @@ fn spawn_detached_escalation(child_pid: Pid, deadline: std::time::Instant) {
     });
 }
 
+/// Whether stdin has ended for the rest of a run, from this pass's read of
+/// it (`None` when the pass did not read it) and the events `poll(2)`
+/// reported for it.
+///
+/// - A read that returns 0 is EOF.
+/// - A read error ends stdin, because it would repeat on every pass. A line
+///   that is not UTF-8 (`InvalidData`) is the exception: `read_line`
+///   consumes it, and it is ignored like any line that does not parse.
+/// - Without a read, `POLLHUP`, `POLLERR` or `POLLNVAL` ends it: every
+///   writer closed with nothing left to read, or the fd failed. The loop
+///   reads instead whenever `POLLIN` is also reported, so data written just
+///   before a hang-up is still read.
+fn stdin_ended(read: Option<&std::io::Result<usize>>, revents: PollFlags) -> bool {
+    match read {
+        Some(Ok(n)) => *n == 0,
+        Some(Err(e)) => e.kind() != std::io::ErrorKind::InvalidData,
+        None => revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL),
+    }
+}
+
 /// Drain all currently-available buffered child output through the framer,
 /// stopping at EOF (an empty read) or a read error. `EINTR` is retried rather
 /// than surfaced, matching the behavior `read_line` provided before it was
@@ -392,6 +404,44 @@ mod tests {
         assert_eq!(poll_timeout_ms(false, [Some(now), None], now), 1);
         assert_eq!(poll_timeout_ms(true, [None, None], now), 100);
         assert_eq!(poll_timeout_ms(true, [after(7), None], now), 100);
+    }
+
+    #[test]
+    fn stdin_ended_cases() {
+        use std::io::{Error, ErrorKind};
+        let hup = PollFlags::POLLIN | PollFlags::POLLHUP;
+        let cases: Vec<(&str, Option<std::io::Result<usize>>, PollFlags, bool)> = vec![
+            ("EOF", Some(Ok(0)), PollFlags::POLLIN, true),
+            ("EOF with POLLHUP", Some(Ok(0)), hup, true),
+            ("a line", Some(Ok(7)), PollFlags::POLLIN, false),
+            ("a line before a hang-up", Some(Ok(7)), hup, false),
+            ("a buffered line", Some(Ok(7)), PollFlags::empty(), false),
+            (
+                "not UTF-8",
+                Some(Err(Error::from(ErrorKind::InvalidData))),
+                hup,
+                false,
+            ),
+            (
+                "EIO",
+                Some(Err(Error::from_raw_os_error(nix::libc::EIO))),
+                PollFlags::POLLIN,
+                true,
+            ),
+            (
+                "other error",
+                Some(Err(Error::from(ErrorKind::Other))),
+                PollFlags::empty(),
+                true,
+            ),
+            ("POLLHUP", None, PollFlags::POLLHUP, true),
+            ("POLLERR", None, PollFlags::POLLERR, true),
+            ("POLLNVAL", None, PollFlags::POLLNVAL, true),
+            ("no events", None, PollFlags::empty(), false),
+        ];
+        for (name, read, revents, ended) in cases {
+            assert_eq!(stdin_ended(read.as_ref(), revents), ended, "{name}");
+        }
     }
 
     #[test]

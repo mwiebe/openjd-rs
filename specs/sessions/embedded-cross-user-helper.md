@@ -462,17 +462,22 @@ reads stdin first, so a cancel written just before the writers closed still
 reaches the action. A line that is not UTF-8 is ignored like any line that
 does not parse, and does not end stdin.
 
-The action keeps running to completion. No cancel can arrive after stdin
-closes, because nothing can write to the pipe any more. When the action
-ends, the helper sends `{"exited": <code>}` (a write to a closed stdout is
-ignored) and returns to its main loop, which exits when it reads EOF.
+The action keeps running to completion, and no later cancel is acted on.
+After EOF or a hang-up nothing can write to the pipe any more. After a read
+error, `POLLERR` or `POLLNVAL` a writer may still be there, but stdin is
+treated as closed for the rest of the run, because the error would repeat
+on every pass. `stdin_ended` in `runner.rs` makes the decision. When the
+action ends, the helper sends `{"exited": <code>}` (a write to a closed
+stdout is ignored) and returns to its main loop, which exits when it reads
+EOF.
 
 The Windows runner does not poll stdin. Its stdin thread ends at EOF, which
 disconnects the cancel channel; the runner checks that channel with
 `try_recv` and waits on child output with a 50 ms `recv_timeout`, so a
 closed stdin does not make it spin there.
 
-Tests: `test_helper_closed_stdin_during_run_does_not_spin_unix`,
+Tests: `stdin_ended_cases` in `runner.rs`,
+`test_helper_closed_stdin_during_run_does_not_spin_unix`,
 `test_helper_cancel_then_closed_stdin_still_cancels_unix` and
 `test_helper_cancel_after_non_utf8_line_still_cancels_unix` in
 `tests/integration/test_helper.rs`, and
