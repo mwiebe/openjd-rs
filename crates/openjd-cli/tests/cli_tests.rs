@@ -14719,6 +14719,57 @@ steps:
         }
     }
 
+    /// A re-entry (§4.6 item 4) whose onExit fails takes the Environment off
+    /// the Session's stack, so the run's teardown does not exit it again:
+    /// the onExit failure is reported once, as the error of the gate's wait
+    /// (for a Task, and for the next entry), with no teardown error for an
+    /// Environment the Session no longer lists, and the run fails.
+    #[test]
+    fn a_failed_re_entry_on_exit_is_not_exited_again() {
+        let env = r#"- name: Flaky
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 2 }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "raise SystemExit(1)"] }
+      onExit: { command: python, args: ["-c", "print('FlakyExit Ran'); raise SystemExit(5)"] }
+"#;
+        let step = r#"  script: { actions: { onRun: { command: python, args: ["-c", "print('TaskBody Ran')"] } } }
+"#;
+        for (next, expect) in [
+            (
+                "",
+                "ERROR: Step 'S': Environment 'Flaky' onExit failed: exit code: 5",
+            ),
+            (
+                "  stepEnvironments:\n  - name: Next\n    script: { actions: { onEnter: { command: python, args: [\"-c\", \"print('NextEnter Ran')\"] } } }\n",
+                "ERROR: Environment setup failed: Environment 'Flaky' onExit failed: exit code: 5",
+            ),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let template = dir.path().join("daemon.yaml");
+            std::fs::write(
+                &template,
+                format!(
+                    "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_DAEMON, EXPR]\nname: J\njobEnvironments:\n{env}steps:\n- name: S\n{next}{step}"
+                ),
+            )
+            .unwrap();
+            let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+            assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+            assert_eq!(stderr.matches(expect).count(), 1, "{stderr}");
+            assert!(!stderr.contains("Environment teardown failed"), "{stderr}");
+            assert!(!stderr.contains("Unknown environment identifier"), "{stderr}");
+            assert_eq!(stdout.matches("FlakyExit Ran").count(), 1, "{stdout}");
+            assert!(!stdout.contains("Exiting Environment: Flaky"), "{stdout}");
+            assert!(
+                !stdout.contains("TaskBody Ran") && !stdout.contains("NextEnter Ran"),
+                "{stdout}"
+            );
+        }
+    }
+
     /// A daemon that fails with no restarts left fails the run: no Task of
     /// its Step runs, and the Environment's onExit and the earlier
     /// Environment's run. A run that selects only an earlier Step does not

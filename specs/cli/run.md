@@ -424,13 +424,17 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   from `ServiceHealth::DaemonFailed`, after it, which relaunches in a new Service Session; and
   `FailureKind::DaemonFailedAfterFailure` when a relaunch in the same Service Session after a
   failed instance finds a daemon FAILED, which uses no restart and begins a new Service
-  Session.
+  Session once lifecycle constraint 2 allows it, as any relaunch (`hold_relaunch`, below).
 - The `Entering Environment` and `Running Task` banners follow the daemon gate (§4.6 item 2):
   before each, the runner calls `Session::wait_for_daemon_gate`, for an entry inside
   `watch_services_while` and for a Task inside the future the in-Task watcher polls, so the
   Services are watched during the wait as during the call (invariant W). An error of the wait
   is reported as the call's own, with no banner and without making the call
   (`the_banners_follow_the_daemon_gate`, `a_failed_re_entry_in_the_gate_is_the_calls_error`).
+  The wait can exit an Environment: a re-entry (§4.6 item 4) whose `onExit` fails leaves the
+  Environment off the Session's stack. After each wait the runner drops from `entered_envs`
+  every Environment the Session no longer lists (`forget_environments_the_session_exited`),
+  so teardown does not exit it again (`a_failed_re_entry_on_exit_is_not_exited_again`).
 
 Every entered environment — template, job, and step scoped — is tracked in an
 `entered_envs` list of `EnteredEnvironment` values containing its identifier,
@@ -1074,7 +1078,10 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   on which no other member depends (a wave holds only Services whose Service dependencies are
   READY). A relaunch, after an instance failure or after a launch that failed before READY, is
   checked after the `maxRestarts` check: a failure with no attempt left is FAILED as usual, and a
-  held relaunch has used its attempt. It logs `Service 'B' (scope: Step
+  held relaunch has used its attempt. The relaunch for a daemon failure that uses no restart
+  (RFC 0014 §4.6 item 11, `FailureKind::DaemonFailedAfterFailure`) is checked the same way and
+  has used none, so its line reads `(1 of 1 relaunch(es) used)` where the other reads `(relaunch 1 of 1
+  used)`. Both go through `hold_relaunch`. A held relaunch logs `Service 'B' (scope: Step
   T) is not relaunched until Step 'S1' has completed again: Step 'S1' it lists is being returned
   to the queue (relaunch 1 of 1 used); it starts again in a new Service Session then` (for a
   Service held because it depends on a held one, the reason reads `Service 'B', which it depends

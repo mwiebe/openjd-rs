@@ -714,8 +714,9 @@ enum Outcome {
     /// Lifecycle constraint 2 held a relaunch ([`Shared::hold_instance`]):
     /// the Service waits idle for `step`, a Step being returned to the
     /// queue, to complete again. Its Session has ended, the relaunch has
-    /// used its attempt, and the Service starts again in a new Service
-    /// Session.
+    /// used its attempt (a daemon failure that uses no restart, RFC 0014
+    /// §4.6 item 11, has used none), and the Service starts again in a new
+    /// Service Session.
     Held { step: String },
 }
 
@@ -3506,6 +3507,25 @@ fn environments_with_endpoints(inst: &Instance) -> Result<Vec<Environment>, Stri
         .collect()
 }
 
+/// Lifecycle constraint 2, for a relaunch `start_or_recover` has decided:
+/// when [`Shared::hold_instance`] holds the Service, log why (`used` names
+/// the relaunches it has used), end its Service Session, and return the
+/// Step it waits for, for an `Outcome::Held`; `None` when the relaunch may
+/// begin.
+async fn hold_relaunch(inst: &mut Instance, shared: &Arc<Shared>, used: &str) -> Option<String> {
+    let hold = shared.hold_instance(inst)?;
+    log_line(format!(
+        "{} {} is not relaunched until Step '{}' has completed again: {} ({used}); it starts \
+         again in a new Service Session then",
+        inst.label,
+        inst.scope_label,
+        hold.step,
+        hold.reason(),
+    ));
+    end_instance(inst, shared).await;
+    Some(hold.step)
+}
+
 /// Start the Service (when `first` is `None`) or apply the restart decision
 /// to `first` and relaunch, until it is READY, FAILED, held, or the Service
 /// is stopping. Runs in a background task so Services start concurrently and
@@ -3543,12 +3563,18 @@ async fn start_or_recover(
                 // RFC 0014 (§4.6 item 11): no further failure of the Service
                 // and no restart, but the Service Session ends and the
                 // relaunch decided for the failed instance begins a new one.
+                // Lifecycle constraint 2 holds this relaunch as any other.
+                let used = format!(
+                    "{} of {} relaunch(es) used",
+                    inst.relaunches, inst.service.restart_policy.max_restarts
+                );
+                if let Some(step) = hold_relaunch(&mut inst, &shared, &used).await {
+                    return (inst, Outcome::Held { step });
+                }
                 replaced = true;
                 log_line(format!(
-                    "Relaunching {} in a new Service Session ({} of {} relaunch(es) used): {}",
+                    "Relaunching {} in a new Service Session ({used}): {}",
                     inst.label,
-                    inst.relaunches,
-                    inst.service.restart_policy.max_restarts,
                     k.describe()
                 ));
                 let relaunches = inst.relaunches;
@@ -3600,19 +3626,9 @@ async fn start_or_recover(
                 // Step the Service lists is being returned has still used this
                 // attempt (the failure counts), and the Service starts again in
                 // a new Service Session once the Step has completed again.
-                if let Some(hold) = shared.hold_instance(&inst) {
-                    log_line(format!(
-                        "{} {} is not relaunched until Step '{}' has completed again: {} (relaunch \
-                         {} of {} used); it starts again in a new Service Session then",
-                        inst.label,
-                        inst.scope_label,
-                        hold.step,
-                        hold.reason(),
-                        inst.relaunches,
-                        max_restarts
-                    ));
-                    end_instance(&mut inst, &shared).await;
-                    return (inst, Outcome::Held { step: hold.step });
+                let used = format!("relaunch {} of {max_restarts} used", inst.relaunches);
+                if let Some(step) = hold_relaunch(&mut inst, &shared, &used).await {
+                    return (inst, Outcome::Held { step });
                 }
                 if k.requires_new_session() {
                     replaced = true;
@@ -4246,6 +4262,56 @@ mod tests {
         );
         assert!(matches!(manager.services[0].state, State::Busy(_)));
         assert!(!manager.services[0].failed_noticed);
+    }
+
+    /// Lifecycle constraint 2 holds the relaunch decided for a daemon failure
+    /// that uses no restart (RFC 0014, §4.6 item 11) as it holds any other:
+    /// a Service that depends on a held Service is held, ends its Service
+    /// Session, and has used no relaunch. The CLI cannot reach this branch
+    /// with a hold in place on demand (it needs a daemon failure after an
+    /// instance failure while a `RERUN` returns a Step), so the decision is
+    /// driven here through `start_or_recover` itself.
+    #[tokio::test]
+    async fn a_daemon_failure_that_uses_no_restart_is_held_as_any_relaunch() {
+        let manager = manager_with_one_service();
+        let mut inst = manager.services[0].new_instance(false);
+        let upstream = ServiceKey::sibling(&Document::JobTemplate, "Upstream");
+        inst.depends_on.insert(upstream.clone());
+        manager
+            .shared
+            .holds
+            .lock()
+            .unwrap()
+            .held
+            .insert(upstream, "B".into());
+        let first =
+            FailureKind::DaemonFailedAfterFailure(describe_daemon_failure("Helper", "it exited"));
+        let (inst, outcome) = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            start_or_recover(
+                inst,
+                Some(first),
+                manager.shared.clone(),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("start_or_recover returns");
+        assert!(
+            matches!(&outcome, Outcome::Held { step } if step == "B"),
+            "{}",
+            match &outcome {
+                Outcome::Failed(reason) => format!("FAILED: {reason}"),
+                Outcome::Ready { .. } => "READY".into(),
+                _ => "another outcome".into(),
+            }
+        );
+        assert_eq!(inst.relaunches, 0);
+        assert!(inst.session.is_none());
+        assert_eq!(
+            manager.shared.holds.lock().unwrap().held.get(&inst.key),
+            Some(&"B".to_string())
+        );
     }
 
     /// A failure deferred to the next gate does not outlive its instance:
