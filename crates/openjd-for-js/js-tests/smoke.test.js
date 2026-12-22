@@ -1003,7 +1003,8 @@ describe("createJob", () => {
       "Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] -> runScope: " +
         "unknown field `runScope`, expected one of `name`, " +
         "`description`, `envParameterDefinitions`, `activation`, `hostRequirements`, `enableIf`, " +
-        "`exclusiveGroup`, `dependencies`, `script`, `variables`. 'runScope' is not a property; an Environment's " +
+        "`exclusiveGroup`, `dependencies`, `script`, `variables`, `ports`, `healthCheck`, " +
+        "`restartPolicy`. 'runScope' is not a property; an Environment's " +
         "'activation' (ALWAYS, BY_DEFAULT, or ON_REQUEST) and 'enableIf' (ENV_PARAMS), and the " +
         "'environment:' entries of the Steps and Services that request it, decide which Sessions " +
         "enter it (RFC 0009).",
