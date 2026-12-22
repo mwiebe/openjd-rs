@@ -463,6 +463,7 @@ impl RunContext {
             let mut wait = Box::pin(session.wait_for_daemon_gate());
             watch_services_while(&mut wait, services, session_failed).await
         };
+        self.forget_environments_the_session_exited();
         if service_failed {
             self.collect_finished_service_failures().await;
         }
@@ -558,6 +559,17 @@ impl RunContext {
                 self.fail_run();
             }
         }
+    }
+
+    /// Drop from `entered_envs` every Environment the Session no longer
+    /// lists. The daemon gate's wait can exit one: a §4.6 item 4 re-entry
+    /// whose `onExit` fails takes the innermost Environment off the
+    /// Session's stack before its `onEnter` would run again, and it must
+    /// not be exited a second time at teardown.
+    fn forget_environments_the_session_exited(&mut self) {
+        let listed = self.session.environments_entered();
+        self.entered_envs
+            .retain(|entered| listed.contains(&entered.identifier));
     }
 
     async fn exit_environments_down_to(&mut self, baseline: usize) {
@@ -1127,6 +1139,7 @@ impl RunContext {
                 break task.await;
             }
         };
+        self.forget_environments_the_session_exited();
         if failed_out_of_scope {
             self.collect_finished_service_failures().await;
         }
