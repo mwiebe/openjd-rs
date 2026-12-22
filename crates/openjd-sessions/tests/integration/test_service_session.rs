@@ -7241,6 +7241,57 @@ async fn service_on_enter_waits_for_a_daemon() {
     ss.end().await.unwrap();
 }
 
+/// As [`a_failed_daemon_after_launch_fails_the_service_instance`], with a
+/// session tag: the daemon's FAILED verdict and the runtime's cancel of
+/// `onRun` it makes carry the tag (specs/sessions/logging.md).
+#[tokio::test]
+async fn a_failed_daemons_cancel_of_on_run_is_logged_with_the_sessions_tag() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; touch run-started; sleep 600"),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut config = session_config(&root, "svc-test:daemon-tag");
+    config.log_tag = Some("Service svc".into());
+    let mut ss = ServiceSession::with_config(ServiceSessionConfig {
+        session: config,
+        service,
+        environments: vec![daemon_env(
+            "Helper",
+            "echo 'openjd_service_ready: helping'; while [ ! -e run-started ]; do sleep 0.1; done; \
+             exit 2",
+        )],
+        environment_profiles: vec![],
+        environment_parameters: vec![],
+        endpoints: endpoints("svc", &[("main", free_port())]),
+        in_scope_endpoints: vec![],
+        decide_end_on: None,
+        action_check: None,
+    })
+    .unwrap();
+    let _ = ss.start().await.unwrap();
+    let exit = ss.wait_exit().await.unwrap();
+    assert!(!exit.canceled, "{exit:?}");
+    ss.end().await.unwrap();
+    testing_logger::validate(|logs| {
+        let bodies: Vec<&str> = logs.iter().map(|l| l.body.as_str()).collect();
+        for expected in [
+            "[Service svc] [Helper onDaemonRun] Environment 'Helper' daemon is FAILED: ",
+            "[Service svc] Canceling Service 'svc' onRun: the daemon of Environment 'Helper' is \
+             FAILED",
+        ] {
+            assert!(
+                bodies.iter().any(|b| b.starts_with(expected)),
+                "missing {expected:?} in {bodies:#?}"
+            );
+        }
+    });
+}
+
 /// RFC 0014 (§4.6 item 11): a daemon that becomes FAILED after onRun was
 /// launched is an instance failure: the health watch reads `DaemonFailed`,
 /// the runtime cancels onRun, and the exit is not a caller's cancel.
