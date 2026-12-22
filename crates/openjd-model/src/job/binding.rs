@@ -160,14 +160,19 @@ pub enum ProducerState<'a> {
     /// The producer, whose `onFailure` is `CONTINUE`, succeeded after one or
     /// more of its Tasks failed finally (RFC 0011 §Continuing after Task
     /// failures items 3 to 5): its `Output` and `RawOutput` values are
-    /// `null`, and its `TaskFailed` is `task_failed`, which is `true` for
-    /// each Task that failed, in the same order as
-    /// [`ProducerState::Succeeded`]'s `task_outputs`. The succeeded Tasks'
-    /// values are not given: no other Step reads them.
+    /// `null`, and its `TaskFailed` is `false` for each Task of `succeeded`
+    /// and `true` for every other. The succeeded Tasks' values are not
+    /// given: no other Step reads them.
+    ///
+    /// The Tasks are named by what succeeded, not by a flag per Task, so a
+    /// caller holds no more than the Tasks that ran: a Step whose Sessions
+    /// could not enter an Environment has failed Tasks that never ran.
     SucceededWithFailedTasks {
-        /// Whether each Task failed, in iteration order; at least one is
-        /// `true`.
-        task_failed: &'a [bool],
+        /// The per-Task indices of the Tasks that succeeded, in the order of
+        /// [`ProducerState::Succeeded`]'s `task_outputs` (parameter-space
+        /// iteration order with chunking disabled), increasing, and fewer
+        /// than the Step's Tasks.
+        succeeded: &'a [u64],
     },
     /// Some of the outputs of a bound producer, given by a caller that
     /// simulates it (such as a CLI running one Step alone with outputs the
@@ -194,6 +199,11 @@ struct ProducerInputs {
     /// Concrete values keyed by `<Member>.<Name>`, and `TaskFailed`, which
     /// has no `<Name>`.
     values: BTreeMap<String, ExprValue>,
+    /// Why the producer's `TaskFailed` list was not built (see
+    /// [`StepInputs::add_producer_within`]): it is concrete, so nothing
+    /// waits on it, but whatever is evaluated with it fails with this
+    /// message.
+    task_failed_refused: Option<String>,
     /// Path-typed `Output.<Name>` and `TaskParam.<Name>` keys: concrete, but
     /// derived on the worker host from the `Raw` twin, which `values` holds.
     derived: BTreeSet<String>,
@@ -203,8 +213,10 @@ struct ProducerInputs {
     /// whatever is evaluated with them fails with this message.
     oversized: Option<String>,
     /// The bytes [`task_param_list_bytes`] counts for the `TaskParam` lists
-    /// [`StepInputs::add_tasks_known_within`] built for the producer (0
-    /// otherwise), toward the total one `StepInputs` may hold.
+    /// [`StepInputs::add_tasks_known_within`] built for the producer, and
+    /// [`task_failed_list_bytes`] for the `TaskFailed` list
+    /// [`StepInputs::add_producer_within`] built for it (0 otherwise),
+    /// toward the total one `StepInputs` may hold.
     task_param_bytes: u128,
 }
 
@@ -242,8 +254,9 @@ impl StepInputs {
     ///   adds.
     /// * [`ProducerState::SucceededWithFailedTasks`]: `Output.<V>` and
     ///   `RawOutput.<V>` are `null` for each declared output, and
-    ///   `TaskFailed` is the given flags, shaped as for `Succeeded`. Also
-    ///   everything [`ProducerState::TasksKnown`] adds.
+    ///   `TaskFailed` is `false` for each Task of `succeeded` and `true` for
+    ///   every other, shaped as for `Succeeded`. Also everything
+    ///   [`ProducerState::TasksKnown`] adds.
     /// * [`ProducerState::Given`]: as `Succeeded`, but only for the outputs
     ///   the Tasks' maps hold; any other declared output is not concrete,
     ///   and nor is `TaskFailed`.
@@ -273,7 +286,8 @@ impl StepInputs {
     /// bound Step, `Given` and `SucceededWithFailedTasks` too, `TasksKnown`
     /// known Tasks or a skipped Step, `Skipped` a skipped Step), when
     /// `SucceededWithFailedTasks` is given for a producer whose `onFailure`
-    /// is not `CONTINUE`, or with no `true` flag, or not one flag per Task,
+    /// is not `CONTINUE`, or with a `succeeded` that is not increasing,
+    /// names a Task past the last, or names every Task,
     /// when `task_outputs` does not have one map per Task, when a Task lacks a declared output (under `Given`, one that
     /// another Task has), when a Task holds an [`ExprValue::Unresolved`]
     /// value, at any depth of a list (an output value is concrete), when a
@@ -283,24 +297,27 @@ impl StepInputs {
     /// A producer need not be a dependency of anything: job outputs read any
     /// Step.
     ///
-    /// The `TaskParam` lists are built whatever their size; use
-    /// [`add_producer_within`](Self::add_producer_within) to bound them.
+    /// The `TaskParam` and `TaskFailed` lists are built whatever their size;
+    /// use [`add_producer_within`](Self::add_producer_within) to bound them.
     pub fn add_producer(
         &mut self,
         producer: &Step,
         state: ProducerState<'_>,
     ) -> Result<(), ModelError> {
-        let entry = Self::build_entry(producer, state, true)?;
+        let entry = Self::build_entry(producer, state, true, true)?;
         self.producers.insert(producer.name.clone(), entry);
         Ok(())
     }
 
     /// The entry [`add_producer`](Self::add_producer) adds for `producer`,
-    /// with its `TaskParam` lists only when `task_params`.
+    /// with its `TaskParam` lists only when `task_params`, and its
+    /// `TaskFailed` only when `task_failed`. The state is checked either
+    /// way.
     fn build_entry(
         producer: &Step,
         state: ProducerState<'_>,
         task_params: bool,
+        task_failed: bool,
     ) -> Result<ProducerInputs, ModelError> {
         let p = &producer.name;
         let mut entry = ProducerInputs::default();
@@ -416,15 +433,14 @@ impl StepInputs {
                     );
                     insert(&mut entry, "Output", "RawOutput", &ov.name, value, is_path);
                 }
-                if producer.on_failure == StepFailurePolicy::Continue && !given {
-                    let none_failed = vec![false; task_outputs.len()];
-                    insert_task_failed(&mut entry, producer, &none_failed)?;
+                if producer.on_failure == StepFailurePolicy::Continue && !given && task_failed {
+                    insert_task_failed(&mut entry, producer, task_count, None)?;
                 }
                 if task_params {
                     add_task_params(&mut entry, space)?;
                 }
             }
-            ProducerState::SucceededWithFailedTasks { task_failed } => {
+            ProducerState::SucceededWithFailedTasks { succeeded } => {
                 if !producer.binding.is_bound() {
                     return Err(misuse(format!(
                         "Step '{p}' is not bound, so it cannot have succeeded."
@@ -437,15 +453,20 @@ impl StepInputs {
                 }
                 let space = producer.parameter_space.as_ref();
                 let task_count = task_count(space)?;
-                if task_failed.len() as u64 != task_count {
+                if let Some(w) = succeeded.windows(2).find(|w| w[0] >= w[1]) {
                     return Err(misuse(format!(
-                        "Step '{p}' has {task_count} Tasks, but failure flags were given for {}.",
-                        task_failed.len()
+                        "Step '{p}': the succeeded Tasks must be given in increasing order, but {} is followed by {}.",
+                        w[0], w[1]
                     )));
                 }
-                if !task_failed.contains(&true) {
+                if let Some(last) = succeeded.last().filter(|i| **i >= task_count) {
                     return Err(misuse(format!(
-                        "Step '{p}': no Task is flagged as failed; give a Step whose Tasks all succeeded as succeeded, with their outputs."
+                        "Step '{p}' has {task_count} Tasks, so it has no Task {last}."
+                    )));
+                }
+                if succeeded.len() as u64 == task_count {
+                    return Err(misuse(format!(
+                        "Step '{p}': every Task is given as succeeded; give a Step whose Tasks all succeeded as succeeded, with their outputs."
                     )));
                 }
                 // Every output is `null`, in both forms, as a skipped
@@ -457,7 +478,9 @@ impl StepInputs {
                             .insert(format!("{member}.{}", ov.name), ExprValue::Null);
                     }
                 }
-                insert_task_failed(&mut entry, producer, task_failed)?;
+                if task_failed {
+                    insert_task_failed(&mut entry, producer, task_count, Some(succeeded))?;
+                }
                 if task_params {
                     add_task_params(&mut entry, space)?;
                 }
@@ -608,8 +631,9 @@ impl StepInputs {
         entry.values.get(key)
     }
 
-    /// Whether `symbol` is concrete: it has a value, or it is a path-typed
-    /// `Output` or `TaskParam` whose `Raw` twin has one.
+    /// Whether `symbol` is concrete: it has a value, it is a path-typed
+    /// `Output` or `TaskParam` whose `Raw` twin has one, or its value was
+    /// refused (see [`refusal`](Self::refusal)).
     pub fn is_concrete(&self, symbol: &str) -> bool {
         let Some((p, key)) = split_symbol(symbol) else {
             return false;
@@ -619,12 +643,13 @@ impl StepInputs {
                 || entry.values.contains_key(key)
                 || entry.derived.contains(key)
                 || (entry.oversized.is_some() && is_task_param_key(key))
+                || (entry.task_failed_refused.is_some() && key == TASK_FAILED)
         })
     }
 
     /// Why `symbol` has no value although it is concrete, when it is a
-    /// `TaskParam` or `TaskRawParam` symbol of a producer added with
-    /// [`add_producer_within`](Self::add_producer_within) (or
+    /// `TaskParam`, `TaskRawParam` or `TaskFailed` symbol of a producer
+    /// added with [`add_producer_within`](Self::add_producer_within) (or
     /// [`add_tasks_known_within`](Self::add_tasks_known_within)) whose lists
     /// were not built: an expression that reads it, in a group, a
     /// job output, a loop boundary or a Step's script, fails with
@@ -635,6 +660,8 @@ impl StepInputs {
         let entry = self.producers.get(p)?;
         if is_task_param_key(key) {
             entry.oversized.as_deref()
+        } else if key == TASK_FAILED {
+            entry.task_failed_refused.as_deref()
         } else {
             None
         }
@@ -670,11 +697,22 @@ impl StepInputs {
     /// (`CallerLimits::max_eval_memory_bytes`; `None` is EXPR's default of
     /// 100,000,000 bytes), alone or with the lists this `StepInputs` already
     /// holds from other producers added with a bound. Its outputs (for
-    /// `Succeeded` and `Given`) are added either way. A list is counted as
+    /// `Succeeded`, `SucceededWithFailedTasks` and `Given`) are added either
+    /// way. A list is counted as
     /// EXPR counts it when an expression reads it, even for one element
     /// (RFC 0011 §Limits item 2): 64 bytes for each list and, per Task, 8
     /// for an `INT`, 24 and its spelling for a `FLOAT`, or a string's size
     /// and length (see `specs/model/job-creation.md`).
+    ///
+    /// The `TaskFailed` list of a producer whose `onFailure` is `CONTINUE`
+    /// (`Succeeded` and `SucceededWithFailedTasks`) is bounded the same
+    /// way, counted with [`task_failed_list_bytes`], after the producer's
+    /// own `TaskParam` lists and with every list this `StepInputs` holds:
+    /// when it would take the total over the limit it is not built, and
+    /// `Steps.<Step>.TaskFailed` is concrete and refused as the `TaskParam`
+    /// symbols are. A Step whose Sessions could not enter an Environment
+    /// has a failed flag for every Task, including the ones that never ran,
+    /// so its Task count alone sets this list's size.
     ///
     /// The lists not built keep a very large parameter space, many or long
     /// values, or many producers from exhausting memory: the symbols are
@@ -692,11 +730,26 @@ impl StepInputs {
         max_eval_memory_bytes: Option<usize>,
     ) -> Result<(), ModelError> {
         let bound = self.task_param_bound(producer, max_eval_memory_bytes);
-        let mut entry = Self::build_entry(producer, state, matches!(bound, Bound::Fits(_)))?;
+        let task_param_bytes = match bound {
+            Bound::Fits(needed) => needed,
+            Bound::Refused(_) => 0,
+        };
+        let task_failed_bound =
+            self.task_failed_bound(producer, state, task_param_bytes, max_eval_memory_bytes);
+        let mut entry = Self::build_entry(
+            producer,
+            state,
+            matches!(bound, Bound::Fits(_)),
+            matches!(task_failed_bound, Bound::Fits(_)),
+        )?;
         match bound {
             Bound::Fits(needed) => entry.task_param_bytes = needed,
             Bound::Refused(message) if !entry.skipped => entry.oversized = Some(message),
             Bound::Refused(_) => {}
+        }
+        match task_failed_bound {
+            Bound::Fits(needed) => entry.task_param_bytes += needed,
+            Bound::Refused(message) => entry.task_failed_refused = Some(message),
         }
         self.producers.insert(producer.name.clone(), entry);
         Ok(())
@@ -710,6 +763,56 @@ impl StepInputs {
         max_eval_memory_bytes: Option<usize>,
     ) -> Result<(), ModelError> {
         self.add_producer_within(producer, ProducerState::TasksKnown, max_eval_memory_bytes)
+    }
+
+    /// Whether `producer`'s `TaskFailed` list, which `state` gives a
+    /// producer whose `onFailure` is `CONTINUE` once it has succeeded, fits
+    /// the limit with the `task_param_bytes` of its own `TaskParam` lists
+    /// and the lists this `StepInputs` holds from other producers.
+    /// `Fits(0)` when `state` gives no `TaskFailed`.
+    fn task_failed_bound(
+        &self,
+        producer: &Step,
+        state: ProducerState<'_>,
+        task_param_bytes: u128,
+        max_eval_memory_bytes: Option<usize>,
+    ) -> Bound {
+        let gives = producer.on_failure == StepFailurePolicy::Continue
+            && producer.binding.is_bound()
+            && matches!(
+                state,
+                ProducerState::Succeeded { .. } | ProducerState::SucceededWithFailedTasks { .. }
+            );
+        let Some(tasks) = gives.then(|| producer.tasks_known()).flatten() else {
+            return Bound::Fits(0);
+        };
+        let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
+        let needed = task_failed_list_bytes(tasks);
+        let held = self.held_bytes_except(producer) + task_param_bytes;
+        if held + needed > limit {
+            let p = &producer.name;
+            Bound::Refused(if held == 0 {
+                format!(
+                    "Step '{p}' has {tasks} Tasks, so its Steps.{p}.TaskFailed list needs {needed} bytes, more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it."
+                )
+            } else {
+                format!(
+                    "Step '{p}' has {tasks} Tasks, so its Steps.{p}.TaskFailed list needs {needed} bytes, and with the {held} bytes of TaskParam and TaskFailed lists already built that is more than the expression memory limit of {limit} bytes; it is not built, and no expression can read it."
+                )
+            })
+        } else {
+            Bound::Fits(needed)
+        }
+    }
+
+    /// The bytes of the `TaskParam` and `TaskFailed` lists this
+    /// `StepInputs` holds from producers other than `producer`.
+    fn held_bytes_except(&self, producer: &Step) -> u128 {
+        self.producers
+            .iter()
+            .filter(|(name, _)| **name != producer.name)
+            .map(|(_, entry)| entry.task_param_bytes)
+            .sum()
     }
 
     /// Whether `producer`'s `TaskParam` lists fit the limit with those this
@@ -738,12 +841,7 @@ impl StepInputs {
                 "Step '{p}' has {tasks} Tasks, so its Steps.{p}.TaskParam lists need more than the expression memory limit of {limit} bytes together; they are not built, and no expression can read them."
             ));
         };
-        let held: u128 = self
-            .producers
-            .iter()
-            .filter(|(name, _)| **name != producer.name)
-            .map(|(_, entry)| entry.task_param_bytes)
-            .sum();
+        let held = self.held_bytes_except(producer);
         if held + needed > limit {
             Bound::Refused(format!(
                 "Step '{p}' has {tasks} Tasks, so its Steps.{p}.TaskParam lists need {needed} bytes together, and with the {held} bytes of other Steps' TaskParam lists already built that is more than the expression memory limit of {limit} bytes; they are not built, and no expression can read them."
@@ -948,28 +1046,47 @@ fn split_symbol(symbol: &str) -> Option<(&str, &str)> {
 /// The `Steps.<Step>` member that is a value itself, with no `<Name>`.
 const TASK_FAILED: &str = "TaskFailed";
 
-/// Add `TaskFailed` for `producer`, `failed` holding one flag per Task: the
-/// flag itself for a Step without a `parameterSpace`, otherwise a
-/// `list[bool]`. The list is built whatever its length, as a succeeded
-/// producer's `Output` lists are: one `bool` per Task that has run.
+/// The bytes EXPR counts (`ExprValue::memory_size`) for a
+/// `Steps.<Step>.TaskFailed` list of `tasks` flags: 64 for the list and one
+/// per flag, as `TaskParam` lists are counted. [`StepInputs::add_producer_within`]
+/// does not build the list when this, with the lists it already holds, is
+/// more than the expression memory limit, and a caller that keeps a copy of
+/// the flags (such as a CLI reporting them) can use it to apply the same
+/// bound.
+#[must_use]
+pub fn task_failed_list_bytes(tasks: u64) -> u128 {
+    64 + u128::from(tasks)
+}
+
+/// Add `TaskFailed` for `producer`, which has `task_count` Tasks: with
+/// `Some(succeeded)`, `false` for each Task of `succeeded` (increasing
+/// indices below `task_count`, checked by the caller) and `true` for every
+/// other; with `None`, `false` for every Task. The flag itself for a Step
+/// without a `parameterSpace`, otherwise a `list[bool]`.
 fn insert_task_failed(
     entry: &mut ProducerInputs,
     producer: &Step,
-    failed: &[bool],
+    task_count: u64,
+    succeeded: Option<&[u64]>,
 ) -> Result<(), ModelError> {
     let value = if producer.parameter_space.is_some() {
-        ExprValue::ListBool(failed.to_vec())
-    } else {
-        match failed {
-            [flag] => ExprValue::Bool(*flag),
-            _ => {
-                return Err(misuse(format!(
-                    "Step '{}' has no parameterSpace, so it has one Task, but {} failure flags were given.",
-                    producer.name,
-                    failed.len()
-                )))
+        let n = usize::try_from(task_count).map_err(|_| {
+            misuse(format!(
+                "Step '{}' has {task_count} Tasks, more than a TaskFailed list can hold on this platform.",
+                producer.name
+            ))
+        })?;
+        let mut failed = vec![succeeded.is_some(); n];
+        for &i in succeeded.into_iter().flatten() {
+            // The caller checked that every index is below the Task count.
+            if let Some(flag) = usize::try_from(i).ok().and_then(|i| failed.get_mut(i)) {
+                *flag = false;
             }
         }
+        ExprValue::ListBool(failed)
+    } else {
+        // One Task: the caller checked that `succeeded` names at most Task 0.
+        ExprValue::Bool(succeeded.is_some_and(<[u64]>::is_empty))
     };
     entry.values.insert(TASK_FAILED.to_string(), value);
     Ok(())

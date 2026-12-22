@@ -12,8 +12,9 @@
 //! validation warns for every `{{ }}` expression in one of those positions
 //! whose static type includes `nulltype` and that reads, directly or
 //! through a `let` binding, a `Steps.*` value whose type is `T?`: a value
-//! of a Step (or loop) with an `enableIf`, or a `LAST` output of a loop
-//! with `while`. Pass 8 calls [`check_null_discard`] for each format string
+//! of a Step (or loop) with an `enableIf`, an `Output` or `RawOutput` of a
+//! Step whose `onFailure` is `CONTINUE`, or a `LAST` output of a loop with
+//! `while`. Pass 8 calls [`check_null_discard`] for each format string
 //! it checks.
 
 use std::collections::BTreeMap;

@@ -457,7 +457,8 @@ its spelling parses to.
 `create_job` fills `output_variables` from the template's `outputVariables`
 (`OutputVariableDefinition::to_job_output_variable`), and `on_failure` from its
 `onFailure` (`FAIL` when absent). `on_failure` serializes as `"onFailure": "CONTINUE"` and
-is left out when it is `FAIL`, so a Job without it serializes as before. A scheduler reads
+is left out when it is `FAIL`, so a Step whose `onFailure` is `FAIL` serializes with no
+`onFailure` key. A scheduler reads
 it to know whether a final failure of one of the Step's Tasks fails the Step (`FAIL`) or is
 caught (`CONTINUE`): the Step then runs all of its Tasks, succeeds, and gives its consumers
 `ProducerState::SucceededWithFailedTasks` when a Task failed (see

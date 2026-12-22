@@ -678,7 +678,7 @@ the first that applies reported:
 | The reader may not read `P` for a loop reason (RFC 0013; see § Loops) | one of the loop messages in § Loops |
 | Unknown member | `'<sym>': 'X' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam, TaskFailed.` |
 | `TaskFailed` of a loop | `'<sym>': 'P' is a loop, which has no onFailure, so it has no TaskFailed. Read a loop output, or the TaskFailed of a Step of its body from within the loop, instead.` |
-| `TaskFailed` of a Step whose `onFailure` is not `CONTINUE` | `'<sym>': Step 'P' has no onFailure, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one.` (`has onFailure: FAIL` when it is written out) |
+| `TaskFailed` of a Step whose `onFailure` is not `CONTINUE` | `'<sym>': Step 'P' has no onFailure, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one. Add 'onFailure: CONTINUE' to Step 'P' to read Steps.P.TaskFailed.` (`has onFailure: FAIL` when it is written out) |
 | No such output | `'<sym>': Step 'P' has no output variable 'V'.` (`loop 'P'` for a loop) |
 | `TaskParam` or `TaskRawParam` of a loop | `'<sym>': 'P' is a loop, which has no Task parameters. Declare a loop output and read Steps.P.Output.<Name> instead.` |
 | `TaskParam` of a Step without a `parameterSpace` | `'<sym>': Step 'P' has no parameterSpace, so it has no Task parameters.` |
@@ -819,7 +819,8 @@ never checked: they interpolate nothing, and their `bool` target makes a `null` 
 **Which values.** A `Steps.*` symbol is of type `T?` exactly when the scope pass 8 seeds
 types it so (see [The `Steps.*` Scope](#the-steps-scope-and-enableif-control_flow-rfc-0011)):
 every `Steps.*` value of a Step or loop with an `enableIf`, including `TaskParam`,
-`TaskRawParam`, `Output`, and `RawOutput`, and a `LAST` output of a loop with `while`. So
+`TaskRawParam`, `Output`, `RawOutput`, and `TaskFailed`; the `Output` and `RawOutput` of a
+Step whose `onFailure` is `CONTINUE`; and a `LAST` output of a loop with `while`. So
 the check reads the symbol's seeded type rather than the producer's definition, and reads
 through the `unresolved[T]` placeholder. A body Step with an `enableIf` read by a sibling
 body Step, or by its loop's `next` or output `value`, counts too (its loop's `until` reads

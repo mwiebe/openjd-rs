@@ -1796,9 +1796,12 @@ pub enum job::ProducerState<'a> {
     Succeeded { task_outputs: &'a [outputs::TaskOutputs] },
     /// A producer whose onFailure is CONTINUE succeeded after one or more
     /// of its Tasks failed finally: its Output and RawOutput values are
-    /// null, and its TaskFailed is `task_failed` (one flag per Task, in
-    /// iteration order, at least one true).
-    SucceededWithFailedTasks { task_failed: &'a [bool] },
+    /// null, and its TaskFailed is false for each Task of `succeeded` (the
+    /// per-Task indices of the Tasks that succeeded, increasing, fewer than
+    /// the Task count) and true for every other. A caller error: a
+    /// producer not bound or not CONTINUE, or a `succeeded` that is not
+    /// increasing, names a Task past the last, or names every Task.
+    SucceededWithFailedTasks { succeeded: &'a [u64] },
     /// As Succeeded, but a declared output no Task's map holds stays
     /// unknown (for a caller simulating the producer with some outputs),
     /// and so does a CONTINUE producer's TaskFailed.
@@ -1806,6 +1809,11 @@ pub enum job::ProducerState<'a> {
     /// Every symbol of the producer is null.
     Skipped,
 }
+
+/// The bytes EXPR counts for a Steps.<Step>.TaskFailed list of `tasks`
+/// flags (64 and one per flag): the bound add_producer_within applies, for
+/// a caller that keeps its own copy of the flags.
+pub fn job::task_failed_list_bytes(tasks: u64) -> u128;
 
 #[derive(Debug, Clone, Default)]
 pub struct job::StepInputs { /* private */ }
@@ -1838,14 +1846,18 @@ impl job::StepInputs {
         max_eval_memory_bytes: Option<usize>) -> Result<(), ModelError>;
     /// add_producer(producer, state), except that the TaskParam and
     /// TaskRawParam lists are not built (refusal() names why) when they
-    /// would pass the limit as add_tasks_known_within judges it; the
-    /// outputs of Succeeded and Given are added either way.
+    /// would pass the limit as add_tasks_known_within judges it, and a
+    /// CONTINUE producer's TaskFailed list (Succeeded and
+    /// SucceededWithFailedTasks) is not built when, counted with
+    /// task_failed_list_bytes after its own TaskParam lists and with every
+    /// list held, it would pass the limit; the outputs of Succeeded,
+    /// SucceededWithFailedTasks and Given are added either way.
     /// add_tasks_known_within is this with TasksKnown.
     pub fn add_producer_within(&mut self, producer: &Step,
         state: ProducerState<'_>, max_eval_memory_bytes: Option<usize>)
         -> Result<(), ModelError>;
-    /// Why a concrete TaskParam or TaskRawParam symbol has no value: its
-    /// producer was added with add_producer_within (or
+    /// Why a concrete TaskParam, TaskRawParam or TaskFailed symbol has no
+    /// value: its producer was added with add_producer_within (or
     /// add_tasks_known_within) over the limit.
     pub fn refusal(&self, symbol: &str) -> Option<&str>;
     /// Add or replace a loop's (RFC 0013) `Output` and `RawOutput` symbols:
