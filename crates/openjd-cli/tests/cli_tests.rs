@@ -15367,11 +15367,15 @@ environment:
                 break status.code();
             }
             if started.elapsed() > limit {
-                // The group is the one this test created for its own child.
+                // `kill_tree` ends the openjd and, on Linux, the daemon and
+                // the Task it started in process groups of their own; the
+                // group kill ends what is left of the group this test
+                // created for its own child.
+                let pid = child.id();
+                kill_tree(&mut child);
                 let _ = std::process::Command::new("kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .args(["-KILL", "--", &format!("-{pid}")])
                     .status();
-                let _ = child.wait();
                 break None;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));

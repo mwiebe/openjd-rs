@@ -72,7 +72,6 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openjd_model::job::Environment;
-use openjd_model::types::JobParameterValues;
 use openjd_sessions::action::ActionState;
 use openjd_sessions::session::{Session, SessionConfig, SessionState};
 use openjd_sessions::{DaemonState, SessionError};
@@ -80,8 +79,8 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use super::test_daemons::{
-    action, appears, daemon_env, fs, notify_cancel, read, session, step, task, with_actions,
-    with_max_restarts, with_ports,
+    action, appears, daemon_env, fs, notify_cancel, read, session, session_config, step, task,
+    with_actions, with_max_restarts, with_ports,
 };
 
 // ── Timing ──────────────────────────────────────────────────────────
@@ -245,26 +244,9 @@ fn counting_entries(env: Environment) -> Environment {
 /// A Session whose Session-wide cancel token is `token`.
 fn session_with_token(root: &TempDir, token: CancellationToken) -> Session {
     Session::with_config(SessionConfig {
-        limits: Default::default(),
         session_id: "ordering".into(),
-        job_parameter_values: JobParameterValues::new(),
-        session_root_directory: Some(root.path().to_path_buf()),
-        path_mapping_rules: None,
-        retain_working_dir: false,
-        callback: None,
-        // Marks every process the Session starts, for the reaper
-        // (`orphans`), as the Service tests' Sessions do.
-        os_env_vars: Some(std::collections::HashMap::from([(
-            crate::orphans::TOKEN_VAR.to_string(),
-            crate::orphans::run_token().to_string(),
-        )])),
-        user: None,
-        profile: None,
         cancel_token: Some(token),
-        debug_collect_stdout: true,
-        echo_openjd_directives: true,
-        log_tag: None,
-        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+        ..session_config(root)
     })
     .unwrap()
 }

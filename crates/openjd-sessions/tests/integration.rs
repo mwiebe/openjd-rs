@@ -14,7 +14,7 @@
 
 #[path = "integration/symbol_tables.rs"]
 mod symbol_tables;
-// The Service tests that use it are unix-only.
+// The Service and daemon tests that use it are unix-only.
 #[cfg(unix)]
 #[path = "integration/orphans.rs"]
 mod orphans;
