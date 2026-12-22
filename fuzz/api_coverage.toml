@@ -23,6 +23,7 @@
 "openjd_sessions::Session::with_host_ports" = "needs a Session, which creates a working directory (see Session::with_config); covered by tests/integration/test_daemons.rs"
 "openjd_sessions::Session::daemon_state" = "reports a daemon that a Session runs as a subprocess; covered by tests/integration/test_daemons.rs"
 "openjd_sessions::Session::begin_environment_exit" = "needs a Session with entered Environments, which run subprocesses; covered by tests/integration/test_daemons.rs"
+"openjd_sessions::Session::wait_for_daemon_gate" = "waits for daemons a Session runs as subprocesses; covered by tests/integration/test_daemons.rs"
 "openjd_sessions::ServiceSession::with_host_ports" = "needs a ServiceSession (see ServiceSession::with_config); covered by openjd-cli's env_daemon tests and the ENV_DAEMON conformance fixtures"
 "openjd_sessions::DaemonState::<Display>::fmt" = "reported by a running Session's daemon, which no target creates; covered by src/daemon.rs unit tests"
 "openjd_sessions::HostPorts::reserve" = "a port record keyed by a protocol and a u16, no parsed input; covered by src/host_ports.rs unit tests"

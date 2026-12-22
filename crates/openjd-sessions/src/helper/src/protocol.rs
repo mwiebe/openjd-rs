@@ -22,6 +22,21 @@ pub struct RunCommand {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub cwd: String,
+    /// The command is a daemon's action (RFC 0014; the session's
+    /// `SubprocessConfig::daemon_process`, wire `"daemon": true`): on Unix
+    /// its run ends at its process's exit, whatever still holds its output,
+    /// and what is left of its output is read as Template Schemas §4.6 item
+    /// 4 says (`runner::run_command`). The Windows runner does not act on
+    /// it: there a run still ends once its output has closed.
+    #[serde(default)]
+    #[cfg_attr(
+        windows,
+        allow(
+            dead_code,
+            reason = "the Windows runner ends a run at the end of its output"
+        )
+    )]
+    pub daemon: bool,
 }
 
 /// Cancel method, matching the OpenJD spec's `cancelationMethod` semantics:
@@ -67,10 +82,29 @@ impl Command {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Response {
-    Pid { pid: u32 },
-    Out { out: String },
-    Exited { exited: i32 },
-    Error { error: String },
+    Pid {
+        pid: u32,
+    },
+    Out {
+        out: String,
+    },
+    /// A line of a daemon's output that is not its own output (Template
+    /// Schemas §4.6 item 4 cases 2 and 4): the session logs and redacts it
+    /// but honors no message in it. Sent only for a `daemon` command, before
+    /// its `Exited`.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "only the Unix runner acts on a daemon command")
+    )]
+    Late {
+        late: String,
+    },
+    Exited {
+        exited: i32,
+    },
+    Error {
+        error: String,
+    },
 }
 
 impl<'de> Deserialize<'de> for Command {

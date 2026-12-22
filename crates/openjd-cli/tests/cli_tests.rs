@@ -14630,6 +14630,52 @@ steps:
         );
     }
 
+    /// The log names an entry and a Task only once the daemons before them
+    /// are READY (Template Schemas §4.6 item 2): the daemon's ready line,
+    /// printed 1 s after its launch, comes before the banners of the next
+    /// Environment and of the Task, and after the banner of its own
+    /// Environment.
+    #[test]
+    fn the_banners_follow_the_daemon_gate() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("daemon.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+jobEnvironments:
+- name: Slow
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "print('SlowEnter Ran')"] }
+      onDaemonRun: { command: python, args: ["-c", "import time; time.sleep(1); print('DAEMON_IS_READY', flush=True); print('openjd_service_ready: up', flush=True); time.sleep(600)"] }
+- name: Next
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "print('NextEnter Ran')"] }
+steps:
+- name: S
+  script: { actions: { onRun: { command: python, args: ["-c", "print('TaskBody Ran')"] } } }
+"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let at = |needle: &str| {
+            stdout
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} not in {stdout}"))
+        };
+        let ready = at("DAEMON_IS_READY");
+        // A Task with no parameters prints no parameter header.
+        assert!(!stdout.contains("Parameter values:"), "{stdout}");
+        assert!(at("Entering Environment: Slow") < ready, "{stdout}");
+        assert!(ready < at("Entering Environment: Next"), "{stdout}");
+        assert!(ready < at("Running Task"), "{stdout}");
+    }
+
     /// A daemon that fails with no restarts left fails the run: no Task of
     /// its Step runs, and the Environment's onExit and the earlier
     /// Environment's run. A run that selects only an earlier Step does not

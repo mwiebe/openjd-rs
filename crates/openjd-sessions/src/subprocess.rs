@@ -158,9 +158,15 @@ async fn read_line_capped<R: tokio::io::AsyncBufRead + Unpin>(
 /// What [`read_line_capped_upto`] read.
 #[derive(Debug, PartialEq, Eq)]
 enum ReadUpTo {
-    /// `line` holds a line, as [`read_line_capped`] returns `Ok(true)`, and
-    /// this many bytes were consumed for it (its newline included).
+    /// `line` holds a line that ended at its newline, and this many bytes
+    /// were consumed for it (the newline included).
     Line(usize),
+    /// EOF came after a line had started and before its newline: the part
+    /// read is in `line`, and this many bytes were consumed for it in this
+    /// call. [`read_line_capped`] returns such a part as a line; at a
+    /// daemon's exit it is not one (Template Schemas §4.6 item 4 case 2: a
+    /// line of the instance's own output ends at a newline).
+    Tail(usize),
     /// The limit came before the line's newline: the part read is in
     /// `line`, which a later call, or [`read_line_capped`], continues.
     Limit,
@@ -189,7 +195,7 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
         let available = reader.fill_buf().await?;
         if available.is_empty() {
             return Ok(if line.is_started() {
-                ReadUpTo::Line(read)
+                ReadUpTo::Tail(read)
             } else {
                 ReadUpTo::Eof
             });
@@ -213,42 +219,80 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
 
 /// The read at a daemon's exit (RFC 0014, Template Schemas §4.6 item 4
 /// case 2), once the rest of its process group is ended: each line that
-/// ends within the bytes `reader` already holds plus the `in_pipe` bytes
-/// counted waiting in the pipe, up to `max_lines` lines, is handed to `emit`,
-/// in order. A line those bytes end
-/// inside is left in `line`, unfinished, for [`drain_after_exit`], so it is
-/// never filtered as two lines (a value to redact split in two would leak
-/// its second part). Where the bytes in the pipe cannot be counted
-/// (`in_pipe` `None`), only lines that complete at once are taken, up to
-/// [`READY_AT_EXIT_FALLBACK_LINES`]. Returns whether the output closed (EOF
-/// or a read error).
-fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
+/// ends, at its newline, within what `reader` can give at once is handed to
+/// `emit`, in order, and at least the bytes the reader already holds plus
+/// the first [`READ_AT_EXIT_MIN_BYTES`] of the pipe's are read.
+///
+/// - With `in_pipe` (the bytes counted waiting in the pipe, POSIX
+///   `FIONREAD`), it reads the bytes the reader holds and those counted, no
+///   more, each read completing at once; a line those bytes end inside is
+///   left in `line`, unfinished, for [`drain_after_exit`], so it is never
+///   filtered as two lines (a value to redact split in two would leak its
+///   second part).
+/// - Without a count (`None`: Windows, whose merged pipe is read through
+///   the runtime's blocking pool, or a failed `FIONREAD`), what can be read
+///   at once is what comes without a pause: each line is waited for at most
+///   [`EXIT_DRAIN_IDLE`], and the whole read for at most
+///   [`STDOUT_GRACE_TIME`], the bounds a Service's `onRun` uses after its
+///   exit (§4.6 item 4 case 2 allows reading for a bounded time past the
+///   minimum). It stops at the first newline past the held bytes plus the
+///   minimum.
+///
+/// Either way it takes at most the held bytes plus the minimum in lines,
+/// since every line takes at least its newline, so the cap bounds the work
+/// a flood of short lines costs before the run returns without stopping
+/// short of the minimum. A part left after the last newline at EOF stays in
+/// `line` and is not handed to `emit`: it is not the instance's own output
+/// (case 2). Returns whether the output closed (EOF or a read error).
+async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     line: &mut BoundedLine,
     in_pipe: Option<usize>,
-    max_lines: usize,
     emit: &mut impl FnMut(&mut BoundedLine),
 ) -> bool {
-    let (mut budget, mut lines) = match in_pipe {
-        Some(n) => (reader.buffer().len().saturating_add(n), max_lines),
-        None => (usize::MAX, READY_AT_EXIT_FALLBACK_LINES),
-    };
-    while budget > 0 && lines > 0 {
-        // The bytes counted are already there, so each read completes at
-        // once; `unconstrained` keeps the task's cooperative budget from
-        // cutting it short.
-        let read = tokio::task::unconstrained(read_line_capped_upto(reader, line, budget));
-        match futures_util::FutureExt::now_or_never(read) {
-            Some(Ok(ReadUpTo::Eof)) | Some(Err(_)) => return true,
-            Some(Ok(ReadUpTo::Limit)) | None => return false,
-            Some(Ok(ReadUpTo::Line(n))) => {
-                budget = budget.saturating_sub(n);
-                lines -= 1;
-                emit(line);
+    let held = reader.buffer().len();
+    let mut lines = held.saturating_add(READ_AT_EXIT_MIN_BYTES);
+    match in_pipe {
+        Some(n) => {
+            let mut budget = held.saturating_add(n);
+            while budget > 0 && lines > 0 {
+                // The bytes counted are already there, so each read
+                // completes at once; `unconstrained` keeps the task's
+                // cooperative budget from cutting it short.
+                let read = tokio::task::unconstrained(read_line_capped_upto(reader, line, budget));
+                match futures_util::FutureExt::now_or_never(read) {
+                    Some(Ok(ReadUpTo::Eof | ReadUpTo::Tail(_))) | Some(Err(_)) => return true,
+                    Some(Ok(ReadUpTo::Limit)) | None => return false,
+                    Some(Ok(ReadUpTo::Line(n))) => {
+                        budget = budget.saturating_sub(n);
+                        lines -= 1;
+                        emit(line);
+                    }
+                }
             }
+            false
+        }
+        None => {
+            let until = tokio::time::Instant::now() + STDOUT_GRACE_TIME;
+            let mut wanted = held.saturating_add(READ_AT_EXIT_MIN_BYTES);
+            while wanted > 0 && lines > 0 {
+                let pause_ends = (tokio::time::Instant::now() + EXIT_DRAIN_IDLE).min(until);
+                let read =
+                    tokio::task::unconstrained(read_line_capped_upto(reader, line, usize::MAX));
+                match tokio::time::timeout_at(pause_ends, read).await {
+                    // A pause: the rest, if any, goes to the drain.
+                    Err(_) | Ok(Ok(ReadUpTo::Limit)) => return false,
+                    Ok(Ok(ReadUpTo::Eof | ReadUpTo::Tail(_))) | Ok(Err(_)) => return true,
+                    Ok(Ok(ReadUpTo::Line(n))) => {
+                        wanted = wanted.saturating_sub(n);
+                        lines -= 1;
+                        emit(line);
+                    }
+                }
+            }
+            false
         }
     }
-    false
 }
 
 /// Truncate a line to at most `LOG_LINE_MAX_LENGTH` bytes on a valid UTF-8 char boundary.
@@ -335,7 +379,8 @@ pub(crate) fn stop_requested_state(timed_out: bool, cancel_requested: bool) -> O
 
 /// Terminate what is left of the process group (on Windows, the process
 /// tree) of `pid`, a process [`run_subprocess`] has waited for, with
-/// [`SubprocessConfig::end_at_exit`]. Whether the terminate was sent: on
+/// [`SubprocessConfig::end_at_exit`], or a daemon's ([`SubprocessConfig::daemon_process`],
+/// before its output is read). Whether the terminate was sent: on
 /// POSIX, whether the group still had a member; always `true` on Windows,
 /// whose tree kill does not report it.
 fn terminate_rest_of_group(pid: i32, root_identity: RootIdentity) -> bool {
@@ -435,16 +480,23 @@ pub struct SubprocessConfig {
     /// beyond that:
     /// - a cancel's drain does not end its run: the run waits for the exit;
     /// - its exit is seen while a child it started still holds the output
-    ///   open, and [`run_subprocess`] returns then: the lines already
-    ///   waiting (see `READY_AT_EXIT_LINES`) are read as output
-    ///   from before the exit, and the rest goes to a drain task (see
+    ///   open, and [`run_subprocess`] returns then;
+    /// - when it has exited, what is left of its process group (on Windows,
+    ///   its process tree) is killed first, so a child it put in the
+    ///   background does not outlive it (Template Schemas §4.6 item 4
+    ///   case 5);
+    /// - then what its output gives at once is read as its own output (see
+    ///   `read_at_exit`, case 2), and the rest goes to a drain task (see
     ///   [`after_exit_drain`](Self::after_exit_drain)), whose lines are
     ///   logged but whose messages are not honored, except an
-    ///   `openjd_redacted_env` (§4.6 item 2: nothing observed after the exit
-    ///   makes it READY);
-    /// - when it has exited, what is left of its process group is killed
-    ///   (on POSIX), so a child it put in the background does not outlive
-    ///   it.
+    ///   `openjd_redacted_env` (case 4).
+    ///
+    /// Its `onDaemonRun` does not take the drain every other action takes
+    /// after its exit, with or without [`end_at_exit`](Self::end_at_exit):
+    /// that drain ends the group only after it (or not at all), honors every
+    /// line read for up to [`STDOUT_GRACE_TIME`], and counts a part after the
+    /// last newline as a line. A daemon's `onDaemonHealthCheck` sets both:
+    /// `end_at_exit` decides how its invocation ends.
     pub daemon_process: bool,
     /// With `daemon_process`: where the run puts the task that drains, for
     /// at most [`STDOUT_DRAIN_AFTER_KILL`], the output a child still holds
@@ -489,23 +541,15 @@ pub(crate) async fn action_timeout(timeout: Option<Duration>, disarm: Option<Can
 /// See [`SubprocessConfig::after_exit_drain`].
 pub(crate) type DrainSlot = std::sync::Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
 
-/// What is read, when a daemon's exit is seen, as output from before the
-/// exit: the bytes that were written by then, those in the reader's buffer
-/// and in the pipe (POSIX: `FIONREAD`), and of them at most
-/// `READY_AT_EXIT_LINES` lines (enough for a default 64 KB pipe of
-/// two-byte lines), ending at a newline: a line the counted bytes end
-/// inside goes to the drain task whole. The cost is that the run's return,
+/// The least that is read, when a daemon's exit is seen, of the bytes its
+/// stdout pipe can give at once, as the instance's own output (Template
+/// Schemas §4.6 item 4 case 2): 65,536 bytes, besides what the reader
+/// already holds (see [`read_at_exit`]). The cost is that the run's return,
 /// and so every decision on the exit, waits for those lines to be filtered
-/// and logged: well under a second for a full 64 KB pipe of two-byte lines
-/// on a loaded host, bounded by the pipe's capacity and the line count. Each line is filtered and logged before the
-/// run returns, so the line count bounds that work when a child has filled
-/// the pipe with short lines; what is left, and what a child writes later,
-/// goes to the drain task. Where the bytes in the pipe cannot be known,
-/// only the lines already in the reader's buffer and in reads that
-/// complete at once are taken, up to `READY_AT_EXIT_FALLBACK_LINES`.
-const READY_AT_EXIT_LINES: usize = 65536;
-/// See [`READY_AT_EXIT_LINES`].
-const READY_AT_EXIT_FALLBACK_LINES: usize = 32;
+/// and logged: well under a second for a full 64 KB pipe of one-byte lines
+/// on a loaded host. What is left, and what a child writes later, goes to
+/// the drain task.
+const READ_AT_EXIT_MIN_BYTES: usize = 65_536;
 
 /// The bytes waiting in the pipe `fd` reads from (`FIONREAD`), or `None`
 /// when that cannot be known.
@@ -1355,8 +1399,8 @@ pub async fn run_subprocess(
     // cancel, a timeout, or the exit of a canceled action. A later event can
     // only bring it forward.
     let mut drain_at: Option<tokio::time::Instant> = None;
-    // A daemon's `onDaemonRun` (RFC 0014), whose run ends at its exit; a
-    // daemon's `onDaemonHealthCheck` also ends at its exit, by `end_at_exit`.
+    // A daemon's `onDaemonRun`, whose exit `read_at_exit` reads; a daemon's
+    // `onDaemonHealthCheck` also ends at its exit, by `end_at_exit`.
     let daemon_run = config.daemon_process && !config.end_at_exit;
 
     if let Some(stdout) = stdout_for_reading {
@@ -1547,20 +1591,23 @@ pub async fn run_subprocess(
                             if config.end_at_exit {
                                 exited_at_end = true;
                             }
-                            // A child a daemon left in the background would outlive
-                            // it, holding its output and its ports.
-                            #[cfg(unix)]
-                            if daemon_run {
-                                send_terminate(pid, root_identity);
+                            // §4.6 item 4 case 5: what is left of the daemon's
+                            // process group (on Windows, its process tree) is ended
+                            // before its output is read, so a child it left in the
+                            // background neither outlives it, holding its output
+                            // and its ports, nor writes into the read below.
+                            if daemon_run && terminate_rest_of_group(pid, root_identity) {
+                                crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL,
+                                    "Sent a terminate to what was left of process group {} after the process exited", pid);
                             }
                             if stdout_done {
                                 break;
                             }
                             if daemon_run {
-                                // The run ends at the daemon's exit. The lines
-                                // already waiting were written before it was seen,
-                                // and count as before the exit; what a child writes
-                                // later goes to the drain task.
+                                // The run ends at the daemon's exit. What its pipe
+                                // gives at once counts as its own output (§4.6 item 4
+                                // case 2); what a child writes later goes to the
+                                // drain task.
                                 #[cfg(unix)]
                                 let in_pipe = pipe_bytes_waiting(stdout_fd);
                                 #[cfg(not(unix))]
@@ -1568,7 +1615,13 @@ pub async fn run_subprocess(
                                 let mut emit = |line: &mut BoundedLine| {
                                     emit_line(line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                                 };
-                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, READY_AT_EXIT_LINES, &mut emit);
+                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, &mut emit).await;
+                                if stdout_done && pending_line.is_started() {
+                                    // A part after the last newline at EOF is not the
+                                    // instance's own output (case 2): logged, and
+                                    // redacted, but not honored.
+                                    log_line_unhonored(&mut pending_line, filter, session_id, tag);
+                                }
                                 if !stdout_done {
                                     let drain = tokio::spawn(drain_after_exit(
                                         reader,
@@ -1614,7 +1667,24 @@ pub async fn run_subprocess(
                     break;
                 }
 
-                n = read_line_capped(&mut reader, &mut pending_line), if !stdout_done => {
+                // `read_line_capped_upto` with no limit reads what
+                // `read_line_capped` reads, and tells a part ended by EOF
+                // (`Tail`) from a line ended by its newline.
+                n = read_line_capped_upto(&mut reader, &mut pending_line, usize::MAX), if !stdout_done => {
+                    let n = match n {
+                        // A daemon's line ends only at its newline (Template
+                        // Schemas §4.6 item 4 case 2): a part EOF ends is
+                        // logged, but its message is not honored, whether
+                        // EOF is read before or after the exit is seen.
+                        Ok(ReadUpTo::Tail(_)) if daemon_run => {
+                            log_line_unhonored(&mut pending_line, filter, session_id, tag);
+                            Ok(false)
+                        }
+                        Ok(ReadUpTo::Line(_) | ReadUpTo::Tail(_)) => Ok(true),
+                        // `Limit` does not come with no limit.
+                        Ok(ReadUpTo::Eof | ReadUpTo::Limit) => Ok(false),
+                        Err(e) => Err(e),
+                    };
                     match n {
                         // A line: one that ended with a newline, or the final,
                         // newline-less one at EOF.
@@ -1766,6 +1836,32 @@ fn emit_line(
     }
 }
 
+/// Handle one line of a daemon's output that is not its own output (Template
+/// Schemas §4.6 item 4 cases 2 and 4): filter it, so an
+/// `openjd_redacted_env` value in it is registered and redacted, and log it
+/// under the action's tags, but honor none of its messages.
+fn log_line_unhonored(
+    line: &mut BoundedLine,
+    filter: &mut ActionFilter,
+    session_id: &str,
+    tag: crate::logging::LogTag<'_>,
+) {
+    let (message_tx, mut message_rx) = mpsc::unbounded_channel::<ActionMessage>();
+    let mut saw_fail = false;
+    emit_line(
+        line,
+        filter,
+        session_id,
+        tag,
+        &message_tx,
+        &mut saw_fail,
+        None,
+    );
+    // The messages are not honored; the filter has already registered a
+    // value to redact.
+    while message_rx.try_recv().is_ok() {}
+}
+
 /// Read what a daemon's output still carries after its exit, for at most
 /// [`STDOUT_DRAIN_AFTER_KILL`] (see [`SubprocessConfig::after_exit_drain`]):
 /// each line is filtered (so it is redacted) and logged under the action's
@@ -1785,23 +1881,10 @@ async fn drain_after_exit<R: tokio::io::AsyncRead + Unpin>(
         session: session_tag.as_deref(),
         action: action_tag.as_deref(),
     };
-    let (message_tx, mut message_rx) = mpsc::unbounded_channel::<ActionMessage>();
     let deadline = tokio::time::sleep(STDOUT_DRAIN_AFTER_KILL);
     tokio::pin!(deadline);
-    let mut emit = |line: &mut BoundedLine, filter: &mut ActionFilter| {
-        let mut saw_fail = false;
-        emit_line(
-            line,
-            filter,
-            &session_id,
-            tag,
-            &message_tx,
-            &mut saw_fail,
-            None,
-        );
-        // The messages are not honored; the filter has already registered
-        // a value to redact.
-        while message_rx.try_recv().is_ok() {}
+    let emit = |line: &mut BoundedLine, filter: &mut ActionFilter| {
+        log_line_unhonored(line, filter, &session_id, tag);
     };
     loop {
         tokio::select! {
@@ -1985,11 +2068,11 @@ mod tests {
         assert_eq!(taken(&mut line), b"next");
     }
 
-    /// A last line without a newline is returned at EOF, also when the
-    /// limit is exactly its length, and when an earlier limited call
-    /// started it.
+    /// A last part without a newline is returned at EOF as a `Tail`, with
+    /// the bytes this call consumed for it, also when the limit is exactly
+    /// its length, and when an earlier limited call started it.
     #[tokio::test]
-    async fn read_line_capped_upto_returns_a_final_line_without_a_newline() {
+    async fn read_line_capped_upto_returns_a_final_part_without_a_newline_as_a_tail() {
         let mut reader = tokio::io::BufReader::new(&b"tail"[..]);
         let mut line = BoundedLine::default();
         assert_eq!(
@@ -2008,7 +2091,7 @@ mod tests {
             read_line_capped_upto(&mut reader, &mut line, 2)
                 .await
                 .unwrap(),
-            ReadUpTo::Line(0)
+            ReadUpTo::Tail(0)
         );
         assert_eq!(taken(&mut line), b"tail");
         assert_eq!(
@@ -2020,18 +2103,15 @@ mod tests {
     }
 
     /// What `read_at_exit` hands on from `reader` with `in_pipe` bytes
-    /// counted and at most `max_lines` lines: the lines, whether the output
-    /// closed, and the line left unfinished.
-    fn at_exit<R: tokio::io::AsyncRead + Unpin>(
+    /// counted: the lines, whether the output closed, and the line left
+    /// unfinished.
+    async fn at_exit<R: tokio::io::AsyncRead + Unpin>(
         reader: &mut BufReader<R>,
         in_pipe: Option<usize>,
-        max_lines: usize,
     ) -> (Vec<Vec<u8>>, bool, Vec<u8>) {
         let mut line = BoundedLine::default();
         let mut lines = Vec::new();
-        let closed = read_at_exit(reader, &mut line, in_pipe, max_lines, &mut |l| {
-            lines.push(taken(l))
-        });
+        let closed = read_at_exit(reader, &mut line, in_pipe, &mut |l| lines.push(taken(l))).await;
         (lines, closed, line.bytes().to_vec())
     }
 
@@ -2047,55 +2127,120 @@ mod tests {
         assert_eq!(taken(&mut line), b"a");
         assert_eq!(reader.buffer(), b"b\n");
         assert_eq!(
-            at_exit(&mut reader, Some(2), 100),
+            at_exit(&mut reader, Some(2)).await,
             (vec![b"b".to_vec(), b"c".to_vec()], false, Vec::new())
         );
         assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
         assert_eq!(taken(&mut line), b"d");
     }
 
-    /// At most `max_lines` lines are read, however many bytes are counted.
+    /// The minimum holds for the shortest lines: with 8 KiB of one-byte
+    /// lines held by the reader and `READ_AT_EXIT_MIN_BYTES` more counted
+    /// in the pipe, every one of them is read, and the line cap stops the
+    /// read at the held bytes plus the minimum however many more are
+    /// counted.
     #[tokio::test]
-    async fn read_at_exit_stops_at_its_line_cap() {
-        let mut reader = BufReader::new(&b"a\nb\nc\n"[..]);
-        assert_eq!(
-            at_exit(&mut reader, Some(100), 2),
-            (vec![b"a".to_vec(), b"b".to_vec()], false, Vec::new())
-        );
+    async fn read_at_exit_reads_the_minimum_of_one_byte_lines() {
+        let held = 8192;
+        let input = b"\n".repeat(held + READ_AT_EXIT_MIN_BYTES + 100);
+        let mut reader = BufReader::with_capacity(held, &input[..]);
+        let mut line = BoundedLine::default();
+        // Fill the reader's buffer without consuming it.
+        tokio::io::AsyncBufReadExt::fill_buf(&mut reader)
+            .await
+            .unwrap();
+        assert_eq!(reader.buffer().len(), held);
+        let (lines, closed, rest) = at_exit(&mut reader, Some(input.len() - held)).await;
+        assert_eq!(lines.len(), held + READ_AT_EXIT_MIN_BYTES);
+        assert!(!closed && rest.is_empty());
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
     }
 
     /// A line the counted bytes end inside is left in `line` for the
-    /// drain; a line that ends at EOF within them is read, and EOF is
-    /// reported as closed.
+    /// drain; a part after the last newline at EOF is not a line: it is
+    /// left in `line`, not handed on, and EOF is reported as closed.
     #[tokio::test]
     async fn read_at_exit_leaves_a_line_the_count_ends_inside() {
         let mut reader = BufReader::new(&b"ab\ncdef\n"[..]);
         assert_eq!(
-            at_exit(&mut reader, Some(5), 100),
+            at_exit(&mut reader, Some(5)).await,
             (vec![b"ab".to_vec()], false, b"cd".to_vec())
         );
         let mut reader = BufReader::new(&b"x\ny"[..]);
         assert_eq!(
-            at_exit(&mut reader, Some(10), 100),
-            (vec![b"x".to_vec(), b"y".to_vec()], true, Vec::new())
+            at_exit(&mut reader, Some(10)).await,
+            (vec![b"x".to_vec()], true, b"y".to_vec())
+        );
+        let mut reader = BufReader::new(&b"x\ny"[..]);
+        assert_eq!(
+            at_exit(&mut reader, None).await,
+            (vec![b"x".to_vec()], true, b"y".to_vec())
         );
     }
 
-    /// Without a count, only lines that complete at once are read, at most
-    /// `READY_AT_EXIT_FALLBACK_LINES`; a read that would wait stops it.
+    /// Without a count, the lines that come without a pause are read up to
+    /// the minimum (and the first newline past it); a pause of
+    /// `EXIT_DRAIN_IDLE` ends the read, leaving a line it ends inside in
+    /// `line`, and a pause at the start reads nothing.
     #[tokio::test]
-    async fn read_at_exit_without_a_count_takes_what_completes_at_once() {
-        let input = b"z\n".repeat(READY_AT_EXIT_FALLBACK_LINES + 8);
+    async fn read_at_exit_without_a_count_reads_what_comes_without_a_pause() {
+        let mut input = b"z\n".repeat(READ_AT_EXIT_MIN_BYTES / 2 + 10);
+        input.extend_from_slice(b"more\n");
         let mut reader = BufReader::new(&input[..]);
-        let (lines, closed, rest) = at_exit(&mut reader, None, READY_AT_EXIT_LINES);
-        assert_eq!(lines.len(), READY_AT_EXIT_FALLBACK_LINES);
+        let (lines, closed, rest) = at_exit(&mut reader, None).await;
+        assert_eq!(lines.len(), READ_AT_EXIT_MIN_BYTES / 2);
         assert!(!closed && rest.is_empty());
+
+        let (mut writer, pipe) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut writer, b"a\nb\npart")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(pipe);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            at_exit(&mut reader, None).await,
+            (vec![b"a".to_vec(), b"b".to_vec()], false, b"part".to_vec())
+        );
+        let waited = started.elapsed();
+        assert!(waited >= EXIT_DRAIN_IDLE, "{waited:?}");
+        assert!(waited < STDOUT_GRACE_TIME, "{waited:?}");
+
         let (_writer, empty) = tokio::io::duplex(64);
         let mut reader = BufReader::new(empty);
         assert_eq!(
-            at_exit(&mut reader, Some(5), 100),
+            at_exit(&mut reader, Some(5)).await,
             (Vec::new(), false, Vec::new())
         );
+        assert_eq!(
+            at_exit(&mut reader, None).await,
+            (Vec::new(), false, Vec::new())
+        );
+    }
+
+    /// Without a count, a writer that never pauses does not hold the read:
+    /// with one-byte lines it stops at the minimum, well within
+    /// `STDOUT_GRACE_TIME`.
+    #[tokio::test]
+    async fn read_at_exit_without_a_count_stops_at_the_minimum() {
+        let (mut writer, pipe) = tokio::io::duplex(4096);
+        let feeder = tokio::spawn(async move {
+            let chunk = b"\n".repeat(1024);
+            while tokio::io::AsyncWriteExt::write_all(&mut writer, &chunk)
+                .await
+                .is_ok()
+            {}
+        });
+        let mut reader = BufReader::new(pipe);
+        let started = tokio::time::Instant::now();
+        let (lines, closed, _) = at_exit(&mut reader, None).await;
+        assert_eq!(lines.len(), READ_AT_EXIT_MIN_BYTES);
+        assert!(!closed);
+        assert!(
+            started.elapsed() < STDOUT_GRACE_TIME,
+            "{:?}",
+            started.elapsed()
+        );
+        feeder.abort();
     }
 
     /// With no limit, `read_line_capped_upto` reads the lines
@@ -2130,6 +2275,11 @@ mod tests {
                         ReadUpTo::Line(n) => {
                             consumed += n;
                             got.push(taken(&mut line));
+                        }
+                        ReadUpTo::Tail(n) => {
+                            consumed += n;
+                            got.push(taken(&mut line));
+                            break;
                         }
                         ReadUpTo::Eof => break,
                         ReadUpTo::Limit => unreachable!("no limit"),

@@ -902,6 +902,10 @@ pub struct Session {
     /// daemon the Session runs (§4.6 item 6): a Service Session's end
     /// decision (item 11, [`ServiceSession::decide_end`](crate::ServiceSession::decide_end)).
     daemon_exit_on: Option<CancellationToken>,
+    /// A wait of [`Session::wait_for_daemon_gate`] was canceled, with this
+    /// `mark_action_failed`: the next wait for the daemons ends canceled at
+    /// once, so the call it holds back ends as if its own wait had been.
+    gate_canceled: Option<bool>,
 }
 
 /// The most `ports` an Environment's daemon may declare (Template Schemas
@@ -985,6 +989,7 @@ impl Session {
             failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
             daemon_exit_on: None,
+            gate_canceled: None,
         }
     }
 
@@ -1280,6 +1285,7 @@ impl Session {
             failed_at_end_by_daemon: false,
             daemon_failed: Arc::new(tokio::sync::watch::channel(None).0),
             daemon_exit_on: None,
+            gate_canceled: None,
         })
     }
 
@@ -2604,6 +2610,9 @@ impl Session {
         keep_session_running: bool,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError> {
+        // A canceled `wait_for_daemon_gate` holds back only the entry or
+        // Task it was waited for.
+        self.gate_canceled = None;
         let result = self
             .exit_environment_impl(
                 identifier,
@@ -4860,6 +4869,37 @@ impl Session {
         self.daemon_exit_on = Some(token);
     }
 
+    /// Wait until no daemon of an entered Environment holds back the next
+    /// [`enter_environment`](Self::enter_environment) or
+    /// [`run_task`](Self::run_task) (Template Schemas §4.6 item 2): each is
+    /// READY, or its exit has begun. Each of those calls waits so itself;
+    /// a caller that announces the call, as `openjd run` logs "Entering
+    /// Environment" or "Running Task", waits here first, so the
+    /// announcement follows the wait. A daemon that failed before it was
+    /// READY in an Environment with ports is re-entered on the way (item
+    /// 4), as in the call's own wait.
+    ///
+    /// A cancel of the wait (through [`cancel_action`](Self::cancel_action),
+    /// a [`SessionCancelHandle`] or the Session-wide token) returns
+    /// `Ok(())`, and the next call then ends as one canceled in its own wait
+    /// does: `run_task` with a `Canceled` (or `Failed`) result, an entry
+    /// with an error before it starts. Without daemons it returns at once.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::EnvironmentDaemonFailed`] when a daemon is FAILED,
+    /// which makes the Session ending-only; an error of a re-entry's
+    /// `onExit` or `onEnter`. The next call would return the same.
+    pub async fn wait_for_daemon_gate(&mut self) -> Result<(), SessionError> {
+        if self.gate_canceled.is_some() {
+            return Ok(());
+        }
+        if let DaemonGate::Canceled { mark_failed } = self.wait_for_daemons().await? {
+            self.gate_canceled = Some(mark_failed);
+        }
+        Ok(())
+    }
+
     /// Wait for every daemon of the entered Environments to be READY
     /// (§4.6 item 2), for a Service Session's `onEnter` and `onRun`
     /// (item 11).
@@ -4977,6 +5017,9 @@ impl Session {
 
     /// See [`wait_for_daemons`](Self::wait_for_daemons).
     async fn wait_for_daemons_unboxed(&mut self) -> Result<DaemonGate, SessionError> {
+        if let Some(mark_failed) = self.gate_canceled.take() {
+            return Ok(DaemonGate::Canceled { mark_failed });
+        }
         if self.daemons.is_empty() {
             return Ok(DaemonGate::Clear);
         }

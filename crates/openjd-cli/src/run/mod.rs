@@ -255,15 +255,7 @@ impl RunContext {
     }
 
     fn print_banner(&self, label: &str) {
-        println!(
-            "{}\t==============================================",
-            self.timestamp()
-        );
-        println!("{}\t--------- {label}", self.timestamp());
-        println!(
-            "{}\t==============================================",
-            self.timestamp()
-        );
+        print_banner(label);
     }
 
     fn is_stopping(&self) -> bool {
@@ -458,6 +450,25 @@ impl RunContext {
                 return;
             }
         };
+        // RFC 0014 (Template Schemas §4.6 item 2): the entry waits for the
+        // daemons of the Environments entered before it to be READY; the
+        // banner follows that wait. The Services are watched during it
+        // (invariant W). An error of the wait is the entry's own, and
+        // `enter_environment_with_profile` returns it below.
+        let (_, service_failed) = {
+            let Self {
+                session,
+                services,
+                pending_rerun,
+                session_failed,
+                ..
+            } = self;
+            let mut wait = Box::pin(session.wait_for_daemon_gate());
+            watch_services_while(&mut wait, services, pending_rerun.as_ref(), session_failed).await
+        };
+        if service_failed {
+            self.collect_finished_service_failures().await;
+        }
         self.print_action_banner(&format!("Entering Environment: {}", env.name));
         // The values travel to the Session in the symbol table it enters
         // with ([`EnvironmentParameterValues::environment_symbol_table`]),
@@ -1098,13 +1109,6 @@ impl RunContext {
             &Document::JobTemplate,
             Visibility::Step(&step.name),
         )?;
-        self.print_banner("Running Task");
-        if !param_lines.is_empty() {
-            println!("{}\tParameter values:", self.timestamp());
-            for line in param_lines {
-                println!("{}\t{line}", self.timestamp());
-            }
-        }
         let cancel = self.session.cancel_handle();
         let task_start = Instant::now();
         let mut rerun: Option<ServiceScope> = None;
@@ -1117,8 +1121,25 @@ impl RunContext {
                 pending_rerun,
                 ..
             } = self;
-            let mut task =
-                Box::pin(session.run_task(&step.name, &step.script, task_values, &symtab, None));
+            // RFC 0014 (Template Schemas §4.6 item 2): the Task waits for
+            // the daemons to be READY, and the banner follows that wait.
+            // Both are inside the one future the Services are watched over,
+            // so a Service event during the wait is handled as during the
+            // Task. An error of the wait is the Task's own, and `run_task`
+            // returns it.
+            let mut task = Box::pin(async {
+                let _ = session.wait_for_daemon_gate().await;
+                print_banner("Running Task");
+                if !param_lines.is_empty() {
+                    println!("{}\tParameter values:", crate::format_log_timestamp());
+                    for line in param_lines {
+                        println!("{}\t{line}", crate::format_log_timestamp());
+                    }
+                }
+                session
+                    .run_task(&step.name, &step.script, task_values, &symtab, None)
+                    .await
+            });
             loop {
                 let event =
                     match task_or_service_event(&mut task, services.wait_in_task_event()).await {
@@ -1245,6 +1266,20 @@ impl RunContext {
             self.fail_run();
         }
     }
+}
+
+/// Print a section banner of the run's log.
+fn print_banner(label: &str) {
+    let timestamp = crate::format_log_timestamp;
+    println!(
+        "{}\t==============================================",
+        timestamp()
+    );
+    println!("{}\t--------- {label}", timestamp());
+    println!(
+        "{}\t==============================================",
+        timestamp()
+    );
 }
 
 /// Whether an Environment whose listed Services are `readiness` is entered

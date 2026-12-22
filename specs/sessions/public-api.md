@@ -460,6 +460,14 @@ impl Session {
     pub fn begin_environment_exit(
         &mut self, identifier: &EnvironmentIdentifier,
     ) -> Result<(), SessionError>;
+    /// Wait until no daemon holds back the next `enter_environment` or
+    /// `run_task` (§4.6 item 2), re-entering on the way as that call would;
+    /// for a caller that logs the call and wants the log line after the
+    /// wait (`openjd run`). A canceled wait returns `Ok(())` and makes the
+    /// next of those calls end canceled at once; an `exit_environment`
+    /// clears that. Errors as that call's wait (`EnvironmentDaemonFailed`,
+    /// a re-entry's `onExit` or `onEnter`).
+    pub async fn wait_for_daemon_gate(&mut self) -> Result<(), SessionError>;
 
     /// The session-wide log tag (`SessionConfig::log_tag`).
     pub fn log_tag(&self) -> Option<&str>;

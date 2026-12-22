@@ -298,13 +298,13 @@ drain deadline that ends the loop afterwards still hands it on.
 
 A daemon's output (RFC 0014) is read the same way, so a daemon that writes without a
 newline, such as `\r` progress output for the whole Session, holds at most 64KB of it. At
-the daemon's exit, `read_at_exit` reads the bytes the `BufReader` holds plus those counted
-waiting in the pipe (`FIONREAD`), at most 65,536 lines, with `read_line_capped_upto`, which
-takes the same `BoundedLine` steps but consumes at most a given number of bytes: a line whose
-newline comes after them stays unfinished in the `BoundedLine` and goes to the drain, never
-cut in two, and a line longer than 64KB within them is read to its newline and keeps its
-first 64KB (see [daemons.md](daemons.md); `read_at_exit_*`). With no limit
-`read_line_capped_upto` reads what `read_line_capped` reads
+the daemon's exit, `read_at_exit` reads with `read_line_capped_upto`, which takes the same
+`BoundedLine` steps but consumes at most a given number of bytes, and reports a part that EOF
+ends before its newline as a `Tail`, not a line: a line whose newline comes after the bytes
+read stays unfinished in the `BoundedLine` and goes to the drain, never cut in two, and a
+line longer than 64KB within them is read to its newline and keeps its first 64KB (see
+"Daemon processes" below; `read_at_exit_*`). With no limit `read_line_capped_upto` reads what
+`read_line_capped` reads, a `Tail` being its last line
 (`read_line_capped_upto_matches_read_line_capped`).
 
 ### Decoding Undecodable Output Bytes
@@ -374,10 +374,11 @@ Action ended while their runtime or helper is still alive (see above).
 
 ### Ending at the process's exit
 
-With `end_at_exit` (set only for a Service's `onRun` and each `onHealthCheck` invocation,
-[service-session.md](service-session.md) "`onRun` exits when its process exits"), the action
-ends at its process's exit as every action does, above, with these rules beyond it (How Jobs Are
-Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
+With `end_at_exit` (set only for a Service's `onRun`, each `onHealthCheck` invocation and each
+`onDaemonHealthCheck` invocation, [service-session.md](service-session.md) "`onRun` exits when its
+process exits"; a daemon's `onDaemonRun` does not set it, and ends at its exit as "Daemon
+processes" below says), the action ends at its process's exit as every action does, above, with
+these rules beyond it (How Jobs Are Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
 
 1. the exit wins a poll in which a cancel or the timeout is also due: before acting on either
    while the exit is not yet collected, the branch checks whether the process is known to have
@@ -592,18 +593,33 @@ running. Beyond that:
 
 1. a cancel's drain deadline does not end its loop: the loop waits for the exit, which the
    cancelation method's terminate brings;
-2. once the process has exited, the rest of its process group is killed (POSIX), so a child
-   it left in the background does not outlive it, and the run returns (below). A line read
+2. once the process has exited, the rest of its process group (on Windows, its process tree)
+   is killed before its output is read (Template Schemas §4.6 item 4 case 5), so a child it
+   left in the background does not outlive it or write into that read, and the run returns
+   (below). A line read
    after the exit is logged, but its message is not honored (Template Schemas §4.6 item 2),
    except that an `openjd_redacted_env` value is still redacted. The group is signaled by
    the reaped leader's pid; a pid is not reused while a group with that id has members.
 
-For a daemon process `run_subprocess` returns at the exit. What was written by the time the
-exit is seen, the bytes in the reader's buffer and in the pipe (`FIONREAD` on POSIX), is read
-as output from before it, up to `READY_AT_EXIT_LINES` (65536) lines and ending at a newline (a line the counted bytes end inside goes to the drain whole), each read without waiting,
-so neither a flood nor a child that keeps writing can hold the return (where the pipe's bytes
-cannot be known, only lines that complete at once, at most 32); if a child still holds the
-output, a drain task (`drain_after_exit`, its handle in `SubprocessConfig::after_exit_drain`
+For a daemon process `run_subprocess` returns at the exit. Once the group is ended (item 3),
+`read_at_exit` reads what the pipe gives at once as the instance's own output (Template
+Schemas §4.6 item 4 case 2), at least the bytes the reader's buffer holds plus the first
+65,536 of the pipe's (`READ_AT_EXIT_MIN_BYTES`), and at most that many lines, since every line
+takes at least its newline:
+
+- on POSIX, the bytes in the reader's buffer and those counted in the pipe (`FIONREAD`), each
+  read completing at once, and none past them, so a child that keeps writing cannot add to it;
+  a line the counted bytes end inside goes to the drain whole;
+- where the pipe's bytes cannot be counted (Windows, whose merged pipe tokio reads through its
+  blocking pool, or a failed `FIONREAD`), the lines that come without a pause: each is waited
+  for at most `EXIT_DRAIN_IDLE` (50 ms) and the whole read for at most `STDOUT_GRACE_TIME`
+  (5 s), the bounds of a Service's `onRun` after its exit, which case 2 allows past the
+  minimum; it stops at the first newline past the minimum.
+
+A line ends only at a newline: a part EOF ends is logged and redacted but not honored
+(`log_line_unhonored`), whether EOF is read at the exit or before it is seen
+(`an_openjd_fail_without_a_newline_before_the_exit_is_not_honored`). If a child still holds
+the output, a drain task (`drain_after_exit`, its handle in `SubprocessConfig::after_exit_drain`
 when the caller gives a slot) reads the rest for at most `STDOUT_DRAIN_AFTER_KILL`, logging and
 redacting each line under the action's tags with a fork of the filter, which shares the
 Session's redaction set, so an `openjd_redacted_env` value is still redacted; it honors no

@@ -119,7 +119,8 @@ pub(crate) struct ScriptRunnerBase {
     /// Service's `onRun`, whose driver sets it for the run.
     pub timeout_disarm: Option<CancellationToken>,
     /// See `SubprocessConfig::end_at_exit`; `false` except for a Service's
-    /// `onRun` and `onHealthCheck`, whose runners set it.
+    /// `onRun` and `onHealthCheck`, and a daemon's `onDaemonHealthCheck`,
+    /// whose runners set it.
     pub end_at_exit: bool,
     /// Whether to echo `openjd_*` directive lines to the log. See
     /// [`crate::session::SessionConfig::echo_openjd_directives`]. Defaults

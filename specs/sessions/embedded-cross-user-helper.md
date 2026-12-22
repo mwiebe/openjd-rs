@@ -210,6 +210,8 @@ helper (it spawned it).
 ```json
 {"token": "<TOKEN>", "command": "bash", "args": ["-c", "echo hello"], "env": {"PATH": "/usr/bin"}, "cwd": "/sessions/abc"}
 
+{"token": "<TOKEN>", "command": "bash", "args": ["-c", "serve"], "env": {}, "cwd": "/sessions/abc", "daemon": true}
+
 {"token": "<TOKEN>", "cancel": "NOTIFY_THEN_TERMINATE", "notifyPeriodInSeconds": 5}
 
 {"token": "<TOKEN>", "cancel": "TERMINATE"}
@@ -228,6 +230,8 @@ placeholder for some other encoding.
 
 {"out": "hello"}
 
+{"late": "openjd_fail: no newline"}
+
 {"exited": 0}
 
 {"error": "No such file or directory"}
@@ -237,6 +241,32 @@ placeholder for some other encoding.
 
 Only one command runs at a time. The protocol is implicitly sequential:
 send a command, read responses until `exited` or `error`, then send the next.
+
+`"daemon": true` (omitted, it is `false`) marks a daemon's action (RFC 0014;
+the session sends it when `SubprocessConfig::daemon_process` is set). The Unix
+runner then ends the run at the process's exit, as the session's same-user
+loop does ([subprocess.md](subprocess.md) "Daemon processes"), rather than
+once the output has closed:
+
+1. A thread waits for the exit with `waitid(WEXITED | WNOWAIT)`, which leaves
+   the child to the runner's own `wait`, and closes a pipe the runner polls
+   beside stdin and the child's output (`ExitWatch`). So the exit is seen
+   while a process outside the group holds the output open.
+2. At the end of the output the runner keeps polling stdin and the exit
+   watch: a daemon may close its output and run on, and stays cancelable.
+3. At the exit it kills what is left of the process group, then reads what
+   the pipe gives at once (`read_at_exit`: the bytes counted with `FIONREAD`,
+   or 65,536 when they cannot be counted, each read after a zero-timeout
+   `poll`, so it never waits), at most that many lines plus those the reader
+   already holds, and sends `exited`. Output after that is not read.
+4. A part of a line that no newline ends, at the end of the output or at the
+   exit, is sent as `{"late": ...}`, not `{"out": ...}`: Template Schemas
+   §4.6 item 4 case 2 says a daemon's line ends at its newline. The session
+   logs and redacts a `late` line and honors no message in it.
+
+The Windows runner ignores `daemon`, and a daemon's run there still ends once
+its output has closed. Tests: `test_helper_daemon_*` in
+`helper/tests/test_helper_protocol.rs`.
 
 ## Helper Implementation
 

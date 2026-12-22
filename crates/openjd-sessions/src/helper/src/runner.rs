@@ -16,6 +16,17 @@ use std::process::{Command, ExitStatus, Stdio};
 /// Run a command, reading cancel commands from the provided stdin reader.
 /// The stdin reader must be the same one used by main() to avoid buffering conflicts.
 ///
+/// A `daemon` command (RFC 0014) ends at its process's exit, as the
+/// session's same-user `run_subprocess` ends a daemon's run
+/// (`SubprocessConfig::daemon_process`), rather than once its output has
+/// closed: an [`ExitWatch`] wakes the loop when the process exits, whatever
+/// still holds its output. At the end of its output it keeps reading cancel
+/// commands until the process exits. At the exit it ends what is left of the
+/// process group, then reads what the pipe holds ([`read_at_exit`]), and
+/// returns the exit code. A part of a line that no newline ends, at the end
+/// of the output or at the exit, is sent as [`Response::Late`]: Template
+/// Schemas §4.6 item 4 case 2 says a daemon's line ends only at a newline.
+///
 /// `expected_token` is the raw byte string the main loop verified at startup.
 /// Every cancel command read from stdin during the run is verified against it
 /// the same way a run command would be; cancels with the wrong token are
@@ -59,6 +70,23 @@ pub fn run_command(
     // alone does not terminate the command: it runs until it exits or a cancel arrives.
     // The parent sends a cancel when the action times out.
     let mut stdout_done = false;
+    // A daemon's action (RFC 0014) ends at its process's exit, which this
+    // watch reports, rather than through the drain after the exit below.
+    let exit_watch = if cmd.daemon {
+        match ExitWatch::start(child_pid) {
+            Ok(watch) => Some(watch),
+            Err(e) => {
+                // Without the watch the exit could not be taken at the
+                // process's exit: end the command rather than run it with
+                // the drain rule.
+                let _ = killpg(child_pid, Signal::SIGKILL);
+                let _ = child.wait();
+                return Err(format!("could not watch the daemon's exit: {e}"));
+            }
+        }
+    } else {
+        None
+    };
 
     // A bounded framer rather than read_line: non-UTF-8 does not abort the run,
     // per-line memory is bounded, and cancel is not starved by a blocking read.
@@ -69,6 +97,12 @@ pub fn run_command(
         let trimmed = line.trim_end();
         send(&Response::Out {
             out: fit_out_payload(trimmed).to_string(),
+        });
+    };
+    let emit_late = |line: String| {
+        let trimmed = line.trim_end();
+        send(&Response::Late {
+            late: fit_out_payload(trimmed).to_string(),
         });
     };
 
@@ -116,7 +150,8 @@ pub fn run_command(
             None
         } else {
             // Once child output is finished, only stdin is polled, so cancel commands
-            // still reach a command that closed its output and kept running.
+            // still reach a command that closed its output and kept running. A
+            // daemon's exit watch is polled last.
             Some(unsafe {
                 let mut fds = vec![PollFd::new(
                     BorrowedFd::borrow_raw(stdin_raw),
@@ -125,6 +160,12 @@ pub fn run_command(
                 if !stdout_done {
                     fds.push(PollFd::new(
                         BorrowedFd::borrow_raw(child_raw),
+                        PollFlags::POLLIN,
+                    ));
+                }
+                if let Some(watch) = &exit_watch {
+                    fds.push(PollFd::new(
+                        BorrowedFd::borrow_raw(watch.raw_fd()),
                         PollFlags::POLLIN,
                     ));
                 }
@@ -174,6 +215,30 @@ pub fn run_command(
             }
         }
 
+        // A daemon's exit (only if we actually polled): what is left of its
+        // process group is ended, what the pipe holds is read, and the run
+        // returns, whoever still holds the output.
+        if exit_watch.is_some()
+            && pollfds.as_ref().is_some_and(|fds| {
+                fds.last().is_some_and(|fd| {
+                    fd.revents()
+                        .is_some_and(|r| r.intersects(PollFlags::POLLIN | PollFlags::POLLHUP))
+                })
+            })
+        {
+            // Template Schemas §4.6 item 4 case 5: the group is ended before
+            // the read. This kill is the helper's own, not the second command
+            // `run_via_helper` sends after an exit with `end_at_exit`, which
+            // would come only after the exit was reported and read.
+            let _ = killpg(child_pid, Signal::SIGKILL);
+            if !stdout_done {
+                read_at_exit(&mut child_buf, child_raw, &mut framer, &mut emit_out);
+            }
+            framer.finish(&mut |line| emit_late(line));
+            let status = child.wait().map_err(|e| e.to_string())?;
+            return Ok(status.code().unwrap_or(-1));
+        }
+
         // Check for child output (only if we actually polled)
         if !stdout_done
             && pollfds.as_ref().is_some_and(|fds| {
@@ -190,6 +255,14 @@ pub fn run_command(
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e.to_string()),
             };
+            if data.is_empty() && exit_watch.is_some() {
+                // A daemon may close its output and run on: a part no
+                // newline ended is not a line, and the loop waits for the
+                // exit, still reading cancel commands.
+                framer.finish(&mut |line| emit_late(line));
+                stdout_done = true;
+                continue;
+            }
             if data.is_empty() {
                 // EOF: flush the partial line. The direct command's exit, not EOF,
                 // ends the action; the loop keeps polling it and servicing cancel.
@@ -216,11 +289,22 @@ pub fn run_command(
             // POLLERR can also enter this path and does not imply all writers
             // closed; the drain stops on EOF or a read error either way.
             drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
+            if exit_watch.is_some() {
+                // A daemon: as at EOF above.
+                framer.finish(&mut |line| emit_late(line));
+                stdout_done = true;
+                continue;
+            }
             framer.finish(&mut emit_out);
             stdout_done = true;
             continue;
         }
 
+        // A daemon's exit comes through its exit watch instead, and its run
+        // never takes the drain below: neither branch reaps it.
+        if exit_watch.is_some() {
+            continue;
+        }
         // After a hard kill (Terminate or the escalation), poll for the child's exit
         // even without fd events, then drain and return. An exit after a notify is
         // recorded below like any other exit: the remaining group keeps its notify
@@ -292,6 +376,130 @@ fn spawn_detached_escalation(child_pid: Pid, deadline: std::time::Instant) {
         std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
         let _ = killpg(child_pid, Signal::SIGKILL);
     });
+}
+
+/// The least a daemon's exit read takes of what the pipe gives at once
+/// (Template Schemas §4.6 item 4 case 2), and, with the bytes the reader
+/// holds, its line cap: a line takes at least its newline, so that many
+/// lines cover them. The session's same-user read applies the same rule
+/// (`subprocess::read_at_exit`).
+const READ_AT_EXIT_MIN_BYTES: usize = 65_536;
+
+/// A daemon's exit read (Template Schemas §4.6 item 4 case 2), once what is
+/// left of its process group is ended: the bytes the reader holds and those
+/// counted waiting in the pipe (`FIONREAD`), or, where they cannot be
+/// counted, the first [`READ_AT_EXIT_MIN_BYTES`] it can read without
+/// waiting, go through the framer, which emits each line their newlines
+/// end, at most the held bytes plus [`READ_AT_EXIT_MIN_BYTES`] lines. A part after the last newline stays in
+/// the framer for the caller. Each read is preceded by a poll with no
+/// timeout, so it never waits, even when a process that left the group
+/// holds the pipe open.
+fn read_at_exit(
+    reader: &mut std::io::BufReader<std::process::ChildStdout>,
+    raw: std::os::unix::io::RawFd,
+    framer: &mut LineFramer,
+    emit: &mut impl FnMut(String),
+) {
+    let held = reader.buffer().len();
+    let mut remaining =
+        held.saturating_add(pipe_bytes_waiting(raw).unwrap_or(READ_AT_EXIT_MIN_BYTES));
+    let mut lines = held.saturating_add(READ_AT_EXIT_MIN_BYTES);
+    while remaining > 0 && lines > 0 {
+        // Bytes the reader already holds need no poll.
+        let readable = !reader.buffer().is_empty()
+            || unsafe {
+                let mut fds = [PollFd::new(BorrowedFd::borrow_raw(raw), PollFlags::POLLIN)];
+                poll(&mut fds, PollTimeout::ZERO).is_ok_and(|n| n > 0)
+                    && fds[0]
+                        .revents()
+                        .is_some_and(|r| r.contains(PollFlags::POLLIN))
+            };
+        if !readable {
+            return;
+        }
+        let data = match reader.fill_buf() {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        if data.is_empty() {
+            return;
+        }
+        // No more than the bytes counted, so a byte a process outside the
+        // group writes after the count is never framed as the daemon's.
+        let take = data.len().min(remaining);
+        let mut stop = false;
+        framer.push(&data[..take], &mut |line| {
+            if lines > 0 {
+                lines -= 1;
+                emit(line);
+            } else {
+                stop = true;
+            }
+        });
+        reader.consume(take);
+        remaining -= take;
+        if stop {
+            return;
+        }
+    }
+}
+
+/// The bytes waiting in the pipe `fd` reads from (`FIONREAD`), or `None`
+/// when that cannot be known.
+fn pipe_bytes_waiting(fd: std::os::unix::io::RawFd) -> Option<usize> {
+    let mut n: nix::libc::c_int = 0;
+    // SAFETY: FIONREAD writes one c_int to the pointer, which is valid for
+    // the call; `fd` is the read end of the child's stdout, owned by the
+    // reader that is alive for this call.
+    let r = unsafe { nix::libc::ioctl(fd, nix::libc::FIONREAD, &mut n) };
+    (r == 0).then(|| usize::try_from(n).ok()).flatten()
+}
+
+/// Wakes a daemon's run when its process exits (see [`run_command`]): a
+/// thread waits for the exit with `waitid(WEXITED | WNOWAIT)`, which leaves
+/// the child for the run's own `wait` to reap, and then closes the write end
+/// of a pipe whose read end the run polls (it reports `POLLHUP`).
+struct ExitWatch {
+    reader: std::io::PipeReader,
+}
+
+impl ExitWatch {
+    fn start(pid: Pid) -> std::io::Result<Self> {
+        let (reader, writer) = std::io::pipe()?;
+        let id = nix::libc::id_t::try_from(pid.as_raw()).map_err(std::io::Error::other)?;
+        std::thread::Builder::new()
+            .name("daemon-exit-watch".into())
+            .spawn(move || {
+                loop {
+                    // SAFETY: `info` is a zeroed, writable `siginfo_t` that
+                    // `waitid` writes and nothing else reads. WNOWAIT leaves
+                    // the child waitable.
+                    let rc = unsafe {
+                        let mut info: nix::libc::siginfo_t = std::mem::zeroed();
+                        nix::libc::waitid(
+                            nix::libc::P_PID,
+                            id,
+                            &mut info,
+                            nix::libc::WEXITED | nix::libc::WNOWAIT,
+                        )
+                    };
+                    if rc == 0
+                        || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                    {
+                        break;
+                    }
+                }
+                // The exit, or a child that cannot be waited for: either way
+                // the run must look.
+                drop(writer);
+            })?;
+        Ok(Self { reader })
+    }
+
+    fn raw_fd(&self) -> std::os::unix::io::RawFd {
+        self.reader.as_raw_fd()
+    }
 }
 
 /// Drain all currently-available buffered child output through the framer,

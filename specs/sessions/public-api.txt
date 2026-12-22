@@ -539,6 +539,8 @@ pub fn openjd_sessions::session::Session::with_host_ports(self, openjd_sessions:
 pub fn openjd_sessions::session::Session::with_path_mapping(self, alloc::vec::Vec<openjd_expr::path_mapping::PathMappingRule>) -> core::result::Result<Self, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::with_profile(self, openjd_model::types::ModelProfile) -> Self
 pub fn openjd_sessions::session::Session::working_directory(&self) -> &std::path::Path
+impl openjd_sessions::session::Session
+pub async fn openjd_sessions::session::Session::wait_for_daemon_gate(&mut self) -> core::result::Result<(), openjd_sessions::error::SessionError>
 impl core::ops::drop::Drop for openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::drop(&mut self)
 pub struct openjd_sessions::session::SessionCancelHandle
@@ -1118,6 +1120,8 @@ pub fn openjd_sessions::session::Session::with_host_ports(self, openjd_sessions:
 pub fn openjd_sessions::session::Session::with_path_mapping(self, alloc::vec::Vec<openjd_expr::path_mapping::PathMappingRule>) -> core::result::Result<Self, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::with_profile(self, openjd_model::types::ModelProfile) -> Self
 pub fn openjd_sessions::session::Session::working_directory(&self) -> &std::path::Path
+impl openjd_sessions::session::Session
+pub async fn openjd_sessions::session::Session::wait_for_daemon_gate(&mut self) -> core::result::Result<(), openjd_sessions::error::SessionError>
 impl core::ops::drop::Drop for openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::drop(&mut self)
 pub struct openjd_sessions::SessionCancelHandle

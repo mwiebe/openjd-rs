@@ -1052,6 +1052,14 @@ impl ServiceSession {
         // `Service.*` symbols of the Services it lists.
         let environments = std::mem::take(&mut self.environments);
         for (i, env) in environments.iter().enumerate() {
+            // RFC 0014 (§4.6 item 2): the entry waits for the daemons of
+            // the Environments entered before it to be READY. Wait first, so
+            // the check below is asked just before the entry begins, as it
+            // is for `onEnter` and `onRun`, not before that wait.
+            if let Err(e) = self.session.wait_for_daemon_gate().await {
+                self.environments = environments;
+                return Err(e);
+            }
             if let Err(e) = self.check_action(ServiceAction::Environment(i), &environments[i].name)
             {
                 self.environments = environments;

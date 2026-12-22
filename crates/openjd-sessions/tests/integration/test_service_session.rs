@@ -7068,6 +7068,66 @@ fn daemon_env(name: &str, daemon: &str) -> Environment {
     e
 }
 
+/// RFC 0014 (§4.6 items 2 and 11) with invariant W: the `action_check` for
+/// an Environment is asked just before its entry begins, after the daemon of
+/// an Environment entered before it is READY, as for onEnter and onRun, so a
+/// Service that fails during that wait is still refused.
+#[tokio::test]
+async fn action_check_for_an_environment_follows_the_daemon_wait() {
+    use openjd_sessions::ServiceAction;
+    let root = TempDir::new().unwrap();
+    let marker = root.path().join("daemon-ready");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let check: openjd_sessions::ActionCheck = {
+        let seen = Arc::clone(&seen);
+        let marker = marker.clone();
+        Arc::new(move |a| {
+            seen.lock().unwrap().push((a, marker.exists()));
+            Ok(())
+        })
+    };
+    let service = ServiceBuilder::new(
+        "svc",
+        &["main"],
+        sh("echo openjd_service_ready: up; sleep 30"),
+    )
+    .health(stdout_check(300))
+    .build();
+    let mut ss = ServiceSession::with_config(ServiceSessionConfig {
+        session: session_config(&root, "svc-test:check-after-daemon"),
+        service,
+        environments: vec![
+            daemon_env(
+                "Helper",
+                &format!(
+                    "sleep 1; touch '{}'; echo 'openjd_service_ready: helping'; sleep 600",
+                    marker.display()
+                ),
+            ),
+            env("After", None, None),
+        ],
+        environment_profiles: vec![],
+        environment_parameters: vec![],
+        endpoints: endpoints("svc", &[("main", free_port())]),
+        in_scope_endpoints: vec![],
+        decide_end_on: None,
+        action_check: Some(check),
+    })
+    .unwrap();
+    assert!(ss.start().await.unwrap().is_ready());
+    ss.cancel_run(Some(Duration::ZERO));
+    ss.wait_exit().await.unwrap();
+    ss.end().await.unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            (ServiceAction::Environment(0), false),
+            (ServiceAction::Environment(1), true),
+            (ServiceAction::OnRun, true),
+        ]
+    );
+}
+
 /// RFC 0014 (Template Schemas §4.6 item 11): the Service's onEnter waits for
 /// the daemon of an Environment the Service Session entered to be READY.
 #[tokio::test]

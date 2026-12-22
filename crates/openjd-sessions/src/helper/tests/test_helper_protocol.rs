@@ -427,6 +427,251 @@ fn test_helper_shutdown_requires_token() {
     assert!(status.success(), "helper should exit cleanly on shutdown");
 }
 
+// ── Daemon commands (RFC 0014): the run ends at the process's exit ──
+
+/// Run `script` under `sh -c` as a daemon command (`"daemon": true`, unless
+/// `daemon` is false), sending `after_pid` once the pid has come; return
+/// every response up to and including `exited`, and the time from the pid
+/// to `exited`. Fails the test if `exited` has not come within 15 s.
+#[cfg(unix)]
+fn run_daemon_command(
+    script: &str,
+    daemon: bool,
+    after_pid: Option<&str>,
+) -> (Vec<serde_json::Value>, Duration) {
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let cwd = std::env::current_dir().unwrap();
+    let cmd = serde_json::json!({
+        "token": TEST_TOKEN,
+        "command": "sh",
+        "args": ["-c", script],
+        "cwd": cwd,
+        "daemon": daemon,
+    });
+    send_cmd(&mut stdin, &cmd.to_string());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut responses = Vec::new();
+    let mut since_pid = Instant::now();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("no exit within 15 s: {responses:?}"));
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if value.get("pid").is_some() {
+            since_pid = Instant::now();
+            if let Some(cmd) = after_pid {
+                send_cmd(&mut stdin, cmd);
+            }
+        }
+        let done = value.get("exited").is_some();
+        responses.push(value);
+        if done {
+            break;
+        }
+    }
+    let elapsed = since_pid.elapsed();
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    let _ = child.wait_timeout_or_kill(Duration::from_secs(5));
+    (responses, elapsed)
+}
+
+/// Kill the process whose pid `file` holds, if it still runs, and return
+/// whether it was gone already (it is waited up to 2 s to go).
+#[cfg(unix)]
+fn gone_or_kill(file: &std::path::Path) -> bool {
+    let pid = std::fs::read_to_string(file).unwrap();
+    let pid = pid.trim();
+    for _ in 0..100 {
+        let alive = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = Command::new("kill").args(["-KILL", pid]).status();
+    false
+}
+
+/// The kinds and texts of the responses between the pid and the exit.
+#[cfg(unix)]
+fn output_of(responses: &[serde_json::Value]) -> Vec<(String, String)> {
+    responses
+        .iter()
+        .filter_map(|r| {
+            ["out", "late"].iter().find_map(|k| {
+                r.get(*k)
+                    .and_then(|v| v.as_str())
+                    .map(|t| ((*k).to_string(), t.to_string()))
+            })
+        })
+        .collect()
+}
+
+/// A daemon command ends at its process's exit, though a child in its
+/// process group holds its output open: the child is killed, and the
+/// output written before the exit and the exit code are reported.
+#[cfg(unix)]
+#[test]
+fn test_helper_daemon_ends_at_its_exit_and_ends_its_group() {
+    let dir = tempfile_dir();
+    let pid_file = dir.join("pid");
+    let (responses, elapsed) = run_daemon_command(
+        &format!(
+            "sleep 30 & echo $! > '{}'; echo before; exit 3",
+            pid_file.display()
+        ),
+        true,
+        None,
+    );
+    let gone = gone_or_kill(&pid_file);
+    assert_eq!(
+        output_of(&responses),
+        vec![("out".to_string(), "before".to_string())]
+    );
+    assert_eq!(
+        responses
+            .last()
+            .unwrap()
+            .get("exited")
+            .and_then(|v| v.as_i64()),
+        Some(3)
+    );
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(gone, "the child in the group still runs");
+}
+
+/// A command that is not a daemon's still ends only once its output has
+/// closed.
+#[cfg(unix)]
+#[test]
+fn test_helper_command_without_daemon_waits_for_its_output() {
+    let (responses, elapsed) = run_daemon_command("sleep 1.5 & exit 0", false, None);
+    assert_eq!(
+        responses
+            .last()
+            .unwrap()
+            .get("exited")
+            .and_then(|v| v.as_i64()),
+        Some(0)
+    );
+    assert!(elapsed >= Duration::from_millis(1400), "{elapsed:?}");
+}
+
+/// Template Schemas §4.6 item 4 case 2: a part of a daemon's line that no
+/// newline ends is not a line: at the exit, with a child outside the group
+/// holding the output, and at the end of the output, it is sent as `late`;
+/// lines its newlines end, as `out`.
+#[cfg(unix)]
+#[test]
+fn test_helper_daemon_tail_without_a_newline_is_late() {
+    let dir = tempfile_dir();
+    let pid_file = dir.join("pid");
+    let (held, _) = run_daemon_command(
+        &format!(
+            "setsid sleep 30 & echo $! > '{}'; printf 'line\\nopenjd_fail: x'; exit 1",
+            pid_file.display()
+        ),
+        true,
+        None,
+    );
+    gone_or_kill(&pid_file);
+    let (closed, _) = run_daemon_command("printf 'line\\nopenjd_fail: x'; exit 1", true, None);
+    for responses in [held, closed] {
+        assert_eq!(
+            output_of(&responses),
+            vec![
+                ("out".to_string(), "line".to_string()),
+                ("late".to_string(), "openjd_fail: x".to_string())
+            ]
+        );
+        assert_eq!(
+            responses
+                .last()
+                .unwrap()
+                .get("exited")
+                .and_then(|v| v.as_i64()),
+            Some(1)
+        );
+    }
+}
+
+/// A daemon that closes its output and runs on is still running: the
+/// command does not end at the end of its output, and a cancel still ends
+/// it.
+#[cfg(unix)]
+#[test]
+fn test_helper_daemon_with_closed_output_is_cancelable() {
+    let cancel = format!(r#"{{"token":"{}","cancel":"TERMINATE"}}"#, TEST_TOKEN);
+    let (responses, elapsed) =
+        run_daemon_command("exec >/dev/null 2>&1; sleep 30", true, Some(&cancel));
+    assert!(
+        responses.last().unwrap().get("exited").is_some(),
+        "{responses:?}"
+    );
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// The lines a daemon wrote before its exit are read, the last one
+/// included, though a child outside its group holds the output: 30,000
+/// lines and an `openjd_fail`, about 60 KB in one write just before the
+/// exit, so most of them are still in the pipe when the exit is seen and
+/// only the exit read takes them.
+#[cfg(unix)]
+#[test]
+fn test_helper_daemon_reads_its_lines_up_to_the_exit() {
+    let dir = tempfile_dir();
+    let pid_file = dir.join("pid");
+    let (responses, _) = run_daemon_command(
+        &format!(
+            "setsid sleep 30 & echo $! > '{}'; python3 -c \"import os; \
+             os.write(1, b'x\\n' * 30000 + b'openjd_fail: last\\n')\"; exit 1",
+            pid_file.display()
+        ),
+        true,
+        None,
+    );
+    gone_or_kill(&pid_file);
+    let output = output_of(&responses);
+    assert_eq!(output.len(), 30001);
+    assert_eq!(
+        output.last().unwrap(),
+        &("out".to_string(), "openjd_fail: last".to_string())
+    );
+}
+
+/// A fresh directory under the system temporary directory, for a test's
+/// pid files.
+#[cfg(unix)]
+fn tempfile_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "openjd-helper-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 // ── A tiny wait-with-timeout helper that avoids pulling in wait-timeout crate ──
 
 trait ChildWaitExt {

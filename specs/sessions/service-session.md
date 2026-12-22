@@ -233,7 +233,9 @@ returns it; `end()` is still required.
    (the CLI's `environments_with_endpoints`), as in a Task Session. An Environment `onEnter` failure
    returns `SessionError::EnvironmentScriptFailed`; the Environment counts as
    entered and is exited by `end()`, exactly as in a Task Session. When the caller gave an
-   `action_check`, it is asked about `ServiceAction::Environment(i)` just before each enter, and
+   `action_check`, it is asked about `ServiceAction::Environment(i)` just before each enter (after
+   the wait for the daemons of the Environments entered before it, RFC 0014,
+   [daemons.md](daemons.md#the-wait)), and
    about `OnEnter` just before the Service's `onEnter` (and `launch()` asks about `OnRun` before
    each launch); `Err(reason)` refuses it with `SessionError::Runtime` (`Environment '<name>' was
    not entered: <reason>`, `Service '<name>' onEnter was not begun: …`, `Service '<name>' onRun
