@@ -48,6 +48,7 @@ output values) checks each `value` against the job output scope:
 | `Job.Name`, and `Job.EnvNames` with `ENV_PARAMS` | names bound by `let` |
 | `Steps.<P>.RawOutput.*` and `Steps.<P>.TaskRawParam.*` of every Step `P` with an `<Identifier>` name, with no dependency required | `Steps.<P>.Output.*` and `Steps.<P>.TaskParam.*` whose type is or contains `path` (use the `Raw` form) |
 | `Steps.<P>.Output.*` and `Steps.<P>.TaskParam.*` of those Steps, for other types | |
+| `Steps.<P>.TaskFailed` of those Steps whose `onFailure` is `CONTINUE` | `Steps.<P>.TaskFailed` of any other Step, or of a loop |
 
 The `Steps.*` symbols have the types of RFC 0011 §The `Steps.*` scope table, as in a
 Step's fields. The target type is the declared type's expression type made optional, so
@@ -142,8 +143,8 @@ then, given the Steps it built:
 - a `TaskParam` or `TaskRawParam` symbol of a Step whose Tasks are known
   (`job::Step::tasks_known()` is `Some`), whether it is bound or still pending.
 
-Any `Output` or `RawOutput` symbol of a Step or loop that is not skipped is not concrete
-at creation, so an output that reads one stays pending with `evaluated: None`. An evaluated
+Any `Output`, `RawOutput` or `TaskFailed` symbol of a Step or loop that is not skipped is
+not concrete at creation (a skipped Step's `TaskFailed` is `null`), so an output that reads one stays pending with `evaluated: None`. An evaluated
 output's `evaluated` is `Some(JobOutputValue::Value(v))` or `Some(JobOutputValue::Null)`.
 
 Every job output that fails at creation fails `create_job`, as an invalid job parameter
@@ -172,8 +173,13 @@ sorted and without repeats. It is empty for an output that reads none, and for a
 concrete in its `StepInputs` (`StepInputs::is_concrete`):
 
 - an `Output` or `RawOutput` symbol once its Step has succeeded
-  (`ProducerState::Succeeded`) or been skipped (`ProducerState::Skipped`), or, when a
-  caller gives only some of its outputs (`ProducerState::Given`), for each output given;
+  (`ProducerState::Succeeded`, or for a Step whose `onFailure` is `CONTINUE` and one of
+  whose Tasks failed, `ProducerState::SucceededWithFailedTasks`, under which they are
+  `null`) or been skipped (`ProducerState::Skipped`), or, when a caller gives only some of
+  its outputs (`ProducerState::Given`), for each output given;
+- a `TaskFailed` symbol of a Step whose `onFailure` is `CONTINUE` once it has succeeded
+  (`Succeeded`, every flag `false`, or `SucceededWithFailedTasks`) or been skipped
+  (`null`); `Given` does not give it;
 - a `TaskParam` or `TaskRawParam` symbol once its Step's Tasks are known
   (`ProducerState::TasksKnown`) or it has been skipped;
 - a loop's `Output` or `RawOutput` symbol (RFC 0013) once the loop has succeeded

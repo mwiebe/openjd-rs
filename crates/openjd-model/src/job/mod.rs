@@ -36,8 +36,8 @@ pub mod step_param_space;
 
 pub(crate) use binding::contains_unresolved as step_inputs_contains_unresolved;
 pub use binding::{
-    BindingError, BindingReport, BindingSubject, GroupReport, MaterializationGroup, ProducerState,
-    StepInputs,
+    task_failed_list_bytes, BindingError, BindingReport, BindingSubject, GroupReport,
+    MaterializationGroup, ProducerState, StepInputs,
 };
 pub use chunk_task_index::ChunkTaskIndex;
 pub use job_output::{JobOutput, JobOutputValue};

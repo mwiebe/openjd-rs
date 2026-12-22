@@ -426,3 +426,167 @@ fn an_environment_that_fails_to_enter_after_a_caught_failure_fails_the_rest() {
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
     assert_lines_in_order(&stdout, &["TF:[true, true, true]"]);
 }
+
+/// The `--output json` result of a run.
+fn json_result(stdout: &str) -> serde_json::Value {
+    let json_start = stdout.find("\n{").expect("a JSON result") + 1;
+    serde_json::from_str(&stdout[json_start..]).unwrap()
+}
+
+/// `P`'s entry in a run's `--output json` result.
+fn step_entry(stdout: &str, name: &str) -> serde_json::Value {
+    json_result(stdout)["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no Step {name} in:\n{stdout}"))
+        .clone()
+}
+
+#[test]
+fn a_job_environment_that_fails_to_enter_is_caught() {
+    // J fails to enter for P, so both of P's Tasks fail and are caught; C,
+    // whose onFailure is the default, then fails on J too.
+    let template = with_environments("print('S_ENTER')", "print('S_EXIT')").replacen(
+        "print('J_ENTER')",
+        "import sys; print('J_ENTER'); sys.exit(1)",
+        1,
+    );
+    let (code, stdout, stderr) = run(&template, &["--output", "json"]);
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "J_ENTER",
+            "Running step 'P'",
+            "Step 'P': an Environment failed to enter, so each of its Tasks that has not run fails; its onFailure is CONTINUE",
+            "J_EXIT",
+            "Step 'P' succeeded with 2 of its 2 tasks failed: its onFailure is CONTINUE",
+            "J_ENTER",
+        ],
+    );
+    assert!(!stdout.contains("S_ENTER"), "{stdout}");
+    let p = step_entry(&stdout, "P");
+    assert_eq!(p["state"], "SUCCEEDED", "{p}");
+    assert_eq!(p["task_failed"], serde_json::json!([true, true]), "{p}");
+    assert!(p.get("reason").is_none(), "{p}");
+    let c = step_entry(&stdout, "C");
+    assert_eq!(c["state"], "FAILED", "{c}");
+    assert_eq!(c["reason"], "its Environment 'J' failed to enter", "{c}");
+}
+
+#[test]
+fn an_environment_that_fails_to_enter_first_leaves_a_partial_run_incomplete() {
+    // Each row: which Environment fails to enter, before P's first Task, and
+    // the options that choose P's Tasks. P is complete only when those are
+    // all of its Tasks.
+    let job_fails = with_environments("print('S_ENTER')", "print('S_EXIT')").replacen(
+        "print('J_ENTER')",
+        "import sys; sys.exit(1)",
+        1,
+    );
+    let step_fails = with_environments("import sys; sys.exit(1)", "print('S_EXIT')");
+    let all = r#"[{"I": "1"}, {"I": "0"}]"#;
+    let some = r#"[{"I": "1"}]"#;
+    for (template, extra, complete) in [
+        (&job_fails, &["--maximum-tasks", "1"][..], false),
+        (&step_fails, &["--maximum-tasks", "1"][..], false),
+        (&step_fails, &["--maximum-tasks", "2"][..], true),
+        (&job_fails, &["--step", "P", "--tasks", some][..], false),
+        (&step_fails, &["--step", "P", "--tasks", some][..], false),
+        (&step_fails, &["--step", "P", "--tasks", all][..], true),
+        (&step_fails, &[][..], true),
+    ] {
+        let mut args = extra.to_vec();
+        args.extend(["--output", "json"]);
+        let (_, stdout, stderr) = run(template, &args);
+        let p = step_entry(&stdout, "P");
+        assert_eq!(p["state"], "SUCCEEDED", "{extra:?}: {p}\nstderr: {stderr}");
+        if complete {
+            assert_eq!(
+                p["task_failed"],
+                serde_json::json!([true, true]),
+                "{extra:?}: {p}"
+            );
+            assert!(p.get("incomplete").is_none(), "{extra:?}: {p}");
+        } else {
+            assert_eq!(p["incomplete"], true, "{extra:?}: {p}");
+            assert!(p.get("task_failed").is_none(), "{extra:?}: {p}");
+        }
+    }
+}
+
+#[test]
+fn given_tasks_that_fail_with_an_environment_complete_the_step() {
+    let job = write(&second_enter_fails());
+    let (code, stdout, stderr) = run_cli(&[
+        "run",
+        job.path().to_str().unwrap(),
+        "--step",
+        "P",
+        "--tasks",
+        r#"[{"I": "0"}, {"I": "1"}, {"I": "2"}]"#,
+        "--output",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let p = step_entry(&stdout, "P");
+    assert_eq!(
+        p["task_failed"],
+        serde_json::json!([true, true, true]),
+        "{p}"
+    );
+    assert!(p.get("reason").is_none(), "{p}");
+    // Two of them do not cover the Step.
+    let (code, stdout, stderr) = run_cli(&[
+        "run",
+        job.path().to_str().unwrap(),
+        "--step",
+        "P",
+        "--tasks",
+        r#"[{"I": "0"}, {"I": "1"}]"#,
+        "--output",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(step_entry(&stdout, "P")["incomplete"], true);
+}
+
+#[test]
+fn an_exit_that_fails_after_a_caught_failure_is_the_reason() {
+    let template = with_environments(
+        "print('S_ENTER')",
+        "import sys; print('S_EXIT'); sys.exit(1)",
+    );
+    let (code, stdout, _) = run(&template, &["--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let p = step_entry(&stdout, "P");
+    assert_eq!(p["state"], "FAILED", "{p}");
+    assert_eq!(p["reason"], "Environment 'S' failed to exit", "{p}");
+}
+
+#[test]
+fn a_task_failed_list_too_large_to_read_is_not_built() {
+    // P has 10^11 Tasks, every one of which fails when its Step Environment
+    // fails to enter: the run builds no list of that size, and C, which
+    // reads TaskFailed, fails with why.
+    let template = format!(
+        "{HEADER}steps:\n- name: P\n  onFailure: CONTINUE\n  stepEnvironments:\n  - name: S\n    script:\n      actions:\n        onEnter: {{command: python, args: ['-c', 'import sys; sys.exit(1)']}}\n  parameterSpace: {{taskParameterDefinitions: [{{name: I, type: INT, range: 0-99999999999}}]}}\n{}{}",
+        python("print('P_RAN')"),
+        print_task_failed()
+    );
+    let (code, stdout, stderr) = run(&template, &["--output", "json"]);
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &["Step 'P' succeeded with 100000000000 of its 100000000000 tasks failed: its onFailure is CONTINUE"],
+    );
+    assert!(
+        stderr.contains("ERROR: Step 'C': Failed to resolve argument: 'Steps.P.TaskFailed' cannot be read: Step 'P' has 100000000000 Tasks, so its Steps.P.TaskFailed list needs 100000000064 bytes, more than the expression memory limit of 100000000 bytes; it is not built, and no expression can read it."),
+        "{stderr}"
+    );
+    let p = step_entry(&stdout, "P");
+    assert_eq!(p["task_failed_omitted"], true, "{p}");
+    assert!(p.get("task_failed").is_none(), "{p}");
+}
