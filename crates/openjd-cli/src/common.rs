@@ -249,7 +249,7 @@ pub fn loop_binding_lines(job_loop: &openjd_model::job::Loop) -> Vec<String> {
         },
         _ => None,
     };
-    vec![
+    let mut lines = vec![
         match &report.enablement {
             GroupReport::Known => "Enabled: yes".to_string(),
             other => format!("Enabled: {}", waiting_text(other)),
@@ -258,14 +258,30 @@ pub fn loop_binding_lines(job_loop: &openjd_model::job::Loop) -> Vec<String> {
             (GroupReport::Known, Some(n)) => format!("maxIterations: {n}"),
             (other, _) => format!("maxIterations: {}", waiting_text(other)),
         },
-        match &report.start {
-            GroupReport::Known => "Start (initial values and first while): known".to_string(),
-            other => format!(
-                "Start (initial values and first while): {}",
-                waiting_text(other)
-            ),
-        },
-    ]
+    ];
+    if job_loop.has_parameter_space {
+        lines.push(match (&report.strand_enumeration, strand_count(job_loop)) {
+            (GroupReport::Known, Some(n)) => format!("Strands: {n}"),
+            (other, _) => format!("Strands: {}", waiting_text(other)),
+        });
+    }
+    lines.push(match &report.start {
+        GroupReport::Known => "Start (initial values and first while): known".to_string(),
+        other => format!(
+            "Start (initial values and first while): {}",
+            waiting_text(other)
+        ),
+    });
+    lines
+}
+
+/// The number of strands of a loop with a `parameterSpace`, once its strands
+/// are known.
+pub fn strand_count(job_loop: &openjd_model::job::Loop) -> Option<u64> {
+    let space = job_loop.strands_known()??;
+    openjd_model::StepParameterSpaceIterator::new(space)
+        .ok()
+        .map(|it| it.len())
 }
 
 /// A value as JSON, for `--output json|yaml`: a `RangeExpr` as its string,

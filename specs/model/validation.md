@@ -680,7 +680,7 @@ the first that applies reported:
 | `TaskFailed` of a loop | `'<sym>': 'P' is a loop, which has no onFailure, so it has no TaskFailed. Read a loop output, or the TaskFailed of a Step of its body from within the loop, instead.` |
 | `TaskFailed` of a Step whose `onFailure` is not `CONTINUE` | `'<sym>': Step 'P' has no onFailure, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one. Add 'onFailure: CONTINUE' to Step 'P' to read Steps.P.TaskFailed.` (`has onFailure: FAIL` when it is written out) |
 | No such output | `'<sym>': Step 'P' has no output variable 'V'.` (`loop 'P'` for a loop) |
-| `TaskParam` or `TaskRawParam` of a loop | `'<sym>': 'P' is a loop, which has no Task parameters. Declare a loop output and read Steps.P.Output.<Name> instead.` |
+| `TaskParam` or `TaskRawParam` of a loop | for a loop without a `parameterSpace` or a parameter it does not have, one of the loop messages in § Loops |
 | `TaskParam` of a Step without a `parameterSpace` | `'<sym>': Step 'P' has no parameterSpace, so it has no Task parameters.` |
 | No such Task parameter | `'<sym>': Step 'P' has no Task parameter 'N'.` |
 | Path-typed `Output`/`TaskParam` in a TEMPLATE-scope field | `'Steps.P.Output.V' has a path type, so it is available only in fields resolved on the worker host. Use Steps.P.RawOutput.V here.` (or `TaskParam` and `TaskRawParam`) |
@@ -885,13 +885,14 @@ producers a reader sees:
 |---|---|
 | A top-level Step | the top-level Steps and loops it depends on |
 | A body Step of loop `L` | the body Steps it depends on (same iteration), and the entries `L` depends on |
-| `L`'s `enableIf`, `while`, each `initial` | the entries `L` depends on |
+| `L`'s `enableIf`, `parameterSpace` ranges, `while`, each `initial` | the entries `L` depends on |
 | `L`'s `until`, each `next`, each output `value` | the entries `L` depends on, and every body Step of `L` |
 | `L`'s `maxIterations` | nothing |
 | A job output | every top-level Step and loop, with no dependency required |
 
 A loop's symbols are `Steps.L.Output.<V>` and `Steps.L.RawOutput.<V>` for each loop
-output, typed by RFC 0013's table, with no per-Task list:
+output, typed by RFC 0013's tables. Without a `parameterSpace` there is no per-Task
+list:
 
 | Loop `L` | `LAST` output | `APPEND` output |
 |---|---|---|
@@ -899,9 +900,20 @@ output, typed by RFC 0013's table, with no per-Task list:
 | `while`, no `enableIf` | `T?` | `list[E]` |
 | `enableIf` | `T?` | `list[E]?` |
 
-A loop output whose `collect` is missing or `ONCE` (pass 12 rejects both) is typed as
-`LAST`. In a TEMPLATE-scope field a path-typed loop `Output` is not seeded, only its
-`RawOutput`, as for a Step. The messages for a reference a loop rule forbids:
+With a `parameterSpace` each output is a list over the strands, and the loop also has
+`Steps.L.TaskParam.<N>` and `Steps.L.TaskRawParam.<N>` for each of its loop parameters,
+`list[U]` where `U` is the parameter's type (`int`, `float`, `string`, or `path`):
+
+| Loop `L` with a `parameterSpace` | `LAST` output | `APPEND` output | `TaskParam.<N>` |
+|---|---|---|---|
+| no `enableIf` | `list[T]` | `list[list[E]]` | `list[U]` |
+| `enableIf` | `list[T]?` | `list[list[E]]?` | `list[U]?` |
+
+(A `LAST` output of a `while` loop with a `parameterSpace`, which pass 12 rejects, is typed
+`list[T]`.) A loop output whose `collect` is missing or `ONCE` (pass 12 rejects both) is
+typed as `LAST`. In a TEMPLATE-scope field a path-typed loop `Output` or `TaskParam` is not
+seeded, only its `Raw` form, as for a Step. The messages for a reference a loop rule
+forbids:
 
 | Case | Message |
 |---|---|
@@ -910,7 +922,9 @@ A loop output whose `collect` is missing or `ONCE` (pass 12 rejects both) is typ
 | A body Step reads its own loop | `'<sym>': Step 'B' is in the body of loop 'L', which cannot read the loop's own outputs: they are available only after the loop ends.` |
 | A loop's field reads the loop itself | `'<sym>': a loop cannot read its own Steps.* symbols; they are available only after the loop ends.` |
 | A loop's field reads a top-level entry it does not depend on | `'<sym>': Step 'P' is not a direct dependency of loop 'L'. Add 'dependsOn: P' to its dependencies to read Steps.P.*.` |
-| `enableIf`, `while`, or `initial` reads a body Step | `'<sym>': Step 'A' is a body Step of loop 'L', which the loop's <field> cannot read: it is evaluated before an iteration runs. The loop's until, next, and output values may read its body Steps.` |
+| `enableIf`, `parameterSpace`, `while`, or `initial` reads a body Step | `'<sym>': Step 'A' is a body Step of loop 'L', which the loop's <field> cannot read: it is evaluated before an iteration runs. The loop's until, next, and output values may read its body Steps.` |
+| `TaskParam` or `TaskRawParam` of a loop without a `parameterSpace` | `'<sym>': 'L' is a loop without a parameterSpace, so it has no loop parameters. Declare a loop output and read Steps.L.Output.<Name> instead.` |
+| `TaskParam` or `TaskRawParam` that is not a loop parameter | `'<sym>': loop 'L' has no loop parameter 'N' in its parameterSpace.` |
 | `maxIterations` reads `Steps.*` | `'<sym>': Steps.* symbols are not available in a loop's maxIterations, which is known at Job creation: it may read only Param.*, RawParam.*, Job.Name, and Job.EnvNames.` |
 
 **The `Loop.*` scope** (RFC 0013 §The `Loop.*` scope). For a body Step of loop `L`
@@ -918,16 +932,25 @@ A loop output whose `collect` is missing or `ONCE` (pass 12 rejects both) is typ
 `chunks`, `stepEnvironments`, and `script`), and for `L`'s `while`, `until`, `next`, and
 output `value`s, `add_control_flow_scope` seeds `Loop.Iteration` (`int`) and, for each
 variable `V` of `L`, `Loop.V` and `RawLoop.V`, both of the variable's expression type
-(`PATH` is `path`, as for `RawOutput`). In a TEMPLATE-scope field a path-typed `Loop.V` is
-not seeded, only `RawLoop.V`; every one of `L`'s own expressions is TEMPLATE scope. A
-variable named `Iteration` (pass 11 rejects it) is not seeded. The reference messages:
+(`PATH` is `path`, as for `RawOutput`). For a loop with a `parameterSpace` it also seeds
+`Loop.Param.N` and `RawLoop.Param.N` for each loop parameter `N`, of the parameter's type,
+there and in each of `L`'s `initial`s, which see only these of the `Loop.*` symbols. In a
+TEMPLATE-scope field a path-typed `Loop.V` or `Loop.Param.N` is not seeded, only its
+`RawLoop` form; every one of `L`'s own expressions is TEMPLATE scope. A variable named
+`Iteration` or `Param` (pass 12 rejects both) is not seeded. The reference messages:
 
 | Case | Message |
 |---|---|
-| Outside any loop's body and conditions | `'<sym>': Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values.` |
-| `L`'s `enableIf` or `initial` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's <field>, which is evaluated before the loop's first iteration.` |
+| Outside any loop's body and conditions | `'<sym>': Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values, and Loop.Param.* and RawLoop.Param.* also in the initials of a loop with a parameterSpace.` |
+| `L`'s `enableIf`, or an `initial` of a loop without a `parameterSpace` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's <field>, which is evaluated before the loop's first iteration.` |
+| `L`'s `parameterSpace` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's parameterSpace, which is evaluated before the loop's strands exist.` |
+| An `initial` of a loop with a `parameterSpace` reads anything but a loop parameter | `'<sym>': in a loop with a parameterSpace, an initial may read only the strand's Loop.Param.* and RawLoop.Param.* of the Loop.* and RawLoop.* symbols: it is evaluated before the loop's first iteration.` |
 | `L`'s `maxIterations` | `'<sym>': Loop.* and RawLoop.* symbols are not available in a loop's maxIterations, which is known at Job creation: it may read only Param.*, RawParam.*, Job.Name, and Job.EnvNames.` |
-| `Loop` or `RawLoop` alone | `'<sym>' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, or Loop.Iteration.` |
+| `Loop` or `RawLoop` alone | `'<sym>' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, Loop.Iteration, Loop.Param.<ParamName>, or RawLoop.Param.<ParamName>.` |
+| `Loop.Param` or `RawLoop.Param` alone | `'<sym>' is not a complete reference; expected Loop.Param.<ParamName>.` (`RawLoop.Param.<ParamName>` for `RawLoop.Param`) |
+| `Loop.Param.N` or `RawLoop.Param.N` in a loop without a `parameterSpace` | `'<sym>': loop 'L' has no parameterSpace, so it has no loop parameters to read as Loop.Param.* or RawLoop.Param.*.` |
+| `N` is not a parameter of `L`'s `parameterSpace` | `'<sym>': loop 'L' has no loop parameter 'N' in its parameterSpace.` |
+| A `PATH` `Loop.Param.N` in a TEMPLATE-scope field | `'Loop.Param.N' has a path type, so it is available only in fields resolved on the worker host. Use RawLoop.Param.N here.` |
 | `RawLoop.Iteration` | `'<sym>': Loop.Iteration has no RawLoop form; use Loop.Iteration.` |
 | Not a variable of `L` | `'<sym>': loop 'L' has no variable 'V'.`, followed by ` 'V' is a variable of loop 'M', which is available only in that loop.` when another loop declares it |
 | A path-typed `Loop.V` in a TEMPLATE-scope field | `'Loop.V' has a path type, so it is available only in fields resolved on the worker host. Use RawLoop.V here.` |
@@ -938,8 +961,9 @@ variable named `Iteration` (pass 11 rejects it) is not seeded. The reference mes
 | Field | Path | Also reads | Target type |
 |---|---|---|---|
 | `enableIf` | `steps[i] -> enableIf` | `Step.Name` (the loop's name), the loop's dependencies | `bool`, an expression field, as a Step's `enableIf` |
+| `parameterSpace` ranges and `chunks` | `steps[i] -> parameterSpace -> taskParameterDefinitions[k] -> range` | `Step.Name`, the loop's dependencies | as a Step's (`validate_parameter_space`) |
 | `maxIterations` (a format string) | `steps[i] -> loop -> maxIterations` | nothing | `int`, 1 to 1,000 when static (`maxIterations must be from 1 to 1000.`) |
-| each `initial` | `steps[i] -> loop -> variables[k] -> initial` | the loop's dependencies | the variable's type |
+| each `initial` | `steps[i] -> loop -> variables[k] -> initial` | the loop's dependencies; with a `parameterSpace`, `Loop.Param.*` and `RawLoop.Param.*` | the variable's type |
 | `while` | `steps[i] -> loop -> while` | the loop's dependencies, `Loop.*` | `bool`, an expression field |
 | `until` | `steps[i] -> loop -> until` | the loop's dependencies, its body Steps, `Loop.*` | `bool`, an expression field |
 | each `next` | `steps[i] -> loop -> variables[k] -> next` | as `until` | the variable's type |
@@ -963,6 +987,11 @@ expression line (`Loop variable 'V': value 5 exceeds maximum 1`; an
 that spelling and in canonical form). It is skipped when the declaration's own constraints
 are invalid, which pass 12 reports. A job output's literal value is checked the same way,
 but one that is only fully static is checked at Job creation (§ Job output values above).
+
+A loop's `parameterSpace` gets a Step's structural checks in pass 6, its name-length
+checks in pass 5, and the loop strand rules of pass 12 (§ Pass 12: CONTROL_FLOW Gating and Structure, Loops). The strand
+enumeration group's runtime checks (ranges, associations, and the strand limit) are made
+when it is evaluated ([job-creation.md](job-creation.md) § Loops, Strands).
 
 `TASK_DEPENDENCIES` is not an extension openjd-rs supports, so RFC 0013's rules for it
 (§Composition with other extensions) are not checked.
@@ -1667,6 +1696,7 @@ extension:
 | A literal `maxIterations` from 1 to 1,000 | `steps[i] -> loop -> maxIterations` | `maxIterations must be from 1 to 1000; it is N.` (the message a computed value gets at loop binding) |
 | `variables`: 1 to 32 elements | `steps[i] -> loop -> variables` | as for `outputVariables` |
 | A variable is not named `Iteration` | `... -> variables[k] -> name` | `'Iteration' is reserved: Loop.Iteration is the index of the current iteration.` |
+| A variable is not named `Param`, in any loop | `... -> variables[k] -> name` | `'Param' is reserved, in any loop: Loop.Param.<Name> is a strand's loop parameter.` |
 | Unique variable names, name length, constraint properties | `... -> variables[k]` | `duplicate loop variable name: 'V'`; relabeled `Loop variable 'V': ...` |
 | No `collect`, `unit`, `default`, `userInterface`, or (on path types) `dataFlow` on a variable | `... -> variables[k] -> <property>` | `is not allowed in a loop variable definition.` |
 | Loop `outputVariables`: 1 to 32 elements, unique names | `steps[i] -> outputVariables`, `[k]` | as for a Step's; `duplicate loop output name: 'X'` |
@@ -1674,8 +1704,12 @@ extension:
 | `collect` is not `ONCE` | same | `ONCE is not allowed for a loop output, whose value is evaluated at every iteration boundary; use LAST or APPEND.` |
 | `APPEND` only with a `LIST[...]` type | same | `APPEND requires a LIST[...] type; 'INT' is not a list type.` |
 | No `default`, `userInterface`, `dataFlow`; `unit` | `... -> outputVariables[k] -> <property>` | `is not allowed in a loop output definition.`; as for an output variable |
+| No `CHUNK[INT]` in a loop's `parameterSpace` | `steps[i] -> parameterSpace -> taskParameterDefinitions[k]` | `a loop's parameterSpace may not have a CHUNK[INT] Task parameter: a strand runs no Action, so there is nothing to group into chunks (RFC 0013).` |
+| No `LIST[LIST[INT]]` output with a `parameterSpace` | `steps[i] -> outputVariables[k] -> type` | `LIST[LIST[INT]] is not allowed for an output of a loop with a parameterSpace: each loop output is collected into a list over the strands, and EXPR allows two levels of list nesting (RFC 0013).` |
+| No `LAST` output of a `while` loop with a `parameterSpace` | `steps[i] -> outputVariables[k] -> collect` | `LAST is not allowed for an output of a while loop with a parameterSpace: a strand whose first while is false has no LAST value, and a list over the strands cannot hold null. Use APPEND, or write the loop with until (RFC 0013).` |
 
-`LIST[LIST[INT]]` is allowed for both: a loop has no `parameterSpace`. Missing `initial`,
+`LIST[LIST[INT]]` is allowed for a loop variable, which is per strand, and for a loop
+output of a loop without a `parameterSpace`. Missing `initial`,
 `next`, or `value`, an unknown field (listing `initial` and `next`, or `collect`, `value`,
 and `unit`), and an unknown type fail deserialization, as for an output variable, with
 `loop variable` or `loop output` in the message. Names, dependencies, the body's shape, and

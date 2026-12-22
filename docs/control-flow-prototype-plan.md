@@ -1073,8 +1073,8 @@ and RFC 0012's chunked-Step rules apply to each instance unchanged.
   `enum StepEntry { Step(StepTemplate), Loop(StepLoop) }`. Its `Deserialize` chooses `Loop` for a mapping that has a
   `loop` key and `Step` for any other, as RFC 0013 §Job Template says. `#[serde(untagged)]` is not used, because its
   error for a malformed entry names neither shape. `StepLoop` uses `deny_unknown_fields`, as `StepTemplate` does
-  (`template/step.rs:233`), so a loop with `script` or `parameterSpace` fails as an unknown field of a loop
-  (`3.8--loop-with-script`, `3.8--loop-with-parameter-space`).
+  (`template/step.rs:233`), so a loop with `script` fails as an unknown field of a loop
+  (`3.8--loop-with-script`). A loop's `parameterSpace` came later, with strands (L10).
 * Without `CONTROL_FLOW`, an entry with `loop` still parses as a `StepLoop`. Pass 11 then reports it at
   `steps[i] -> loop` as needing `CONTROL_FLOW`, as it does for `outputVariables` (`1.1--loop-without-extension`).
 * About 50 places iterate `jt.steps`: the validation passes, `create_job`, and the binding core
@@ -1426,6 +1426,32 @@ Reporting:
 `step-dependencies.md` (loops as nodes, body graphs), `job-outputs.md` (loop outputs as inputs), `public-api.md`,
 and `specs/architecture.md` with the iteration start and iteration boundary stages. `specs/sessions/session.md` for
 L7, and `specs/cli/run.md`, `summary.md`, `output-formatting.md`, and `src/help.rs` for L8.
+
+### L10. Strands: a loop with a `parameterSpace`
+
+RFC 0013 §Strands lets a `<StepLoop>` have a `parameterSpace`, and the loop then runs one strand
+of iterations per combination. The prototype implements it as:
+
+* **Schema and validation.** `template::StepLoop::parameter_space` is a Step's
+  `StepParameterSpaceDefinition`, checked by pass 6 as a Step's, pass 5 for name lengths, and
+  pass 12 for no `CHUNK[INT]`, no variable named `Param` (in any loop), no `LIST[LIST[INT]]`
+  output, and no `LAST` output of a `while` loop. Pass 8 validates its ranges in their own
+  scope (`LoopField::ParameterSpace`), seeds `Loop.Param.*` and `RawLoop.Param.*` where
+  §The `Loop.*` scope allows (also in each `initial`), and types the loop's `Steps.*`
+  symbols as lists over the strands, with `TaskParam` and `TaskRawParam`.
+* **Binding.** A fourth group, strand enumeration (`MaterializationGroup::StrandEnumeration`),
+  between the bound and the start group, resolves the space as a Step's Task enumeration group
+  and charges the strand limit (`job::strand_charge`); the start group runs once per strand.
+  `BoundLoop` holds the space and one `LoopStart` per strand, by position.
+* **Running.** `LoopProgress` and `LoopIteration` carry the strand's position;
+  `start_iteration` and `evaluate_iteration_boundary` read the strand's parameters from the
+  space by random access. `end_strand` records each strand's `LoopResult` in a
+  `LoopStrandResults`, and `collect_loop_outputs` turns them into the loop's outputs.
+* **The CLI.** `openjd run` ends every zero-iteration strand first, then runs the others in
+  parameter-space order, each to its end, naming instances `L[T=2][0].W`.
+
+The per-strand charges were set from measurements of peak RSS, not estimates
+(`specs/model/job-creation.md` § Loops, Limits).
 
 ## Other crates
 

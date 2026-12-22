@@ -112,7 +112,12 @@ pub(crate) enum LoopField {
     EnableIf,
     /// `maxIterations`: neither `Steps.*` nor `Loop.*`.
     MaxIterations,
-    /// A variable's `initial`: the loop's dependencies; no `Loop.*`.
+    /// The `parameterSpace`'s ranges and their format strings: the loop's
+    /// dependencies; no `Loop.*`.
+    ParameterSpace,
+    /// A variable's `initial`: the loop's dependencies; of `Loop.*` and
+    /// `RawLoop.*` only the strand's `Loop.Param.*` and `RawLoop.Param.*`,
+    /// in a loop with a `parameterSpace`.
     Initial,
     /// `while`: the loop's dependencies and `Loop.*`.
     While,
@@ -135,12 +140,19 @@ impl LoopField {
         matches!(self, Self::Until | Self::Next | Self::OutputValue)
     }
 
-    /// Whether the field may read `Loop.*` and `RawLoop.*`.
+    /// Whether the field may read `Loop.*` and `RawLoop.*` other than the
+    /// loop parameters.
     fn reads_loop(self) -> bool {
         matches!(
             self,
             Self::While | Self::Until | Self::Next | Self::OutputValue
         )
+    }
+
+    /// Whether the field may read `Loop.Param.*` and `RawLoop.Param.*`, in
+    /// a loop with a `parameterSpace`.
+    fn reads_loop_params(self) -> bool {
+        self.reads_loop() || self == Self::Initial
     }
 }
 
@@ -149,6 +161,7 @@ impl fmt::Display for LoopField {
         f.write_str(match self {
             Self::EnableIf => "enableIf",
             Self::MaxIterations => "maxIterations",
+            Self::ParameterSpace => "parameterSpace",
             Self::Initial => "initial",
             Self::While => "while",
             Self::Until => "until",
@@ -274,12 +287,14 @@ fn output_symbol(producer: Producer<'_>, name: &str) -> Option<(ExprType, bool)>
 }
 
 /// The symbol type of loop output `name` of `l`, by RFC 0013 §`Steps.*` in
-/// and around a loop's table: a `LAST` output is `T` for an `until` loop and
-/// `T?` for a `while` loop; an `APPEND` output is the declared list type;
-/// and both are optional in a loop with `enableIf`. A loop has no Tasks, so
-/// its outputs are never wrapped in a per-Task list. An output whose
-/// `collect` is missing or `ONCE`, which validation rejects, is typed as
-/// `LAST`.
+/// and around a loop's tables. Without a `parameterSpace`: a `LAST` output
+/// is `T` for an `until` loop and `T?` for a `while` loop; an `APPEND`
+/// output is the declared list type; and both are optional in a loop with
+/// `enableIf`. With one, the output is a list over the strands of that type
+/// (a `LAST` output of a `while` loop, which validation rejects, is typed
+/// `list[T]`, since a list cannot hold `null`), optional only with
+/// `enableIf`. An output whose `collect` is missing or `ONCE`, which
+/// validation rejects, is typed as `LAST`.
 fn loop_output_symbol(l: &StepLoop, name: &str) -> Option<(ExprType, bool)> {
     let ov = l
         .output_variables_list()
@@ -287,10 +302,43 @@ fn loop_output_symbol(l: &StepLoop, name: &str) -> Option<(ExprType, bool)> {
         .find(|ov| ov.name() == name)?;
     let ty = ov.job_param_type();
     let append = ov.collect() == Some(OutputCollectMode::Append);
+    let t = ty.expr_type();
+    if l.parameter_space.is_some() {
+        let t = crate::types::fixed_type(ExprType::list(t));
+        return Some((
+            if l.enable_if.is_some() {
+                optional(t)
+            } else {
+                t
+            },
+            is_path_type(ty),
+        ));
+    }
     let is_optional =
         l.enable_if.is_some() || (!append && l.loop_definition.while_condition.is_some());
-    let t = ty.expr_type();
     Some((if is_optional { optional(t) } else { t }, is_path_type(ty)))
+}
+
+/// The symbol type of `Steps.<L>.TaskParam.<name>` (and `TaskRawParam`) of
+/// loop `l`, with whether its value is a `path`: `list[U]` over the
+/// strands, optional with `enableIf`, for a parameter of its
+/// `parameterSpace`; `None` otherwise.
+fn loop_task_param_symbol(l: &StepLoop, name: &str) -> Option<(ExprType, bool)> {
+    let tp = l
+        .parameter_space
+        .as_ref()?
+        .task_parameter_definitions
+        .iter()
+        .find(|tp| tp.name() == name)?;
+    let t = crate::types::fixed_type(ExprType::list(task_param_type(tp)));
+    Some((
+        if l.enable_if.is_some() {
+            optional(t)
+        } else {
+            t
+        },
+        matches!(tp, TaskParameterDefinition::PATH(_)),
+    ))
 }
 
 /// The symbol type of `Steps.<P>.TaskParam.<name>` (and `TaskRawParam`),
@@ -410,16 +458,31 @@ fn visible_producers(jt: &JobTemplate, reader: StepsReader) -> Vec<Producer<'_>>
 
 /// The loop whose `Loop.*` and `RawLoop.*` symbols `reader` may read (RFC
 /// 0013 §The `Loop.*` scope): a body Step's loop, and the loop itself in its
-/// `while`, `until`, `next`, and output `value`s.
-fn readable_loop(jt: &JobTemplate, reader: StepsReader) -> Option<&StepLoop> {
-    match reader {
+/// `while`, `until`, `next`, and output `value`s; and, for its loop
+/// parameters only (`params_only`), in its `initial`s.
+fn readable_loop(jt: &JobTemplate, reader: StepsReader) -> Option<ReadableLoop<'_>> {
+    let (entry, params_only) = match reader {
         StepsReader::Step(StepLocation {
             entry,
             body: Some(_),
-        }) => jt.steps.get(entry)?.as_loop(),
-        StepsReader::Loop { entry, field } if field.reads_loop() => jt.steps.get(entry)?.as_loop(),
-        _ => None,
-    }
+        }) => (entry, false),
+        StepsReader::Loop { entry, field } if field.reads_loop() => (entry, false),
+        StepsReader::Loop { entry, field } if field.reads_loop_params() => (entry, true),
+        _ => return None,
+    };
+    let l = jt.steps.get(entry)?.as_loop()?;
+    // Without a parameterSpace a loop has no loop parameters, so an
+    // `initial` reads none of its symbols.
+    (!params_only || l.parameter_space.is_some()).then_some(ReadableLoop { l, params_only })
+}
+
+/// The loop whose `Loop.*` symbols a field may read, and whether it may read
+/// only its loop parameters (`Loop.Param.*` and `RawLoop.Param.*`), as an
+/// `initial` may.
+#[derive(Clone, Copy)]
+struct ReadableLoop<'a> {
+    l: &'a StepLoop,
+    params_only: bool,
 }
 
 /// Seed `symtab` with the `Steps.*` and `Loop.*` symbols available to
@@ -435,8 +498,12 @@ fn readable_loop(jt: &JobTemplate, reader: StepsReader) -> Option<&StepLoop> {
 /// `Steps.P.TaskFailed` (`bool`, or `list[bool]` with a `parameterSpace`,
 /// optional with an `enableIf`). For the readable loop `L` (see
 /// [`readable_loop`]): `Loop.Iteration` (`int`), and `Loop.<V>` and
-/// `RawLoop.<V>` for each of its variables. The `Raw` forms have the same
-/// types as the others. In [`StepsFieldScope::Template`], an `Output`,
+/// `RawLoop.<V>` for each of its variables; and, in a loop with a
+/// `parameterSpace`, `Loop.Param.<N>` and `RawLoop.Param.<N>` for each of
+/// its Task parameters (only these in an `initial`). For a loop with a
+/// `parameterSpace` as a producer, `Steps.L.TaskParam.<N>` and
+/// `TaskRawParam.<N>`, a list over the strands. The `Raw` forms have the
+/// same types as the others. In [`StepsFieldScope::Template`], an `Output`,
 /// `TaskParam`, or `Loop` symbol whose type is or contains `path` is left
 /// out: only its `Raw` form is available there.
 ///
@@ -459,8 +526,8 @@ pub(crate) fn add_control_flow_scope(
     scope: StepsFieldScope,
 ) -> Result<(), openjd_expr::symbol_table::SymbolTableError> {
     seed_producers(symtab, visible_producers(jt, reader), scope)?;
-    if let Some(l) = readable_loop(jt, reader) {
-        seed_loop(symtab, l, scope)?;
+    if let Some(readable) = readable_loop(jt, reader) {
+        seed_loop(symtab, readable, scope)?;
     }
     Ok(())
 }
@@ -542,8 +609,23 @@ fn seed_producers(
                 seed(format!("Steps.{p}.RawOutput.{name}"), ty)?;
             }
         }
-        let Producer::Step(step) = producer else {
-            continue;
+        let step = match producer {
+            Producer::Step(step) => step,
+            Producer::Loop(l) => {
+                for tp in l
+                    .parameter_space
+                    .iter()
+                    .flat_map(|ps| &ps.task_parameter_definitions)
+                {
+                    if let Some((ty, is_path)) = loop_task_param_symbol(l, tp.name()) {
+                        if !(is_path && scope == StepsFieldScope::Template) {
+                            seed(format!("Steps.{p}.TaskParam.{}", tp.name()), ty.clone())?;
+                        }
+                        seed(format!("Steps.{p}.TaskRawParam.{}", tp.name()), ty)?;
+                    }
+                }
+                continue;
+            }
         };
         if let Some(ty) = task_failed_symbol(step) {
             seed(format!("Steps.{p}.TaskFailed"), ty)?;
@@ -562,14 +644,16 @@ fn seed_producers(
     Ok(())
 }
 
-/// Seed the `Loop.*` and `RawLoop.*` symbols of `l`; see
-/// [`add_control_flow_scope`]. A variable named `Iteration`, which
-/// validation rejects, is not seeded, so `Loop.Iteration` stays an `int`.
+/// Seed the `Loop.*` and `RawLoop.*` symbols of `readable`'s loop; see
+/// [`add_control_flow_scope`]. A variable named `Iteration` or `Param`,
+/// which validation rejects, is not seeded, so `Loop.Iteration` stays an
+/// `int` and `Loop.Param` the loop parameters.
 fn seed_loop(
     symtab: &mut SymbolTable,
-    l: &StepLoop,
+    readable: ReadableLoop<'_>,
     scope: StepsFieldScope,
 ) -> Result<(), openjd_expr::symbol_table::SymbolTableError> {
+    let l = readable.l;
     let mut seed = |key: String, ty: ExprType| {
         if symtab.contains(&key) {
             Ok(())
@@ -577,10 +661,24 @@ fn seed_loop(
             symtab.set(&key, ExprValue::unresolved(ty))
         }
     };
+    for tp in l
+        .parameter_space
+        .iter()
+        .flat_map(|ps| &ps.task_parameter_definitions)
+    {
+        let ty = task_param_type(tp);
+        if !(ty == ExprType::PATH && scope == StepsFieldScope::Template) {
+            seed(format!("Loop.Param.{}", tp.name()), ty.clone())?;
+        }
+        seed(format!("RawLoop.Param.{}", tp.name()), ty)?;
+    }
+    if readable.params_only {
+        return Ok(());
+    }
     seed("Loop.Iteration".to_string(), ExprType::INT)?;
     for var in l.variables() {
         let name = var.name();
-        if name == "Iteration" {
+        if name == "Iteration" || name == "Param" {
             continue;
         }
         let ty = var.job_param_type();
@@ -837,10 +935,18 @@ fn steps_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
             };
             (found, "RawOutput")
         }
-        ("TaskParam" | "TaskRawParam", Producer::Loop(_)) => {
-            return Some(format!(
-                "'{sym}': '{p}' is a loop, which has no Task parameters. Declare a loop output and read Steps.{p}.Output.<Name> instead."
-            ));
+        ("TaskParam" | "TaskRawParam", Producer::Loop(l)) => {
+            if l.parameter_space.is_none() {
+                return Some(format!(
+                    "'{sym}': '{p}' is a loop without a parameterSpace, so it has no loop parameters. Declare a loop output and read Steps.{p}.Output.<Name> instead."
+                ));
+            }
+            let Some(found) = loop_task_param_symbol(l, name) else {
+                return Some(format!(
+                    "'{sym}': loop '{p}' has no loop parameter '{name}' in its parameterSpace."
+                ));
+            };
+            (found, "TaskRawParam")
         }
         ("TaskParam" | "TaskRawParam", Producer::Step(step)) => {
             if step.parameter_space.is_none() {
@@ -874,12 +980,18 @@ fn steps_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
 
 /// Explain a `Loop.*` or `RawLoop.*` symbol that is not available (RFC 0013
 /// §The `Loop.*` scope, §Validation item 8). The checks, in order: the field
-/// may read a loop's symbols; the reference names a variable or
-/// `Iteration`; `Iteration` is read as `Loop.Iteration`; the variable is
-/// one of the readable loop's; and a path-typed `Loop.<V>` is not read in a
-/// TEMPLATE-scope field.
+/// may read a loop's symbols; the reference names a variable, `Iteration`,
+/// or a loop parameter (`Param.<Name>`); `Iteration` is read as
+/// `Loop.Iteration`; a loop parameter is read in a loop with a
+/// `parameterSpace` that has it, and anything else in a field that reads
+/// more than the loop parameters (not an `initial`); the variable is one of
+/// the readable loop's; and a path-typed `Loop.<V>` or `Loop.Param.<N>` is
+/// not read in a TEMPLATE-scope field.
 fn loop_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
-    let Some(l) = readable_loop(ctx.jt, ctx.reader) else {
+    let parts: Vec<&str> = sym.split('.').collect();
+    let root = parts[0];
+    let is_param = parts.get(1) == Some(&"Param");
+    let Some(readable) = readable_loop(ctx.jt, ctx.reader) else {
         return Some(match ctx.reader {
             StepsReader::Loop {
                 field: LoopField::MaxIterations,
@@ -887,21 +999,63 @@ fn loop_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
             } => format!(
                 "'{sym}': Loop.* and RawLoop.* symbols are not available in a loop's maxIterations, which is known at Job creation: it may read only Param.*, RawParam.*, Job.Name, and Job.EnvNames."
             ),
+            StepsReader::Loop {
+                field: LoopField::ParameterSpace,
+                ..
+            } => format!(
+                "'{sym}': Loop.* and RawLoop.* symbols are not available in a loop's parameterSpace, which is evaluated before the loop's strands exist."
+            ),
             StepsReader::Loop { field, .. } => format!(
                 "'{sym}': Loop.* and RawLoop.* symbols are not available in a loop's {field}, which is evaluated before the loop's first iteration."
             ),
             _ => format!(
-                "'{sym}': Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values."
+                "'{sym}': Loop.* and RawLoop.* symbols are available only in the body Steps of a loop and in the loop's while, until, next, and output values, and Loop.Param.* and RawLoop.Param.* also in the initials of a loop with a parameterSpace."
             ),
         });
     };
-    let parts: Vec<&str> = sym.split('.').collect();
-    let root = parts[0];
+    let l = readable.l;
     let Some(&name) = parts.get(1) else {
         return Some(format!(
-            "'{sym}' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, or Loop.Iteration."
+            "'{sym}' is not a complete reference; expected Loop.<VarName>, RawLoop.<VarName>, Loop.Iteration, Loop.Param.<ParamName>, or RawLoop.Param.<ParamName>."
         ));
     };
+    if is_param {
+        let Some(&param) = parts.get(2) else {
+            return Some(format!(
+                "'{sym}' is not a complete reference; expected {root}.Param.<ParamName>."
+            ));
+        };
+        let Some(ps) = &l.parameter_space else {
+            return Some(format!(
+                "'{sym}': loop '{}' has no parameterSpace, so it has no loop parameters to read as Loop.Param.* or RawLoop.Param.*.",
+                l.name
+            ));
+        };
+        let Some(tp) = ps
+            .task_parameter_definitions
+            .iter()
+            .find(|tp| tp.name() == param)
+        else {
+            return Some(format!(
+                "'{sym}': loop '{}' has no loop parameter '{param}' in its parameterSpace.",
+                l.name
+            ));
+        };
+        if root == "Loop"
+            && matches!(tp, TaskParameterDefinition::PATH(_))
+            && ctx.scope == StepsFieldScope::Template
+        {
+            return Some(format!(
+                "'Loop.Param.{param}' has a path type, so it is available only in fields resolved on the worker host. Use RawLoop.Param.{param} here."
+            ));
+        }
+        return None;
+    }
+    if readable.params_only {
+        return Some(format!(
+            "'{sym}': in a loop with a parameterSpace, an initial may read only the strand's Loop.Param.* and RawLoop.Param.* of the Loop.* and RawLoop.* symbols: it is evaluated before the loop's first iteration."
+        ));
+    }
     if name == "Iteration" {
         return (root == "RawLoop")
             .then(|| format!("'{sym}': Loop.Iteration has no RawLoop form; use Loop.Iteration."));

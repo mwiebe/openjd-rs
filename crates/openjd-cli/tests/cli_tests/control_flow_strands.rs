@@ -1,0 +1,491 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `CONTROL_FLOW` loop strands (RFC 0013 §Strands) through `openjd run` and
+//! `openjd summary`: the order the simulator runs strands in (every strand
+//! with zero iterations first, then the others in parameter-space iteration
+//! order, each to its end), how it names their body Step instances, what it
+//! reports, and what a failed or blocked strand does to the rest. See
+//! `specs/cli/run.md` § Loops, Strands.
+
+use super::*;
+use std::io::Write;
+use tempfile::NamedTempFile;
+
+fn write(content: &str) -> NamedTempFile {
+    let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+    f.write_all(content.as_bytes()).unwrap();
+    f
+}
+
+/// The log lines, without their timestamps.
+fn lines(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .map(|l| l.split_once('\t').map_or(l, |(_, rest)| rest))
+        .collect()
+}
+
+/// Assert that `needles` are log lines of `stdout`, in this order.
+#[track_caller]
+fn assert_lines_in_order(stdout: &str, needles: &[&str]) {
+    let lines = lines(stdout);
+    let mut at = 0;
+    for needle in needles {
+        match lines[at..].iter().position(|l| l == needle) {
+            Some(i) => at += i + 1,
+            None => panic!("expected line {needle:?} (in order {needles:?}) in:\n{stdout}"),
+        }
+    }
+}
+
+fn has(stdout: &str, line: &str) -> bool {
+    lines(stdout).contains(&line)
+}
+
+/// The JSON result after the log.
+fn json(stdout: &str) -> serde_json::Value {
+    let start = stdout.find("{\n").expect("JSON result");
+    serde_json::from_str(&stdout[start..]).unwrap()
+}
+
+/// A loop `L` over `T` in `range` (a `while` loop whose strands each run
+/// `T` iterations), whose body Step `W` prints `W_<T>_<N>` and reports
+/// `X = 10 * T + N`, with an `APPEND` output of `X`; then `C`, which reads
+/// the loop's lists, and a job output over them. `body` is more lines of
+/// `W`.
+fn strands(range: &str, body: &str) -> String {
+    format!(
+        r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Strands
+jobOutputDefinitions:
+- name: Total
+  type: INT
+  value: "{{{{sum([len(h) for h in Steps.L.Output.H])}}}}"
+steps:
+- name: L
+  parameterSpace:
+    taskParameterDefinitions:
+    - {{name: T, type: INT, range: {range}}}
+  loop:
+    while: "Loop.Iteration < Loop.Param.T"
+    maxIterations: 5
+    steps:
+    - name: W
+      outputVariables: [{{name: X, type: INT}}]
+{body}      script:
+        actions:
+          onRun:
+            command: printf
+            args: ["%s\\n%s\\n", "W_{{{{Loop.Param.T}}}}_{{{{Loop.Iteration}}}}", "openjd_output_var: X={{{{10 * Loop.Param.T + Loop.Iteration}}}}"]
+  outputVariables:
+  - {{name: H, type: "LIST[INT]", collect: APPEND, value: "{{{{Steps.W.Output.X}}}}"}}
+- name: C
+  dependencies: [{{dependsOn: L}}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["C_{{{{Steps.L.TaskParam.T}}}}_{{{{Steps.L.Output.H}}}}"]
+"#
+    )
+}
+
+/// Every strand with zero iterations ends first, whatever its place in the
+/// space, then the other strands run one after another in parameter-space
+/// order, each to its end; the instances are named by their strand, and the
+/// loop's outputs are lists over the strands in parameter-space order.
+#[test]
+fn zero_iteration_strands_end_first_then_strands_run_in_order() {
+    let job = write(&strands("[2, 0, 1]", ""));
+    let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Loop 'L' strand [T=0] ended after 0 iterations (the first while is false)",
+            "Running loop 'L'",
+            "Loop 'L' strand [T=2] iteration 0",
+            "Running step 'L[T=2][0].W'",
+            "W_2_0",
+            "Loop 'L' strand [T=2] iteration 0 outputs: H = 20",
+            "Loop 'L' strand [T=2] iteration 1",
+            "Running step 'L[T=2][1].W'",
+            "Loop 'L' strand [T=2] ended after 2 iterations (while is false)",
+            "Loop 'L' strand [T=1] iteration 0",
+            "Running step 'L[T=1][0].W'",
+            "Loop 'L' strand [T=1] ended after 1 iteration (while is false)",
+            "Loop 'L' succeeded after 3 iterations (3 strands)",
+            "Loop 'L' outputs: H = [[20, 21], [], [10]]",
+            "Job output Total = 3",
+            "Running step 'C'",
+            "C_[2, 0, 1]_[[20, 21], [], [10]]",
+        ],
+    );
+}
+
+/// `--output json` gives the loop its strand count, and each iteration and
+/// each body Step instance its strand.
+#[test]
+fn json_output_names_each_instances_strand() {
+    let job = write(&strands("[1, 2]", ""));
+    let (code, stdout, stderr) =
+        run_cli(&["run", job.path().to_str().unwrap(), "--output", "json"]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let result = json(&stdout);
+    let steps = result["steps"].as_array().unwrap();
+    let names: Vec<&str> = steps.iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        ["L", "L[T=1][0].W", "L[T=2][0].W", "L[T=2][1].W", "C"]
+    );
+    assert_eq!(
+        steps[0],
+        serde_json::json!({
+            "name": "L", "kind": "loop", "state": "SUCCEEDED", "max_iterations": 5,
+            "strands": 2, "iterations": 3, "outputs": {"H": [[10], [20, 21]]},
+            "iteration_values": [
+                {"strand": "T=1", "iteration": 0, "variables": {}, "outputs": {"H": 10}},
+                {"strand": "T=2", "iteration": 0, "variables": {}, "outputs": {"H": 20}},
+                {"strand": "T=2", "iteration": 1, "variables": {}, "outputs": {"H": 21}},
+            ],
+        })
+    );
+    assert_eq!(
+        steps[3],
+        serde_json::json!({
+            "name": "L[T=2][1].W", "loop": "L", "strand": "T=2", "iteration": 1,
+            "state": "SUCCEEDED", "task_count": 1, "outputs": [{"X": 21}],
+        })
+    );
+    assert_eq!(result["job_outputs"], serde_json::json!({"Total": 3}));
+}
+
+/// A failure in a strand fails the loop finally: the run stops, the later
+/// strands do not start, and the loop's dependents never run.
+#[test]
+fn a_failed_strand_stops_the_run() {
+    let template = strands("[1, 2, 1]", "").replace(
+        "command: printf\n",
+        "command: \"{{'false' if Loop.Param.T == 2 else 'printf'}}\"\n",
+    );
+    let job = write(&template);
+    let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+    assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Running step 'L[T=1][0].W'",
+            "Running step 'L[T=2][0].W'",
+            "Loop 'L' failed: its body Step instance 'L[T=2][0].W' failed",
+        ],
+    );
+    assert!(!has(&stdout, "Running step 'L[T=1][1].W'"), "{stdout}");
+    assert!(!has(&stdout, "Running step 'C'"), "{stdout}");
+    assert_eq!(
+        lines(&stdout)
+            .iter()
+            .filter(|l| l.starts_with("Running step 'L[T=1]"))
+            .count(),
+        1,
+        "{stdout}"
+    );
+}
+
+/// With `--maximum-tasks`, a strand whose body Step instance did not run all
+/// of its Tasks is blocked; the run goes on to the later strands, then
+/// reports the loop blocked by that strand's instance, with its dependents
+/// blocked behind it.
+#[test]
+fn a_blocked_strand_lets_the_later_strands_run() {
+    let template = strands(
+        "[1, 2]",
+        "      parameterSpace:\n        taskParameterDefinitions:\n        - {name: K, type: INT, range: \"{{range(Loop.Param.T)}}\"}\n",
+    )
+    .replace(
+        "outputVariables: [{name: X, type: INT}]",
+        "outputVariables: []",
+    )
+    .replace(
+        ", \"openjd_output_var: X={{10 * Loop.Param.T + Loop.Iteration}}\"",
+        ", \"\"",
+    )
+    .replace(
+        "value: \"{{Steps.W.Output.X}}\"",
+        "value: \"{{Loop.Iteration}}\"",
+    )
+    .replace("      outputVariables: []\n", "");
+    let job = write(&template);
+    let (code, stdout, stderr) =
+        run_cli(&["run", job.path().to_str().unwrap(), "--maximum-tasks", "1"]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Running step 'L[T=1][0].W'",
+            "Loop 'L' strand [T=1] ended after 1 iteration (while is false)",
+            "Running step 'L[T=2][0].W'",
+            "Loop 'L' strand [T=2] is blocked: its body Step instance 'L[T=2][0].W' did not run all of its Tasks, so iteration 0 never completes",
+            "Loop 'L' is blocked: its body Step instance 'L[T=2][0].W' did not run all of its Tasks, so iteration 0 never completes",
+        ],
+    );
+    assert!(!has(&stdout, "Running step 'C'"), "{stdout}");
+}
+
+/// `openjd summary` shows a loop's parameters and, once known, its strand
+/// count.
+#[test]
+fn summary_shows_loop_parameters_and_strands() {
+    let job = write(&strands("[1, 2, 3]", ""));
+    let (code, stdout, stderr) = run_cli(&["summary", job.path().to_str().unwrap()]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stdout.contains(
+            "  Loop parameters (one strand per combination):\n    - T (INT)\n  Strands: 3\n"
+        ),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        "summary",
+        job.path().to_str().unwrap(),
+        "--step",
+        "L",
+        "--output",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        result["loop_parameters"],
+        serde_json::json!([{"name": "T", "type": "INT"}])
+    );
+    assert_eq!(result["strands"], 3);
+}
+
+/// A loop whose space reads a dependency reports its strands once they are
+/// known, and a consumer that reads its `TaskParam` binds from them.
+#[test]
+fn strands_from_a_dependency_are_reported_when_known() {
+    let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Strands
+steps:
+- name: P
+  outputVariables: [{name: Count, type: INT}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["openjd_output_var: Count=2"]
+- name: L
+  dependencies: [{dependsOn: P}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: I, type: INT, range: "{{range(Steps.P.Output.Count)}}"}
+  loop:
+    until: "true"
+    maxIterations: 5
+    steps:
+    - name: W
+      script:
+        actions:
+          onRun:
+            command: echo
+            args: ["W_{{Loop.Param.I}}"]
+- name: C
+  dependencies: [{dependsOn: L}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: K, type: INT, range: "{{Steps.L.TaskParam.I}}"}
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["C_{{Task.Param.K}}"]
+"#;
+    let job = write(template);
+    let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Loop 'L' is pending inputs:",
+            "  Strands: determined at run time from Steps.P.Output.Count",
+            "Running step 'P'",
+            "Loop 'L': strands known (2 strands)",
+            "Loop 'L' is ready",
+            "Step 'C': Tasks known (2 tasks)",
+            "Running step 'L[I=0][0].W'",
+            "Running step 'L[I=1][0].W'",
+            "Running step 'C'",
+            "C_0",
+            "C_1",
+        ],
+    );
+}
+
+/// `--step-inputs` gives a consumer a loop's outputs as lists over its
+/// strands; its `TaskParam` comes from its parameterSpace when its strands
+/// are known at Job creation, so a key for it is refused.
+#[test]
+fn step_inputs_give_a_strand_loops_outputs_as_lists_over_its_strands() {
+    let job = write(&strands("[1, 2]", ""));
+    let path = job.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "C",
+        "--step-inputs",
+        r#"{"Steps.L.Output.H": [[7], [8, 9]]}"#,
+    ]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_lines_in_order(&stdout, &["Running step 'C'", "C_[1, 2]_[[7], [8, 9]]"]);
+    let (code, _, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "C",
+        "--step-inputs",
+        r#"{"Steps.L.Output.H": [[7], [8, 9]], "Steps.L.TaskParam.T": [1, 2]}"#,
+    ]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("--step-inputs: the strands of Loop 'L' are known at Job creation, so 'Steps.L.TaskParam.T' comes from its parameterSpace; remove it."),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "C",
+        "--step-inputs",
+        r#"{"Steps.L.Output.H": [7, 8]}"#,
+    ]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("Steps.L.Output.H"), "{stderr}");
+    let (code, _, stderr) = run_cli(&[
+        "run",
+        path,
+        "--step",
+        "C",
+        "--step-inputs",
+        r#"{"Steps.L.Output.H": [[7]]}"#,
+    ]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("Steps.L.Output.H: the loop has 2 strands, but 1 value was given"),
+        "{stderr}"
+    );
+}
+
+/// What a loop bound at run time reports: `strands known` once, for a loop
+/// with a `parameterSpace` only, and how many of its strands have zero
+/// iterations, only when some do; a loop without a `parameterSpace` reports
+/// neither, and its own zero-iteration line only when it has zero
+/// iterations.
+#[test]
+fn a_loop_bound_at_run_time_reports_its_strands_once() {
+    let template = |space: &str, range: &str| {
+        format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: Strands
+steps:
+- name: P
+  outputVariables: [{{name: Count, type: INT}}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["openjd_output_var: Count=2"]
+- name: Q
+  dependencies: [{{dependsOn: P}}]
+  outputVariables: [{{name: Count, type: INT}}]
+  script:
+    actions:
+      onRun:
+        command: echo
+        args: ["openjd_output_var: Count=1"]
+- name: L
+  dependencies: [{{dependsOn: P}}, {{dependsOn: Q}}]
+{space}  loop:
+    variables:
+    - {{name: V, type: INT, initial: "{{{{Steps.Q.Output.Count}}}}", next: "{{{{Loop.V}}}}"}}
+    while: "Loop.Iteration < {range}"
+    maxIterations: 5
+    steps:
+    - name: W
+      script:
+        actions:
+          onRun:
+            command: echo
+            args: ["W"]
+"#
+        )
+    };
+    let count = |stdout: &str, line: &str| lines(stdout).iter().filter(|l| **l == line).count();
+    let strands =
+        "  parameterSpace:\n    taskParameterDefinitions:\n    - {name: I, type: INT, range: \"{{range(Steps.P.Output.Count)}}\"}\n";
+    // One of two strands has zero iterations.
+    let job = write(&template(strands, "Loop.Param.I"));
+    let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        count(&stdout, "Loop 'L': strands known (2 strands)"),
+        1,
+        "{stdout}"
+    );
+    assert_lines_in_order(
+        &stdout,
+        &[
+            "Loop 'L': strands known (2 strands)",
+            "Loop 'L': the first while is false in 1 of its 2 strands, so they have 0 iterations",
+            "Loop 'L' is ready",
+        ],
+    );
+    assert!(
+        !has(
+            &stdout,
+            "Loop 'L': the first while is false, so it has 0 iterations"
+        ),
+        "{stdout}"
+    );
+    // No strand has zero iterations.
+    let job = write(&template(strands, "Loop.Param.I + 1"));
+    let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        count(&stdout, "Loop 'L': strands known (2 strands)"),
+        1,
+        "{stdout}"
+    );
+    assert!(
+        !lines(&stdout)
+            .iter()
+            .any(|l| l.starts_with("Loop 'L': the first while is false")),
+        "{stdout}"
+    );
+    // Without a parameterSpace: no strands line, and the zero-iteration
+    // line only when its first while is false.
+    for (range, zero) in [("1", false), ("0", true)] {
+        let job = write(&template("", range));
+        let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            !lines(&stdout).iter().any(|l| l.contains("strands known")),
+            "{stdout}"
+        );
+        assert_eq!(
+            has(
+                &stdout,
+                "Loop 'L': the first while is false, so it has 0 iterations"
+            ),
+            zero,
+            "{stdout}"
+        );
+        assert!(has(&stdout, "Loop 'L' is ready"), "{stdout}");
+    }
+}

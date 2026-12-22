@@ -172,7 +172,8 @@ worker, referencing only the job-creation-stage symbols carried in `resolved_sym
 
 Contents include `RawParam.*`, non-PATH `Param.*` values, `Job.Name`, `Job.EnvNames`
 (ENV_PARAMS), `Step.Name`, and let bindings, and for a loop body Step instance (RFC 0013) the
-`Loop.*` values it reads, with a path-typed loop variable stored only as `RawLoop.<V>`. PATH-typed `Param.*` entries and any `apply_path_mapping` results are excluded
+`Loop.*` values it reads, with a path-typed loop variable stored only as `RawLoop.<V>` and
+a `PATH` loop parameter only as `RawLoop.Param.<N>`. PATH-typed `Param.*` entries and any `apply_path_mapping` results are excluded
 because path mapping rules aren't available until session time. The session layers these
 plus `Session.*` and `Task.*` values on top at runtime, and builds no other job-scope symbol, so
 the symbol table is required: job creation writes it for every Step, and a `Step` whose
@@ -471,7 +472,8 @@ them waits in its `PendingBinding` and moves into the Step's fields when it is b
 script, Step Environments, dependencies, and outputs are filled in as for a bound Step. A
 `Skipped` Step has the same three fields `None` for good, and zero Tasks. `path_inputs` is
 recorded by `attach_step_inputs` for `Steps.*` values, and, for a loop body Step instance,
-by the model when the instance is bound, for its `RawLoop.*` values.
+by the model when the instance is bound, for its `RawLoop.*` values (its loop variables'
+and its strand's `PATH` loop parameters).
 
 `GroupState::Waiting::on` lists the group's own inputs (`Steps.<Step>.<Member>.<Name>`)
 that are not concrete, not counting the enablement group's inputs, which every other group
@@ -834,6 +836,7 @@ pub struct Loop {
     pub entry_index: usize,                    // its index in the template's `steps`
     pub dependencies: Option<Vec<StepDependency>>,
     pub condition: LoopCondition,              // While or Until
+    pub has_parameter_space: bool,             // one strand per combination; not serialized when false
     pub variables: Vec<OutputVariable>,        // name, type, constraints
     pub output_variables: Vec<OutputVariable>, // name, type, collect, unit, constraints
     pub body: Vec<String>,                     // body Step names, in body order
@@ -842,9 +845,15 @@ pub struct Loop {
 }
 
 pub enum LoopBinding {
-    Bound(BoundLoop),                  // { max_iterations: u32, start: LoopStart }
-    PendingInputs(PendingLoopBinding), // { enablement, bound, start: GroupState<..>, producers }
+    Bound(BoundLoop),
+    PendingInputs(PendingLoopBinding), // { enablement, bound, strand_enumeration, start, producers }
     Skipped,
+}
+
+pub struct BoundLoop {
+    pub max_iterations: u32,
+    pub parameter_space: Option<StepParameterSpace>, // the strands; None without a parameterSpace
+    pub strands: Vec<LoopStart>,                     // one per strand, by position
 }
 
 pub struct LoopStart {
@@ -854,12 +863,20 @@ pub struct LoopStart {
 ```
 
 `LoopBinding` mirrors [`StepBinding`](#control_flow-fields-rfc-0011-rfc-0012), with the
-groups of RFC 0013 §Loop binding: enablement (`enableIf`), bound (`maxIterations`), and
-start (each `initial`, then the first `while`). A bound loop whose `first_while` is
-`Some(false)` has zero iterations (`BoundLoop::has_iterations`). The body Step templates
+groups of RFC 0013 §Loop binding: enablement (`enableIf`), bound (`maxIterations`), strand
+enumeration (the `parameterSpace`; `PendingLoopBinding::strand_enumeration` is
+`Known(None)` for a loop without one), and start (each `initial`, then the first `while`, for
+each strand: `PendingLoopBinding::start` is a `GroupState<Vec<LoopStart>>`). A loop without a
+`parameterSpace` has one strand. A strand whose `first_while` is `Some(false)` has zero
+iterations (`LoopStart::has_iterations`). `BoundLoop::strand_count()` and
+`strand_parameters(s)` give the strands and one's loop parameter values, and
+`Loop::strands_known()` the strand enumeration result once known, bound or pending. The body Step templates
 and the loop's format strings stay in the `JobTemplate`, which the loop functions take.
 Each loop output's declaration is an `OutputVariable` whose `collect` is `LAST` or
 `APPEND`; a loop variable's has the default `collect`, which means nothing for it.
+
+Each loop output's consumer type is `Loop::output_expr_type`: the declared type, or for a
+loop with a `parameterSpace` a list over the strands of it.
 
 `Loop`, `LoopBinding`, `BoundLoop`, `LoopStart`, and `PendingLoopBinding` implement `Debug`,
 `Clone`, `PartialEq`, `Hash`, and `Serialize` (`LoopStart`'s `Hash` is written by hand, over
@@ -871,12 +888,14 @@ values are `ExprValue`s (as for `JobOutput`). `LoopBinding` is internally tagged
 {"name": "L", "entryIndex": 0, "condition": "UNTIL",
  "variables": [{"name": "N", "type": "INT"}], "body": ["W"],
  "binding": {"state": "BOUND", "maxIterations": 4,
-             "start": {"initial": {"N": {"Int": 2}}}}}
+             "strands": [{"initial": {"N": {"Int": 2}}}]}}
 ```
 
-Loop values take the `ExprValue` serde form that `JobParameter.value` uses. The working values a caller
-keeps while a loop runs (`LoopProgress`, `LoopIteration`, `BoundaryOutcome`,
-`LoopResult`, `LoopError`) are not parts of a Job.
+A loop with a `parameterSpace` also has `"hasParameterSpace": true`, and its bound binding
+its `"parameterSpace"`, serialized as a Step's is. Loop values take the `ExprValue` serde
+form that `JobParameter.value` uses. The working values a caller keeps while a loop runs
+(`LoopProgress`, `LoopIteration`, `BoundaryOutcome`, `LoopResult`, `LoopStrandResults`,
+`LoopError`) are not parts of a Job.
 
 ### StepDependency
 

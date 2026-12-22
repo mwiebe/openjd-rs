@@ -20,6 +20,7 @@ use super::expr_field::ExprField;
 use super::output_variables::{LoopOutputVariableDefinition, LoopVariableDefinition};
 use super::step::{StepDependency, StepTemplate};
 use super::task_parameters::IntOrFormatString;
+use super::task_parameters::StepParameterSpaceDefinition;
 use crate::error::PathElement;
 
 /// One entry of a Job Template's `steps` list (RFC 0013 §Job Template):
@@ -91,8 +92,7 @@ impl<'de> Deserialize<'de> for StepEntry {
 
 /// The end of serde's unknown-field message for a `<StepLoop>`: the fields
 /// it expects.
-const STEP_LOOP_FIELDS: &str =
-    "expected one of `name`, `description`, `enableIf`, `dependencies`, `loop`, `outputVariables`";
+const STEP_LOOP_FIELDS: &str = "expected one of `name`, `description`, `enableIf`, `dependencies`, `parameterSpace`, `loop`, `outputVariables`";
 
 /// Whether a `steps` element is a loop: a mapping with a `loop` key.
 fn has_loop_key(value: &serde_json::Value) -> bool {
@@ -155,8 +155,9 @@ impl StepEntry {
 ///
 /// A loop is a node of the step graph, with a name, `dependencies`, and an
 /// optional `enableIf`, and has no Tasks of its own: its work is the Tasks of
-/// its body's Steps, run once per iteration. It has no `script`,
-/// `parameterSpace`, `hostRequirements`, `stepEnvironments`, or `let`, which
+/// its body's Steps, run once per iteration. With a `parameterSpace` it runs
+/// one strand of iterations per combination (RFC 0013 §Strands). It has no
+/// `script`, `hostRequirements`, `stepEnvironments`, or `let`, which
 /// `deny_unknown_fields` rejects.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -172,6 +173,11 @@ pub struct StepLoop {
     pub enable_if: Option<ExprField>,
     /// The top-level Steps and loops the loop depends on.
     pub dependencies: Option<Vec<StepDependency>>,
+    /// The loop's strands (RFC 0013 §`<StepLoop>` item 5): one strand per
+    /// combination, read as `Loop.Param.<Name>`. It has the schema of a
+    /// Step's `parameterSpace`; template validation rejects a `CHUNK[INT]`
+    /// Task parameter. Without it the loop has one strand.
+    pub parameter_space: Option<StepParameterSpaceDefinition>,
     /// The loop's variables, condition, bound, and body.
     #[serde(rename = "loop")]
     pub loop_definition: LoopDefinition,
