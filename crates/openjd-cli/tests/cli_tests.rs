@@ -15338,7 +15338,17 @@ environment:
         use std::io::BufRead;
         use std::os::unix::process::CommandExt;
         let started = std::time::Instant::now();
-        let mut child = cli_command(&["run", template.to_str().unwrap()])
+        let mut command = cli_command(&["run", template.to_str().unwrap()]);
+        // The run's token (`orphans`), read before the run starts, so the
+        // time limit below can end what the run started after the run is
+        // reaped.
+        let token = command
+            .get_envs()
+            .find(|(k, _)| *k == super::orphans::TOKEN_VAR)
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
+        #[cfg(not(target_os = "linux"))]
+        let _ = &token;
+        let mut child = command
             .process_group(0)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -15367,15 +15377,20 @@ environment:
                 break status.code();
             }
             if started.elapsed() > limit {
-                // `kill_tree` ends the openjd and, on Linux, the daemon and
-                // the Task it started in process groups of their own; the
-                // group kill ends what is left of the group this test
-                // created for its own child.
-                let pid = child.id();
-                kill_tree(&mut child);
+                // The group is the one this test created for its own child,
+                // killed before the child is reaped, so its id is not yet
+                // free for reuse. Then, on Linux, every process the run
+                // started carrying its token, such as the daemon and the
+                // Task in process groups of their own, as `kill_tree` ends
+                // them.
                 let _ = std::process::Command::new("kill")
-                    .args(["-KILL", "--", &format!("-{pid}")])
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
                     .status();
+                let _ = child.wait();
+                #[cfg(target_os = "linux")]
+                if let Some(token) = &token {
+                    super::orphans::kill_marked(super::orphans::TOKEN_VAR, token);
+                }
                 break None;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
