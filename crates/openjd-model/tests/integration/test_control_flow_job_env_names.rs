@@ -158,7 +158,6 @@ fn a_pending_steps_fields_read_job_env_names_at_step_input_binding() {
     let symtab = attach_step_inputs(&advanced, &inputs)
         .unwrap()
         .resolved_symtab
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.get_value("n"), Some(&ExprValue::Int(3)));

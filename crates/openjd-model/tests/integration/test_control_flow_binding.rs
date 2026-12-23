@@ -1023,8 +1023,6 @@ fn attach_step_inputs_stores_what_the_script_and_environments_read() {
     let attached = attach_step_inputs(c, &attach_inputs(&job)).unwrap();
     let symtab = attached
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -1164,8 +1162,6 @@ fn attach_step_inputs_falls_back_to_a_path_task_params_raw_twin() {
     let attached = attach_step_inputs(step(&job, "C"), &inputs).unwrap();
     let symtab = attached
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -1201,12 +1197,7 @@ fn reattaching_replaces_a_path_input_that_is_no_longer_a_path() {
     }
     let again = attach_step_inputs(&attached, &inputs).unwrap();
     assert_eq!(again.path_inputs, vec![]);
-    let symtab = again
-        .resolved_symtab
-        .as_ref()
-        .unwrap()
-        .to_symtab(PathFormat::Posix)
-        .unwrap();
+    let symtab = again.resolved_symtab.to_symtab(PathFormat::Posix).unwrap();
     let steps: Vec<String> = symtab
         .all_paths("")
         .into_iter()
@@ -1665,12 +1656,7 @@ fn attach_step_inputs_keeps_the_other_resolved_values() {
     );
     let job = Fixture::new(&template, &[]).job();
     let c = step(&job, "C");
-    let before = c
-        .resolved_symtab
-        .as_ref()
-        .unwrap()
-        .to_symtab(PathFormat::Posix)
-        .unwrap();
+    let before = c.resolved_symtab.to_symtab(PathFormat::Posix).unwrap();
     let mut inputs = StepInputs::new();
     succeeded(
         &mut inputs,
@@ -1681,8 +1667,6 @@ fn attach_step_inputs_keeps_the_other_resolved_values() {
     let attached = attach_step_inputs(c, &inputs).unwrap();
     let after = attached
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     let paths = before.all_paths("");
@@ -1836,8 +1820,6 @@ fn attach_step_inputs_stores_path_values_as_strings() {
     let attached = attach_step_inputs(step(&job, "C"), &attach_inputs(&job)).unwrap();
     let symtab = attached
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     // `ExprValue::String` and `ExprValue::Path` compare equal, so compare types.

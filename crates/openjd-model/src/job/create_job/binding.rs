@@ -863,7 +863,7 @@ pub(super) fn bind_step(
         (GroupState::Known(space), GroupState::Known(hr), GroupState::Known(())) => {
             step.parameter_space = space;
             step.host_requirements = hr;
-            step.resolved_symtab = Some(instantiate::resolved_step_symtab(&step, st, &step_symtab));
+            step.resolved_symtab = instantiate::resolved_step_symtab(&step, st, &step_symtab);
             if let Some(layer) = &site.loop_layer {
                 // A body Step instance's `Loop.*` path values; an error
                 // here is internal, and keeps nothing.
@@ -1795,17 +1795,16 @@ pub fn attach_step_inputs(step: &job::Step, inputs: &StepInputs) -> Result<job::
     // `path_inputs` record, comes from this call's `inputs`, so attaching
     // again with other inputs leaves nothing of the earlier ones behind.
     let mut symtab = SymbolTable::new();
-    if let Some(s) = &step.resolved_symtab {
-        let full = s
-            .to_symtab(PathFormat::Posix)
-            .map_err(ModelError::DecodeValidation)?;
-        for path in full.all_paths("") {
-            if path.starts_with("Steps.") {
-                continue;
-            }
-            if let Some(v) = full.get_value(&path) {
-                symtab.set(&path, v.clone())?;
-            }
+    let full = step
+        .resolved_symtab
+        .to_symtab(PathFormat::Posix)
+        .map_err(ModelError::DecodeValidation)?;
+    for path in full.all_paths("") {
+        if path.starts_with("Steps.") {
+            continue;
+        }
+        if let Some(v) = full.get_value(&path) {
+            symtab.set(&path, v.clone())?;
         }
     }
     let mut path_inputs: std::collections::BTreeMap<String, job::PathInput> = step
@@ -1849,7 +1848,7 @@ pub fn attach_step_inputs(step: &job::Step, inputs: &StepInputs) -> Result<job::
         symtab.set(&stored, value)?;
     }
     let mut attached = step.clone();
-    attached.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&symtab));
+    attached.resolved_symtab = openjd_expr::SerializedSymbolTable::from_symtab(&symtab);
     attached.path_inputs = path_inputs.into_values().collect();
     Ok(attached)
 }

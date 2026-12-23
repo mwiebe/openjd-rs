@@ -193,18 +193,16 @@ impl LoopLayer<'_> {
         if stored.is_empty() {
             return Ok(());
         }
-        let mut symtab = match &step.resolved_symtab {
-            Some(s) => s
-                .to_symtab(PathFormat::Posix)
-                .map_err(ModelError::DecodeValidation)?,
-            None => SymbolTable::new(),
-        };
+        let mut symtab = step
+            .resolved_symtab
+            .to_symtab(PathFormat::Posix)
+            .map_err(ModelError::DecodeValidation)?;
         for (symbol, strings, ty) in stored {
             symtab.set(&symbol, strings)?;
             step.path_inputs.retain(|p| p.symbol != symbol);
             step.path_inputs.push(job::PathInput { symbol, ty });
         }
-        step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&symtab));
+        step.resolved_symtab = openjd_expr::SerializedSymbolTable::from_symtab(&symtab);
         Ok(())
     }
 }

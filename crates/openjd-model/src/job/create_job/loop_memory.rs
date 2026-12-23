@@ -194,7 +194,9 @@ pub(super) fn table_len(table: &SerializedSymbolTable) -> usize {
 
 /// The memory body Step instances' resolved symbol tables take. A table
 /// holds every value its Step's fields read, its Step Environments' too
-/// (they have no table of their own): `Loop.*` and `RawLoop.*` values,
+/// (their own tables hold only what was known at Job creation, and a
+/// `CONTROL_FLOW` caller enters them with the Step's): `Loop.*` and
+/// `RawLoop.*` values,
 /// `Param.*` values, and the values of its step-level `let` bindings,
 /// however they were computed.
 #[derive(Default)]
@@ -210,7 +212,7 @@ pub(super) struct Tables {
 impl Tables {
     /// Add body Step instance `step`.
     pub(super) fn add(&mut self, step: &job::Step) {
-        let own = step.resolved_symtab.as_ref().map_or(0, table_len);
+        let own = table_len(&step.resolved_symtab);
         let environments = step.step_environments.as_ref().map_or(0, Vec::len);
         self.stored = self.stored.saturating_add(own);
         let copies = RUNNING_COPIES.saturating_add(ENVIRONMENT_COPIES.saturating_mul(environments));
@@ -544,14 +546,14 @@ mod tests {
         assert_eq!(json_heap(&object(12)), 3 * OBJECT_NODE + 12 * 32);
     }
 
-    fn step(own: Option<serde_json::Value>, environments: usize) -> job::Step {
+    fn step(own: serde_json::Value, environments: usize) -> job::Step {
         let template: crate::template::StepTemplate = serde_json::from_value(serde_json::json!({
             "name": "S",
             "script": {"actions": {"onRun": {"command": "echo"}}}
         }))
         .unwrap();
         let mut step = super::super::instantiate::step_shell(&template).unwrap();
-        step.resolved_symtab = own.map(table);
+        step.resolved_symtab = table(own);
         let env: crate::template::Environment = serde_json::from_value(serde_json::json!({
             "name": "E",
             "variables": {"X": "1"}
@@ -570,18 +572,16 @@ mod tests {
         use serde_json::json;
         let mut tables = Tables::default();
         assert_eq!(tables.len(), 0);
-        // A Step with no table holds nothing.
-        tables.add(&step(None, 0));
-        assert_eq!(tables.len(), 0);
-        tables.add(&step(Some(json!([])), 0));
+        // Every Step has a table: an empty one holds its slot.
+        tables.add(&step(json!([]), 0));
         assert_eq!(tables.len(), 64 + 7 * 64);
         // The Step's table is held twice more for each Step Environment
         // while the Task runs.
         let big_len = 64 + 208;
-        tables.add(&step(Some(json!([null, true, 1])), 2));
+        tables.add(&step(json!([null, true, 1]), 2));
         assert_eq!(tables.len(), 64 + big_len + big_len * (7 + 2 * 2));
         // A smaller instance adds only its one copy.
-        tables.add(&step(Some(json!([])), 0));
+        tables.add(&step(json!([]), 0));
         assert_eq!(tables.len(), 2 * 64 + big_len + big_len * (7 + 2 * 2));
     }
 

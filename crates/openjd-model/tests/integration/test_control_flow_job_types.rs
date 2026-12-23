@@ -507,7 +507,10 @@ fn check_element_on_a_scalar_output_is_an_error() {
 // Serde: the new job::Step fields and their defaults
 // ══════════════════════════════════════════════════════════════
 
-const STEP_JSON: &str = r#"{"name":"S","script":{"actions":{"onRun":{"command":"echo"}}}}"#;
+/// A Step as serialized before `CONTROL_FLOW`, with the `resolvedSymTab`
+/// every Step has.
+const STEP_JSON: &str =
+    r#"{"name":"S","script":{"actions":{"onRun":{"command":"echo"}}},"resolvedSymTab":[]}"#;
 
 #[test]
 fn a_step_serialized_before_control_flow_deserializes_with_defaults() {
@@ -1020,7 +1023,11 @@ steps:
     assert_eq!(entered, ["SE0"]);
     assert_eq!(job.steps[2].binding, StepBinding::Skipped);
     assert_eq!(job.steps[2].parameter_space, None);
-    assert_eq!(job.steps[2].resolved_symtab, None);
+    assert!(job.steps[2]
+        .resolved_symtab
+        .as_value()
+        .as_array()
+        .is_some_and(Vec::is_empty));
     assert_eq!(job.steps[2].tasks_known(), Some(0));
     // A skipped Step has no Environment selection.
     assert_eq!(job.steps[2].environment_statuses, None);

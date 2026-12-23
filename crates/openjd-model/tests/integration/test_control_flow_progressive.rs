@@ -148,7 +148,6 @@ fn tasks_become_known_before_host_requirements() {
     assert_eq!(c.tasks_known(), Some(3));
     assert_eq!(c.host_requirements, Some(gpu_hr(1.0)));
     assert!(c.parameter_space.is_some());
-    assert!(c.resolved_symtab.is_some());
     assert_eq!(c.binding_report(), None);
 }
 
@@ -562,8 +561,6 @@ fn a_step_with_a_let_read_only_by_its_script_has_its_tasks_known_at_creation() {
     // The `let` value the script reads is in its resolved table.
     let symtab = c
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::path_mapping::PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.get_value("x"), Some(&ExprValue::String("v".into())));
@@ -771,8 +768,6 @@ fn a_bound_step_has_every_let_in_its_resolved_table() {
     assert_eq!(c.binding, StepBinding::Bound);
     let symtab = c
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::path_mapping::PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.get_value("y"), Some(&ExprValue::Int(4)));
@@ -1684,7 +1679,6 @@ fn a_refused_task_param_in_a_script_or_step_environment_does_not_fail_binding() 
         let attached = openjd_model::attach_step_inputs(c, &inputs).unwrap();
         let symtab = attached
             .resolved_symtab
-            .unwrap()
             .to_symtab(openjd_expr::PathFormat::Posix)
             .unwrap();
         assert_eq!(symtab.refusal("Steps.P.TaskParam.F"), Some(why));

@@ -1659,11 +1659,18 @@ async fn a_task_given_an_environments_symbol_table_is_rejected() {
         .unwrap();
     let (_tmp, mut session) = bare_session();
     let id = session
-        .enter_environment(&a, &reused, None, None)
+        .enter_environment(&a, &reused, None, None, &Default::default())
         .await
         .unwrap();
     let err = session
-        .run_task("S", &task("{{Job.Name}}"), None, &reused, None)
+        .run_task(
+            "S",
+            &task("{{Job.Name}}"),
+            None,
+            &reused,
+            None,
+            &Default::default(),
+        )
         .await
         .expect_err("an Environment's symbol table is not a Task's");
     assert_eq!(
@@ -1676,13 +1683,27 @@ async fn a_task_given_an_environments_symbol_table_is_rejected() {
     assert_eq!(session.environments_entered(), [id]);
 
     let result = session
-        .run_task("S", &task("{{Job.Name}}"), None, &base, None)
+        .run_task(
+            "S",
+            &task("{{Job.Name}}"),
+            None,
+            &base,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(result.stdout.trim(), "J");
     for symbol in ["Env.Param.Tag", "Env.RawParam.Tag"] {
         let err = session
-            .run_task("S", &task(&format!("{{{{{symbol}}}}}")), None, &base, None)
+            .run_task(
+                "S",
+                &task(&format!("{{{{{symbol}}}}}")),
+                None,
+                &base,
+                None,
+                &Default::default(),
+            )
             .await
             .expect_err("a Task must not see an Environment parameter symbol");
         let caret = format!("{}^~~", "~".repeat(symbol.len() - 3));

@@ -1318,8 +1318,6 @@ fn a_body_step_reads_its_strands_parameters() {
     let attached = attach_step_inputs(w, &StepInputs::new()).unwrap();
     let symtab = attached
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.get_value("Loop.Param.T"), Some(&ExprValue::Int(5)));
