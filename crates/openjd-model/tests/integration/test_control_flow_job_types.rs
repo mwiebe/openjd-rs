@@ -1179,3 +1179,69 @@ fn deserialized_constraints_of_the_wrong_form_have_no_effect() {
     .unwrap();
     ov.check_constraints(&ExprValue::Int(5)).unwrap();
 }
+
+// ══════════════════════════════════════════════════════════════
+// A Step Environment's own symbol table with CONTROL_FLOW
+// ══════════════════════════════════════════════════════════════
+
+/// The same template with and without `CONTROL_FLOW`: without it, job
+/// creation writes the Step Environment its own `resolved_symtab` with the
+/// Step-scope symbols it reads (#692); with it, the Step Environment's table
+/// is empty and those symbols are in the Step's, which is what `openjd run`
+/// enters a `CONTROL_FLOW` Step Environment with. See
+/// `specs/model/job-creation.md` § create_job, "A Step Environment's own
+/// symbol table with `CONTROL_FLOW`". A follow-up that writes the Step
+/// Environment's own table changes the second half of this test.
+#[test]
+fn a_control_flow_step_environments_own_table_is_empty_and_its_steps_holds_its_symbols() {
+    let template = |extensions: &str| {
+        format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [{extensions}]
+name: J
+parameterDefinitions: [{{name: Px, type: STRING}}]
+steps:
+  - name: S
+    stepEnvironments: [{{name: SE, variables: {{V: '{{{{Param.Px}}}} {{{{Step.Name}}}}'}}}}]
+    script: {{actions: {{onRun: {{command: echo}}}}}}
+"
+        )
+    };
+    let names = |table: &openjd_expr::SerializedSymbolTable| -> Vec<String> {
+        table
+            .as_value()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let job = |extensions: &[&str]| {
+        let jt = decode_job_template(
+            yaml(&template(&extensions.join(", "))),
+            Some(extensions),
+            &CallerLimits::default(),
+        )
+        .expect("the template is valid");
+        let values: JobParameterValues = [(
+            "Px".to_string(),
+            openjd_model::JobParameterValue {
+                param_type: JobParameterType::String,
+                value: ExprValue::String("xval".into()),
+            },
+        )]
+        .into_iter()
+        .collect();
+        create_job(&jt, &[], &values, &jt.default_validation_context()).unwrap()
+    };
+    let without = job(&["EXPR", "ENV_PARAMS"]);
+    let step = &without.steps[0];
+    let env = &step.step_environments.as_ref().unwrap()[0];
+    assert_eq!(names(&env.resolved_symtab), ["Param.Px", "Step.Name"]);
+    assert_eq!(names(&step.resolved_symtab), ["Param.Px", "Step.Name"]);
+    let with = job(&["EXPR", "ENV_PARAMS", "CONTROL_FLOW"]);
+    let step = &with.steps[0];
+    let env = &step.step_environments.as_ref().unwrap()[0];
+    assert_eq!(names(&env.resolved_symtab), Vec::<String>::new());
+    assert_eq!(names(&step.resolved_symtab), ["Param.Px", "Step.Name"]);
+}

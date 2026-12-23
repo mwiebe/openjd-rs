@@ -743,20 +743,22 @@ async fn catch_task_failure(ctx: &mut RunContext, step: &Step, name: &str) -> Op
 /// fails or at an interruption.
 async fn enter_step_environments(ctx: &mut RunContext, step: &Step) {
     if let Some(step_envs) = &step.step_environments {
-        // One copy of the Step's table for all of its Step Environments.
-        let table = std::rc::Rc::new(step.resolved_symtab.clone());
+        // In a `CONTROL_FLOW` run a Step Environment's own table is empty:
+        // job creation writes none, and binding writes the Step's inputs
+        // only into the Step's table. Its Step Environments are entered with
+        // the Step's table, one copy shared between them. Otherwise each is
+        // entered with its own table, which job creation writes from the
+        // Step's scope.
+        let table = ctx
+            .control_flow
+            .then(|| std::rc::Rc::new(step.resolved_symtab.clone()));
         for env in step_envs {
             if ctx.is_stopping() {
                 break;
             }
-            // A Step Environment's own symbol table, from the Step's
-            // scope. In a `CONTROL_FLOW` run the Step's `Steps.*` and
-            // `Loop.*` inputs are bound into the Step's table, so its Step
-            // Environments are entered with that table.
-            let symtab = if ctx.control_flow {
-                table.clone()
-            } else {
-                std::rc::Rc::new(env.resolved_symtab.clone())
+            let symtab = match &table {
+                Some(table) => table.clone(),
+                None => std::rc::Rc::new(env.resolved_symtab.clone()),
             };
             ctx.enter_environment(
                 env,

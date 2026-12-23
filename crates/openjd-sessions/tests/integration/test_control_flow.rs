@@ -211,6 +211,44 @@ async fn values_are_returned_and_reported_from_stdout_and_stderr() {
     assert_eq!(reported[3].1, "E");
 }
 
+/// A background descendant that keeps stdout open after the command exits
+/// prints a newline-less `openjd_output_var` directive, a plain one and an
+/// `@` file one: the action ends at the 5 s output drain after the command's
+/// exit (openjd-rs #649), and the directive flushed at that deadline is
+/// processed as any other line, so its value is returned.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_directive_flushed_at_the_drain_deadline_after_the_command_exits_is_collected() {
+    for (directive, expected) in [
+        ("N=7", ExprValue::Int(7)),
+        ("N=@late.json", ExprValue::Int(8)),
+    ] {
+        let mut f = fixture();
+        let d = decls(N_INT);
+        let script = format!(
+            "printf 8 > late.json; \
+             (sleep 1; printf 'openjd_output_var: {directive}'; exec sleep 30) & \
+             echo $! > bg.pid; exit 0"
+        );
+        let started = Instant::now();
+        let r = f.run(&script, Some(&d)).await;
+        let elapsed = started.elapsed();
+        let pid = std::fs::read_to_string(f.wd().join("bg.pid")).unwrap();
+        // The descendant outlives the action; end it.
+        let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        assert_eq!(r.state, ActionState::Success, "{}", f.fail_message());
+        assert_eq!(
+            r.outputs,
+            Some(unchunked(vec![("N", expected)])),
+            "{directive}"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(15),
+            "took {elapsed:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn no_outputs_when_the_action_fails() {
     let mut f = fixture();

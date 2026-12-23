@@ -974,9 +974,8 @@ A Step Environment is entered with its own `resolved_symtab`, which job creation
 its Step's scope, and each Task runs with the Step's `resolved_symtab`. With `CONTROL_FLOW`, a
 Step Environment is entered and exited with the Step's `resolved_symtab` (one copy shared by
 the Step's Step Environments) and the Step's `path_inputs`: its Step's `Steps.*` and `Loop.*`
-inputs are bound after Job creation into the Step's table only, and the Step Environment's own
-table holds only what was known at Job creation (see
-[job-creation.md](../model/job-creation.md)).
+inputs are bound into the Step's table only, and with `CONTROL_FLOW` job creation leaves the
+Step Environment's own table empty (see [job-creation.md](../model/job-creation.md)).
 
 **Single-wrap-layer check (RFC 0008).** Job creation applies the single-layer rule to every
 Step's Environment set and rejects the Job if more than one environment in a set defines a

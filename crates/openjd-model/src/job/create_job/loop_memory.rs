@@ -194,8 +194,8 @@ pub(super) fn table_len(table: &SerializedSymbolTable) -> usize {
 
 /// The memory body Step instances' resolved symbol tables take. A table
 /// holds every value its Step's fields read, its Step Environments' too
-/// (their own tables hold only what was known at Job creation, and a
-/// `CONTROL_FLOW` caller enters them with the Step's): `Loop.*` and
+/// (with `CONTROL_FLOW` their own tables are empty, and a caller enters
+/// them with the Step's): `Loop.*` and
 /// `RawLoop.*` values,
 /// `Param.*` values, and the values of its step-level `let` bindings,
 /// however they were computed.
