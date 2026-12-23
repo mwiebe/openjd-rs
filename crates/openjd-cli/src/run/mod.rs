@@ -701,7 +701,8 @@ steps:
         let job = missing_command_job();
         let env = &job.job_environments.as_ref().unwrap()[0];
 
-        ctx.enter_environment(env, &env.name, None, None).await;
+        ctx.enter_environment(env, &env.name, env.resolved_symtab.clone(), None)
+            .await;
         assert!(ctx.session.action_status().is_some(), "the enter ran");
         assert!(!interruption.lock().in_work_action);
         ctx.session.cleanup();
@@ -722,7 +723,8 @@ steps:
         let env = &job.job_environments.as_ref().unwrap()[0];
         assert!(!interruption.on_signal(|| false));
 
-        ctx.enter_environment(env, &env.name, None, None).await;
+        ctx.enter_environment(env, &env.name, env.resolved_symtab.clone(), None)
+            .await;
         assert!(ctx.entered_envs.is_empty());
         assert_eq!(ctx.run_task(&job.steps[0], None).await.unwrap(), 0.0);
         assert_eq!(ctx.tasks_run, 0);
