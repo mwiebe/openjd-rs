@@ -18,10 +18,11 @@ use std::process::{Command, ExitStatus, Stdio};
 ///
 /// A `daemon` command (RFC 0014) ends at its process's exit, as the
 /// session's same-user `run_subprocess` ends a daemon's run
-/// (`SubprocessConfig::daemon_process`), rather than once its output has
-/// closed: an [`ExitWatch`] wakes the loop when the process exits, whatever
-/// still holds its output. At the end of its output it keeps reading cancel
-/// commands until the process exits. At the exit it ends what is left of the
+/// (`SubprocessConfig::daemon_process`), rather than with the drain after the
+/// exit every other command gets: an [`ExitWatch`] wakes the loop when the
+/// process exits, whatever still holds its output. At the end of its output
+/// it keeps reading cancel commands until the process exits, as for every
+/// command. At the exit it ends what is left of the
 /// process group, then reads what the pipe holds ([`read_at_exit`]), and
 /// returns the exit code. A part of a line that no newline ends, at the end
 /// of the output or at the exit, is sent as [`Response::Late`]: Template

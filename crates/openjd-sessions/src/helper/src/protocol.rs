@@ -27,13 +27,14 @@ pub struct RunCommand {
     /// its run ends at its process's exit, whatever still holds its output,
     /// and what is left of its output is read as Template Schemas §4.6 item
     /// 4 says (`runner::run_command`). The Windows runner does not act on
-    /// it: there a run still ends once its output has closed.
+    /// it: there a daemon's run ends as every run does, at the process's
+    /// exit after a drain of at most 5 s.
     #[serde(default)]
     #[cfg_attr(
         windows,
         allow(
             dead_code,
-            reason = "the Windows runner ends a run at the end of its output"
+            reason = "the Windows runner ends a daemon's run as any other"
         )
     )]
     pub daemon: bool,
