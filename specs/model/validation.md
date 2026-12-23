@@ -610,16 +610,23 @@ fields, a job output, or nothing); job creation calls it with the Step's `StepLo
 for a top-level Step or a body Step instance. For a top-level Step `S` it adds, for each Step or loop `P` that
 `S` lists in its `dependencies`, that is not `S`, and whose name is an
 `<Identifier>`, the symbols `Steps.P.Output.<V>` and `Steps.P.RawOutput.<V>` for each of
-`P`'s output variables and, when `P` has a `parameterSpace`, `Steps.P.TaskParam.<N>` and
-`Steps.P.TaskRawParam.<N>` for each Task parameter. Each is `ExprValue::unresolved(T)`,
-typed by the table of RFC 0011 §The `Steps.*` scope:
+`P`'s output variables, when `P` has a `parameterSpace`, `Steps.P.TaskParam.<N>` and
+`Steps.P.TaskRawParam.<N>` for each Task parameter, and, when `P`'s `onFailure` is
+`CONTINUE`, `Steps.P.TaskFailed`. Each is `ExprValue::unresolved(T)`, typed by the table of
+RFC 0011 §The `Steps.*` scope:
 
-| Producer `P` | `Output.<V>` | `TaskParam.<N>` |
-|---|---|---|
-| no `parameterSpace`, no `enableIf` | `T` | not seeded |
-| no `parameterSpace`, `enableIf` | `T?` | not seeded |
-| `parameterSpace`, no `enableIf` | `list[T]` | `list[U]` |
-| `parameterSpace`, `enableIf` | `list[T]?` | `list[U]?` |
+| Producer `P` | `Output.<V>` | `TaskParam.<N>` | `TaskFailed` (`onFailure: CONTINUE`) |
+|---|---|---|---|
+| no `parameterSpace`, no `enableIf` | `T` (`T?` with `onFailure: CONTINUE`) | not seeded | `bool` |
+| no `parameterSpace`, `enableIf` | `T?` | not seeded | `bool?` |
+| `parameterSpace`, no `enableIf` | `list[T]` (`list[T]?` with `onFailure: CONTINUE`) | `list[U]` | `list[bool]` |
+| `parameterSpace`, `enableIf` | `list[T]?` | `list[U]?` | `list[bool]?` |
+
+A Step whose `onFailure` is `FAIL`, or that has none, has no `TaskFailed`, and neither has a
+loop (RFC 0011 Design Choice 14); a reference to either is an error (below). With
+`onFailure: CONTINUE`, `Output` and `RawOutput` are optional because they are `null` once a
+Task has failed finally, so the null-discard warning (below) covers them as it covers a
+skipped Step's.
 
 `T` is the output type's expression type (`LIST[INT]` gives `list[int]`, so a multi-Task
 producer's `LIST[INT]` output is `list[list[int]]`). `U` is `int`, `float`, `string`, or
@@ -663,13 +670,15 @@ the first that applies reported:
 | Case | Message |
 |---|---|
 | A field that allows no `Steps.*` (job name, `jobEnvironments` other than an Environment parameter `default`, which reports an undefined variable because its table has no `Steps.*` or `Loop.*`) | `'<sym>': Steps.* symbols are not available in this field. Only a Step's enableIf, let, hostRequirements, parameterSpace, stepEnvironments, and script, a loop's enableIf, while, until, initial, next, and output values, and a job output's value, may read them.` |
-| Fewer than four parts (`Steps.P.Output`) | `'<sym>' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, or .TaskRawParam.<Name>.` |
+| Fewer than four parts (`Steps.P.Output`), other than `Steps.P.TaskFailed` | `'<sym>' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, .TaskRawParam.<Name>, or .TaskFailed.` |
 | No such Step | `'<sym>': there is no Step named 'P'.` |
 | The Step's name is not an `<Identifier>` | `'<sym>': Step 'P' cannot be referenced through Steps.*, because its name is not an <Identifier>.` |
 | Self-reference (a Step's field only) | `'<sym>': a Step cannot read its own Steps.* symbols.` |
 | Not a direct dependency (a transitive one is not enough; a Step's field only) | `'<sym>': Step 'P' is not a direct dependency of Step 'S'. Add 'dependsOn: P' to its dependencies to read Steps.P.*.` |
 | The reader may not read `P` for a loop reason (RFC 0013; see § Loops) | one of the loop messages in § Loops |
-| Unknown member | `'<sym>': 'X' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam.` |
+| Unknown member | `'<sym>': 'X' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam, TaskFailed.` |
+| `TaskFailed` of a loop | `'<sym>': 'P' is a loop, which has no onFailure, so it has no TaskFailed. Read a loop output, or the TaskFailed of a Step of its body from within the loop, instead.` |
+| `TaskFailed` of a Step whose `onFailure` is not `CONTINUE` | `'<sym>': Step 'P' has no onFailure, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one.` (`has onFailure: FAIL` when it is written out) |
 | No such output | `'<sym>': Step 'P' has no output variable 'V'.` (`loop 'P'` for a loop) |
 | `TaskParam` or `TaskRawParam` of a loop | `'<sym>': 'P' is a loop, which has no Task parameters. Declare a loop output and read Steps.P.Output.<Name> instead.` |
 | `TaskParam` of a Step without a `parameterSpace` | `'<sym>': Step 'P' has no parameterSpace, so it has no Task parameters.` |
@@ -1547,6 +1556,7 @@ job output's `value` (the rest of RFC 0011 item 9) are in pass 8.
 
 - `jobOutputDefinitions`
 - `steps[i] -> enableIf`
+- `steps[i] -> onFailure`
 - `steps[i] -> outputVariables`
 - a loop (RFC 0013), at `steps[i] -> loop`: `loop requires the CONTROL_FLOW extension (RFC
   0013).` Its body Steps still get every other pass's checks at their own paths, and pass 8,

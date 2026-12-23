@@ -26,7 +26,7 @@ use super::{
 use crate::error::ModelError;
 use crate::outputs::TaskOutputs;
 use crate::step_param_space::StepParameterSpaceIterator;
-use crate::types::JobParameterType;
+use crate::types::{JobParameterType, StepFailurePolicy};
 
 /// A Step's materialization groups (RFC 0011 §Materialization groups), in the
 /// order they are evaluated when more than one can be. There is no Task
@@ -148,12 +148,26 @@ pub enum ProducerState<'a> {
     /// enumeration group evaluated), but it has not finished. It contributes
     /// `TaskParam` and `TaskRawParam` only; its outputs stay unknown.
     TasksKnown,
-    /// The producer succeeded. `task_outputs` holds each Task's output
-    /// values, in the Step's parameter-space iteration order (with chunking
-    /// disabled): one map for a Step without a `parameterSpace`.
+    /// The producer succeeded, with every one of its Tasks. `task_outputs`
+    /// holds each Task's output values, in the Step's parameter-space
+    /// iteration order (with chunking disabled): one map for a Step without
+    /// a `parameterSpace`. For a producer whose `onFailure` is `CONTINUE`,
+    /// its `TaskFailed` is `false` for every Task.
     Succeeded {
         /// Each Task's outputs, in iteration order.
         task_outputs: &'a [TaskOutputs],
+    },
+    /// The producer, whose `onFailure` is `CONTINUE`, succeeded after one or
+    /// more of its Tasks failed finally (RFC 0011 §Continuing after Task
+    /// failures items 3 to 5): its `Output` and `RawOutput` values are
+    /// `null`, and its `TaskFailed` is `task_failed`, which is `true` for
+    /// each Task that failed, in the same order as
+    /// [`ProducerState::Succeeded`]'s `task_outputs`. The succeeded Tasks'
+    /// values are not given: no other Step reads them.
+    SucceededWithFailedTasks {
+        /// Whether each Task failed, in iteration order; at least one is
+        /// `true`.
+        task_failed: &'a [bool],
     },
     /// Some of the outputs of a bound producer, given by a caller that
     /// simulates it (such as a CLI running one Step alone with outputs the
@@ -177,7 +191,8 @@ static NULL: ExprValue = ExprValue::Null;
 struct ProducerInputs {
     /// Every symbol of the producer is `null`.
     skipped: bool,
-    /// Concrete values keyed by `<Member>.<Name>`.
+    /// Concrete values keyed by `<Member>.<Name>`, and `TaskFailed`, which
+    /// has no `<Name>`.
     values: BTreeMap<String, ExprValue>,
     /// Path-typed `Output.<Name>` and `TaskParam.<Name>` keys: concrete, but
     /// derived on the worker host from the `Raw` twin, which `values` holds.
@@ -197,7 +212,8 @@ struct ProducerInputs {
 /// producers with [`add_producer`](Self::add_producer).
 ///
 /// Symbols are named `Steps.<Step>.<Member>.<Name>`, where `<Member>` is
-/// `Output`, `RawOutput`, `TaskParam`, or `TaskRawParam`. Values are in the
+/// `Output`, `RawOutput`, `TaskParam`, or `TaskRawParam`, and
+/// `Steps.<Step>.TaskFailed` for a Step whose `onFailure` is `CONTINUE`. Values are in the
 /// submission path context: a `PATH` or `LIST[PATH]` value is held only in
 /// its `Raw` form, and the `Output` or `TaskParam` form is derived from it on
 /// the worker host (RFC 0012 §Path values).
@@ -219,10 +235,18 @@ impl StepInputs {
     ///   each declared output: the value itself for a producer without a
     ///   `parameterSpace`, otherwise a list with one element per Task in
     ///   iteration order (`[]` for zero Tasks). Each value is converted to
-    ///   the declared type. Also everything [`ProducerState::TasksKnown`]
+    ///   the declared type. For a producer whose `onFailure` is `CONTINUE`,
+    ///   `TaskFailed`, `false` for each Task: `false` itself without a
+    ///   `parameterSpace`, otherwise a list with one element per Task (`[]`
+    ///   for zero Tasks). Also everything [`ProducerState::TasksKnown`]
     ///   adds.
+    /// * [`ProducerState::SucceededWithFailedTasks`]: `Output.<V>` and
+    ///   `RawOutput.<V>` are `null` for each declared output, and
+    ///   `TaskFailed` is the given flags, shaped as for `Succeeded`. Also
+    ///   everything [`ProducerState::TasksKnown`] adds.
     /// * [`ProducerState::Given`]: as `Succeeded`, but only for the outputs
-    ///   the Tasks' maps hold; any other declared output is not concrete.
+    ///   the Tasks' maps hold; any other declared output is not concrete,
+    ///   and nor is `TaskFailed`.
     /// * [`ProducerState::TasksKnown`]: `TaskParam.<N>` and
     ///   `TaskRawParam.<N>` for each Task parameter, a list with one element
     ///   per Task, from the parameter space with chunking disabled. A
@@ -246,9 +270,11 @@ impl StepInputs {
     ///
     /// Errors, each a [`ModelError::Compatibility`] (a caller error), when
     /// the state does not match the producer's binding (`Succeeded` needs a
-    /// bound Step, `Given` too, `TasksKnown` known Tasks or a skipped Step,
-    /// `Skipped` a skipped Step), when `task_outputs` does not have one map
-    /// per Task, when a Task lacks a declared output (under `Given`, one that
+    /// bound Step, `Given` and `SucceededWithFailedTasks` too, `TasksKnown`
+    /// known Tasks or a skipped Step, `Skipped` a skipped Step), when
+    /// `SucceededWithFailedTasks` is given for a producer whose `onFailure`
+    /// is not `CONTINUE`, or with no `true` flag, or not one flag per Task,
+    /// when `task_outputs` does not have one map per Task, when a Task lacks a declared output (under `Given`, one that
     /// another Task has), when a Task holds an [`ExprValue::Unresolved`]
     /// value, at any depth of a list (an output value is concrete), when a
     /// Task holds a value for a name the Step does not declare, or when a Task holds a value that
@@ -390,6 +416,48 @@ impl StepInputs {
                     );
                     insert(&mut entry, "Output", "RawOutput", &ov.name, value, is_path);
                 }
+                if producer.on_failure == StepFailurePolicy::Continue && !given {
+                    let none_failed = vec![false; task_outputs.len()];
+                    insert_task_failed(&mut entry, producer, &none_failed)?;
+                }
+                if task_params {
+                    add_task_params(&mut entry, space)?;
+                }
+            }
+            ProducerState::SucceededWithFailedTasks { task_failed } => {
+                if !producer.binding.is_bound() {
+                    return Err(misuse(format!(
+                        "Step '{p}' is not bound, so it cannot have succeeded."
+                    )));
+                }
+                if producer.on_failure != StepFailurePolicy::Continue {
+                    return Err(misuse(format!(
+                        "Step '{p}' does not have onFailure: CONTINUE, so it cannot succeed with failed Tasks."
+                    )));
+                }
+                let space = producer.parameter_space.as_ref();
+                let task_count = task_count(space)?;
+                if task_failed.len() as u64 != task_count {
+                    return Err(misuse(format!(
+                        "Step '{p}' has {task_count} Tasks, but failure flags were given for {}.",
+                        task_failed.len()
+                    )));
+                }
+                if !task_failed.contains(&true) {
+                    return Err(misuse(format!(
+                        "Step '{p}': no Task is flagged as failed; give a Step whose Tasks all succeeded as succeeded, with their outputs."
+                    )));
+                }
+                // Every output is `null`, in both forms, as a skipped
+                // Step's is: there is no value to derive on the host.
+                for ov in producer.output_variables.iter().flatten() {
+                    for member in ["Output", "RawOutput"] {
+                        entry
+                            .values
+                            .insert(format!("{member}.{}", ov.name), ExprValue::Null);
+                    }
+                }
+                insert_task_failed(&mut entry, producer, task_failed)?;
                 if task_params {
                     add_task_params(&mut entry, space)?;
                 }
@@ -525,7 +593,8 @@ impl StepInputs {
         Ok(())
     }
 
-    /// The concrete value of `symbol` (`Steps.<Step>.<Member>.<Name>`):
+    /// The concrete value of `symbol` (`Steps.<Step>.<Member>.<Name>`, or
+    /// `Steps.<Step>.TaskFailed`):
     /// `null` for any symbol of a skipped producer. `None` when it is not
     /// concrete, and for a path-typed `Output` or `TaskParam`, which is
     /// derived from its `Raw` twin on the worker host (see
@@ -863,13 +932,47 @@ fn misuse(message: String) -> ModelError {
     ModelError::Compatibility(message)
 }
 
-/// `("P", "Member.Name")` for `Steps.P.Member.Name`.
+/// `("P", "Member.Name")` for `Steps.P.Member.Name`, and `("P",
+/// "TaskFailed")` for `Steps.P.TaskFailed`.
 fn split_symbol(symbol: &str) -> Option<(&str, &str)> {
     let rest = symbol.strip_prefix("Steps.")?;
     let (p, key) = rest.split_once('.')?;
+    if key == TASK_FAILED {
+        return Some((p, key));
+    }
     // `Member.Name`, with nothing after the name.
     let (_, name) = key.split_once('.')?;
     (!name.contains('.')).then_some((p, key))
+}
+
+/// The `Steps.<Step>` member that is a value itself, with no `<Name>`.
+const TASK_FAILED: &str = "TaskFailed";
+
+/// Add `TaskFailed` for `producer`, `failed` holding one flag per Task: the
+/// flag itself for a Step without a `parameterSpace`, otherwise a
+/// `list[bool]`. The list is built whatever its length, as a succeeded
+/// producer's `Output` lists are: one `bool` per Task that has run.
+fn insert_task_failed(
+    entry: &mut ProducerInputs,
+    producer: &Step,
+    failed: &[bool],
+) -> Result<(), ModelError> {
+    let value = if producer.parameter_space.is_some() {
+        ExprValue::ListBool(failed.to_vec())
+    } else {
+        match failed {
+            [flag] => ExprValue::Bool(*flag),
+            _ => {
+                return Err(misuse(format!(
+                    "Step '{}' has no parameterSpace, so it has one Task, but {} failure flags were given.",
+                    producer.name,
+                    failed.len()
+                )))
+            }
+        }
+    };
+    entry.values.insert(TASK_FAILED.to_string(), value);
+    Ok(())
 }
 
 fn insert(
@@ -1244,13 +1347,17 @@ fn split_owned(symbol: &str) -> Option<(String, String)> {
     split_symbol(symbol).map(|(p, k)| (p.to_string(), k.to_string()))
 }
 
-/// The `Steps.<Step>.<Member>.<Name>` symbol a symbol read starts with:
-/// `Steps.P.Output.X` for `Steps.P.Output.X.name`. `None` outside the
-/// `Steps` root, or for an incomplete reference (validation rejects those).
+/// The `Steps.<Step>.<Member>.<Name>` or `Steps.<Step>.TaskFailed` symbol
+/// a symbol read starts with: `Steps.P.Output.X` for
+/// `Steps.P.Output.X.name`. `None` outside the `Steps` root, or for an
+/// incomplete reference (validation rejects those).
 pub(crate) fn steps_key(symbol: &str) -> Option<String> {
     if !symbol.starts_with("Steps.") {
         return None;
     }
     let parts: Vec<&str> = symbol.splitn(5, '.').collect();
+    if parts.get(2) == Some(&TASK_FAILED) {
+        return Some(parts[..3].join("."));
+    }
     (parts.len() >= 4).then(|| parts[..4].join("."))
 }

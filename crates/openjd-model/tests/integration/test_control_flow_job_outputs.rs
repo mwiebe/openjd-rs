@@ -491,11 +491,11 @@ fn an_unavailable_steps_reference_gets_its_own_message() {
         ),
         (
             "{{Steps.P.Other.N}}",
-            "'Steps.P.Other.N': 'Other' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam.",
+            "'Steps.P.Other.N': 'Other' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam, TaskFailed.",
         ),
         (
             "{{Steps.P.Output}}",
-            "'Steps.P.Output' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, or .TaskRawParam.<Name>.",
+            "'Steps.P.Output' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, .TaskRawParam.<Name>, or .TaskFailed.",
         ),
         // Checked statically, so a branch never taken counts.
         (

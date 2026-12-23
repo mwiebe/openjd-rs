@@ -357,7 +357,7 @@ fn unknown_member() {
         &c_arg("", "{{Steps.P.Outputs.Count}}"),
         &[(
             ARG0,
-            "'Steps.P.Outputs.Count': 'Outputs' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam.",
+            "'Steps.P.Outputs.Count': 'Outputs' is not a member of Steps.P; expected Output, RawOutput, TaskParam, TaskRawParam, TaskFailed.",
         )],
     );
 }
@@ -368,7 +368,7 @@ fn incomplete_reference() {
         &c_arg("", "{{len(Steps.P.Output)}}"),
         &[(
             ARG0,
-            "'Steps.P.Output' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, or .TaskRawParam.<Name>.",
+            "'Steps.P.Output' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, .TaskRawParam.<Name>, or .TaskFailed.",
         )],
     );
 }
@@ -1291,7 +1291,7 @@ fn a_bare_steps_symbol_is_incomplete() {
         &c_arg("", "{{len(Steps)}}"),
         &[(
             ARG0,
-            "'Steps' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, or .TaskRawParam.<Name>.",
+            "'Steps' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, .TaskRawParam.<Name>, or .TaskFailed.",
         )],
     );
 }

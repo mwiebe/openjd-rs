@@ -66,7 +66,13 @@ impl<'de> Deserialize<'de> for StepEntry {
                 // `loop` mapping or of a body Step.
                 let own_unknown_field =
                     e.starts_with("unknown field") && e.contains(STEP_LOOP_FIELDS);
-                D::Error::custom(if own_unknown_field {
+                D::Error::custom(if own_unknown_field && e.starts_with("unknown field `onFailure`") {
+                    // RFC 0011 Design Choice 14: only a Step catches its
+                    // Tasks' failures.
+                    format!(
+                        "steps entry{name} has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no onFailure: give onFailure to the Steps of its body instead."
+                    )
+                } else if own_unknown_field {
                     format!(
                         "steps entry{name} has a 'loop' field, so it is a loop (CONTROL_FLOW, RFC 0013), which has no such field: {e}"
                     )

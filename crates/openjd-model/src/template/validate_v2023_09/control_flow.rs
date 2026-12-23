@@ -126,6 +126,12 @@ pub fn validate_control_flow_job_template(
                 "enableIf requires the CONTROL_FLOW extension.",
             );
         }
+        if !active && step.on_failure.is_some() {
+            errors.add(
+                &path_field(&step_path, "onFailure"),
+                "onFailure requires the CONTROL_FLOW extension.",
+            );
+        }
         if let Some(outputs) = &step.output_variables {
             let ov_path = path_field(&step_path, "outputVariables");
             if active {

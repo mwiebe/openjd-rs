@@ -683,6 +683,8 @@ pub openjd_model::job::ProducerState::Given::task_outputs: &'a [openjd_model::ou
 pub openjd_model::job::ProducerState::Skipped
 pub openjd_model::job::ProducerState::Succeeded
 pub openjd_model::job::ProducerState::Succeeded::task_outputs: &'a [openjd_model::outputs::TaskOutputs]
+pub openjd_model::job::ProducerState::SucceededWithFailedTasks
+pub openjd_model::job::ProducerState::SucceededWithFailedTasks::task_failed: &'a [bool]
 pub openjd_model::job::ProducerState::TasksKnown
 impl<'a> core::clone::Clone for openjd_model::job::ProducerState<'a>
 pub fn openjd_model::job::ProducerState<'a>::clone(&self) -> openjd_model::job::ProducerState<'a>
@@ -1381,6 +1383,7 @@ pub openjd_model::job::Step::environment_parameters: core::option::Option<alloc:
 pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_model::job::StepEnvironmentStatuses>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Step::name: alloc::string::String
+pub openjd_model::job::Step::on_failure: openjd_model::types::StepFailurePolicy
 pub openjd_model::job::Step::output_variables: core::option::Option<alloc::vec::Vec<openjd_model::job::OutputVariable>>
 pub openjd_model::job::Step::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
 pub openjd_model::job::Step::path_inputs: alloc::vec::Vec<openjd_model::job::PathInput>
@@ -2727,6 +2730,7 @@ pub openjd_model::template::StepTemplate::host_requirements: core::option::Optio
 pub openjd_model::template::StepTemplate::let_bindings: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub openjd_model::template::StepTemplate::name: alloc::string::String
 pub openjd_model::template::StepTemplate::node: core::option::Option<openjd_model::template::SimpleAction>
+pub openjd_model::template::StepTemplate::on_failure: core::option::Option<openjd_model::types::StepFailurePolicy>
 pub openjd_model::template::StepTemplate::output_variables: core::option::Option<alloc::vec::Vec<openjd_model::template::OutputVariableDefinition>>
 pub openjd_model::template::StepTemplate::parameter_space: core::option::Option<openjd_model::template::StepParameterSpaceDefinition>
 pub openjd_model::template::StepTemplate::powershell: core::option::Option<openjd_model::template::SimpleAction>
@@ -2734,6 +2738,7 @@ pub openjd_model::template::StepTemplate::python: core::option::Option<openjd_mo
 pub openjd_model::template::StepTemplate::script: core::option::Option<openjd_model::template::StepScript>
 pub openjd_model::template::StepTemplate::step_environments: core::option::Option<alloc::vec::Vec<openjd_model::template::Environment>>
 impl openjd_model::template::StepTemplate
+pub fn openjd_model::template::StepTemplate::continues_on_failure(&self) -> bool
 pub fn openjd_model::template::StepTemplate::resolve_syntax_sugar(&self) -> core::option::Option<openjd_model::template::StepScript>
 pub fn openjd_model::template::StepTemplate::simple_action(&self, openjd_model::template::SimpleActionKind) -> core::option::Option<&openjd_model::template::SimpleAction>
 pub fn openjd_model::template::StepTemplate::simple_actions(&self) -> impl core::iter::traits::iterator::Iterator<Item = (openjd_model::template::SimpleActionKind, &openjd_model::template::SimpleAction)>
@@ -2965,6 +2970,31 @@ impl core::hash::Hash for openjd_model::types::SpecificationRevision
 pub fn openjd_model::types::SpecificationRevision::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for openjd_model::types::SpecificationRevision
 impl core::marker::StructuralPartialEq for openjd_model::types::SpecificationRevision
+pub enum openjd_model::types::StepFailurePolicy
+pub openjd_model::types::StepFailurePolicy::Continue
+pub openjd_model::types::StepFailurePolicy::Fail
+impl openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::as_spec_str(&self) -> &'static str
+pub fn openjd_model::types::StepFailurePolicy::is_fail(&self) -> bool
+impl core::clone::Clone for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::clone(&self) -> openjd_model::types::StepFailurePolicy
+impl core::cmp::Eq for openjd_model::types::StepFailurePolicy
+impl core::cmp::PartialEq for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::eq(&self, &openjd_model::types::StepFailurePolicy) -> bool
+impl core::default::Default for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::default() -> openjd_model::types::StepFailurePolicy
+impl core::fmt::Debug for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::types::StepFailurePolicy
+impl core::marker::StructuralPartialEq for openjd_model::types::StepFailurePolicy
+impl serde_core::ser::Serialize for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub enum openjd_model::types::TaskParameterType
 pub openjd_model::types::TaskParameterType::ChunkInt
 pub openjd_model::types::TaskParameterType::Float
@@ -3325,6 +3355,31 @@ impl core::hash::Hash for openjd_model::types::SpecificationRevision
 pub fn openjd_model::types::SpecificationRevision::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for openjd_model::types::SpecificationRevision
 impl core::marker::StructuralPartialEq for openjd_model::types::SpecificationRevision
+pub enum openjd_model::StepFailurePolicy
+pub openjd_model::StepFailurePolicy::Continue
+pub openjd_model::StepFailurePolicy::Fail
+impl openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::as_spec_str(&self) -> &'static str
+pub fn openjd_model::types::StepFailurePolicy::is_fail(&self) -> bool
+impl core::clone::Clone for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::clone(&self) -> openjd_model::types::StepFailurePolicy
+impl core::cmp::Eq for openjd_model::types::StepFailurePolicy
+impl core::cmp::PartialEq for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::eq(&self, &openjd_model::types::StepFailurePolicy) -> bool
+impl core::default::Default for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::default() -> openjd_model::types::StepFailurePolicy
+impl core::fmt::Debug for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::types::StepFailurePolicy
+impl core::marker::StructuralPartialEq for openjd_model::types::StepFailurePolicy
+impl serde_core::ser::Serialize for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::types::StepFailurePolicy
+pub fn openjd_model::types::StepFailurePolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub enum openjd_model::TaskParameterType
 pub openjd_model::TaskParameterType::ChunkInt
 pub openjd_model::TaskParameterType::Float

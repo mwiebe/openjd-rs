@@ -242,6 +242,7 @@ pub(super) fn step_shell(st: &template::StepTemplate) -> Result<job::Step, Model
                 .map(template::OutputVariableDefinition::to_job_output_variable)
                 .collect()
         }),
+        on_failure: st.on_failure.unwrap_or_default(),
         binding: job::StepBinding::Bound,
         path_inputs: Vec::new(),
     })

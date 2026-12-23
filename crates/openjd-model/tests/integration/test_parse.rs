@@ -631,7 +631,7 @@ fn decode_errors_name_their_location() {
             "an unknown key in a Step",
             job("", "  bogus: 1\n", ""),
             "steps[1] -> bogus: unknown field `bogus`, expected one of `name`, `description`, \
-             `enableIf`, `let`, `dependencies`, `stepEnvironments`, `hostRequirements`, \
+             `enableIf`, `let`, `dependencies`, `onFailure`, `stepEnvironments`, `hostRequirements`, \
              `parameterSpace`, `outputVariables`, `script`, `bash`, `python`, `cmd`, `powershell`, \
              `node`"
                 .to_string(),

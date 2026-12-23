@@ -707,6 +707,23 @@ Added when the prototype was ported onto the `ENV_PARAMS` prototype, for spec `1
   to `step_template_dependency_index` (JSON `stepTemplateDependencyIndex`, and the `openjd summary --output json`
   key `step_template_dependency_index`). The prototype's tests read the field under its new name.
 
+### M8. `onFailure: CONTINUE` and `Steps.<S>.TaskFailed`
+
+Added for spec `dc3e8d10` (RFC 0011 §Continuing after Task failures, Design Choice 14; Template Schemas §3 item 6,
+§3.9, §7.3.1), and checked against its later `977f06df`:
+
+* `StepTemplate::on_failure` (`Option<StepFailurePolicy>`, `FAIL` or `CONTINUE`) and `job::Step::on_failure`, gated by
+  pass 12. A `<StepLoop>` has no `onFailure`, so one is an unknown-field decode error with its own message.
+* `Steps.<S>.TaskFailed` is the one `Steps.*` symbol with no `<Name>`. Pass 8 seeds it for a Step whose `onFailure` is
+  `CONTINUE`, shaped as a `TaskParam` of `bool`, and types that Step's `Output` and `RawOutput` as optional.
+  `binding::steps_key` and `StepInputs` read the three-part form.
+* `ProducerState::SucceededWithFailedTasks { task_failed }` gives a Step whose Tasks did not all succeed: `null`
+  outputs and the flags. `Succeeded` gives a `CONTINUE` producer a `TaskFailed` of all `false`.
+* `openjd run` catches a failed Task, and an Environment that fails to enter, for such a Step; ends the Session's
+  work (it exits every entered Environment and clears ending-only mode); enters the Step's Environments again for its
+  next Task; and gives the Step's consumers the flags of the Tasks that did not succeed. See `specs/cli/run.md`
+  § CONTROL_FLOW: `onFailure: CONTINUE`.
+
 ### Model specs to update
 
 `specs/model/template-types.md`, `validation.md`, `job-creation.md`, `job-types.md`, `parameter-space.md`,

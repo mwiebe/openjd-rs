@@ -49,8 +49,8 @@ pub use template::parse::{
 pub use types::{
     CallerLimits, DataFlow, EndOfLine, Extensions, FileType, JobParameterInputValues,
     JobParameterType, JobParameterValue, JobParameterValues, ModelExtension, ModelProfile,
-    ObjectType, OutputCollectMode, SpecificationRevision, TaskParameterSet, TaskParameterType,
-    TaskParameterValue, TemplateSpecificationVersion, ValidationContext,
+    ObjectType, OutputCollectMode, SpecificationRevision, StepFailurePolicy, TaskParameterSet,
+    TaskParameterType, TaskParameterValue, TemplateSpecificationVersion, ValidationContext,
 };
 
 #[cfg(test)]
