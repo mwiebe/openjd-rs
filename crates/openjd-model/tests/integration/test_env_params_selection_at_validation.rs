@@ -267,7 +267,13 @@ steps:
 #[test]
 fn enable_if_decodes_as_an_expression_field() {
     let dep_of = |jt: &openjd_model::template::JobTemplate| {
-        jt.steps[0].dependencies.as_ref().unwrap()[0].clone()
+        jt.steps[0]
+            .as_step()
+            .unwrap()
+            .dependencies
+            .as_ref()
+            .unwrap()[0]
+            .clone()
     };
     let dep = dep_of(&job_ok(&enable_if("false")));
     assert_eq!(dep.enable_if, Some(ExprField::Bool(false)));

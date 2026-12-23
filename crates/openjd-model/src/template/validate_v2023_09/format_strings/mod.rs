@@ -20,23 +20,28 @@ use crate::types::{ModelExtension, ValidationContext};
 
 use super::env_params::IndexedJobEnvironments;
 use super::helpers;
+use super::null_discard::nullable_lets;
+use super::steps_scope::{StepLocation, StepsFieldScope, StepsReader};
 use super::structure;
 use super::EffectiveLimits;
 use actions::{validate_env_body, validate_env_comprehensions, validate_step_script};
 pub(crate) use carried_forward::{
     check_carried_forward_environment, check_carried_forward_let_bindings,
-    check_carried_forward_step_script,
+    check_carried_forward_let_bindings_where, check_carried_forward_step_script,
 };
 use constraints::ResolvedConstraint;
+use control_flow::{validate_condition, validate_job_output_values, validate_loop_expressions};
 pub(crate) use env_params::{
-    known_enable_ifs, known_environment_template_enable_if, step_template_scope, KnownEnableIfs,
+    check_grouped_job_environment_values, known_enable_ifs, known_environment_template_enable_if,
+    step_template_scope, KnownEnableIfs,
 };
 use env_params::{
-    validate_enable_if, validate_env_enable_if, validate_env_entry_values,
-    validate_env_param_defaults,
+    job_environment_taken, validate_enable_if, validate_env_enable_if, validate_env_entry_values,
+    validate_env_param_defaults, EntryScope,
 };
+pub(crate) use eval::FsEval;
 pub(crate) use eval::FS_ERROR_PREFIX;
-use eval::{validate_fs_with, validate_int_range_fs};
+use eval::{check_steps_refs_only, validate_fs_with, validate_int_range_fs};
 pub(crate) use host_requirements::check_partially_resolved_host_requirements;
 use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
 pub(crate) use lets::let_name_strs;
@@ -47,6 +52,7 @@ use scope::{FsCtx, RetainedBindings, RETAINED_SCOPE_BUDGET};
 mod actions;
 mod carried_forward;
 mod constraints;
+mod control_flow;
 mod env_params;
 mod eval;
 mod host_requirements;
@@ -128,13 +134,23 @@ pub(crate) fn validate_format_strings_in_fields(
         env_names: env_names.cloned(),
         step_name: step_name.map(str::to_string),
         job_creation_fields_skipped: fields != Fields::All,
+        // CONTROL_FLOW (RFC 0011): each Step's fields see the `Steps.*`
+        // symbols of its direct dependencies, and a reference that is not
+        // available is explained (see `steps_scope`). The job name and
+        // `jobEnvironments` allow no `Steps.*` at all.
+        cf: ctx
+            .profile
+            .has_extension(ModelExtension::ControlFlow)
+            .then_some(jt),
         ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
     };
+    // The fields that read no `Steps.*`.
+    let f_none = f.for_reader(StepsReader::None, None);
     if fields == Fields::All {
         validate_fs_with(
             &jt.name,
             &f.template_scope(),
-            &f.template,
+            &f_none.template,
             &path_field(&[], "name"),
             Some(&ResolvedConstraint::Text {
                 max_len: f.limits.max_job_name_len,
@@ -144,6 +160,29 @@ pub(crate) fn validate_format_strings_in_fields(
             errors,
         );
     }
+    // ── Job outputs (CONTROL_FLOW): their own scope ──
+    // Pass 12 rejects `jobOutputDefinitions` without the extension. They
+    // are neither `jobEnvironments` nor Steps, so only template validation
+    // ([`Fields::All`]) checks them.
+    if f.cf.is_some() && fields == Fields::All {
+        validate_job_output_values(&f, jt, errors);
+    }
+    // The step-level `let` bindings of each Step that read a `Steps.*`
+    // value of type `T?`, for the null-discard warning. They are in
+    // template scope, so they read the Step's template-scope `Steps.*`
+    // symbols.
+    let step_nullable_lets = |step: &StepTemplate, reader: StepsReader| {
+        let mut steps_symtab = SymbolTable::new();
+        f.seed_steps(&mut steps_symtab, reader, StepsFieldScope::Template);
+        nullable_lets(
+            step.let_bindings
+                .as_deref()
+                .filter(|_| f.expr && f.cf.is_some()),
+            &f.template.profile,
+            &steps_symtab,
+            None,
+        )
+    };
     // The `let` bindings and `hostRequirements` of each Step that has
     // `hostRequirements`; the `let` errors of such a Step are reported
     // here and only here. A clean scope's bindings are kept for the Step's
@@ -155,22 +194,25 @@ pub(crate) fn validate_format_strings_in_fields(
     let mut retained = std::collections::VecDeque::new();
     let mut retained_bytes = RetainedBindings::DEQUE_MIN_BYTES;
     let steps_host_requirements = steps && !f.job_creation_fields_skipped;
-    for (i, step) in jt
-        .steps
-        .iter()
+    for (i, st) in jt
+        .step_templates()
         .enumerate()
         .filter(|_| steps_host_requirements)
     {
+        let step = st.step;
         let Some(hr) = &step.host_requirements else {
             continue;
         };
-        let step_path = path_index(&path_field(&[], "steps"), i);
+        let step_path = st.path();
+        let reader = StepsReader::Step(StepLocation::of(&st));
+        let step_lets = step_nullable_lets(step, reader);
+        let fs = f.for_reader(reader, Some(&step_lets));
         let before = errors.len();
-        let scope = f.step_let_scope(step, &step_path, errors);
+        let scope = fs.step_let_scope_for(step, reader, &step_path, errors);
         let clean = errors.len() == before;
         let hr_path = path_field(&step_path, "hostRequirements");
         validate_host_requirements_fs(
-            &f,
+            &fs,
             hr,
             &scope.symtab,
             &hr_path,
@@ -206,9 +248,18 @@ pub(crate) fn validate_format_strings_in_fields(
         .filter(|_| job_environments);
     for (i, env) in checked_job_environments.enumerate() {
         let env_path = path_index(&envs_path, i);
-        let taken = |name: &str| defaults_taken.get(i).is_some_and(|t| t.contains(name));
+        // With CONTROL_FLOW a value of a Job Environment is checked before
+        // Job creation only for a Step known to be enabled (RFC 0011
+        // `<Environment>` item 3).
+        let cf = f.cf.is_some();
+        let taken = |name: &str| {
+            defaults_taken.get(i).is_some_and(|t| t.contains(name))
+                && (!cf || job_environment_taken(jt, known, i, Some(name)))
+        };
+        let mut fe = f_none.clone();
+        fe.standards.values_checked = !cf || job_environment_taken(jt, known, i, None);
         validate_environment(
-            &f,
+            &fe,
             env,
             &taken,
             &job_scope,
@@ -217,13 +268,27 @@ pub(crate) fn validate_format_strings_in_fields(
             errors,
         );
     }
-    for (i, step) in jt.steps.iter().enumerate().filter(|_| steps) {
-        let step_path = path_index(&path_field(&[], "steps"), i);
+    for (i, st) in jt.step_templates().enumerate().filter(|_| steps) {
+        let step_path = st.path();
         let kept = match retained.front() {
             Some(kept) if kept.step == i => retained.pop_front(),
             _ => None,
         };
-        validate_step(&f, step, i, kept, known, job_envs, &step_path, errors);
+        let reader = StepsReader::Step(StepLocation::of(&st));
+        let step_lets = step_nullable_lets(st.step, reader);
+        let fs = f.for_reader(reader, Some(&step_lets));
+        validate_step(
+            &fs, st.step, reader, i, kept, known, job_envs, &step_path, errors,
+        );
+    }
+    // ── Loops (CONTROL_FLOW, RFC 0013): the loop's own expressions ──
+    // Pass 12 rejects `loop` without the extension.
+    if f.cf.is_some() && steps {
+        for (i, entry) in jt.steps.iter().enumerate() {
+            if let StepEntry::Loop(l) = entry {
+                validate_loop_expressions(&f, i, l, errors);
+            }
+        }
     }
     // The comprehension-variable errors have no path, and
     // `check_environment_templates` keeps none of a Job Template's, so of
@@ -231,9 +296,8 @@ pub(crate) fn validate_format_strings_in_fields(
     // Environment Template's pass still does).
     if f.expr && fields == Fields::All {
         let envs = jt
-            .steps
-            .iter()
-            .flat_map(|s| s.step_environments.iter().flatten());
+            .step_templates()
+            .flat_map(|st| st.step.step_environments.iter().flatten());
         for env in jt.job_environments.iter().flatten().chain(envs) {
             validate_env_comprehensions(env, errors);
         }
@@ -297,6 +361,7 @@ fn validate_environment(
 fn validate_step(
     f: &FsCtx<'_>,
     step: &StepTemplate,
+    reader: StepsReader,
     step_index: usize,
     kept: Option<RetainedBindings>,
     known: &KnownEnableIfs,
@@ -310,13 +375,36 @@ fn validate_step(
     // ranges, as the body's. Where the `hostRequirements` and ranges go
     // unchecked (`job_creation_fields_skipped`), the bindings are evaluated
     // only here, reporting their errors.
+    // RFC 0011 <StepTemplate> enableIf: an expression field of type
+    // `bool`, in a restricted scope: Param.* (minus PATH), RawParam.*,
+    // Job.Name, Job.EnvNames, Step.Name, and the Steps.* of the direct
+    // dependencies. No `let` names, no Task.*, no Session.*: it is
+    // evaluated before anything else of the Step. As every `enableIf`, it
+    // goes unchecked where `job_creation_fields_skipped`.
+    if f.cf.is_some() && !f.job_creation_fields_skipped {
+        let mut symtab = f.step_base_scope();
+        f.seed_steps(&mut symtab, reader, StepsFieldScope::Template);
+        validate_condition(
+            f,
+            step.enable_if.as_ref(),
+            &symtab,
+            &path_field(step_path, "enableIf"),
+            errors,
+        );
+    }
     let reported = step.host_requirements.is_some() && !f.job_creation_fields_skipped;
     let ranges_checked = step.parameter_space.is_some() && !f.job_creation_fields_skipped;
     let mut scratch = ValidationErrors::default();
     let scope = match kept {
-        Some(kept) => kept.into_scope(f.step_base_scope()),
-        None if reported || ranges_checked => f.step_let_scope(step, step_path, &mut scratch),
-        None => f.step_let_scope(step, step_path, errors),
+        Some(kept) => {
+            let mut base = f.step_base_scope();
+            f.seed_steps(&mut base, reader, StepsFieldScope::Template);
+            kept.into_scope(base)
+        }
+        None if reported || ranges_checked => {
+            f.step_let_scope_for(step, reader, step_path, &mut scratch)
+        }
+        None => f.step_let_scope_for(step, reader, step_path, errors),
     }
     .symtab;
     let clean = scratch.is_empty();
@@ -332,7 +420,7 @@ fn validate_step(
         // evaluation (a failed binding is `unresolved(ANY)` there). Its
         // errors are not held through the ranges.
         drop(scope);
-        f.step_let_scope(step, step_path, errors).symtab
+        f.step_let_scope_for(step, reader, step_path, errors).symtab
     };
     let step_scope = &step_scope;
     if step.let_bindings.is_some() && !f.expr {
@@ -342,14 +430,27 @@ fn validate_step(
         );
     }
     if f.env_params && !f.job_creation_fields_skipped {
+        // CONTROL_FLOW (RFC 0011 `<Environment>` item 2): an entry may not
+        // read `Steps.*`, `Loop.*`, or `RawLoop.*`, directly or through a
+        // `let` binding, so its scope is the Step's template scope without
+        // them, and the bindings that read them are not in it.
+        let entry_scope = EntryScope::of(f, step, step_scope);
         validate_env_entry_values(
-            f, job_envs, step, step_index, known, step_scope, step_path, errors,
+            f,
+            job_envs,
+            step,
+            step_index,
+            known,
+            &entry_scope,
+            step_path,
+            errors,
         );
         // `enableIf` has the same scope (§7.3.2).
-        validate_enable_if(f, step, step_scope, step_path, errors);
+        validate_enable_if(f, step, &entry_scope, step_path, errors);
     }
     let step_lets = step.let_bindings.as_deref();
     let mut task_scope = f.task_scope(step, step_scope);
+    f.seed_steps(&mut task_scope, reader, StepsFieldScope::Host);
     if let Some(script) = &step.script {
         let script_path = path_field(step_path, "script");
         validate_step_script(
@@ -402,6 +503,7 @@ fn validate_step(
             validate_env_enable_if(f, env, step_scope, &env_path, errors);
         }
         let mut symtab = f.session_scope(env, Some((step, step_scope)));
+        f.seed_steps(&mut symtab, reader, StepsFieldScope::Host);
         if let Some(bindings) = env.script.as_ref().and_then(|s| s.let_bindings.as_deref()) {
             f.validate_lets(
                 Some(bindings),
@@ -412,7 +514,19 @@ fn validate_step(
                 errors,
             );
         }
-        validate_env_body(f, env, &symtab, step_scope, &env_path, errors);
+        // The Environment script's `let` bindings, and the Step's, that
+        // read a `Steps.*` value of type `T?` (the null-discard warning).
+        let env_lets = nullable_lets(
+            env.script
+                .as_ref()
+                .and_then(|script| script.let_bindings.as_deref())
+                .filter(|_| f.expr && f.cf.is_some()),
+            &f.host.profile,
+            &symtab,
+            f.host.nullable_lets(),
+        );
+        let fe = f.with_host_lets(&env_lets);
+        validate_env_body(&fe, env, &symtab, step_scope, &env_path, errors);
     }
 }
 
@@ -489,11 +603,11 @@ fn validate_parameter_space(
                     errors,
                 );
             }
-            TaskParameterDefinition::FLOAT(t) => {
+            TaskParameterDefinition::FLOAT(t) => match &t.range {
                 // §3.4.1.2: a format string element is checked with the
                 // target `resolve_float_range` resolves it with. Literal
                 // elements are skipped by `validate_fs_with`.
-                if let crate::template::FloatRange::List(items) = &t.range {
+                crate::template::FloatRange::List(items) => {
                     for (k, item) in items.iter().enumerate() {
                         if let crate::template::FloatRangeItem::FormatString(fs) = item {
                             let path = path_index(&range_path, k);
@@ -508,17 +622,28 @@ fn validate_parameter_space(
                         }
                     }
                 }
-            }
-            TaskParameterDefinition::STRING(t) => {
-                if let crate::template::StringRange::List(items) = &t.range {
+                // Pass 8 does not evaluate a whole-field expression range
+                // (see `check_steps_refs_only`).
+                crate::template::FloatRange::Expression(expr) => {
+                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
+                }
+            },
+            TaskParameterDefinition::STRING(t) => match &t.range {
+                crate::template::StringRange::List(items) => {
                     check_items(items, &string_item(false), errors);
                 }
-            }
-            TaskParameterDefinition::PATH(t) => {
-                if let crate::template::StringRange::List(items) = &t.range {
+                crate::template::StringRange::Expression(expr) => {
+                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
+                }
+            },
+            TaskParameterDefinition::PATH(t) => match &t.range {
+                crate::template::StringRange::List(items) => {
                     check_items(items, &string_item(true), errors);
                 }
-            }
+                crate::template::StringRange::Expression(expr) => {
+                    check_steps_refs_only(expr, step_scope, &f.template, &range_path, errors)
+                }
+            },
             TaskParameterDefinition::CHUNK_INT(t) => {
                 validate_int_range_fs(
                     &t.range,

@@ -312,7 +312,9 @@ pub struct ChunkIntTaskParameterDefinition {
 ///   `IntOrFormatString::FormatString(fs)`
 ///
 /// Rejects any other string (including a malformed format string), a
-/// non-integral float, a boolean, null, an array, and an object.
+/// non-integral float, a number outside the `i64` range (rather than clamping
+/// it), a boolean, null, an array, and an object. An integer-valued float is
+/// accepted on purpose, as a YAML or JSON number that names an integer.
 #[derive(Debug, Clone)]
 #[allow(
     missing_docs,

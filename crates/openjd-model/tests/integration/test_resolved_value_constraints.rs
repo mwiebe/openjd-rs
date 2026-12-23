@@ -230,9 +230,29 @@ fn job_name_list_inside_text_passes() {
 #[test]
 fn attr_value_whole_field_null_skips_element() {
     // Attribute values are list items: a whole-field null skips the
-    // element at validation time (job creation rejects the requirement
-    // if every element skips away).
-    check_ok(&job_with_attr("attr.custom.tag", "{{ null }}"));
+    // element at validation time. One that may resolve to null is checked
+    // at job creation, which rejects the requirement if every element
+    // skips away.
+    check_ok(&job_with_attr(
+        "attr.custom.tag",
+        "{{ Param.X if Param.X != '' else null }}",
+    ));
+    check_ok(&job_with_attr("attr.custom.tag", "{{ null }}\", \"tag"));
+}
+
+#[test]
+fn attr_values_that_all_resolve_to_nothing_are_left_to_job_creation_without_env_params() {
+    // Template Schemas §3.3 item 3 makes these an error at job creation.
+    // Without ENV_PARAMS (and its §7.6 rule 6) template validation leaves
+    // them there; tests/integration/test_env_params_empty_host_requirements.rs
+    // has the ENV_PARAMS case.
+    for value in [
+        "{{ null }}",
+        "{{ [] }}",
+        "{{ null }}\", \"{{ [] if true else ['a'] }}",
+    ] {
+        check_ok(&job_with_attr("attr.custom.tag", value));
+    }
 }
 
 #[test]

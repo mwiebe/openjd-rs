@@ -16,6 +16,8 @@
 mod symbol_tables;
 #[path = "integration/test_brittle_session.rs"]
 mod test_brittle_session;
+#[path = "integration/test_control_flow.rs"]
+mod test_control_flow;
 #[path = "integration/test_cross_user.rs"]
 mod test_cross_user;
 #[path = "integration/test_cross_user_windows.rs"]

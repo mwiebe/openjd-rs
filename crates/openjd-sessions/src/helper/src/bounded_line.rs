@@ -20,7 +20,10 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024;
 ///
 /// A reader [`append`](Self::append)s each newline-free segment it reads.
 /// Once the line reaches the cap, the rest of it is dropped as it arrives,
-/// and the line is [cut](Self::is_cut). At the line's newline, or at EOF
+/// and the line is [cut](Self::is_cut), except for one `\r` right after the
+/// cap: a CRLF terminator, which is not part of a line of exactly
+/// `MAX_LINE_BYTES` (RFC 0012 §Limits item 1 does not count it), so that line
+/// is not cut unless another byte follows. At the line's newline, or at EOF
 /// when it [is started](Self::is_started), the reader takes its
 /// [bytes](Self::bytes) and [clear](Self::clear)s it for the next line. What
 /// each reader does with the bytes then differs; see `LineFramer` and
@@ -32,13 +35,23 @@ pub struct BoundedLine {
     /// Set once the line reached `MAX_LINE_BYTES` and a byte past it
     /// arrived: the rest, up to the newline, is dropped.
     cut: bool,
+    /// Set when the line reached `MAX_LINE_BYTES` and the one byte past it
+    /// so far is a `\r`, which is dropped: the line is cut only if another
+    /// byte arrives before the newline.
+    cr_past_cap: bool,
 }
 
 impl BoundedLine {
     /// Append a newline-free segment, keeping at most `MAX_LINE_BYTES` of
-    /// the line and dropping the rest.
+    /// the line and dropping the rest. A single `\r` right after the cap is
+    /// dropped without cutting the line (see [`BoundedLine`]).
     pub fn append(&mut self, segment: &[u8]) {
-        if self.cut {
+        if self.cut || segment.is_empty() {
+            return;
+        }
+        if self.cr_past_cap {
+            self.cr_past_cap = false;
+            self.cut = true;
             return;
         }
         let room = MAX_LINE_BYTES - self.bytes.len();
@@ -46,21 +59,32 @@ impl BoundedLine {
             self.bytes.extend_from_slice(segment);
         } else {
             self.bytes.extend_from_slice(&segment[..room]);
-            self.cut = true;
+            if &segment[room..] == b"\r" {
+                self.cr_past_cap = true;
+            } else {
+                self.cut = true;
+            }
         }
     }
 
     /// Whether any of a line has been read since the last
     /// [`clear`](Self::clear).
     pub fn is_started(&self) -> bool {
-        self.cut || !self.bytes.is_empty()
+        self.cut || self.cr_past_cap || !self.bytes.is_empty()
     }
 
-    /// Whether bytes past `MAX_LINE_BYTES` were dropped from the line.
-    // The helper's framer does not ask; openjd-sessions' reader does.
-    #[allow(dead_code)]
+    /// Whether bytes past `MAX_LINE_BYTES` were dropped from the line, other
+    /// than a single `\r` right after the cap.
     pub fn is_cut(&self) -> bool {
         self.cut
+    }
+
+    /// Whether the line's kept bytes still hold its CRLF terminator's `\r`
+    /// if it has one: `false` when that `\r` came right after the cap and
+    /// was dropped, so a reader that strips a trailing `\r` from a line that
+    /// was not cut must not strip another.
+    pub fn may_end_with_terminator_cr(&self) -> bool {
+        !self.cr_past_cap
     }
 
     /// The line's kept bytes, at most `MAX_LINE_BYTES`.
@@ -72,6 +96,7 @@ impl BoundedLine {
     pub fn clear(&mut self) {
         self.bytes.clear();
         self.cut = false;
+        self.cr_past_cap = false;
     }
 
     /// The buffer's allocated capacity, for tests that bound it.
@@ -154,5 +179,38 @@ mod tests {
         line.append(b"next");
         assert_eq!(line.bytes(), b"next");
         assert!(!line.is_cut());
+    }
+
+    #[test]
+    fn a_cr_right_after_the_cap_does_not_cut_the_line() {
+        let mut line = BoundedLine::default();
+        line.append(&[b'a'; MAX_LINE_BYTES]);
+        line.append(b"\r");
+        assert!(!line.is_cut());
+        assert!(line.is_started());
+        assert_eq!(line.bytes().len(), MAX_LINE_BYTES);
+        // Any byte after it cuts the line.
+        line.append(b"x");
+        assert!(line.is_cut());
+        line.clear();
+        assert!(!line.is_started());
+        // In one segment, the same.
+        let mut data = vec![b'a'; MAX_LINE_BYTES];
+        data.push(b'\r');
+        line.append(&data);
+        assert!(!line.is_cut());
+        data.push(b'\r');
+        line.clear();
+        line.append(&data);
+        assert!(line.is_cut());
+        // An empty segment changes nothing.
+        line.clear();
+        line.append(&[b'a'; MAX_LINE_BYTES]);
+        line.append(b"\r");
+        line.append(b"");
+        assert!(!line.is_cut());
+        assert!(!line.may_end_with_terminator_cr());
+        line.clear();
+        assert!(line.may_end_with_terminator_cr());
     }
 }

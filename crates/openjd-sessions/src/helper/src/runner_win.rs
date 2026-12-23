@@ -18,7 +18,8 @@
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
 use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
-use crate::framer::{fit_out_payload, LineFramer};
+use crate::emit::emit_line;
+use crate::framer::{FramedLine, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
 use crate::process_tree_win::{kill_process_tree, process_creation_time};
@@ -32,19 +33,21 @@ use std::sync::mpsc;
 /// normal operation.
 const OUT_QUEUE_CHUNKS: usize = 256;
 
-/// Run a command, receiving cancel signals from the provided channel.
+/// Run a command, polling `next_cancel` for cancel signals.
 ///
 /// Architecture:
 /// - Background threads read child stdout + stderr and send raw chunks via channel
-/// - Main thread frames the chunks into lines and sends them as `Out` responses
-/// - Cancel signals arrive via `cancel_rx` from the stdin reader in main.rs
+/// - Main thread frames the chunks into lines, resolves `@` output directives,
+///   and sends them as `Out` responses
+/// - Cancel signals arrive via `next_cancel`, from the stdin reader in
+///   main.rs, holding only the cancels sent for this run
 ///
 /// If `job` is `Some`, the spawned workload is explicitly assigned to it.
 /// In practice the workload would already inherit the helper's job, but
 /// the explicit assignment makes the invariant testable.
 pub fn run_command(
     cmd: &RunCommand,
-    cancel_rx: &mpsc::Receiver<CancelMethod>,
+    mut next_cancel: impl FnMut() -> Option<CancelMethod>,
     job: Option<&JobObject>,
 ) -> Result<i32, String> {
     use std::os::windows::io::AsRawHandle;
@@ -96,6 +99,10 @@ pub fn run_command(
     // fills, the reader threads park in `send`, and the child blocks on its
     // full pipe instead of growing host memory.
     let (out_tx, out_rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
+    // Lines are sent, and `@` output directives resolved, on this thread, in
+    // the order they were framed.
+    let cwd = std::path::Path::new(&cmd.cwd);
+    let emit = |line: FramedLine| emit_line(line, cmd.output_files.as_ref(), cwd, &mut |r| send(r));
 
     let tx1 = out_tx.clone();
     let stdout_thread =
@@ -109,19 +116,11 @@ pub fn run_command(
 
     let mut framers = [LineFramer::new(), LineFramer::new()];
     let emit_chunk = |framers: &mut [LineFramer; 2], stream: Stream, chunk: &[u8]| {
-        framers[stream as usize].push(chunk, &mut |line| {
-            send(&Response::Out {
-                out: to_payload(&line),
-            })
-        });
+        framers[stream as usize].push(chunk, &mut |line| emit(line));
     };
     let finish_framers = |framers: &mut [LineFramer; 2]| {
         for framer in framers.iter_mut() {
-            framer.finish(&mut |line| {
-                send(&Response::Out {
-                    out: to_payload(&line),
-                })
-            });
+            framer.finish(&mut |line| emit(line));
         }
     };
 
@@ -142,7 +141,7 @@ pub fn run_command(
     let mut readers_finished = false;
     loop {
         // Check for cancel (non-blocking)
-        if let Ok(method) = cancel_rx.try_recv() {
+        if let Some(method) = next_cancel() {
             if let Some(deadline) = handle_cancel(child_pid, root_identity, &method) {
                 escalation_deadline = Some(deadline);
             }
@@ -248,15 +247,6 @@ fn forward_child_output<R: Read>(
             return; // receiver dropped
         }
     }
-}
-
-/// Turn one framed line into an `Out` payload. Strips only the CRLF's trailing
-/// `\r` (the framer keeps it; only `\n` ends a line), not all trailing
-/// whitespace like the Unix runner's `trim_end`, then caps the result at the
-/// 128 KiB response limit via [`fit_out_payload`], matching Unix's bound.
-fn to_payload(line: &str) -> String {
-    let stripped = line.strip_suffix('\r').unwrap_or(line);
-    fit_out_payload(stripped).to_string()
 }
 
 /// Kill the command's process tree at `deadline` from a detached thread.
@@ -380,15 +370,15 @@ mod tests {
     use crate::process_tree_win::KillOutcome;
 
     /// Mirror the runner's per-line transform: frame `chunks` through a fresh
-    /// `LineFramer` and apply `to_payload` to every emitted line, flushing the
+    /// `LineFramer` (which strips each line's terminating `\r`), flushing the
     /// trailing partial at EOF.
     fn payloads(chunks: &[&[u8]]) -> Vec<String> {
         let mut framer = LineFramer::new();
         let mut out = Vec::new();
         for chunk in chunks {
-            framer.push(chunk, &mut |line| out.push(to_payload(&line)));
+            framer.push(chunk, &mut |line| out.push(line.text));
         }
-        framer.finish(&mut |line| out.push(to_payload(&line)));
+        framer.finish(&mut |line| out.push(line.text));
         out
     }
 
@@ -404,14 +394,14 @@ mod tests {
         let mut framer = LineFramer::new();
         let mut out = Vec::new();
         for (_, chunk) in rx.into_iter() {
-            framer.push(&chunk, &mut |line| out.push(to_payload(&line)));
+            framer.push(&chunk, &mut |line| out.push(line.text));
         }
-        framer.finish(&mut |line| out.push(to_payload(&line)));
+        framer.finish(&mut |line| out.push(line.text));
         out
     }
 
-    /// Guards CRLF stripping: the framer keeps the `\r` (only `\n` ends a
-    /// line), so the runner must drop the single trailing `\r` of each line.
+    /// Guards CRLF stripping: the framer drops the single `\r` before each
+    /// `\n`, so no payload ends in one.
     #[test]
     fn crlf_stripped_from_payload() {
         assert_eq!(
@@ -438,8 +428,8 @@ mod tests {
         assert_eq!(payloads(&[b"x\r", b"\n"]), vec!["x".to_string()]);
     }
 
-    /// Guards an empty line via `\r\n`: the framer emits `"\r"`, the runner
-    /// strips it to an empty payload.
+    /// Guards an empty line via `\r\n`: the framer strips the `\r`, giving an
+    /// empty payload.
     #[test]
     fn empty_crlf_line_yields_empty_payload() {
         assert_eq!(payloads(&[b"\r\n"]), vec![String::new()]);

@@ -440,10 +440,16 @@ impl<'a> DeclaringEnvironment<'a> {
     /// once, naming the first Step that reports it. The parameters it lacks
     /// (constraint 7) are the caller's to report, from
     /// [`PendingValues::missing`], before this is called.
+    ///
+    /// With `per_step` (`CONTROL_FLOW`), a failed resolved `default` that
+    /// is not a literal is reported once for each Step, since each Step's
+    /// Environment selection is applied, or never made, on its own (RFC
+    /// 0011 `<Environment>` item 3).
     pub(crate) fn commit_values(
         &self,
         pending: PendingValues<'a>,
         step_name: &str,
+        per_step: bool,
         errors: &mut ValidationErrors,
     ) -> Option<job::EnvironmentParameterValues> {
         for d in pending.deferred {
@@ -453,7 +459,13 @@ impl<'a> DeclaringEnvironment<'a> {
                     let Some(outcome) = self.defaults[k].get() else {
                         continue;
                     };
-                    if outcome.reported.replace(true) {
+                    // A literal `default` is checked once, as a definition
+                    // (`check_literal_defaults`), whatever `per_step`.
+                    let literal = matches!(
+                        self.defs[k].default,
+                        Some(EnvironmentParameterValue::Literal(_))
+                    );
+                    if outcome.reported.replace(true) && (!per_step || literal) {
                         continue;
                     }
                     for e in &outcome.errors {
@@ -761,26 +773,47 @@ impl<'a> DeclaringEnvironment<'a> {
     /// one error naming every Step its `enableIf` is `false` for (§4 item 4,
     /// §3.2.2 item 6). Each goes to `add` with the name of the first Step it
     /// names, its path and its message.
+    ///
+    /// With `per_step` (`CONTROL_FLOW`), each error is reported once per
+    /// Step it holds for, naming only that Step, since each Step's
+    /// Environment selection is applied, or never made, on its own (RFC
+    /// 0011 `<Environment>` item 3).
     pub(crate) fn report_enable_if_errors(
         &self,
+        per_step: bool,
         mut add: impl FnMut(&str, Vec<PathElement>, String),
     ) {
         let path = path_field(&self.env_path, "enableIf");
-        for (result, steps) in self.decisions.borrow().groups() {
+        let groups = |steps: &[String]| -> Vec<Vec<String>> {
+            if per_step {
+                steps.iter().map(|s| vec![s.clone()]).collect()
+            } else {
+                vec![steps.to_vec()]
+            }
+        };
+        for (result, all_steps) in self.decisions.borrow().groups() {
             let Err(msg) = result else {
                 continue;
             };
-            add(
-                &steps[0],
-                path.clone(),
-                with_note(msg, &format!("Evaluated for {}.", steps_phrase(steps))),
-            );
+            for steps in groups(all_steps) {
+                add(
+                    &steps[0],
+                    path.clone(),
+                    with_note(msg, &format!("Evaluated for {}.", steps_phrase(&steps))),
+                );
+            }
         }
-        let disabled = self.always_disabled.borrow();
-        if let Some(first) = disabled.first() {
+        let all_disabled = self.always_disabled.borrow();
+        let disabled_groups = if all_disabled.is_empty() {
+            Vec::new()
+        } else {
+            groups(&all_disabled)
+        };
+        for disabled in disabled_groups {
+            let first = &disabled[0];
             add(
                 first,
-                path,
+                path.clone(),
                 format!(
                     "Environment {} has activation ALWAYS, so it cannot be disabled, but its \
                      enableIf is false for {} (Template Schemas §4 item 4).",
@@ -1137,8 +1170,18 @@ fn resolve_enable_if(
     let ev = ExprFieldEval::for_template_scope(ctx);
     match expr_field::resolve(field, &ExprType::BOOL, symtab, &ev) {
         Ok(ExprValue::Bool(b)) => Some(b),
-        // `resolve` returns only values that fit `bool`.
-        Ok(other) => unreachable!("an expression field of type bool resolved to {other:?}"),
+        // `resolve` returns only values that fit `bool`, but one that reads
+        // a symbol that is not concrete resolves to an unresolved value.
+        Ok(other) => {
+            errors.add(
+                &path_field(owner_path, "enableIf"),
+                format!(
+                    "internal error: resolved to {} rather than a bool.",
+                    other.expr_type()
+                ),
+            );
+            None
+        }
         Err(msg) => {
             errors.add(&path_field(owner_path, "enableIf"), msg);
             None
@@ -1273,6 +1316,10 @@ pub(crate) struct StepState<'a> {
     /// Whether it has an error from steps 2–4, so that it has no fixed set
     /// of Environments and steps 5–8 are not taken for it.
     pub(crate) stopped: bool,
+    /// With `CONTROL_FLOW`: a step `let` binding that an `environment:`
+    /// entry reads failed (filed under step 2), so its entries are not
+    /// evaluated, and the Step is taken as having none.
+    pub(crate) entries_failed: bool,
 }
 
 /// A Step's values for an Environment of the Job superseded for it, with which its
@@ -1329,19 +1376,21 @@ pub(crate) struct EnvState<'a> {
 }
 
 impl<'a> StepState<'a> {
-    /// Step `index` of `sub`, whose template scope is `symtab`, before any
-    /// §7.4.1 step.
+    /// Step `index` of `sub`, in [`JobTemplate::step_templates`](template::JobTemplate::step_templates)
+    /// order, at `path` (starting with its document), whose template scope
+    /// is `symtab`, before any §7.4.1 step.
     pub(crate) fn new(
         sub: &Submission<'_>,
         index: usize,
         template: &'a template::StepTemplate,
+        path: Vec<PathElement>,
         symtab: SymbolTable,
         discarded_host_requirements: Vec<DiscardedHostRequirement>,
     ) -> Self {
         Self {
             index,
             template,
-            path: path_index(&path_field(&sub.job_path, "steps"), index),
+            path,
             symtab,
             entries: Vec::new(),
             envs: (0..sub.candidates.len())
@@ -1362,6 +1411,7 @@ impl<'a> StepState<'a> {
             not_found: Vec::new(),
             discarded_host_requirements,
             stopped: false,
+            entries_failed: false,
         }
     }
 
@@ -1476,6 +1526,10 @@ pub(crate) fn step2_entry_enable_ifs(
     state: &mut StepState<'_>,
     staged: &mut StagedErrors,
 ) {
+    if state.entries_failed {
+        return;
+    }
+    let policy = ResolvePolicy::new(sub.ctx);
     let deps_path = path_field(&state.path, "dependencies");
     let mut seen = HashSet::new();
     let st = state.template;
@@ -1643,8 +1697,19 @@ pub(crate) fn step5_effective_values<'a>(
         // values an entry whose `enableIf` is not known may supply.
         if state.envs[c].status != Some(EnvironmentStatus::Entered)
             || envs.reached_environment(c) != c
-            || state.environment_values_unknown(c)
         {
+            continue;
+        }
+        // With CONTROL_FLOW, an ambiguous attachment that no Step can
+        // supply is a constraint 7 error of each Step it applies to, made in
+        // that Step's Environment selection (RFC 0011 `<Environment>` item
+        // 3).
+        if let Some(message) = envs.attached.ambiguous_required(c) {
+            staged
+                .at(Stage::Step5, state.index, c)
+                .add(&state.path, message.to_string());
+        }
+        if state.environment_values_unknown(c) {
             continue;
         }
         let de = envs.get(c);
@@ -1748,6 +1813,13 @@ pub(crate) fn step6_enable_ifs_and_groups(
                     known.enable_ifs.step_environment(state.index, j);
                 continue;
             }
+        }
+        // With CONTROL_FLOW a Step Environment's `enableIf` may read
+        // `Steps.*`, so it is decided in the Step's remaining group (RFC
+        // 0011 `<Environment>` item 4), not here.
+        if sub.control_flow && sub.known.is_none() {
+            state.step_environments_enabled[j] = None;
+            continue;
         }
         let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
         // Step Environments come after every Environment of the Job in the
@@ -1955,19 +2027,24 @@ impl KnownInputs {
 /// `no_step_evaluates(c)`, that is, where it is certain that no Step
 /// evaluates it at job creation either, and it reads only `Job.EnvNames`
 /// and its Environment's own values; job creation passes `|_| true`.
+///
+/// With `CONTROL_FLOW`, a failed `enableIf` is reported once for each Step,
+/// as part of that Step's Environment selection (RFC 0011 `<Environment>`
+/// item 3).
 pub(crate) fn report_enable_if_errors(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
     no_step_evaluates: impl Fn(usize) -> bool,
     staged: &mut StagedErrors,
 ) {
-    let step_index: HashMap<&str, usize> = sub
-        .job_template
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, st)| (st.name.as_str(), i))
-        .collect();
+    // By the first Step of each name in `states`, which with CONTROL_FLOW
+    // holds a loop's body Steps too, indexed in `step_templates()` order.
+    let mut step_index: HashMap<&str, usize> = HashMap::new();
+    for state in states {
+        step_index
+            .entry(state.template.name.as_str())
+            .or_insert(state.index);
+    }
     for c in 0..envs.len() {
         let de = envs.get(c);
         let ctx = &sub.candidates[c].ctx;
@@ -1984,7 +2061,7 @@ pub(crate) fn report_enable_if_errors(
         if for_the_job {
             de.evaluate_enable_if_for_job(base, ctx, staged.at(Stage::Step6, NO_SINGLE_INDEX, c));
         }
-        de.report_enable_if_errors(|first, path, message| {
+        de.report_enable_if_errors(sub.control_flow, |first, path, message| {
             let i = step_index.get(first).copied().unwrap_or(NO_SINGLE_INDEX);
             staged.at(Stage::Step6, i, c).add(&path, message);
         });
@@ -2002,18 +2079,30 @@ pub(crate) fn report_enable_if_errors(
 /// constraint 7), so before the Job is created, where step 6 may leave its
 /// status `NotKnown`, it applies to a Step where step 4 alone certainly
 /// enters it.
+///
+/// With `CONTROL_FLOW` (`control_flow`), a stopped Step may never run, but
+/// an attachment named like a Job Environment is rejected whatever any
+/// Step's `enableIf`, so it still counts as a Step every `ALWAYS` and
+/// `BY_DEFAULT` attachment applies to; an ambiguous attachment's error is
+/// each Step's own instead
+/// ([`environment_templates::Attachments::ambiguous_required`]).
 pub(crate) fn report_unreachable_attachments(
     envs: &Environments<'_>,
     states: &[StepState<'_>],
+    control_flow: bool,
     staged: &mut StagedErrors,
 ) {
     use EnvironmentStatus::{Disabled, Entered, Superseded};
     let applies = |doc: usize| {
         states.iter().any(|state| {
             let env = &state.envs[doc];
-            !state.stopped
-                && (matches!(env.status, Some(Entered | Disabled | Superseded))
-                    || envs.get(doc).step_status(env.entry, true) == KnownStatus::Known(Entered))
+            if state.stopped {
+                return control_flow
+                    && envs.get(doc).env.activation()
+                        != template::EnvironmentActivation::OnRequest;
+            }
+            matches!(env.status, Some(Entered | Disabled | Superseded))
+                || envs.get(doc).step_status(env.entry, true) == KnownStatus::Known(Entered)
         })
     };
     envs.attachments
@@ -2121,6 +2210,7 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
 /// Step's Sessions enter after step 6, whose values the Step keeps when
 /// they pass. A disabled one's are not checked (§3.2.2).
 pub(crate) fn step7_value_checks<'a>(
+    sub: &Submission<'_>,
     envs: &Environments<'a>,
     state: &mut StepState<'a>,
     staged: &mut StagedErrors,
@@ -2131,9 +2221,12 @@ pub(crate) fn step7_value_checks<'a>(
             continue;
         }
         if let Some(pending) = env.pending.take() {
-            env.values =
-                envs.get(c)
-                    .commit_values(pending, name, staged.at(Stage::Step7, state.index, c));
+            env.values = envs.get(c).commit_values(
+                pending,
+                name,
+                sub.control_flow,
+                staged.at(Stage::Step7, state.index, c),
+            );
         }
     }
 }

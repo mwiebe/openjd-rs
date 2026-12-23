@@ -314,10 +314,16 @@ pub fn framer(data: &[u8]) {
         whole.len()
     );
     for line in &whole {
-        let fitted = helper_framer::fit_out_payload(line);
-        oracle!(line.starts_with(fitted), "fit_out_payload is not a prefix");
+        let fitted = helper_framer::fit_out_payload(&line.text);
+        oracle!(
+            line.text.starts_with(fitted),
+            "fit_out_payload is not a prefix"
+        );
+        // Both flags set: the longest envelope `out` has.
         let json = serde_json::to_string(&Response::Out {
             out: fitted.to_string(),
+            truncated: true,
+            lossy: true,
         })
         .unwrap();
         oracle!(
@@ -333,7 +339,7 @@ pub fn framer(data: &[u8]) {
     f.push(&long, &mut |l| out.push(l));
     f.finish(&mut |l| out.push(l));
     oracle!(
-        out.len() == 1 && out[0].len() <= MAX_LINE_BYTES,
+        out.len() == 1 && out[0].text.len() <= MAX_LINE_BYTES && out[0].truncated,
         "over-cap line not truncated"
     );
 
