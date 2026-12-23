@@ -73,10 +73,10 @@ mod test_profile_threading;
 mod test_range_expr;
 #[path = "integration/test_range_expr_canonical.rs"]
 mod test_range_expr_canonical;
-#[path = "integration/test_regex_equivalence.rs"]
-mod test_regex_equivalence;
 #[path = "integration/test_refused_symbol.rs"]
 mod test_refused_symbol;
+#[path = "integration/test_regex_equivalence.rs"]
+mod test_regex_equivalence;
 #[path = "integration/test_regex_validation.rs"]
 mod test_regex_validation;
 #[path = "integration/test_repr_pwsh_roundtrip.rs"]

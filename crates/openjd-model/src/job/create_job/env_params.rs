@@ -463,7 +463,7 @@ impl<'a> DeclaringEnvironment<'a> {
                     // A literal `default` is checked once, as a definition
                     // (`check_literal_defaults`), whatever `per_step`.
                     let literal = matches!(
-                        self.defs[k].default,
+                        self.defs[k].1.default,
                         Some(EnvironmentParameterValue::Literal(_))
                     );
                     if outcome.reported.replace(true) && (!per_step || literal) {
@@ -737,7 +737,13 @@ impl<'a> DeclaringEnvironment<'a> {
         ctx: &ValidationContext,
         errors: &mut ValidationErrors,
     ) {
-        self.evaluate_enable_if_for_job_unless(|_| true, base, ctx, ENABLE_IF_FOR_THE_JOB_NOTE, errors);
+        self.evaluate_enable_if_for_job_unless(
+            |_| true,
+            base,
+            ctx,
+            ENABLE_IF_FOR_THE_JOB_NOTE,
+            errors,
+        );
     }
 
     /// [`evaluate_enable_if_for_job`](Self::evaluate_enable_if_for_job), unless a Step named
@@ -1303,6 +1309,7 @@ pub(crate) fn environments<'a>(
             &sub.candidates,
             sub.attached.len(),
             sub.lists_env_params,
+            sub.control_flow,
         ),
     };
     for (c, de) in envs.all.iter().enumerate() {
@@ -1564,7 +1571,6 @@ pub(crate) fn step2_entry_enable_ifs(
     if state.entries_failed {
         return;
     }
-    let policy = ResolvePolicy::new(sub.ctx);
     let deps_path = path_field(&state.path, "dependencies");
     let mut seen = HashSet::new();
     let st = state.template;
@@ -1739,7 +1745,7 @@ pub(crate) fn step5_effective_values<'a>(
         // supply is a constraint 7 error of each Step it applies to, made in
         // that Step's Environment selection (RFC 0011 `<Environment>` item
         // 3).
-        if let Some(message) = envs.attached.ambiguous_required(c) {
+        if let Some(message) = envs.attachments.ambiguous_required(c) {
             staged
                 .at(Stage::Step5, state.index, c)
                 .add(&state.path, message.to_string());
@@ -2102,19 +2108,17 @@ pub(crate) fn report_enable_if_errors(
                         .is_some_and(|symbols| symbols_bound(&symbols, base, true))
                 })
         };
-        if for_the_job {
-            let note = if sub.control_flow {
-                CONTROL_FLOW_ENABLE_IF_FOR_THE_JOB_NOTE
-            } else {
-                ENABLE_IF_FOR_THE_JOB_NOTE
-            };
+        let errors = staged.at(Stage::Step6, NO_SINGLE_INDEX, c);
+        if for_the_job && sub.control_flow {
             de.evaluate_enable_if_for_job_unless(
                 |_| true,
                 base,
                 ctx,
-                note,
-                staged.at(Stage::Step6, NO_SINGLE_INDEX, c),
+                CONTROL_FLOW_ENABLE_IF_FOR_THE_JOB_NOTE,
+                errors,
             );
+        } else if for_the_job {
+            de.evaluate_enable_if_for_job(base, ctx, errors);
         }
         de.report_enable_if_errors(sub.control_flow, |first, path, message| {
             let i = step_index.get(first).copied().unwrap_or(NO_SINGLE_INDEX);
@@ -2483,11 +2487,6 @@ mod tests {
             }
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     /// A `bool` expression field that reads a value that is not concrete
     /// resolves to an unresolved value, which is reported, not taken as a
@@ -2503,13 +2502,7 @@ mod tests {
         let field = ExprField::Expression("x".to_string());
         let mut errors = ValidationErrors::default();
         let path = vec![PathElement::Field("e".to_string())];
-        let decision = resolve_enable_if(
-            Some(&field),
-            &symtab,
-            ResolvePolicy::new(&ctx),
-            &path,
-            &mut errors,
-        );
+        let decision = resolve_enable_if(Some(&field), &symtab, &ctx, &path, &mut errors);
         assert_eq!(decision, None);
         assert_eq!(
             errors.into_result("M").unwrap_err().to_string(),

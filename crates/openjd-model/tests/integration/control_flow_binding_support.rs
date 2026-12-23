@@ -79,7 +79,7 @@ impl Fixture {
     }
 
     pub fn create(&self) -> Result<Job, ModelError> {
-        create_job(&self.jt, &self.params, &self.ctx)
+        create_job(&self.jt, &[], &self.params, &self.ctx)
     }
 
     pub fn job(&self) -> Job {

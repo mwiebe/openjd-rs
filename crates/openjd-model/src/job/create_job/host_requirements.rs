@@ -82,12 +82,21 @@ impl Site {
                 PathElement::Index(step_index),
             ],
             step_name,
+            model,
+            job_path,
         )
     }
 
     /// The own `hostRequirements` of Step `step_name`, at `step_path`
-    /// (`steps[i]`, or `steps[i] -> loop -> steps[j]` for a body Step).
-    pub(super) fn step_at(step_path: &[PathElement], step_name: &str) -> Self {
+    /// (`steps[i]`, or `steps[i] -> loop -> steps[j]` for a body Step,
+    /// relative to the Job Template), in a submission whose errors are for
+    /// `model`, with paths into the Job Template starting with `job_path`.
+    pub(super) fn step_at(
+        step_path: &[PathElement],
+        step_name: &str,
+        model: &'static str,
+        job_path: &[PathElement],
+    ) -> Self {
         Self {
             path: path_field(step_path, "hostRequirements"),
             owner: format!("Step '{step_name}'"),
@@ -1136,7 +1145,7 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
     // With CONTROL_FLOW, a loop's body Steps too, in `step_templates()`
     // order, the order of `own` and of `use_of`'s Step index.
     let step_templates: Vec<_> = sub.job_template.step_templates().collect();
-    let steps: Vec<&template::Step> = step_templates.iter().map(|st| st.step).collect();
+    let steps: Vec<&template::StepTemplate> = step_templates.iter().map(|st| st.step).collect();
     // resolved[s][c]: Environment c's known requirements for Step s, which
     // it enters.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =

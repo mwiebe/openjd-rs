@@ -89,7 +89,7 @@ fn check_agreement(
     // job creation agrees with.
     let checked = crate::known_environment_statuses(jt, &[], &ctx);
     assert_eq!(checked.len(), jt.steps.len(), "{name}");
-    for (i, template) in jt.steps.iter().enumerate() {
+    for (i, template) in jt.top_level_steps().enumerate() {
         let (job_known, step_known) = known_step_statuses(jt, &reads, &known, i, template);
         let names = job_envs
             .iter()
@@ -126,7 +126,7 @@ fn check_agreement(
             continue;
         };
         compared += 1;
-        for (i, (template, step)) in jt.steps.iter().zip(&created.steps).enumerate() {
+        for (i, (template, step)) in jt.top_level_steps().zip(&created.steps).enumerate() {
             let (job_known, step_known) = known_step_statuses(jt, &reads, &known, i, template);
             let job_created: Vec<KnownStatus> = job_envs
                 .iter()

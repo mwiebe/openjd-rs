@@ -19,9 +19,8 @@ use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::ExprValue;
 use openjd_model::job::{JobOutputValue, StepBinding, StepInputs};
 use openjd_model::{
-    advance_step_binding, attach_step_inputs, create_job, create_job_with_environment_templates,
-    decode_job_template, evaluate_job_output, AttachedEnvironmentTemplate, CallerLimits,
-    StepParameterSpaceIterator,
+    advance_step_binding, attach_step_inputs, create_job, decode_job_template, evaluate_job_output,
+    AttachedEnvironmentTemplate, CallerLimits, StepParameterSpaceIterator,
 };
 
 use super::control_flow_binding_support::{
@@ -257,10 +256,10 @@ fn job_env_names_at_step_input_binding_lists_the_attached_environments() {
     let envs = [env_ok(&format!(
         "{ENV_HEAD}environment: {{name: Att, variables: {{V: att}}}}\n"
     ))];
-    let params = job_params_with(&jt, &[], &envs);
-    let ctx = jt.default_validation_context();
     let attached: Vec<_> = envs.iter().map(AttachedEnvironmentTemplate::new).collect();
-    let job = create_job_with_environment_templates(&jt, &attached, &params, &ctx).unwrap();
+    let params = job_params_with(&jt, &[], &attached);
+    let ctx = jt.default_validation_context();
+    let job = create_job(&jt, &attached, &params, &ctx).unwrap();
     let names = ExprValue::make_list(
         ["Att", "A", "B"]
             .iter()
@@ -337,7 +336,7 @@ fn creates_within(src: &str, limit: std::time::Duration) {
     let params = super::control_flow_binding_support::params(&jt, &[]);
     let ctx = jt.default_validation_context();
     within_deadline(limit, move || {
-        create_job(&jt, &params, &ctx).unwrap();
+        create_job(&jt, &[], &params, &ctx).unwrap();
     });
 }
 

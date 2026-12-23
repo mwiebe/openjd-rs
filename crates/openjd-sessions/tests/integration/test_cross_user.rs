@@ -1328,7 +1328,13 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let _ = session
-        .enter_environment(&env(true), &(env(true)).resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &env(true),
+            &(env(true)).resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     let elapsed = started.elapsed();
     assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
@@ -1347,7 +1353,13 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     // onExit: enter with no onEnter, then cancel the exit before its Run.
     let mut session = make_session(require_target_user());
     let id = session
-        .enter_environment(&env(false), &(env(false)).resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &env(false),
+            &(env(false)).resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let delivered = cancel_before_run_once(&mut session, None);
@@ -1477,7 +1489,13 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let _ = session
-        .enter_environment(&env(true), &(env(true)).resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &env(true),
+            &(env(true)).resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(
@@ -1490,7 +1508,13 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let mut session = make_session(require_target_user());
     session.fail_cancel_pipe_dup_for_test();
     let id = session
-        .enter_environment(&env(false), &(env(false)).resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &env(false),
+            &(env(false)).resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let delivered = cancel_before_run_once(&mut session, None);
@@ -2097,10 +2121,17 @@ async fn run_cf(
 ) -> openjd_sessions::action::ActionResult {
     let declared: Vec<openjd_model::job::OutputVariable> = serde_json::from_str(declared).unwrap();
     session
-        .run_task("S", &sh_step(script), task, None, None, &openjd_sessions::session::RunTaskOptions {
+        .run_task(
+            "S",
+            &sh_step(script),
+            task,
+            None,
+            None,
+            &openjd_sessions::session::RunTaskOptions {
                 output_variables: Some(&declared),
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap()
 }
@@ -2338,10 +2369,17 @@ async fn test_cross_user_output_var_environment_actions() {
 
     let mut session = make_cf_session(user);
     let (_, out) = session
-        .enter_environment_with_output(&env, None, None, None, None, &EnvironmentOptions {
+        .enter_environment_with_output(
+            &env,
+            None,
+            None,
+            None,
+            None,
+            &EnvironmentOptions {
                 origin: EnvironmentOrigin::EnvironmentTemplate,
                 path_inputs: &[],
-            })
+            },
+        )
         .await
         .unwrap();
     assert!(out.contains("openjd_output_var: N=@f"), "{out}");

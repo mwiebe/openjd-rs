@@ -46,7 +46,13 @@ async fn variables(
     };
     let env = env_with_variables(vars);
     session
-        .enter_environment(&env, &entry_table(&env, None, Some(&values)), None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &env,
+            &entry_table(&env, None, Some(&values)),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await?;
     let all = session.evaluate_env_vars(None);
     Ok(vars

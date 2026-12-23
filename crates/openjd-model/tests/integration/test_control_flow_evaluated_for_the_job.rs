@@ -19,13 +19,22 @@
 
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    create_job_with_environment_templates, decode_job_template, AttachedEnvironmentTemplate,
-    CallerLimits, ModelError,
+    create_job, decode_job_template, AttachedEnvironmentTemplate, CallerLimits, ModelError,
 };
 
-use crate::env_params_common::{
-    assert_errors, env_ok, job_params_with, template_ctx, yaml, ENV_HEAD,
-};
+use crate::env_params_common::{assert_errors, env_ok, template_ctx, yaml, ENV_HEAD};
+
+/// [`job_params_with`](crate::env_params_common::job_params_with) for the
+/// Environment Templates `envs`, each attached without a label.
+fn params_with_templates(
+    jt: &JobTemplate,
+    params: &[(&str, &str)],
+    envs: &[EnvironmentTemplate],
+) -> openjd_model::JobParameterValues {
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> =
+        envs.iter().map(AttachedEnvironmentTemplate::new).collect();
+    crate::env_params_common::job_params_with(jt, params, &attached)
+}
 
 /// The extensions the tests decode with.
 const ALLOW: &[&str] = &[
@@ -78,10 +87,10 @@ fn create_with(
     envs: &[EnvironmentTemplate],
     params: &[(&str, &str)],
 ) -> Result<openjd_model::job::Job, ModelError> {
-    let values = job_params_with(jt, params, envs);
+    let values = params_with_templates(jt, params, envs);
     let attached: Vec<AttachedEnvironmentTemplate<'_>> =
         envs.iter().map(AttachedEnvironmentTemplate::new).collect();
-    create_job_with_environment_templates(jt, &attached, &values, &template_ctx(jt))
+    create_job(jt, &attached, &values, &template_ctx(jt))
 }
 
 /// Job creation of `body` with `params` fails with `expected`, and
@@ -268,8 +277,10 @@ fn an_attribute_list_count_is_checked_for_the_job_and_when_superseded() {
         )
     };
     // Y of 0 makes S's value of N fail to resolve, so E's are checked with
-    // N unresolved.
-    let jt = jt_ok(&body("\"{{ 'x' if Env.Param.N > 0 else 'y' }}\""));
+    // N unresolved. The last item reads Param.X, so template validation
+    // does not know its type, or its count (a `string` item would be
+    // counted there); with X known, it is one string.
+    let jt = jt_ok(&body("\"{{ 'x' if Param.X > 0 else ['a', 'b'] }}\""));
     assert_errors(
         &create_with(&jt, &[], &[("Y", "0")])
             .unwrap_err()

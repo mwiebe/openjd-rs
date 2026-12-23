@@ -147,7 +147,8 @@ async fn assert_refuses_new_actions(s: &mut Session) {
             &(env("New", Some(action("echo new")), None)).resolved_symtab,
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
     {
         Err(SessionError::InvalidState { .. }) => {}
@@ -254,7 +255,8 @@ async fn failed_task_then_exit_nested_environments_keep_running() {
             &(env("Outer", None, Some(action("echo outer")))).resolved_symtab,
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = s
@@ -291,7 +293,13 @@ async fn failed_on_enter_then_exit_keep_running() {
     let failing = env("Env", Some(action("exit 3")), None);
     let id = "env-id";
     let err = s
-        .enter_environment(&failing, &failing.resolved_symtab, Some(id), None, &Default::default())
+        .enter_environment(
+            &failing,
+            &failing.resolved_symtab,
+            Some(id),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -329,7 +337,8 @@ async fn failed_on_exit_keep_running_then_exit_outer_keep_running() {
             &(env("Inner", None, Some(action("exit 4")))).resolved_symtab,
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(s
@@ -440,7 +449,13 @@ async fn setup_failure_then_exit_keep_running() {
     let mut wrap = env("Wrap", None, None);
     wrap.script.as_mut().unwrap().actions.on_wrap_task_run = Some(action("echo wrapped"));
     let id = s
-        .enter_environment(&wrap, &wrap.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &wrap,
+            &wrap.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let script = step_action(Action {
@@ -568,7 +583,8 @@ async fn successful_actions_keep_running_controls_reopening() {
                 &(env("Env", None, Some(action("echo bye")))).resolved_symtab,
                 None,
                 None,
-             &Default::default(),)
+                &Default::default(),
+            )
             .await
             .unwrap();
         let r = s
@@ -715,7 +731,8 @@ async fn assert_accepts_new_actions(s: &mut Session) {
             &(env("New", Some(action("echo new")), None)).resolved_symtab,
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(s.state(), SessionState::Ready);
@@ -791,7 +808,13 @@ async fn check_clear_after_task_ending(ending: Ending, exit_inner_first: bool) {
     let mut outer_env = env("Outer", None, Some(action("echo outer-exited")));
     outer_env.variables = env_with_var("Outer", "outer").variables;
     let outer = s
-        .enter_environment(&outer_env, &outer_env.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer_env,
+            &outer_env.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = s
@@ -1093,7 +1116,8 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(&env(
+        .enter_environment(
+            &env(
                 "Env",
                 Some(action(
                     "echo 'openjd_redacted_env: CLEAR_TEST_SECRET=hunter2-clear'",
@@ -1114,7 +1138,9 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
         .await
         .unwrap();
     let r = s
-        .run_task("t", &step(
+        .run_task(
+            "t",
+            &step(
                 "echo 'openjd_progress: 50.0'; echo 'openjd_status: halfway'; \
                  echo 'openjd_fail: clear-test failure'; exit 1",
             ),

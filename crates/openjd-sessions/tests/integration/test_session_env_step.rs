@@ -883,7 +883,13 @@ async fn test_exit_resolved_symtab_argument_wins_over_the_stored_table() {
         .await
         .unwrap();
     let out = session
-        .exit_environment(&id, Some(&job_name_symtab("ExitJob", "exitp")), true, None, &Default::default())
+        .exit_environment(
+            &id,
+            Some(&job_name_symtab("ExitJob", "exitp")),
+            true,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(

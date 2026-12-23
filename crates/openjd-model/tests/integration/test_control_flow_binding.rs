@@ -256,7 +256,8 @@ fn a_context_enabling_control_flow_does_not_change_a_template_without_it() {
         openjd_model::SpecificationRevision::V2023_09,
         openjd_model::ModelExtension::ALL.iter().copied().collect(),
     );
-    let err = openjd_model::create_job(&jt, &params(&jt, &[]), &ctx).expect_err("still capped");
+    let err =
+        openjd_model::create_job(&jt, &[], &params(&jt, &[]), &ctx).expect_err("still capped");
     assert_eq!(
         err.to_string(),
         "Validation error: Task parameter 'X' range exceeds 1024 elements (2000 elements)"

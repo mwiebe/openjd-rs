@@ -698,6 +698,7 @@ steps:
     .unwrap();
     let job = create_job(
         &jt,
+        &[],
         &JobParameterValues::new(),
         &jt.default_validation_context(),
     )
@@ -949,6 +950,7 @@ fn create(template: &str) -> Result<openjd_model::job::Job, openjd_model::ModelE
     .expect("the template is valid");
     create_job(
         &jt,
+        &[],
         &JobParameterValues::new(),
         &jt.default_validation_context(),
     )
@@ -1060,7 +1062,7 @@ steps:
         &CallerLimits::default(),
     )
     .unwrap();
-    let job = create_job(&jt, &z_zero(), &jt.default_validation_context())
+    let job = create_job(&jt, &[], &z_zero(), &jt.default_validation_context())
         .expect("a skipped Step evaluates nothing else");
     assert_eq!(job.steps[0].binding, StepBinding::Skipped);
 }
@@ -1091,7 +1093,7 @@ steps:
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = create_job(&jt, &z_zero(), &jt.default_validation_context())
+    let err = create_job(&jt, &[], &z_zero(), &jt.default_validation_context())
         .expect_err("S0's timeout is 0");
     assert_eq!(
         err.to_string(),
@@ -1121,8 +1123,8 @@ steps:
         &CallerLimits::default(),
     )
     .unwrap();
-    let err =
-        create_job(&jt, &z_zero(), &jt.default_validation_context()).expect_err("division by zero");
+    let err = create_job(&jt, &[], &z_zero(), &jt.default_validation_context())
+        .expect_err("division by zero");
     assert_eq!(
         err.to_string(),
         "Model validation error: 1 validation error for JobTemplate\n\

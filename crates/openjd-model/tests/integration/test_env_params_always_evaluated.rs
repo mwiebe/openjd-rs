@@ -296,7 +296,7 @@ fn a_stopped_steps_bindings_are_unresolved_of_their_types() {
         assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
     }
     let mut edited = job_ok(&jt("x = 1", "x == 1 and 1 // Param.N > 0"));
-    edited.steps[0].let_bindings = Some(vec!["Step = 1".to_string()]);
+    edited.steps[0].as_step_mut().unwrap().let_bindings = Some(vec!["Step = 1".to_string()]);
     let err = Submission::of(edited, &[]).create().unwrap_err();
     assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
 }
@@ -384,11 +384,17 @@ fn without_env_params_no_enable_if_is_evaluated_for_the_job() {
     let field: openjd_model::template::ExprField =
         serde_json::from_value(serde_json::json!("1 // Param.Y > 0")).unwrap();
     jt.job_environments.as_mut().unwrap()[0].enable_if = Some(field.clone());
-    jt.steps[0].step_environments.as_mut().unwrap()[0].enable_if = Some(field);
+    jt.steps[0]
+        .as_step_mut()
+        .unwrap()
+        .step_environments
+        .as_mut()
+        .unwrap()[0]
+        .enable_if = Some(field);
     Submission::of(jt.clone(), &[]).create().unwrap();
     // A Step stopped by an edited `environment:` entry: only the entry's
     // error, not its Step Environment's enableIf evaluated for the Job.
-    jt.steps[0].dependencies = Some(vec![serde_json::from_value(
+    jt.steps[0].as_step_mut().unwrap().dependencies = Some(vec![serde_json::from_value(
         serde_json::json!({"environment": "Missing"}),
     )
     .unwrap()]);

@@ -1396,7 +1396,13 @@ fn without_env_params_an_environments_enable_if_is_not_read() {
     ] {
         let mut s = submission(src, &[]);
         s.jt.job_environments.as_mut().unwrap()[0].enable_if = Some(field.clone());
-        s.jt.steps[0].step_environments.as_mut().unwrap()[0].enable_if = Some(field.clone());
+        s.jt.steps[0]
+            .as_step_mut()
+            .unwrap()
+            .step_environments
+            .as_mut()
+            .unwrap()[0]
+            .enable_if = Some(field.clone());
         let job = s.create().unwrap_or_else(|e| panic!("{field:?}: {e}"));
         assert_eq!(job.steps[0].environment_statuses, None, "{field:?}");
         assert_eq!(
