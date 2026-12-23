@@ -778,6 +778,13 @@ pub(crate) enum NoWait {
     /// or not known on this platform).
     Exited(Option<i32>),
     /// The kernel knows no such child: it has been reaped.
+    #[cfg_attr(
+        windows,
+        allow(
+            dead_code,
+            reason = "Windows' wait_nowait reads a process's exit code, not the child table"
+        )
+    )]
     NoChild,
 }
 
