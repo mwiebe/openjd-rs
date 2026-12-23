@@ -648,7 +648,11 @@ pub(crate) async fn run_via_helper(
     // process's exit and reads what is left as Template Schemas §4.6 item 4
     // says (helper/src/runner.rs `run_command`). Sent only for a daemon, so
     // every other action's command is unchanged.
-    if config.daemon_process {
+    // A daemon's `onDaemonHealthCheck` also sets `end_at_exit`, which ends
+    // its invocation as a Service's `onHealthCheck` ends, with the second
+    // kill command below: it is not sent as a daemon's, as on the same-user
+    // path (`subprocess::run_subprocess`'s `daemon_run`).
+    if config.daemon_process && !config.end_at_exit {
         cmd["daemon"] = serde_json::Value::Bool(true);
     }
 
@@ -2192,8 +2196,8 @@ mod run_via_helper_gate_tests {
         assert_eq!(r.state, ActionState::Canceled);
     }
 
-    /// A daemon's action (`daemon_process`) is sent with `"daemon": true`,
-    /// and any other without it. A `late` line, a daemon's output that is
+    /// A daemon's `onDaemonRun` (`daemon_process` without `end_at_exit`) is
+    /// sent with `"daemon": true`, and any other action without it. A `late` line, a daemon's output that is
     /// not its own (Template Schemas §4.6 item 4), is logged and its
     /// `openjd_redacted_env` value registered, but no message in it is
     /// honored: its `openjd_fail` neither fails the action nor reaches the
@@ -2214,6 +2218,19 @@ mod run_via_helper_gate_tests {
             &Default::default(),
         ));
         assert_eq!(pipe(&s), [run_line()]);
+
+        // A daemon's `onDaemonHealthCheck` (`daemon_process` with
+        // `end_at_exit`) ends as a Service's `onHealthCheck` does: not marked.
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.config.daemon_process = true;
+        s.config.end_at_exit = true;
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        let _ = rt.block_on(run(
+            &mut s,
+            Some(&HelperRunGate::new()),
+            &Default::default(),
+        ));
+        assert_eq!(pipe(&s).first(), Some(&run_line()));
 
         let mut s = setup(CancelMethod::Terminate, None);
         s.config.daemon_process = true;

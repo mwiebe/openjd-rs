@@ -391,7 +391,7 @@ In a cross-user Session each instance runs through a helper process of its own, 
 process id is recorded, so `kill_now` only cancels the instance: the kill is left to the
 instance's cancelation, and to the helper's own drop, which kills the `sudo` child. Whether
 that reaches the daemon's process tree when the runtime is gone is not verified (no
-cross-user test user on the development host). On POSIX the helper runs a daemon's action
+cross-user test user on the development host). On POSIX the helper runs a daemon's `onDaemonRun`
 with `"daemon": true`: it ends the run at the process's exit, ends the process group before
 it reads what is left, and keeps reading cancel commands once the output has closed, so a
 daemon that redirects its output stays cancelable (tested against the helper run as the

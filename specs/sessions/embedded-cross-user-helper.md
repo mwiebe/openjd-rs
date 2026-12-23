@@ -243,7 +243,9 @@ Only one command runs at a time. The protocol is implicitly sequential:
 send a command, read responses until `exited` or `error`, then send the next.
 
 `"daemon": true` (omitted, it is `false`) marks a daemon's action (RFC 0014;
-the session sends it when `SubprocessConfig::daemon_process` is set). The Unix
+the session sends it for a daemon's `onDaemonRun`: `SubprocessConfig::daemon_process`
+set and `end_at_exit` not; an `onDaemonHealthCheck` ends as a Service's
+`onHealthCheck` does). The Unix
 runner then ends the run at the process's exit, as the session's same-user
 loop does ([subprocess.md](subprocess.md) "Daemon processes"), rather than
 with the drain after the exit every other command gets:

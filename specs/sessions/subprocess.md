@@ -602,7 +602,7 @@ exit") ends its invocations. For `onDaemonRun`, beyond that:
    except that an `openjd_redacted_env` value is still redacted. The group is signaled by
    the reaped leader's pid; a pid is not reused while a group with that id has members.
 
-For a daemon process `run_subprocess` returns at the exit. Once the group is ended (item 3),
+For a daemon process `run_subprocess` returns at the exit. Once the group is ended (item 2),
 `read_at_exit` reads what the pipe gives at once as the instance's own output (Template
 Schemas §4.6 item 4 case 2), at least the bytes the reader's buffer holds plus the first
 65,536 of the pipe's (`READ_AT_EXIT_MIN_BYTES`), and at most that many lines, since every line
