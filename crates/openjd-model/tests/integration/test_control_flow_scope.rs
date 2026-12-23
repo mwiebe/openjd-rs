@@ -1096,7 +1096,11 @@ fn materialization_fields_that_read_steps_leave_their_groups_waiting() {
     );
     assert_eq!(c.parameter_space, None);
     assert_eq!(c.host_requirements, None);
-    assert_eq!(c.resolved_symtab, None);
+    assert!(c
+        .resolved_symtab
+        .as_value()
+        .as_array()
+        .is_some_and(Vec::is_empty));
     assert_eq!(c.tasks_known(), None);
 }
 

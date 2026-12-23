@@ -2125,7 +2125,7 @@ async fn run_cf(
             "S",
             &sh_step(script),
             task,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             &openjd_sessions::session::RunTaskOptions {
                 output_variables: Some(&declared),
@@ -2351,11 +2351,17 @@ async fn test_cross_user_output_var_environment_actions() {
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     let mut session = make_cf_session(user.clone());
     let err = session
-        .enter_environment(&env, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &env,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap_err();
     assert!(err.to_string().contains("onEnter"), "{err}");
@@ -2371,7 +2377,7 @@ async fn test_cross_user_output_var_environment_actions() {
     let (_, out) = session
         .enter_environment_with_output(
             &env,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             None,
             &EnvironmentOptions {
@@ -2520,7 +2526,14 @@ async fn run_notify_step(
         });
     step.actions.on_run.timeout = timeout.map(fs);
     session
-        .run_task("S", &step, None, None, None, &Default::default())
+        .run_task(
+            "S",
+            &step,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap()
 }

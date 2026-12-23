@@ -458,7 +458,7 @@ fn a_hand_built_environment_with_job_parameters_and_values_takes_its_full_symbol
             let mut session = Session::new_for_test(tmp.path().to_path_buf());
             session.set_job_parameter_values_for_test(params.clone());
             session
-                .enter_environment(&env, &table, None, None)
+                .enter_environment(&env, &table, None, None, &Default::default())
                 .await
                 .map(|_| session.evaluate_env_vars(None))
         })

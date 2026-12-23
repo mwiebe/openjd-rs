@@ -1232,7 +1232,8 @@ fn reduce_to_name(step: &mut Step) {
     step.parameter_space = None;
     step.host_requirements = None;
     step.dependencies = None;
-    step.resolved_symtab = None;
+    step.resolved_symtab =
+        openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(Vec::new()));
     step.environment_parameters = None;
     step.environment_statuses = None;
     step.discarded_host_requirements = Vec::new();
@@ -3868,7 +3869,9 @@ impl Simulator {
         // values.
         if let Some(it) = self.loop_records[li].iterations.last_mut() {
             for step in &mut it.iteration.steps {
-                step.resolved_symtab = None;
+                step.resolved_symtab = openjd_expr::SerializedSymbolTable::from_value(
+                    serde_json::Value::Array(Vec::new()),
+                );
             }
         }
         let progress = self.loop_records[li]
@@ -4283,9 +4286,10 @@ fn refuse_copied_task_failed(
     max_eval_memory_bytes: Option<usize>,
 ) -> Result<Step, RunError> {
     let environments = step.step_environments.as_ref().map_or(0, Vec::len);
-    let Some(table) = step.resolved_symtab.as_ref().filter(|_| environments > 0) else {
+    if environments == 0 {
         return Ok(step);
-    };
+    }
+    let table = &step.resolved_symtab;
     let copies = environments as u128 + 1;
     let limit = max_eval_memory_bytes.unwrap_or(openjd_expr::DEFAULT_MEMORY_LIMIT) as u128;
     let mut lists: Vec<(String, u128)> = table
@@ -4339,7 +4343,7 @@ fn refuse_copied_task_failed(
             .map_err(|e| internal(e.to_string()))?;
     }
     let mut step = step;
-    step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&symtab));
+    step.resolved_symtab = openjd_expr::SerializedSymbolTable::from_symtab(&symtab);
     Ok(step)
 }
 
@@ -5414,7 +5418,14 @@ steps:
     /// values.
     #[test]
     fn an_ended_iteration_drops_its_instances_tables_before_the_boundary() {
-        let mut sim = simulator_with(COUNTED, None, openjd_model::CallerLimits::default());
+        // The body Steps read `Loop.Iteration`, so their tables are not empty
+        // until they are dropped.
+        let (top, body) = COUNTED.split_once("  loop:").unwrap();
+        let template = format!(
+            "{top}  loop:{}",
+            body.replace("command: x", "command: \"{{Loop.Iteration}}\"")
+        );
+        let mut sim = simulator_with(&template, None, openjd_model::CallerLimits::default());
         let Begin::Run(_) = sim.begin_step(0, false).unwrap() else {
             panic!("A runs")
         };
@@ -5428,7 +5439,12 @@ steps:
                 .iteration
                 .steps
                 .iter()
-                .map(|s| s.resolved_symtab.is_some())
+                .map(|s| {
+                    s.resolved_symtab
+                        .as_value()
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                })
                 .collect()
         };
         assert_eq!(tables(&sim), [true, true]);
@@ -5569,14 +5585,21 @@ steps:
             assert_eq!(its[0].values["S"], ExprValue::String("x".repeat(40)));
             for it in &its[..2] {
                 let step = &it.iteration.steps[0];
-                assert!(step.resolved_symtab.is_none() && step.parameter_space.is_none());
+                assert!(
+                    step.resolved_symtab
+                        .as_value()
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                        && step.parameter_space.is_none()
+                );
                 assert_eq!(step.name, "B");
                 assert_eq!(step.output_variables.as_deref(), Some(&[][..]));
                 assert!(it.records[0].placement.is_none());
                 assert_eq!(it.records[0].tasks(step), Some(2));
             }
             assert!(!its[4].values.is_empty());
-            assert!(its[4].iteration.steps[0].resolved_symtab.is_some());
+            // The running iteration's instance is not reduced.
+            assert!(its[4].iteration.steps[0].parameter_space.is_some());
         }
         assert_eq!(sim.history_bytes, 2 * (values + b + outputs));
         assert!(sim.history_full);
@@ -5737,7 +5760,13 @@ steps:
         assert!(b.step_environments.is_none() && b.host_requirements.is_none());
         assert!(b.dependencies.is_none() && b.environment_parameters.is_none());
         assert!(b.path_inputs.is_empty());
-        assert!(b.parameter_space.is_none() && b.resolved_symtab.is_none());
+        assert!(
+            b.parameter_space.is_none()
+                && b.resolved_symtab
+                    .as_value()
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+        );
         assert!(b.environment_statuses.is_none() && b.discarded_host_requirements.is_empty());
         // A skipped instance stays skipped.
         b.binding = StepBinding::Skipped;

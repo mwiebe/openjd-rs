@@ -207,9 +207,8 @@ fn run_loop(
                         let attached = attach_step_inputs(&st, &inputs).unwrap();
                         let symtab = attached
                             .resolved_symtab
-                            .as_ref()
-                            .map(|s| s.to_symtab(PathFormat::Posix).unwrap())
-                            .unwrap_or_default();
+                            .to_symtab(PathFormat::Posix)
+                            .unwrap();
                         let sets: Vec<IndexMap<String, ExprValue>> = match &st.parameter_space {
                             None => vec![IndexMap::new()],
                             Some(ps) => {
@@ -441,11 +440,7 @@ fn conformance_while_zero_iterations() {
     // C reads `null` and `[]`.
     let inputs = with_loop(&job, "L", r);
     let c = attach_step_inputs(step(&job, "C"), &inputs).unwrap();
-    let st = c
-        .resolved_symtab
-        .unwrap()
-        .to_symtab(PathFormat::Posix)
-        .unwrap();
+    let st = c.resolved_symtab.to_symtab(PathFormat::Posix).unwrap();
     assert_eq!(st.get_value("Steps.L.Output.Last"), Some(&ExprValue::Null));
     assert_eq!(st.get_value("Steps.L.Output.Hist"), Some(&ints(&[])));
 }
@@ -529,11 +524,7 @@ fn conformance_skipped_loop_outputs_null() {
         .add_loop_producer(&job.loops[0], LoopProducerState::Skipped)
         .unwrap();
     let c = attach_step_inputs(step(&job, "C"), &inputs).unwrap();
-    let st = c
-        .resolved_symtab
-        .unwrap()
-        .to_symtab(PathFormat::Posix)
-        .unwrap();
+    let st = c.resolved_symtab.to_symtab(PathFormat::Posix).unwrap();
     assert_eq!(st.get_value("Steps.L.Output.Last"), Some(&ExprValue::Null));
     assert_eq!(st.get_value("Steps.L.Output.Hist"), Some(&ExprValue::Null));
 }
@@ -3533,7 +3524,7 @@ fn only_the_path_variables_an_instance_reads_are_stored() {
         let symbols: Vec<&str> = w.path_inputs.iter().map(|p| p.symbol.as_str()).collect();
         assert_eq!(symbols, ["RawLoop.Dir"], "{args}");
         // Stored as a string in the submission form, as the Session expects.
-        let json = serde_json::to_value(w.resolved_symtab.as_ref().unwrap()).unwrap();
+        let json = serde_json::to_value(w.resolved_symtab).unwrap();
         let entry = json
             .as_array()
             .unwrap()
@@ -3621,7 +3612,6 @@ fn attach_step_inputs_keeps_raw_loop_records_beside_steps_inputs() {
     );
     let st = attached
         .resolved_symtab
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(st.get_value("Steps.P.Output.V"), Some(&ExprValue::Int(3)));
@@ -4957,8 +4947,6 @@ fn step_name_in_a_body_instance_is_the_body_step_name() {
     assert!(matches!(it.steps[0].binding, StepBinding::Bound));
     let st = it.steps[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -4993,12 +4981,7 @@ fn a_body_step_environment_let_carries_its_loop_values() {
         &[],
     );
     let w = start0(&fx).unwrap().steps.remove(0);
-    let st = w
-        .resolved_symtab
-        .as_ref()
-        .unwrap()
-        .to_symtab(PathFormat::Posix)
-        .unwrap();
+    let st = w.resolved_symtab.to_symtab(PathFormat::Posix).unwrap();
     assert_eq!(
         st.get_value("RawLoop.D"),
         Some(&ExprValue::String("/src/base".into()))
@@ -5054,7 +5037,6 @@ fn a_step_environment_let_carries_its_steps_inputs() {
     let attached = attach_step_inputs(c, &inputs).unwrap();
     let st = attached
         .resolved_symtab
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(st.get_value("Steps.P.Output.V"), Some(&ExprValue::Int(4)));
@@ -5132,8 +5114,6 @@ fn path_param_fallback(field: &str) -> Option<ExprValue> {
     let job = fx.job();
     step(&job, "S")
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap()
         .get_value("RawParam.X")
@@ -5225,8 +5205,6 @@ fn without_control_flow_a_step_environment_let_carries_its_param() {
     let job = fx.job();
     let st = step(&job, "S")
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(st.get_value("Param.Q"), Some(&ExprValue::Int(3)));
@@ -5455,7 +5433,7 @@ fn script_and_environment_size_limits_apply_to_body_steps() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "Model validation error: 1 validation error for Template\nTemplate: Environment 'SE' size (309 bytes) exceeds caller limit of 60 bytes."
+        "Model validation error: 1 validation error for Template\nTemplate: Environment 'SE' size (329 bytes) exceeds caller limit of 60 bytes."
     );
     // Within the limits, the loop is created.
     Fixture::with_limits(&with_env, &[], limits(Some(1000), Some(1000))).job();
@@ -5647,7 +5625,6 @@ fn a_loop_reading_refused_task_params_fails_where_it_reads_them() {
     let attached = attach_step_inputs(&it.steps[0], &deps).unwrap();
     let symtab = attached
         .resolved_symtab
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.refusal("Steps.P.TaskParam.F"), Some(why));

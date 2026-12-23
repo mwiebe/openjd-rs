@@ -1244,7 +1244,14 @@ async fn run_task_rejects_environment_parameter_entries_and_changes_nothing() {
     let runs = |s: &Session| s.working_directory().join("ran").exists();
     // A previous action, so that the rejections are seen to keep its status.
     let r = s
-        .run_task("t", &step("echo first"), None, &empty_symtab(), None)
+        .run_task(
+            "t",
+            &step("echo first"),
+            None,
+            &empty_symtab(),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -1301,7 +1308,14 @@ async fn run_task_rejects_environment_parameter_entries_and_changes_nothing() {
     for (case, table, symbol) in &cases {
         let table = SerializedSymbolTable::from_value(table.clone());
         let err = s
-            .run_task("t", &step("echo ran > ran"), None, &table, None)
+            .run_task(
+                "t",
+                &step("echo ran > ran"),
+                None,
+                &table,
+                None,
+                &Default::default(),
+            )
             .await
             .expect_err(case);
         assert_eq!(
@@ -1328,7 +1342,14 @@ async fn run_task_rejects_environment_parameter_entries_and_changes_nothing() {
     // The same symbol table without the Environment parameter entries runs.
     let table = SerializedSymbolTable::from_value(serde_json::json!([job_name]));
     let r = s
-        .run_task("t", &step("echo {{Job.Name}} > ran"), None, &table, None)
+        .run_task(
+            "t",
+            &step("echo {{Job.Name}} > ran"),
+            None,
+            &table,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);

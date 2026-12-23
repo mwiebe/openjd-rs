@@ -123,7 +123,7 @@ impl Fixture {
                 "S",
                 &step(script),
                 task,
-                None,
+                &crate::symbol_tables::empty_symbol_table(),
                 None,
                 &RunTaskOptions {
                     output_variables: declared,
@@ -236,7 +236,7 @@ async fn no_outputs_when_the_action_times_out_or_is_canceled() {
             "S",
             &script,
             None,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             &RunTaskOptions {
                 output_variables: Some(&d),
@@ -453,7 +453,7 @@ fn env(name: &str, on_enter: Option<Action>, on_wrap_env_enter: Option<Action>) 
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -480,7 +480,13 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     );
     let err = f
         .session
-        .enter_environment(&e, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &e,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -495,7 +501,13 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     x.script.as_mut().unwrap().actions.on_exit = Some(sh_action("echo 'openjd_output_var: N=1'"));
     let id = f
         .session
-        .enter_environment(&x, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &x,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     let err = f
@@ -522,7 +534,13 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     );
     let err = f
         .session
-        .enter_environment(&e2, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &e2,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -537,7 +555,13 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     };
     let (_, out) = f
         .session
-        .enter_environment_with_output(&e, None, None, None, &options)
+        .enter_environment_with_output(
+            &e,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &options,
+        )
         .await
         .unwrap();
     assert!(out.contains("openjd_output_var: N=1"));
@@ -567,7 +591,7 @@ async fn wrap_env_enter_follows_the_wrapped_environment() {
         f.session
             .enter_environment(
                 &wrapper,
-                None,
+                &crate::symbol_tables::empty_symbol_table(),
                 None,
                 None,
                 &EnvironmentOptions {
@@ -582,7 +606,7 @@ async fn wrap_env_enter_follows_the_wrapped_environment() {
             .session
             .enter_environment(
                 &inner,
-                None,
+                &crate::symbol_tables::empty_symbol_table(),
                 None,
                 None,
                 &EnvironmentOptions {
@@ -605,7 +629,7 @@ async fn wrap_task_run_directives_count_for_the_task() {
     f.session
         .enter_environment(
             &wrapper,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             None,
             &EnvironmentOptions {
@@ -965,7 +989,7 @@ async fn unparsable_chunk_fails_the_action() {
                 "S",
                 &step("true"),
                 Some(&chunk(value)),
-                None,
+                &crate::symbol_tables::empty_symbol_table(),
                 None,
                 &RunTaskOptions {
                     output_variables: Some(&d),
@@ -1090,10 +1114,7 @@ async fn path_inputs_are_mapped_forward_and_raw_forms_kept() {
         Default::default(),
     );
     let (base, inputs) = consumer_symtab();
-    let st = f
-        .session
-        .build_symbol_table(None, Some(&base), &inputs)
-        .unwrap();
+    let st = f.session.build_symbol_table(None, &base, &inputs).unwrap();
     let get = |k: &str| st.get_value(k).cloned().unwrap();
     assert_eq!(
         get("Steps.P.RawOutput.X"),
@@ -1145,7 +1166,7 @@ async fn task_script_reads_path_inputs() {
                  N={{Steps.P.RawOutput.X.name}}",
             ),
             None,
-            Some(&base),
+            &base,
             None,
             &RunTaskOptions {
                 output_variables: None,
@@ -1205,10 +1226,7 @@ async fn loop_path_variables_are_mapped_forward_and_raw_forms_kept() {
         Default::default(),
     );
     let (base, inputs) = loop_instance_symtab();
-    let st = f
-        .session
-        .build_symbol_table(None, Some(&base), &inputs)
-        .unwrap();
+    let st = f.session.build_symbol_table(None, &base, &inputs).unwrap();
     let get = |k: &str| st.get_value(k).cloned().unwrap();
     assert_eq!(
         get("RawLoop.Dir"),
@@ -1257,10 +1275,7 @@ async fn a_path_loop_parameter_is_mapped_forward_and_its_raw_form_kept() {
         symbol: "RawLoop.Param.F".into(),
         ty: ExprType::PATH,
     }];
-    let st = f
-        .session
-        .build_symbol_table(None, Some(&base), &inputs)
-        .unwrap();
+    let st = f.session.build_symbol_table(None, &base, &inputs).unwrap();
     let get = |k: &str| st.get_value(k).cloned().unwrap();
     assert_eq!(
         get("RawLoop.Param.F"),
@@ -1291,7 +1306,7 @@ async fn task_script_reads_loop_path_variables() {
                  F={{Loop.Files[0]}} I={{Loop.Iteration}}",
             ),
             None,
-            Some(&base),
+            &base,
             None,
             &RunTaskOptions {
                 output_variables: None,
@@ -1392,7 +1407,7 @@ async fn a_model_built_loop_instance_runs_with_its_loop_values_mapped() {
         );
         let trace = f.wd().join("trace");
         let w = model_loop_instance(&trace, n);
-        let base = w.resolved_symtab.as_ref();
+        let base = &w.resolved_symtab;
         let env = &w.step_environments.as_ref().unwrap()[0];
         let options = EnvironmentOptions {
             origin: EnvironmentOrigin::JobTemplate,
@@ -1419,7 +1434,7 @@ async fn a_model_built_loop_instance_runs_with_its_loop_values_mapped() {
             .await
             .unwrap();
         f.session
-            .exit_environment(&id, base, true, None, &options)
+            .exit_environment(&id, Some(base), true, None, &options)
             .await
             .unwrap();
         assert_eq!(r.state, ActionState::Success, "{}", f.fail_message());
@@ -1468,7 +1483,7 @@ async fn task_script_reads_a_uri_path_input() {
             "S",
             &step("echo R={{Steps.P.RawOutput.U}} O={{Steps.P.Output.U}}"),
             None,
-            Some(&base),
+            &base,
             None,
             &RunTaskOptions {
                 output_variables: None,
@@ -1509,7 +1524,7 @@ async fn openjd_fail_after_an_invalid_directive_keeps_its_message() {
             "S",
             &script,
             None,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             &RunTaskOptions {
                 output_variables: Some(&d),
@@ -1659,7 +1674,7 @@ async fn directive_lines_are_redacted() {
     f.session
         .enter_environment(
             &env,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             None,
             &EnvironmentOptions {
@@ -1794,10 +1809,7 @@ async fn path_inputs_are_read_in_the_host_format() {
         ),
     ];
     let base = openjd_expr::SerializedSymbolTable::from_symtab(&st);
-    let st = f
-        .session
-        .build_symbol_table(None, Some(&base), &inputs)
-        .unwrap();
+    let st = f.session.build_symbol_table(None, &base, &inputs).unwrap();
     let get = |k: &str| st.get_value(k).cloned().unwrap();
     // A Windows submitter's stored path is read in the host's format, as a
     // PATH job parameter is: exact on a POSIX host, and on a Windows host it
@@ -1866,7 +1878,7 @@ async fn path_input_errors_name_the_symbol() {
     )
     .unwrap();
     let base = openjd_expr::SerializedSymbolTable::from_symtab(&st);
-    let err = |inputs: Vec<PathInput>, base: Option<&openjd_expr::SerializedSymbolTable>| {
+    let err = |inputs: Vec<PathInput>, base: &openjd_expr::SerializedSymbolTable| {
         f.session
             .build_symbol_table(None, base, &inputs)
             .unwrap_err()
@@ -1877,14 +1889,11 @@ async fn path_input_errors_name_the_symbol() {
         ty,
     };
     assert_eq!(
-        err(
-            vec![input("Steps.P.RawOutput.Y", ExprType::PATH)],
-            Some(&base)
-        ),
+        err(vec![input("Steps.P.RawOutput.Y", ExprType::PATH)], &base),
         "Path input 'Steps.P.RawOutput.Y' in resolved_symtab: missing"
     );
     assert_eq!(
-        err(vec![input("Steps.P.Output.X", ExprType::PATH)], Some(&base)),
+        err(vec![input("Steps.P.Output.X", ExprType::PATH)], &base),
         "Path input 'Steps.P.Output.X' in resolved_symtab: not a \
          Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, RawLoop.<Name>, or RawLoop.Param.<Name> symbol"
     );
@@ -1897,7 +1906,7 @@ async fn path_input_errors_name_the_symbol() {
         "Loop.Param.F",
     ] {
         assert_eq!(
-            err(vec![input(symbol, ExprType::PATH)], Some(&base)),
+            err(vec![input(symbol, ExprType::PATH)], &base),
             format!(
                 "Path input '{symbol}' in resolved_symtab: not a \
                  Steps.<Step>.RawOutput.<Name>, Steps.<Step>.TaskRawParam.<Name>, RawLoop.<Name>, or RawLoop.Param.<Name> symbol"
@@ -1905,10 +1914,7 @@ async fn path_input_errors_name_the_symbol() {
         );
     }
     assert_eq!(
-        err(
-            vec![input("Steps.P.RawOutput.N", ExprType::PATH)],
-            Some(&base)
-        ),
+        err(vec![input("Steps.P.RawOutput.N", ExprType::PATH)], &base),
         "Path input 'Steps.P.RawOutput.N' in resolved_symtab: it is recorded as \
          path, so its value must be stored as a string, but it is int"
     );
@@ -1918,7 +1924,7 @@ async fn path_input_errors_name_the_symbol() {
                 "Steps.P.RawOutput.X",
                 ExprType::list(ExprType::PATH).unwrap()
             )],
-            Some(&base)
+            &base
         ),
         "Path input 'Steps.P.RawOutput.X' in resolved_symtab: it is recorded as \
          list[path], so its value must be stored as a list of strings, but it is string"
@@ -1927,7 +1933,7 @@ async fn path_input_errors_name_the_symbol() {
     assert_eq!(
         err(
             vec![input("Steps.P.RawOutput.L", ExprType::list(ExprType::PATH).unwrap())],
-            Some(&base)
+            &base
         ),
         "Path input 'Steps.P.RawOutput.L' in resolved_symtab: it is recorded as \
          list[path], so its value must be stored as a list of strings, but it is list[list[string]]"
@@ -1938,24 +1944,16 @@ async fn path_input_errors_name_the_symbol() {
                 "Steps.P.RawOutput.S",
                 ExprType::list(ExprType::list(ExprType::PATH).unwrap()).unwrap()
             )],
-            Some(&base)
+            &base
         ),
         "Path input 'Steps.P.RawOutput.S' in resolved_symtab: it is recorded as \
          list[list[path]], so its value must be stored as a list of lists of strings, but it \
          is list[string]"
     );
     assert_eq!(
-        err(
-            vec![input("Steps.P.RawOutput.X", ExprType::INT)],
-            Some(&base)
-        ),
+        err(vec![input("Steps.P.RawOutput.X", ExprType::INT)], &base),
         "Path input 'Steps.P.RawOutput.X' in resolved_symtab: its type int is not \
          path, list[path], or list[list[path]]"
-    );
-    assert_eq!(
-        err(vec![input("Steps.P.RawOutput.X", ExprType::PATH)], None),
-        "Path input 'Steps.P.RawOutput.X' has no value: path inputs are read from \
-         the Step's resolved_symtab, and none was given"
     );
 }
 
@@ -2005,7 +2003,7 @@ async fn path_input_longer_than_max_path_len_is_an_error() {
         f.session
             .build_symbol_table(
                 None,
-                Some(&base),
+                &base,
                 &[PathInput {
                     symbol: symbol.into(),
                     ty,
@@ -2055,7 +2053,7 @@ async fn path_input_longer_than_max_path_len_is_an_error() {
                 .session
                 .build_symbol_table(
                     None,
-                    Some(&base_no_rules),
+                    &base_no_rules,
                     &[PathInput {
                         symbol: symbol.into(),
                         ty: ExprType::PATH,
@@ -2082,7 +2080,7 @@ async fn path_input_longer_than_max_path_len_is_an_error() {
             f.session
                 .build_symbol_table(
                     None,
-                    Some(&base),
+                    &base,
                     &[PathInput {
                         symbol: "Steps.P.RawOutput.X".into(),
                         ty: ExprType::PATH,
@@ -2110,7 +2108,7 @@ async fn path_input_longer_than_max_path_len_is_an_error() {
         .session
         .build_symbol_table(
             None,
-            Some(&base),
+            &base,
             &[PathInput {
                 symbol: "Steps.P.RawOutput.X".into(),
                 ty: ExprType::PATH,
@@ -2154,7 +2152,7 @@ async fn environments_read_path_inputs_on_enter_and_exit() {
     };
     let id = f
         .session
-        .enter_environment(&e, Some(&base), None, None, &options)
+        .enter_environment(&e, &base, None, None, &options)
         .await
         .unwrap();
     f.session
@@ -2191,7 +2189,7 @@ async fn an_exit_that_falls_back_to_the_entered_table_maps_path_inputs() {
     };
     let id = f
         .session
-        .enter_environment(&e, Some(&base), None, None, &options)
+        .enter_environment(&e, &base, None, None, &options)
         .await
         .unwrap();
     let bad: openjd_expr::SerializedSymbolTable =
@@ -2224,7 +2222,13 @@ async fn exit_environment_follows_its_origin() {
         };
         let id = f
             .session
-            .enter_environment(&e, None, None, None, &options)
+            .enter_environment(
+                &e,
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+                &options,
+            )
             .await
             .unwrap();
         let r = f
@@ -2272,7 +2276,7 @@ async fn run_notify(f: &mut Fixture, script: &str) -> ActionResult {
             "S",
             &script,
             None,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             &RunTaskOptions {
                 output_variables: Some(&d),
@@ -2323,7 +2327,13 @@ async fn a_final_fail_message_does_not_carry_into_the_next_action() {
         Some(sh_action("echo 'openjd_fail: exit failed'; exit 1"));
     let id = f
         .session
-        .enter_environment(&e, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &e,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     let d = decls(N_INT);
@@ -2354,7 +2364,7 @@ async fn declared_outputs_do_not_change_a_failure_timeout_or_cancel() {
             "S",
             &script,
             None,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
             &RunTaskOptions {
                 output_variables: Some(&d),
@@ -2407,7 +2417,13 @@ async fn job_environment_without_control_flow_prints_ordinary_output() {
     let e = env("E", Some(sh_action("echo 'openjd_output_var: N=1'")), None);
     let (_, out) = f
         .session
-        .enter_environment_with_output(&e, None, None, None, &EnvironmentOptions::default())
+        .enter_environment_with_output(
+            &e,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert!(out.contains("openjd_output_var: N=1"));
@@ -2441,10 +2457,7 @@ async fn path_inputs_accept_an_empty_list_stored_as_either_element_type() {
         },
     ];
     let base = openjd_expr::SerializedSymbolTable::from_symtab(&st);
-    let st = f
-        .session
-        .build_symbol_table(None, Some(&base), &inputs)
-        .unwrap();
+    let st = f.session.build_symbol_table(None, &base, &inputs).unwrap();
     let get = |k: &str| st.get_value(k).cloned().unwrap();
     assert_eq!(
         get("Steps.P.TaskParam.A").expr_type(),
