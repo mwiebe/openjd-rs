@@ -362,9 +362,10 @@ on it. The Environment's parameter values (ENV_PARAMS) travel in the symbol tabl
 `Env.RawParam.*` and `Env.Param.*` entries (see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params));
 a symbol table with none binds no Environment parameter symbols. With `CONTROL_FLOW`, a Step
-Environment's own `resolved_symtab` is empty: every symbol it reads (`Param.*`, `Step.Name`,
-step `let` values, and the `Steps.*` and `Loop.*` values its Step is bound with) is written
-only into the Step's `resolved_symtab`, with the Step's `path_inputs`. `openjd run` enters a
+Environment's own `resolved_symtab` is empty: every symbol it reads (such as `Param.*`,
+`Job.Name`, `Step.Name`, step `let` values, and the `Steps.*` and `Loop.*` values its Step is
+bound with) is written only into the Step's `resolved_symtab`, with the Step's `path_inputs`
+(see `specs/model/job-creation.md` § create_job). `openjd run` enters a
 `CONTROL_FLOW` Step Environment with the Step's symbol table and `path_inputs`; a caller that
 passes the Step Environment's own table leaves those symbols undefined. This is a known difference of the
 prototype (see `specs/model/job-creation.md`). `options` (`EnvironmentOptions`)

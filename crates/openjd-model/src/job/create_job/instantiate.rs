@@ -193,8 +193,9 @@ pub(super) fn step_path(step_index: usize) -> [PathElement; 2] {
 
 /// The job form of a Step, before anything of it is evaluated: its script
 /// (desugared from a SimpleAction), Step Environments (all of them),
-/// dependencies, and output variables, with no parameter space, host
-/// requirements, or `resolved_symtab`, and binding [`job::StepBinding::Bound`].
+/// dependencies, and output variables, with no parameter space or host
+/// requirements, the empty `resolved_symtab` (its Step Environments' too),
+/// and binding [`job::StepBinding::Bound`].
 pub(super) fn step_shell(st: &template::StepTemplate) -> Result<job::Step, ModelError> {
     let script = st
         .resolve_syntax_sugar()
