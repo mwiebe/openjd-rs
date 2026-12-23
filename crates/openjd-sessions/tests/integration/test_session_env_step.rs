@@ -403,7 +403,13 @@ async fn test_env_unsets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env1, &env1.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &env1,
+            &env1.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -416,7 +422,13 @@ async fn test_env_unsets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env2, &env2.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &env2,
+            &env2.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 

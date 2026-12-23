@@ -1134,6 +1134,7 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
             .resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();

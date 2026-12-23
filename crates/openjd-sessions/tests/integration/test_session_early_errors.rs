@@ -1442,6 +1442,7 @@ async fn enter_path_mapping_write_failure_reports_running_then_failed() {
             .resolved_symtab,
             Some("env-1"),
             None,
+            &Default::default(),
         )
         .await;
     let err = result.expect_err("the path mapping write must fail");

@@ -2355,7 +2355,7 @@ async fn test_cross_user_output_var_environment_actions() {
     };
     let mut session = make_cf_session(user.clone());
     let err = session
-        .enter_environment(&env, None, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(&env, None, None, None, &EnvironmentOptions::default())
         .await
         .unwrap_err();
     assert!(err.to_string().contains("onEnter"), "{err}");
@@ -2371,7 +2371,6 @@ async fn test_cross_user_output_var_environment_actions() {
     let (_, out) = session
         .enter_environment_with_output(
             &env,
-            None,
             None,
             None,
             None,
