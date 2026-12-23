@@ -142,8 +142,8 @@ and resolving an environment's `variables`. The rest run after `Running`: writin
 writing an RFC 0008 wrap hook's symbols and embedded files (in the `onEnter`/`onExit`
 action branch), and, in `run_task` only, building the symbol table and coercing task
 parameter values (`run_task` reports `Running` before it builds the table) and, with
-`CONTROL_FLOW`, setting up output-variable collection (for example a `CHUNK[INT]` value
-that is not a range expression; see [Output variables](#output-variables-control_flow)). (The Python
+`CONTROL_FLOW`, setting up output-variable collection (see
+[Output variables](#output-variables-control_flow)). (The Python
 runtime writes the path mapping rules file unconditionally, so it can fail that write for
 an environment with no `onEnter`/`onExit` where Rust does not — a pre-existing
 divergence.) Failures after the subprocess is dispatched,
@@ -599,7 +599,8 @@ job-scope symbol from its own Job Parameter values.
    [Failures before an action starts](#failures-before-an-action-starts))
 5. With `CONTROL_FLOW`, sets up how the action treats `openjd_output_var` lines (see
    [Output variables](#output-variables-control_flow)); for a Step with output variables,
-   a `CHUNK[INT]` value that is not a range expression fails the action here
+   a `CHUNK[INT]` value gives the chunk's Tasks. One that is not a range expression has
+   already failed the action in step 4
 6. Creates a `StepScriptRunner` and calls `run()` (runs `onRun` action); at a successful
    exit with output collection the runner calls `OutputCollector::finish`, and an error
    fails the action with its message
@@ -1268,10 +1269,11 @@ the Step's declarations, `SessionLimits::task_output_bytes()`, the Session's own
 `PathMapper` (so `PATH` values are mapped back to the submission path context), the host
 path format, and the chunk. The Step is chunked when an entry of `task_parameter_values`
 has `TaskParameterType::ChunkInt`: its value is an `ExprValue::RangeExpr` (as `openjd run`
-passes) or a string that parses as one (such as `"10-12"`), whose values are the chunk;
-anything else fails the action with `SessionError::Runtime` ("CHUNK[INT] parameter
-'<name>' value '<value>' is not a range expression", followed for a string by `: <reason>`
-with the range parser's reason, such as overlapping ranges).
+passes) or a string that parses as one (such as `"10-12"`), whose values are the chunk.
+The value is read as the symbol table reads `Task.RawParam.<name>`, which `run_task`
+builds first, so anything else has already failed the action there with
+`SessionError::Runtime` ("Failed to coerce parameter 'Task.RawParam.<name>': <reason>",
+with the range parser's reason for a string, such as overlapping ranges).
 
 The collector lives in the action's `ActionFilter` (through the runner) and is fed
 synchronously by the line reader, so an `@` file is read before any later line, and each
