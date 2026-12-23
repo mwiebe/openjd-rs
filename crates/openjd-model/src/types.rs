@@ -719,12 +719,13 @@ pub struct CallerLimits {
     /// Maximum JSON-encoded size of an environment, in bytes, measured on
     /// each `job::Environment` of the created Job, its `resolved_symtab`
     /// included (for a Step Environment, the Step-scope symbols it
-    /// references), checked in `create_job` for every Job Environment and
-    /// Step Environment. With `CONTROL_FLOW` that includes each loop's body
-    /// Steps', and every Step Environment counts as written, whether or not
-    /// its `enableIf` disables it (a body Step's can differ per iteration);
-    /// without it a Step Environment disabled at Job creation is not
-    /// counted.
+    /// references). It is checked in `create_job` for each of the Job
+    /// Template's own `jobEnvironments` (not the attached Environment
+    /// Templates') and every Step Environment. With `CONTROL_FLOW` that
+    /// includes each loop's body Steps', and every Step Environment counts
+    /// as written, whether or not its `enableIf` disables it (a body Step's
+    /// can differ per iteration); without it a Step Environment disabled at
+    /// Job creation is not counted.
     pub max_environment_size: Option<usize>,
     /// Maximum total template document size, in bytes.
     pub max_template_size: Option<usize>,
