@@ -190,7 +190,8 @@ impl Session {
     /// `resolved_symtab` is the Environment's full symbol table: the
     /// symbols it references, as job creation writes them in
     /// `Environment::resolved_symtab`, with its parameter values added
-    /// when it has them. The session builds no job-scope symbol from its
+    /// when it has them. For a Step Environment of a `CONTROL_FLOW` Job,
+    /// whose own table is empty, pass the Step's `resolved_symtab`. The session builds no job-scope symbol from its
     /// job parameter values; it adds only the path-mapped `Param.*` of
     /// PATH and LIST[PATH] job parameters and `Session.*`, so a symbol the
     /// Environment reads that the symbol table lacks is undefined.

@@ -923,7 +923,8 @@ pub struct Environment {
     /// in a `CONTROL_FLOW` Job, whose Step Environments' tables are empty
     /// (their symbols are in the Step's table; see `specs/model/job-creation.md`).
     /// Without Environment parameter values it is the symbol table a
-    /// Session enters the Environment with; with them it is the `base` of
+    /// Session enters the Environment with, except a `CONTROL_FLOW` Step
+    /// Environment, which is entered with its Step's table; with them it is the `base` of
     /// [`EnvironmentParameterValues::environment_symbol_table`].
     /// [`convert_environment`](crate::job::create_job::convert_environment)
     /// gives an empty symbol table. An Environment whose `resolvedSymTab` key
