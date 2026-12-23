@@ -108,7 +108,9 @@ that enter its Environment, Service Sessions included. It passes the `ENV_DAEMON
 The `COLOCATED_SERVICE` extension (RFC 0014, a Service placed with its consumers) is a
 prototype: template validation and job creation of a Service's `placement`, and an `openjd run`
 that runs a `WITH_CONSUMERS` Service as the host instance of its one host, as it runs an
-`ANY_HOST` one on loopback. The rules that need more than one host are not shown. It passes the
+`ANY_HOST` one on loopback. The rules that need more than one host are not shown, and under a
+wrapping Environment its `connectAddress` is still loopback, where the RFC asks for an address
+both sides reach (see `specs/cli/run.md`, "Services placed with their consumers"). It passes the
 `COLOCATED_SERVICE` suite on the RFC 0014 branch.
 
 ## Architecture

@@ -625,7 +625,7 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
       an attached one);
    2. the Environments the Task Sessions of the Steps of its scope that the run selects enter: the
       Job Environments each Step enters, named as in list 1, and its Step Environments, `'X' of
-      Step S`;
+      Step 'S'`;
    3. the Job Environments that the Service Sessions of the Services that depend on it enter
       (item 8's dependents: those that list it, and those whose Sessions enter a Job Environment
       that lists it), among the dependents whose scope holds a Step the run selects, named as in
@@ -633,12 +633,14 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
       dependent).
 
    The lists are decided when the run registers its Services, before any Step runs, from the
-   Steps the run selects: a Step outside the `--step` selection, and a dependent whose scope
+   Steps the run selects (counting a selected Step whether or not it runs a Task, where
+   `services_that_may_start` below also asks that it run one; a selected Step that runs no Task
+   starts no Service, so the two agree on every line logged): a Step outside the `--step` selection, and a dependent whose scope
    holds none of the selected Steps, are not counted, but a selected Step that the run does not
    reach, because an earlier Step failed, is. For
    example: `Service 'Detector' (scope: Step Render): its connectAddress is this host's loopback
    address, as for an ANY_HOST Service, although a wrapping Environment may be entered: the
-   Sessions of the Steps of its scope enter 'Sandbox' of Step Render. A wrapper that runs actions
+   Sessions of the Steps of its scope enter 'Sandbox' of Step 'Render'. A wrapper that runs actions
    in a network namespace of their own does not reach it.`
 6. **Item 4: a `KEEP` host instance may end early when its host gets no more Tasks of the
    scope.** Nothing to change: whether the scope has work is judged over the whole scope, and on
@@ -1523,19 +1525,16 @@ Environments use (`Starting Service: <name>` / `Stopping Service: <name>`; a `WI
 Service's start banner adds ` (placement: WITH_CONSUMERS)`, see "Services placed with their
 consumers" above) and one line per event naming the Service. The lines that describe a state
 the scheduler tracks — `endpoints`, `is UNHEALTHY`, `is UNREADY`, `is FAILED`, `is stopping`,
-`is starting again`, and a `WITH_CONSUMERS` Service's line that its `connectAddress` is
-loopback under a wrapper, logged once per Service Session — also carry the scope: `(scope:
-every Step)`, `(scope: Step Render)`, or `(scope: Steps Gather, Scatter)` (sorted Step names),
-the `Display` of
-`job::ServiceScope`; the per-Session and per-launch lines (`Session enters`, `working
+`is starting again` — also carry the scope: `(scope: every Step)`, `(scope: Step Render)`, or
+`(scope: Steps Gather, Scatter)` (sorted Step names), the `Display` of `job::ServiceScope`, and
+so does the loopback line of rule 5 of "Services placed with their consumers"; the per-Session
+and per-launch lines (`Session enters`, `working
 directory`, `onRun launched`, `is READY`, `onRun (launch N) …`, `Relaunching …`, `stopped`)
 do not. The lines: endpoints
 (`Service 'Cache' (scope: every Step) endpoints: main -> 127.0.0.1:41235`; a UDP port's
 address is suffixed `/udp` — `ingest -> 127.0.0.1:50780/udp` — and a TCP port's is
-unsuffixed), for a `WITH_CONSUMERS` Service when a wrapping Environment may be entered on
-either side, the line that says its `connectAddress` is loopback all the same (`Service
-'Detector' (scope: Step Render): its connectAddress is this host's loopback address, …`, rule 5
-of "Services placed with their consumers", which names each wrapping Environment), the Job Environments the Service Session enters
+unsuffixed), the loopback line of rule 5 of "Services placed with their consumers", the Job
+Environments the Service Session enters
 (`Service 'Cache' Session enters Job Environment(s): Shared, Conda`, or `Service 'Cache'
 Session enters no Job Environment`; Template Schemas §4 item 8), `working directory: <path>` (the
 Service Session's, printed as soon as it is allocated — the only place the path appears unless

@@ -16501,7 +16501,7 @@ steps:
         let line = &loopback_line(
             "Detector",
             "Step Render",
-            "the Sessions of the Steps of its scope enter 'Sandbox' of Step Render",
+            "the Sessions of the Steps of its scope enter 'Sandbox' of Step 'Render'",
         );
         assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
         assert!(
@@ -16954,7 +16954,7 @@ steps:
         let line = loopback_line(
             "Detector",
             "Steps A, B",
-            "the Sessions of the Steps of its scope enter 'Sandbox' of Step B",
+            "the Sessions of the Steps of its scope enter 'Sandbox' of Step 'B'",
         );
         assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
     }

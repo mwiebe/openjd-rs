@@ -260,7 +260,7 @@ fn wrapping_job_environments(
 /// The wrapping Environments that the Task Sessions of the Steps of
 /// `scope` among `steps_to_run` enter: the Job Environments each Step
 /// enters, named as [`wrapping_job_environments`] names them, and its Step
-/// Environments, named `'X' of Step S`. Each is named once, in run order.
+/// Environments, named `'X' of Step 'S'`. Each is named once, in run order.
 fn wrapping_step_environments(
     job: &Job,
     environment_documents: &[Document],
@@ -269,6 +269,7 @@ fn wrapping_step_environments(
 ) -> Vec<String> {
     let envs: &[Environment] = job.job_environments.as_deref().unwrap_or_default();
     let mut names: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for step in steps_to_run.iter().map(|&i| &job.steps[i]) {
         if !scope.contains(&step.name) {
             continue;
@@ -281,12 +282,12 @@ fn wrapping_step_environments(
             .iter()
             .flatten()
             .filter(|env| is_wrapping(env))
-            .map(|env| format!("'{}' of Step {}", env.name, step.name));
+            .map(|env| format!("'{}' of Step '{}'", env.name, step.name));
         for name in wrapping_job_environments(job, environment_documents, &entered)
             .into_iter()
             .chain(step_wrappers)
         {
-            if !names.contains(&name) {
+            if seen.insert(name.clone()) {
                 names.push(name);
             }
         }
@@ -294,24 +295,14 @@ fn wrapping_step_environments(
     names
 }
 
-/// For a `WITH_CONSUMERS` Service, the log line's text (after its label and
-/// scope) that says its `connectAddress` is loopback although a wrapping
-/// Environment may be entered on either side: `own`, the ones its Service
-/// Session enters; `steps`, the ones the Task Sessions of the Steps of its
-/// scope that the run selects enter ([`wrapping_step_environments`]); and
-/// `dependents`, the ones the Service Sessions of the Services that depend
-/// on it enter, among those whose scope holds a Step the run selects
-/// ([`ServiceScope::contains`]), each named `'X' of Service 'D'` (with the
-/// dependent's document for an attached one). `None` when all three are
-/// empty. The lists are decided when the run registers its Services,
-/// before any Step runs, from the Steps the run selects, so a selected
-/// Step that the run does not reach, because an earlier Step failed, is
-/// still counted. How Jobs Are Run "Services placed with
-/// their consumers" item 3 asks for an address that both sides reach, which
-/// `openjd run` cannot tell, since it does not know whether a wrapper gives
-/// its actions a network namespace; it gives the loopback address it gives
-/// an `ANY_HOST` Service, and says so here (`specs/cli/run.md` "Services
-/// placed with their consumers").
+/// For a `WITH_CONSUMERS` Service, the text (after its label and scope) of
+/// the line that says its `connectAddress` is loopback although a wrapping
+/// Environment may be entered on either side; `None` when `own` (its
+/// Service Session's), `steps` (its Steps', [`wrapping_step_environments`])
+/// and `dependents` (its dependents') are all empty. `register` builds the
+/// three lists. Which Environments each list holds, and why the address is
+/// loopback, is `specs/cli/run.md` "Services placed with their consumers",
+/// rule 5.
 fn loopback_under_wrapper(
     own: &[String],
     steps: &[String],
@@ -1369,7 +1360,11 @@ impl ServiceManager {
             let key = registered[i].key.clone();
             let mut dependents: Vec<String> = Vec::new();
             // A dependent counts when the run may start it: its scope holds
-            // a Step the run selects.
+            // a Step the run selects. `execution::services_that_may_start`
+            // also asks that the Step run a Task; a selected Step that runs
+            // none starts no Service, so the line is not logged then
+            // (`specs/cli/run.md` "Services placed with their consumers",
+            // rule 5).
             let selected = |d: &Managed| {
                 steps_to_run
                     .iter()
