@@ -300,10 +300,12 @@ fn wrapping_step_environments(
 /// Session enters; `steps`, the ones the Task Sessions of the Steps of its
 /// scope that the run selects enter ([`wrapping_step_environments`]); and
 /// `dependents`, the ones the Service Sessions of the Services that depend
-/// on it enter, each named `'X' of Service D`. `None` when all three are
-/// empty. The lists are decided when the run registers its Services, before
-/// any Step runs, so a Step the run selects but never reaches (an earlier
-/// Step failed) is still counted. How Jobs Are Run "Services placed with
+/// on it enter, each named `'X' of Service 'D'` (with the dependent's
+/// document for an attached one). `None` when all three are empty. The
+/// lists are decided when the run registers its Services, before any Step
+/// runs, from the Steps the run selects, so a selected Step that enters
+/// nothing is still counted: one the run does not reach because an earlier
+/// Step failed, and one that runs no Task (`--tasks '[]'`). How Jobs Are Run "Services placed with
 /// their consumers" item 3 asks for an address that both sides reach, which
 /// `openjd run` cannot tell, since it does not know whether a wrapper gives
 /// its actions a network namespace; it gives the loopback address it gives
@@ -979,14 +981,14 @@ struct Managed {
     /// recovery begun (`spawn_recovery`), a stop (`stop_managed`,
     /// `restart_dependents`), and a new instance held READY.
     deferred_failure: bool,
-    /// The wrapping Environments among `environments`, as
-    /// [`wrapping_job_environments`] names them.
-    wrapping_environments: Vec<String>,
-    /// For a `WITH_CONSUMERS` Service whose Service Session, the Sessions of
-    /// the Steps of its scope, or the Service Sessions of its dependents
-    /// enter a wrapping Environment, the line that says its `connectAddress`
-    /// is loopback all the same ([`loopback_under_wrapper`]); `None`
-    /// otherwise.
+    /// The names of the wrapping Environments among `environments`, as
+    /// [`wrapping_job_environments`] gives them.
+    wrapping_environment_names: Vec<String>,
+    /// For a `WITH_CONSUMERS` Service for which a wrapping Environment may
+    /// be entered by its Service Session, the Sessions of the Steps of its
+    /// scope, or the Service Sessions of its dependents, the line that says
+    /// its `connectAddress` is loopback all the same
+    /// ([`loopback_under_wrapper`]); `None` otherwise.
     loopback_under_wrapper: Option<String>,
 }
 
@@ -1348,7 +1350,7 @@ impl ServiceManager {
                 pending_new_session: false,
                 failed_noticed: false,
                 deferred_failure: false,
-                wrapping_environments: wrapping_job_environments(
+                wrapping_environment_names: wrapping_job_environments(
                     job,
                     environment_documents,
                     &entered,
@@ -1369,8 +1371,8 @@ impl ServiceManager {
                 .iter()
                 .filter(|d| d.depends_on_services.contains(&key))
             {
-                for name in &d.wrapping_environments {
-                    dependents.push(format!("{name} of Service {}", d.service.name));
+                for name in &d.wrapping_environment_names {
+                    dependents.push(format!("{name} of {}", d.key));
                 }
             }
             let steps = wrapping_step_environments(
@@ -1379,8 +1381,11 @@ impl ServiceManager {
                 steps_to_run,
                 &registered[i].scope,
             );
-            registered[i].loopback_under_wrapper =
-                loopback_under_wrapper(&registered[i].wrapping_environments, &steps, &dependents);
+            registered[i].loopback_under_wrapper = loopback_under_wrapper(
+                &registered[i].wrapping_environment_names,
+                &steps,
+                &dependents,
+            );
         }
         self.services = registered;
     }

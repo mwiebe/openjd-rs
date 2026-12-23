@@ -606,9 +606,9 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
    against the local host ("Environment Templates and Environment Parameters (ENV_PARAMS)" above), and with one host there is no other to
    send a Task to. Job creation makes §9.10's combined attribute check.
 4. **Item 2: readiness gates only this host's Tasks and Environments.** Already does it: the
-   gate holds a Task, and an Environment that lists the Service, until the Service is READY
-   (`gate`, constraint 3). That a Session on another host does not wait cannot be shown on one
-   host.
+   gate holds a Task, an Environment that lists the Service, and a Step Environment of a Step
+   that lists it, until the Service is READY (`gate`, constraint 3). That a Session on another
+   host does not wait cannot be shown on one host.
 5. **Item 3: `connectAddress` reaches the service process from this host's Sessions, from inside
    their wrapping Environments.** Already does it where neither side is wrapped: `bindAddress` and
    `connectAddress` are both `127.0.0.1` ("Endpoint allocation (constraint 1)" below). Where a wrapping
@@ -627,10 +627,14 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
       Job Environments each Step enters, named as in list 1, and its Step Environments, `'X' of
       Step S`;
    3. the Job Environments that the Service Sessions of the Services that depend on it enter
-      (item 8's dependents), `'X' of Service D`.
+      (item 8's dependents: those that list it, and those whose Sessions enter a Job Environment
+      that lists it), named as in list 1 followed by ` of Service 'D'` (with ` (from <document>)`
+      for an attached dependent).
 
-   The lists are decided when the run registers its Services, before any Step runs, so a Step
-   that the run selects but does not reach, because an earlier one failed, is still counted. For
+   The lists are decided when the run registers its Services, before any Step runs, from the
+   Steps the run selects, so a selected Step whose Sessions enter nothing is still counted: one
+   the run does not reach because an earlier Step failed, and one that runs no Task (`--tasks
+   '[]'`). A Step outside the `--step` selection is not. For
    example: `Service 'Detector' (scope: Step Render): its connectAddress is this host's loopback
    address, as for an ANY_HOST Service, although a wrapping Environment may be entered: the
    Sessions of the Steps of its scope enter 'Sandbox' of Step Render. A wrapper that runs actions
@@ -1525,7 +1529,7 @@ directory`, `onRun launched`, `is READY`, `onRun (launch N) …`, `Relaunching �
 do not. The lines: endpoints
 (`Service 'Cache' (scope: every Step) endpoints: main -> 127.0.0.1:41235`; a UDP port's
 address is suffixed `/udp` — `ingest -> 127.0.0.1:50780/udp` — and a TCP port's is
-unsuffixed), for a `WITH_CONSUMERS` Service a wrapping Environment may be entered for, on
+unsuffixed), for a `WITH_CONSUMERS` Service when a wrapping Environment may be entered on
 either side, the line that says its `connectAddress` is loopback all the same (`Service
 'Detector' (scope: Step Render): its connectAddress is this host's loopback address, …`, rule 5
 of "Services placed with their consumers", which names each wrapping Environment), the Job Environments the Service Session enters

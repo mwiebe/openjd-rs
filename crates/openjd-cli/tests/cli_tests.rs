@@ -16581,7 +16581,7 @@ steps:
     /// Service Session, by Step Render, and by Up, a `WITH_CONSUMERS`
     /// Service that depends on Detector. Up reaches Detector from inside
     /// `Box`. Detector's line names `Box` with its document on each side,
-    /// the dependent's as `of Service Up`.
+    /// the dependent's as `of Service 'Up'`.
     #[test]
     fn the_line_names_the_service_s_steps_and_its_dependents_wrappers_with_their_documents() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -16652,7 +16652,7 @@ steps:
             &format!(
                 "its Service Session enters {boxed}; the Sessions of the Steps of its scope \
                  enter {boxed}; the Service Sessions of the Services that depend on it enter \
-                 {boxed} of Service Up"
+                 {boxed} of Service 'Up'"
             ),
         );
         assert_eq!(
@@ -16666,6 +16666,137 @@ steps:
                 && stdout.contains("\tRender Ran\n"),
             "stdout: {stdout}"
         );
+    }
+
+    /// A dependent counts when it reaches the Service through a Job
+    /// Environment it enters, and only a dependent counts: Up lists only
+    /// `E`, a Job Environment that lists Detector, and enters the wrapper
+    /// `Box`; Other enters `Box` too but does not depend on Detector. Up
+    /// reaches Detector from inside `Box`. Detector's line names `Box` of
+    /// Service 'Up' and nothing of Other.
+    #[test]
+    fn the_line_names_a_dependent_through_a_job_environment_and_no_other_service() {
+        let hooks: String = [
+            "onWrapEnvEnter",
+            "onWrapEnvExit",
+            "onWrapServiceEnter",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+            "onWrapServiceExit",
+        ]
+        .iter()
+        .map(|h| forwarding_hook(h))
+        .collect();
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Box
+  activation: ON_REQUEST
+  script:
+    actions:
+{hooks}- name: E
+  activation: ON_REQUEST
+  dependencies: [{{ service: Detector }}]
+  variables: {{ DETECTOR: "{address}:{port}" }}
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{serve}"] }} }} }}
+- name: Up
+  placement: WITH_CONSUMERS
+  dependencies: [{{ environment: Box }}, {{ environment: E }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import os, socket; h, p = os.environ['DETECTOR'].split(':'); r = socket.create_connection((h, int(p))).recv(100).decode(); print('Up got ' + r, flush=True); print('openjd_service_ready: up', flush=True); import time; time.sleep(600)"] }} }} }}
+- name: Other
+  placement: WITH_CONSUMERS
+  dependencies: [{{ environment: Box }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+steps:
+- name: Render
+  dependencies: [{{ service: Up }}, {{ service: Other }}, {{ service: Detector }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('Render Ran')"] }} }} }}
+"#,
+            serve = serve(
+                &svc("Detector", "bindAddress"),
+                &svc("Detector", "port"),
+                "detector says hi"
+            ),
+            address = svc("Detector", "connectAddress"),
+            port = svc("Detector", "port"),
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let detector = loopback_line(
+            "Detector",
+            "Step Render",
+            "the Service Sessions of the Services that depend on it enter 'Box' of Service 'Up'",
+        );
+        assert_eq!(
+            stdout.matches(detector.as_str()).count(),
+            1,
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("\t[Service Up] Up got detector says hi\n")
+                && stdout.contains("\tRender Ran\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// The Steps the line counts are those the run selects: with `--step A`,
+    /// the wrapping Step Environment of Step B, in the scope but not
+    /// selected, is not named, and no line is logged; with the whole Job it
+    /// is.
+    #[test]
+    fn the_line_counts_only_the_steps_the_run_selects() {
+        let hooks: String = ["onWrapEnvEnter", "onWrapEnvExit", "onWrapTaskRun"]
+            .iter()
+            .map(|h| forwarding_hook(h).replace("        ", "          "))
+            .collect();
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+steps:
+- name: A
+  dependencies: [{{ service: Detector }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('A Ran')"] }} }} }}
+- name: B
+  dependencies: [{{ service: Detector }}, {{ dependsOn: A }}]
+  stepEnvironments:
+  - name: Sandbox
+    script:
+      actions:
+{hooks}  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('B Ran')"] }} }} }}
+"#
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &["--step", "A"]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("\tA Ran\n") && !stdout.contains("its connectAddress is"),
+            "stdout: {stdout}"
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let line = loopback_line(
+            "Detector",
+            "Steps A, B",
+            "the Sessions of the Steps of its scope enter 'Sandbox' of Step B",
+        );
+        assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
     }
 
     /// A Job Environment with `onWrapService*` hooks that only the

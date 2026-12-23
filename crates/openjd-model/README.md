@@ -35,8 +35,8 @@ validation, and job creation for OpenJD templates. Part of the
   daemons, and refuses an Environment that defines `onDaemonRun`.
   The `COLOCATED_SERVICE` extension (RFC 0014, a Service's `placement`),
   which requires `SERVICE`, is decoded, validated, and checked at job
-  creation; it is in `ModelExtension::ALL`. `openjd run` does not run a
-  `WITH_CONSUMERS` Service.
+  creation; it is in `ModelExtension::ALL`. `openjd run` runs a
+  `WITH_CONSUMERS` Service as the one instance on its one host.
 
 The crate passes 100% of the upstream [OpenJD conformance test suite] —
 over 700 template validation and environment-template tests on Linux,
