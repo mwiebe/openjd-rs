@@ -3523,16 +3523,15 @@ mod tests {
         );
     }
 
-    /// A command that ignores the notify signal is terminated by the final wait, before
-    /// its 12-second notify period ends: the cancel's drain deadline ends the loop one
-    /// second after the cancel, and the final wait terminates the command five seconds
-    /// later. An action that ends more than half a second before those six seconds, or
-    /// a second or more after them, fails here;
-    /// `cancel_drain_and_final_wait_durations` pins the exact values. The cancel waits
-    /// until the command ignores SIGTERM.
+    /// A command that ignores the notify signal keeps its whole 12-second notify period:
+    /// the cancel's drain deadline is armed one second after the notify period ends, and
+    /// the scheduled terminate at the period's end kills the command, whose exit ends the
+    /// loop. An action that ends more than half a second before the 12 seconds, or at the
+    /// drain deadline or later, fails here. The cancel waits until the command ignores
+    /// SIGTERM.
     #[cfg(unix)]
     #[tokio::test]
-    async fn test_run_subprocess_final_wait_terminates_command_that_ignores_notify() {
+    async fn test_run_subprocess_command_that_ignores_notify_keeps_its_notify_period() {
         let (result, since_cancel, _) = run_background_script_canceled_when_ready(
             r#"exec python3 -c 'import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(os.environ["OPENJD_TEST_BG_READY_FILE"]).touch(); time.sleep(30)'"#,
             CancelMethod::NotifyThenTerminate {
@@ -3547,7 +3546,7 @@ mod tests {
             "the command is killed; it does not exit on its own"
         );
         assert!(
-            since_cancel >= Duration::from_millis(5500) && since_cancel < Duration::from_secs(7),
+            since_cancel >= Duration::from_millis(11_500) && since_cancel < Duration::from_secs(13),
             "took {since_cancel:?} after the cancel"
         );
     }
