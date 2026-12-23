@@ -138,6 +138,7 @@ Currently implements `2023-09` with extensions:
   prerequisite, the gating of `placement`, and Template Schemas §9.10 constraints 1 and 3 (pass
   14). Job creation checks constraint 1 over the combined Job (constraint 2) and the combined
   attribute check of §9.10, and `check_environment_templates` makes the first with what is
-  certain before the values are known. `openjd run` refuses a run that would start a `WITH_CONSUMERS`
-  Service. See [validation.md](validation.md#pass-14-colocated_service-rfc-0014) and
+  certain before the values are known. `openjd run` runs a `WITH_CONSUMERS`
+  Service as the one instance on its one host (see
+  [run.md](../cli/run.md#services-placed-with-their-consumers-colocated_service)). See [validation.md](validation.md#pass-14-colocated_service-rfc-0014) and
   [job-creation.md](job-creation.md#placement-colocated_service).

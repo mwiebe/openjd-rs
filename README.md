@@ -106,9 +106,10 @@ that enter its Environment, Service Sessions included. It passes the `ENV_DAEMON
 0014 branch of openjd-specifications, template validation and job runs.
 
 The `COLOCATED_SERVICE` extension (RFC 0014, a Service placed with its consumers) is a
-prototype of the model only: template validation and job creation of a Service's `placement`.
-`openjd run` refuses a run that would start a `WITH_CONSUMERS` Service, before any Session
-starts. It passes the `COLOCATED_SERVICE` suite on the RFC 0014 branch.
+prototype: template validation and job creation of a Service's `placement`, and an `openjd run`
+that runs a `WITH_CONSUMERS` Service as the host instance of its one host, as it runs an
+`ANY_HOST` one on loopback. The rules that need more than one host are not shown. It passes the
+`COLOCATED_SERVICE` suite on the RFC 0014 branch.
 
 ## Architecture
 
