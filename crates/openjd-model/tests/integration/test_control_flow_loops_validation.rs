@@ -1659,7 +1659,7 @@ fn a_body_step_error_names_its_loop_and_entry() {
             "        outputVariables: [{name: X, type: INT}]\n",
             "        bogus: 1\n",
         ),
-        "steps[0]: loop 'L': loop body entry 0 'W': unknown field `bogus`, expected one of `name`, `description`, `enableIf`, `let`, `dependencies`, `stepEnvironments`, `hostRequirements`, `parameterSpace`, `outputVariables`, `script`, `bash`, `python`, `cmd`, `powershell`, `node`",
+        "steps[0]: loop 'L': loop body entry 0 'W': unknown field `bogus`, expected one of `name`, `description`, `enableIf`, `let`, `dependencies`, `onFailure`, `stepEnvironments`, `hostRequirements`, `parameterSpace`, `outputVariables`, `script`, `bash`, `python`, `cmd`, `powershell`, `node`",
     );
 }
 

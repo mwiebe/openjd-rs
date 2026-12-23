@@ -35,6 +35,7 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
         tasks_run: 0,
         session_failed: false,
         failed_environment: None,
+        failures: SessionFailures::default(),
         preserved_dir: None,
         control_flow: sim.control_flow(),
     };
@@ -458,21 +459,13 @@ async fn run_workload(
                     }
                     Begin::Run(step) => {
                         let slot = Slot::Top(step_idx);
-                        ctx.move_to_job_environments(&job_environment_targets(
-                            &sim.job,
-                            &prepared.environment_documents,
-                            &step,
-                        ))
-                        .await;
-                        if ctx.is_stopping() {
-                            ctx.record_failure_reason(sim, slot);
-                            sim.finish_step(slot, true, false)?;
+                        let entered = run_bound_step(
+                            ctx, args, prepared, sim, &step, &step.name, slot, explicit,
+                        )
+                        .await?;
+                        if !entered {
                             break;
                         }
-                        let ran_all =
-                            execute_step(ctx, args, &step, &step.name, slot, explicit, sim).await?;
-                        ctx.record_failure_reason(sim, slot);
-                        sim.finish_step(slot, ctx.session_failed, ran_all)?;
                     }
                 }
             }
@@ -502,13 +495,12 @@ async fn run_workload(
 /// `exclusiveGroup`), in Job
 /// order, each with the Step's Environment parameter values for it, if any.
 fn job_environment_targets<'a>(
-    job: &'a Job,
+    job_environments: &'a [Environment],
     environment_documents: &'a [Document],
     step: &'a Step,
 ) -> Vec<JobEnvironmentTarget<'a>> {
-    job.job_environments
+    job_environments
         .iter()
-        .flatten()
         .zip(environment_documents)
         .enumerate()
         .filter(|(_, (env, document))| step.enters_job_environment(document, &env.name))
@@ -529,6 +521,143 @@ fn job_environment_targets<'a>(
             },
         )
         .collect()
+}
+
+/// Run bound Step `step` (`name` in the log) in `slot`: move the Session to
+/// its Job Environments, run it ([`execute_step`]), and record how it
+/// finished. Returns `false` when the move failed an Environment action or
+/// was interrupted, and the Step's `onFailure` did not catch it: the Step
+/// has then failed without running. A Step whose `onFailure` is `CONTINUE`
+/// catches an Environment that fails to enter, which fails each of its Tasks
+/// (RFC 0011 §Continuing after Task failures item 2), and then succeeds.
+#[allow(clippy::too_many_arguments)]
+async fn run_bound_step(
+    ctx: &mut RunContext,
+    args: &RunArgs,
+    prepared: &PreparedRun,
+    sim: &mut Simulator,
+    step: &Step,
+    name: &str,
+    slot: Slot,
+    explicit: Option<&[HashMap<String, String>]>,
+) -> Result<bool, RunError> {
+    // The Job Environments do not change while the Job runs; a copy lets
+    // the simulator record the Step's progress while they are entered.
+    let job_environments = sim.job.job_environments.clone().unwrap_or_default();
+    let targets = job_environment_targets(&job_environments, &prepared.environment_documents, step);
+    ctx.move_to_job_environments(&targets).await;
+    if ctx.is_stopping() {
+        if ctx.catches_failure(step) {
+            println!("{}\tRunning step '{name}'", ctx.timestamp());
+            if fail_every_task(ctx, name).await {
+                sim.finish_step(slot, false, true)?;
+                return Ok(true);
+            }
+        }
+        ctx.record_failure_reason(sim, slot);
+        sim.finish_step(slot, true, false)?;
+        return Ok(false);
+    }
+    let ran_all = execute_step(ctx, args, step, name, slot, explicit, sim, &targets).await?;
+    ctx.record_failure_reason(sim, slot);
+    sim.finish_step(slot, ctx.session_failed, ran_all)?;
+    Ok(true)
+}
+
+/// Say that the Session failed to enter an Environment for Step `name`,
+/// whose `onFailure` is `CONTINUE`, so each of its Tasks that has not run
+/// fails and the failure is caught, and end the Session's work
+/// ([`RunContext::end_caught_session`]). Returns whether that succeeded.
+async fn fail_every_task(ctx: &mut RunContext, name: &str) -> bool {
+    println!(
+        "{}\tStep '{name}': an Environment failed to enter, so each of its Tasks that has not run \
+         fails; its onFailure is CONTINUE",
+        ctx.timestamp()
+    );
+    ctx.end_caught_session().await
+}
+
+/// Before the next Task of Step `step` (`name` in the log), whose
+/// `onFailure` caught an earlier Task's failure and ended that Session's
+/// work: enter its Job Environments `job_targets` and its Step Environments
+/// again, as a new Session does.
+async fn resume_after_caught_failure(
+    ctx: &mut RunContext,
+    step: &Step,
+    name: &str,
+    job_targets: &[JobEnvironmentTarget<'_>],
+) -> Resume {
+    ctx.move_to_job_environments(job_targets).await;
+    if !ctx.is_stopping() {
+        enter_step_environments(ctx, step).await;
+    }
+    if !ctx.is_stopping() {
+        return Resume::Continue;
+    }
+    if ctx.catches_failure(step) && fail_every_task(ctx, name).await {
+        return Resume::RestFailed;
+    }
+    Resume::Stopped
+}
+
+/// What [`resume_after_caught_failure`] did.
+enum Resume {
+    /// The Environments are entered: run the next Task.
+    Continue,
+    /// An Environment failed to enter, which fails each Task not yet run;
+    /// the Step's `onFailure` caught it.
+    RestFailed,
+    /// The run failed or was interrupted.
+    Stopped,
+}
+
+/// After a Task of Step `step` (`name` in the log) failed: whether its
+/// `onFailure` caught the failure, in which case it is said and the
+/// Session's work is ended ([`RunContext::end_caught_session`]), so its
+/// Environments must be entered again before its next Task. `None` when the
+/// run is to stop: the failure was not caught, or ending the Session's work
+/// failed.
+async fn catch_task_failure(ctx: &mut RunContext, step: &Step, name: &str) -> Option<()> {
+    if !ctx.catches_failure(step) {
+        return None;
+    }
+    println!(
+        "{}\tTask failed; Step '{name}' continues with its other Tasks: its onFailure is CONTINUE",
+        ctx.timestamp()
+    );
+    ctx.end_caught_session().await.then_some(())
+}
+
+/// Enter `step`'s Step Environments in order, stopping at the first that
+/// fails or at an interruption.
+async fn enter_step_environments(ctx: &mut RunContext, step: &Step) {
+    if let Some(step_envs) = &step.step_environments {
+        // One copy of the Step's table for all of its Step Environments.
+        let table = std::rc::Rc::new(step.resolved_symtab.clone());
+        for env in step_envs {
+            if ctx.is_stopping() {
+                break;
+            }
+            // A Step Environment's own symbol table, from the Step's
+            // scope. In a `CONTROL_FLOW` run the Step's `Steps.*` and
+            // `Loop.*` inputs are bound into the Step's table, so its Step
+            // Environments are entered with that table.
+            let symtab = if ctx.control_flow {
+                table.clone()
+            } else {
+                std::rc::Rc::new(env.resolved_symtab.clone())
+            };
+            ctx.enter_environment(
+                env,
+                &env.name,
+                symtab,
+                None,
+                EnvironmentOrigin::JobTemplate,
+                &step.path_inputs,
+            )
+            .await;
+        }
+    }
 }
 
 /// Run the iterations of loop `li`, one after another (RFC 0013
@@ -593,24 +722,13 @@ async fn run_loop(
                 continue;
             }
             // Step input binding has checked the RFC 0008 single-layer rule
-            // for the instance (RFC 0011 `<Environment>` item 6).
-            ctx.move_to_job_environments(&job_environment_targets(
-                &sim.job,
-                &prepared.environment_documents,
-                &step,
-            ))
-            .await;
-            if ctx.is_stopping() {
-                // The move failed an Environment action or was interrupted,
-                // so the instance fails, as a top-level Step does, and so
-                // does its loop.
-                ctx.record_failure_reason(sim, slot);
-                sim.finish_step(slot, true, false)?;
+            // for the instance (RFC 0011 `<Environment>` item 6). A move
+            // that fails an Environment action or is interrupted fails the
+            // instance, as a top-level Step, and so its loop, unless the
+            // instance's onFailure catches it.
+            if !run_bound_step(ctx, args, prepared, sim, &step, &name, slot, None).await? {
                 return Ok(());
             }
-            let ran_all = execute_step(ctx, args, &step, &name, slot, None, sim).await?;
-            ctx.record_failure_reason(sim, slot);
-            sim.finish_step(slot, ctx.session_failed, ran_all)?;
             if ctx.session_failed {
                 return Ok(());
             }
@@ -671,7 +789,10 @@ fn finish_without_tasks(
 /// Run `step` (`name` in the log: `<Loop>[<N>].<Step>` for a body Step
 /// instance): enter its enabled Step Environments, run its Tasks (those of
 /// `explicit` when given), and exit them. Returns whether every one of its
-/// Tasks ran.
+/// Tasks ran. `job_targets` are the Job Environments the Session has
+/// entered for it, which a Step whose `onFailure` is `CONTINUE` enters again
+/// after a caught failure.
+#[allow(clippy::too_many_arguments)]
 async fn execute_step(
     ctx: &mut RunContext,
     args: &RunArgs,
@@ -680,6 +801,7 @@ async fn execute_step(
     slot: Slot,
     explicit: Option<&[HashMap<String, String>]>,
     sim: &mut Simulator,
+    job_targets: &[JobEnvironmentTarget<'_>],
 ) -> Result<bool, RunError> {
     println!("{}\tRunning step '{name}'", ctx.timestamp());
     // A Step Environment whose enableIf is false is left out of the Step
@@ -694,38 +816,14 @@ async fn execute_step(
         }
     }
     let environment_baseline = ctx.entered_envs.len();
-    if let Some(step_envs) = &step.step_environments {
-        // One copy of the Step's table for all of its Step Environments.
-        let table = std::rc::Rc::new(step.resolved_symtab.clone());
-        for env in step_envs {
-            if ctx.is_stopping() {
-                break;
-            }
-            // A Step Environment's own symbol table, from the Step's
-            // scope. In a `CONTROL_FLOW` run the Step's `Steps.*` and
-            // `Loop.*` inputs are bound into the Step's table, so its Step
-            // Environments are entered with that table.
-            let symtab = if sim.control_flow() {
-                table.clone()
-            } else {
-                std::rc::Rc::new(env.resolved_symtab.clone())
-            };
-            ctx.enter_environment(
-                env,
-                &env.name,
-                symtab,
-                None,
-                EnvironmentOrigin::JobTemplate,
-                &step.path_inputs,
-            )
-            .await;
-        }
-    }
+    enter_step_environments(ctx, step).await;
 
     let result = if ctx.session_failed {
-        Ok(false)
+        // A Step Environment failed to enter: each Task fails, which
+        // onFailure: CONTINUE catches.
+        Ok(ctx.catches_failure(step) && fail_every_task(ctx, name).await)
     } else {
-        execute_step_tasks(ctx, args, step, name, slot, explicit, sim).await
+        execute_step_tasks(ctx, args, step, name, slot, explicit, sim, job_targets).await
     };
     // This unwind happens before propagating task setup/runtime errors.
     ctx.exit_environments_down_to(environment_baseline).await;
@@ -734,7 +832,9 @@ async fn execute_step(
 
 /// Run the Step's Tasks, returning whether every one of them ran (not so
 /// after `--maximum-tasks`, or for Tasks given with `--tasks` or
-/// `--task-param`).
+/// `--task-param`). With `onFailure: CONTINUE`, a Task that fails is caught
+/// and the Step goes on to its next Task ([`catch_task_failure`]).
+#[allow(clippy::too_many_arguments)]
 async fn execute_step_tasks(
     ctx: &mut RunContext,
     args: &RunArgs,
@@ -743,6 +843,7 @@ async fn execute_step_tasks(
     slot: Slot,
     explicit: Option<&[HashMap<String, String>]>,
     sim: &mut Simulator,
+    job_targets: &[JobEnvironmentTarget<'_>],
 ) -> Result<bool, RunError> {
     let Some(parameter_space) = &step.parameter_space else {
         if explicit.is_some() {
@@ -757,6 +858,9 @@ async fn execute_step_tasks(
         let run = ctx.run_task(step, None).await?;
         if run.succeeded {
             sim.record_action(slot, None, run.outputs);
+        } else {
+            // Its only Task: nothing to enter again for.
+            return Ok(catch_task_failure(ctx, step, name).await.is_some());
         }
         return Ok(true);
     };
@@ -766,11 +870,13 @@ async fn execute_step_tasks(
         return execute_explicit_tasks(
             ctx,
             step,
+            name,
             slot,
             parameter_space,
             task_param_sets,
             &iter,
             sim,
+            job_targets,
         )
         .await;
     }
@@ -784,21 +890,34 @@ async fn execute_step_tasks(
         return Ok(true);
     }
     let maximum_tasks = args.maximum_tasks.unwrap_or(-1);
-    execute_parameter_space_tasks(ctx, maximum_tasks, step, slot, &mut iter, sim).await
+    execute_parameter_space_tasks(
+        ctx,
+        maximum_tasks,
+        step,
+        name,
+        slot,
+        &mut iter,
+        sim,
+        job_targets,
+    )
+    .await
 }
 
 /// Run the Tasks given with `--tasks` or `--task-param`, returning whether
 /// they are known to be every Task of the Step ([`given_tasks_complete`]).
 /// When that is not decided, a `CONTROL_FLOW` run says so, and the Step is
 /// taken as not having run all of its Tasks.
+#[allow(clippy::too_many_arguments)]
 async fn execute_explicit_tasks(
     ctx: &mut RunContext,
     step: &Step,
+    name: &str,
     slot: Slot,
     parameter_space: &openjd_model::job::StepParameterSpace,
     task_param_sets: &[HashMap<String, String>],
     iter: &openjd_model::StepParameterSpaceIterator,
     sim: &mut Simulator,
+    job_targets: &[JobEnvironmentTarget<'_>],
 ) -> Result<bool, RunError> {
     let mut typed_sets = Vec::with_capacity(task_param_sets.len());
     for (index, params) in task_param_sets.iter().enumerate() {
@@ -809,19 +928,35 @@ async fn execute_explicit_tasks(
     }
 
     let mut ran = 0;
+    let mut resume = false;
     for (params, values) in task_param_sets.iter().zip(&typed_sets) {
         if ctx.is_stopping() {
             break;
         }
+        if std::mem::take(&mut resume) {
+            match resume_after_caught_failure(ctx, step, name, job_targets).await {
+                Resume::Continue => {}
+                Resume::RestFailed => {
+                    ran = typed_sets.len();
+                    break;
+                }
+                Resume::Stopped => break,
+            }
+        }
         ran += 1;
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in params {
-            println!("{}\t{name} = {value}", ctx.timestamp());
+        for (param, value) in params {
+            println!("{}\t{param} = {value}", ctx.timestamp());
         }
         let run = ctx.run_task(step, Some(values)).await?;
         if run.succeeded {
             sim.record_action(slot, Some(values), run.outputs);
+        } else {
+            sim.record_failed_action(slot);
+            if catch_task_failure(ctx, step, name).await.is_some() {
+                resume = true;
+            }
         }
     }
     // Only a CONTROL_FLOW run gives a Step's outputs to its consumers and
@@ -916,13 +1051,16 @@ fn values_are_distinct(space: &openjd_model::job::StepParameterSpace) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_parameter_space_tasks(
     ctx: &mut RunContext,
     maximum_tasks: i64,
     step: &Step,
+    name: &str,
     slot: Slot,
     iter: &mut openjd_model::StepParameterSpaceIterator,
     sim: &mut Simulator,
+    job_targets: &[JobEnvironmentTarget<'_>],
 ) -> Result<bool, RunError> {
     let is_adaptive = iter.chunks_adaptive();
     let chunks_param_name = iter.chunks_parameter_name().map(String::from);
@@ -936,18 +1074,34 @@ async fn execute_parameter_space_tasks(
     };
 
     let mut exhausted = false;
+    let mut resume = false;
     while remaining_tasks > 0 && !ctx.is_stopping() {
         let Some(task_params) = iter.next() else {
             exhausted = true;
             break;
         };
+        if std::mem::take(&mut resume) {
+            match resume_after_caught_failure(ctx, step, name, job_targets).await {
+                Resume::Continue => {}
+                // Every Task this run was still to run failed, this one
+                // included: the Step ran all of its Tasks unless
+                // --maximum-tasks leaves some it would not have run.
+                Resume::RestFailed => {
+                    let to_run = usize::try_from(remaining_tasks - 1).unwrap_or(usize::MAX);
+                    // Walked without running: they failed with the rest.
+                    iter.by_ref().take(to_run).for_each(drop);
+                    return Ok(iter.next().is_none());
+                }
+                Resume::Stopped => return Ok(false),
+            }
+        }
         ctx.print_banner("Running Task");
         println!("{}\tParameter values:", ctx.timestamp());
-        for (name, value) in &task_params {
+        for (param, value) in &task_params {
             println!(
                 "{}\t{}({}) = {}",
                 ctx.timestamp(),
-                name,
+                param,
                 value.param_type.as_spec_str(),
                 value.value.to_display_string()
             );
@@ -959,6 +1113,11 @@ async fn execute_parameter_space_tasks(
         let run = ctx.run_task(step, Some(&task_values)).await?;
         if run.succeeded {
             sim.record_action(slot, Some(&task_values), run.outputs);
+        } else {
+            sim.record_failed_action(slot);
+            if catch_task_failure(ctx, step, name).await.is_some() {
+                resume = true;
+            }
         }
         let task_duration = run.duration;
         remaining_tasks -= 1;
@@ -1165,6 +1324,7 @@ mod tests {
                 tasks_run: 0,
                 session_failed: false,
                 failed_environment: None,
+                failures: SessionFailures::default(),
                 preserved_dir: None,
                 control_flow: sim.control_flow(),
             };

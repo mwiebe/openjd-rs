@@ -130,7 +130,8 @@ The crate re-exports a curated public API from `lib.rs`:
 - `format_string`, `symbol_table` — Modules re-exported wholesale from `openjd-expr`
 - From `types` module: `CallerLimits`, `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,
   `JobParameterInputValues`, `JobParameterType`, `JobParameterValue`, `JobParameterValues`,
-  `ModelExtension`, `ObjectType`, `OutputCollectMode`, `SpecificationRevision`, `TaskParameterSet`,
+  `ModelExtension`, `ObjectType`, `OutputCollectMode`, `SpecificationRevision`, `StepFailurePolicy`,
+  `TaskParameterSet`,
   `TaskParameterType`, `TaskParameterValue`, `TemplateSpecificationVersion`,
   `ModelProfile`, `ValidationContext`
 

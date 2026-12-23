@@ -58,8 +58,16 @@ fn is_identifier(name: &str) -> bool {
     IDENTIFIER_RE.is_match(name)
 }
 
-/// The members of a `Steps.<StepName>` table.
-const MEMBERS: [&str; 4] = ["Output", "RawOutput", "TaskParam", "TaskRawParam"];
+/// The members of a `Steps.<StepName>` table. `TaskFailed` is a value
+/// itself (`Steps.<StepName>.TaskFailed`); the others are tables of named
+/// values.
+const MEMBERS: [&str; 5] = [
+    "Output",
+    "RawOutput",
+    "TaskParam",
+    "TaskRawParam",
+    "TaskFailed",
+];
 
 /// Where a `<StepTemplate>` is in its Job Template: its entry in `steps`,
 /// and, for a body Step, its index in that loop's body.
@@ -217,10 +225,11 @@ fn is_path_type(ty: JobParameterType) -> bool {
     matches!(ty, JobParameterType::Path | JobParameterType::ListPath)
 }
 
-/// Wrap one Task's value type `t` into the type of the `Steps.*` symbol for
-/// `producer`: `list[t]` when it has a `parameterSpace`, and optional when it
-/// has an `enableIf` (any `enableIf`, including a literal, as RFC 0011's table
-/// is keyed on the field being present).
+/// Wrap one Task's value type `t` into the type of a per-Task `Steps.*`
+/// symbol (`TaskParam`, `TaskRawParam`, `TaskFailed`) for `producer`:
+/// `list[t]` when it has a `parameterSpace`, and optional when it has an
+/// `enableIf` (any `enableIf`, including a literal, as RFC 0011's table is
+/// keyed on the field being present).
 fn shape(producer: &StepTemplate, t: ExprType) -> ExprType {
     let t = if producer.parameter_space.is_some() {
         crate::types::fixed_type(ExprType::list(t))
@@ -228,6 +237,19 @@ fn shape(producer: &StepTemplate, t: ExprType) -> ExprType {
         t
     };
     if producer.enable_if.is_some() {
+        optional(t)
+    } else {
+        t
+    }
+}
+
+/// [`shape`] for an `Output` or `RawOutput` symbol of `producer`, which is
+/// also optional when its `onFailure` is `CONTINUE`: its outputs are `null`
+/// once one of its Tasks has failed finally (RFC 0011 §Continuing after
+/// Task failures item 4).
+fn output_shape(producer: &StepTemplate, t: ExprType) -> ExprType {
+    let t = shape(producer, t);
+    if producer.continues_on_failure() && producer.enable_if.is_none() {
         optional(t)
     } else {
         t
@@ -245,7 +267,7 @@ fn output_symbol(producer: Producer<'_>, name: &str) -> Option<(ExprType, bool)>
                 .iter()
                 .find(|ov| ov.name() == name)?;
             let ty = ov.job_param_type();
-            Some((shape(step, ty.expr_type()), is_path_type(ty)))
+            Some((output_shape(step, ty.expr_type()), is_path_type(ty)))
         }
         Producer::Loop(l) => loop_output_symbol(l, name),
     }
@@ -282,6 +304,15 @@ fn task_param_symbol(producer: &StepTemplate, name: &str) -> Option<(ExprType, b
         .find(|tp| tp.name() == name)?;
     let is_path = matches!(tp, TaskParameterDefinition::PATH(_));
     Some((shape(producer, task_param_type(tp)), is_path))
+}
+
+/// The symbol type of `Steps.<P>.TaskFailed`: `bool` per Task, shaped as a
+/// Task parameter is. `None` when `producer`'s `onFailure` is not
+/// `CONTINUE`, which is the only Step that has one.
+fn task_failed_symbol(producer: &StepTemplate) -> Option<ExprType> {
+    producer
+        .continues_on_failure()
+        .then(|| shape(producer, ExprType::BOOL))
 }
 
 /// The top-level entry named `name`.
@@ -397,9 +428,12 @@ fn readable_loop(jt: &JobTemplate, reader: StepsReader) -> Option<&StepLoop> {
 ///
 /// For each visible producer `P` (see [`visible_producers`]):
 /// `Steps.P.Output.<V>` and `Steps.P.RawOutput.<V>` for each of its output
-/// variables (a loop's are its loop outputs), and, for a Step with a
-/// `parameterSpace`, `Steps.P.TaskParam.<N>` and `Steps.P.TaskRawParam.<N>`
-/// for each Task parameter. For the readable loop `L` (see
+/// variables (a loop's are its loop outputs), optional for a Step whose
+/// `onFailure` is `CONTINUE`; for a Step with a `parameterSpace`,
+/// `Steps.P.TaskParam.<N>` and `Steps.P.TaskRawParam.<N>` for each Task
+/// parameter; and for a Step whose `onFailure` is `CONTINUE`,
+/// `Steps.P.TaskFailed` (`bool`, or `list[bool]` with a `parameterSpace`,
+/// optional with an `enableIf`). For the readable loop `L` (see
 /// [`readable_loop`]): `Loop.Iteration` (`int`), and `Loop.<V>` and
 /// `RawLoop.<V>` for each of its variables. The `Raw` forms have the same
 /// types as the others. In [`StepsFieldScope::Template`], an `Output`,
@@ -511,6 +545,9 @@ fn seed_producers(
         let Producer::Step(step) = producer else {
             continue;
         };
+        if let Some(ty) = task_failed_symbol(step) {
+            seed(format!("Steps.{p}.TaskFailed"), ty)?;
+        }
         if let Some(ps) = &step.parameter_space {
             for tp in &ps.task_parameter_definitions {
                 if let Some((ty, is_path)) = task_param_symbol(step, tp.name()) {
@@ -580,14 +617,16 @@ fn is_loop_symbol(s: &str) -> bool {
 /// except in the path-type message, which names only the four-part symbol
 /// and not a property read from it. The checks, in order, the first that
 /// fails being reported: the field allows `Steps.*`; the reference names a
-/// member (`Steps.<StepName>.<Member>.<Name>`); the Step exists; its name
-/// is an `<Identifier>`; the reader may read it (see [`visible_producers`]:
-/// it is not the reader itself, it is a dependency the reader may read, and
-/// it is not a body Step read from outside its loop or from a field of its
-/// loop that runs before an iteration); the member is one of the four, and
-/// not a Task parameter of a loop; the output or Task parameter exists; and
-/// a path-typed `Output` or `TaskParam` is not read in a TEMPLATE-scope
-/// field. For a `Loop.*` symbol, see [`loop_ref_error`].
+/// member (`Steps.<StepName>.<Member>.<Name>`, or
+/// `Steps.<StepName>.TaskFailed`); the Step exists; its name is an
+/// `<Identifier>`; the reader may read it (see [`visible_producers`]: it is
+/// not the reader itself, it is a dependency the reader may read, and it is
+/// not a body Step read from outside its loop or from a field of its loop
+/// that runs before an iteration); the member is one of the five, not a
+/// Task parameter or `TaskFailed` of a loop, and `TaskFailed` only of a
+/// Step whose `onFailure` is `CONTINUE`; the output or Task parameter
+/// exists; and a path-typed `Output` or `TaskParam` is not read in a
+/// TEMPLATE-scope field. For a `Loop.*` symbol, see [`loop_ref_error`].
 pub(crate) fn control_flow_ref_errors<'s>(
     symbols: impl IntoIterator<Item = &'s String>,
     ctx: &StepsRefContext<'_>,
@@ -744,12 +783,15 @@ fn steps_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
         _ => {}
     }
     let parts: Vec<&str> = sym.split('.').collect();
-    if parts.len() < 4 {
+    let task_failed = parts.get(2) == Some(&"TaskFailed");
+    if parts.len() < 4 && !task_failed {
         return Some(format!(
-            "'{sym}' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, or .TaskRawParam.<Name>."
+            "'{sym}' is not a complete Steps.* reference; expected Steps.<StepName>.Output.<Name>, .RawOutput.<Name>, .TaskParam.<Name>, .TaskRawParam.<Name>, or .TaskFailed."
         ));
     }
-    let (p, member, name) = (parts[1], parts[2], parts[3]);
+    // `TaskFailed` is a value itself, so it has no `<Name>`; anything read
+    // from it after the dot (a method) is left to the type check.
+    let (p, member, name) = (parts[1], parts[2], parts.get(3).copied().unwrap_or(""));
     let Some(named) = find_named(ctx.jt, p) else {
         return Some(format!("'{sym}': there is no Step named '{p}'."));
     };
@@ -766,6 +808,23 @@ fn steps_ref_error(sym: &str, ctx: &StepsRefContext<'_>) -> Option<String> {
         Named::Body { step, .. } => Producer::Step(step),
     };
     let (found, raw_member) = match (member, producer) {
+        ("TaskFailed", Producer::Loop(_)) => {
+            return Some(format!(
+                "'{sym}': '{p}' is a loop, which has no onFailure, so it has no TaskFailed. Read a loop output, or the TaskFailed of a Step of its body from within the loop, instead."
+            ));
+        }
+        ("TaskFailed", Producer::Step(step)) => {
+            if task_failed_symbol(step).is_some() {
+                return None;
+            }
+            let why = match step.on_failure {
+                None => "has no onFailure",
+                Some(_) => "has onFailure: FAIL",
+            };
+            return Some(format!(
+                "'{sym}': Step '{p}' {why}, so it has no TaskFailed: only a Step whose onFailure is CONTINUE has one."
+            ));
+        }
         ("Output" | "RawOutput", _) => {
             let Some(found) = output_symbol(producer, name) else {
                 let noun = match producer {

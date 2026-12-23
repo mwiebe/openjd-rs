@@ -14,6 +14,7 @@ use super::output_variables::OutputVariableDefinition;
 use super::task_parameters::StepParameterSpaceDefinition;
 use crate::error::PathElement;
 use crate::format_string::FormatString;
+use crate::types::StepFailurePolicy;
 use serde::Deserialize;
 
 /// SimpleAction syntax sugar (FEATURE_BUNDLE_1, Template Schemas §8).
@@ -252,6 +253,11 @@ pub struct StepTemplate {
     #[serde(rename = "let")]
     pub let_bindings: Option<Vec<String>>,
     pub dependencies: Option<Vec<StepDependency>>,
+    /// What a final failure of one of the Step's Tasks does (`CONTROL_FLOW`,
+    /// RFC 0011 §`<StepTemplate>` *onFailure*); `None` when the field is
+    /// omitted, which is [`StepFailurePolicy::Fail`]. Read it with
+    /// [`continues_on_failure`](Self::continues_on_failure).
+    pub on_failure: Option<StepFailurePolicy>,
     pub step_environments: Option<Vec<Environment>>,
     pub host_requirements: Option<HostRequirements>,
     pub parameter_space: Option<StepParameterSpaceDefinition>,
@@ -268,6 +274,14 @@ pub struct StepTemplate {
 }
 
 impl StepTemplate {
+    /// Whether the Step's `onFailure` is `CONTINUE`, which catches each
+    /// final failure of its Tasks and gives it a `Steps.<name>.TaskFailed`
+    /// value.
+    #[must_use]
+    pub fn continues_on_failure(&self) -> bool {
+        self.on_failure == Some(StepFailurePolicy::Continue)
+    }
+
     /// The SimpleAction fields this step sets, paired with their kind, in
     /// [`SimpleActionKind::ALL`] order. A valid step has at most one (pass 7
     /// rejects more), but validation iterates them all so every field the

@@ -45,6 +45,8 @@ mod test_control_flow_loops_running;
 mod test_control_flow_loops_validation;
 #[path = "integration/test_control_flow_null_discard.rs"]
 mod test_control_flow_null_discard;
+#[path = "integration/test_control_flow_on_failure.rs"]
+mod test_control_flow_on_failure;
 #[path = "integration/test_control_flow_output_collector.rs"]
 mod test_control_flow_output_collector;
 #[path = "integration/test_control_flow_output_directive.rs"]
