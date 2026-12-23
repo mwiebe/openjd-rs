@@ -1452,7 +1452,7 @@ pub async fn run_subprocess(
             tokio::select! {
                 biased;
 
-                // A daemon's run ends at its exit (below), never by a drain.
+                // A daemon's action ends at its exit (below), never by a drain.
                 _ = &mut drain_deadline, if drain_at.is_some() && !config.daemon_process => {
                     // A descendant outside the process group can still hold stdout
                     // here; flush the newline-less final line like the other exits.

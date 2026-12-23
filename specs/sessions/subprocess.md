@@ -562,9 +562,6 @@ Immediate SIGKILL to the process group. Used for actions with `TerminateCancelMe
 3. Start a grace period timer (default: 120s for `onRun`, 30s for env scripts)
 4. If the process doesn't exit within the grace period, send SIGKILL
 
-On the same-user path the final wait can terminate the process before the grace period
-ends; see "Final Wait After a Cancel or Timeout".
-
 The `cancel_info.json` file allows the action script to read the deadline and perform
 graceful shutdown (save state, flush buffers, etc.).
 
@@ -590,12 +587,12 @@ A daemon's actions (RFC 0014, [daemons.md](daemons.md)) set `SubprocessConfig::d
 Like every action's, its exit is seen while a child it started still holds its output open, and
 at the end of its output the loop waits for it, so a daemon may redirect its output and go on
 running. `onDaemonHealthCheck` also sets `end_at_exit`, whose read ("Ending at the process's
-exit") ends its invocations. For `onDaemonRun`, beyond that:
+exit") ends its invocations. Beyond that:
 
-1. a cancel's drain deadline does not end its loop: the loop waits for the exit, which the
-   cancelation method's terminate brings;
-2. once the process has exited, the rest of its process group (on Windows, its process tree)
-   is killed before its output is read (Template Schemas §4.6 item 4 case 5), so a child it
+1. for both actions, a cancel's drain deadline does not end the loop: the loop waits for the
+   exit, which the cancelation method's terminate brings;
+2. for `onDaemonRun`, once the process has exited, the rest of its process group (on
+   Windows, its process tree) is killed before its output is read (Template Schemas §4.6 item 4 case 5), so a child it
    left in the background does not outlive it or write into that read, and the run returns
    (below). A line read
    after the exit is logged, but its message is not honored (Template Schemas §4.6 item 4 case 4),

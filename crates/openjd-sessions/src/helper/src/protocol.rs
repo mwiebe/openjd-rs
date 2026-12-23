@@ -22,9 +22,9 @@ pub struct RunCommand {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub cwd: String,
-    /// The command is a daemon's action (RFC 0014; the session's
-    /// `SubprocessConfig::daemon_process`, wire `"daemon": true`): on Unix
-    /// its run ends at its process's exit, whatever still holds its output,
+    /// The command is a daemon's `onDaemonRun` (RFC 0014; the session sets
+    /// it for `SubprocessConfig::daemon_process` without `end_at_exit`, wire
+    /// `"daemon": true`): on Unix its run ends at its process's exit, whatever still holds its output,
     /// and what is left of its output is read as Template Schemas §4.6 item
     /// 4 says (`runner::run_command`). The Windows runner does not act on
     /// it: there a daemon's run ends as every run does, at the process's
