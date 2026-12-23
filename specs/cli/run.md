@@ -628,13 +628,14 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
       Step S`;
    3. the Job Environments that the Service Sessions of the Services that depend on it enter
       (item 8's dependents: those that list it, and those whose Sessions enter a Job Environment
-      that lists it), named as in list 1 followed by ` of Service 'D'` (with ` (from <document>)`
-      for an attached dependent).
+      that lists it), among the dependents whose scope holds a Step the run selects, named as in
+      list 1 followed by ` of Service 'D'` (with ` (from <document>)` for an attached
+      dependent).
 
    The lists are decided when the run registers its Services, before any Step runs, from the
-   Steps the run selects, so a selected Step whose Sessions enter nothing is still counted: one
-   the run does not reach because an earlier Step failed, and one that runs no Task (`--tasks
-   '[]'`). A Step outside the `--step` selection is not. For
+   Steps the run selects: a Step outside the `--step` selection, and a dependent whose scope
+   holds none of the selected Steps, are not counted, but a selected Step that the run does not
+   reach, because an earlier Step failed, is. For
    example: `Service 'Detector' (scope: Step Render): its connectAddress is this host's loopback
    address, as for an ANY_HOST Service, although a wrapping Environment may be entered: the
    Sessions of the Steps of its scope enter 'Sandbox' of Step Render. A wrapper that runs actions
@@ -1520,10 +1521,12 @@ Test:
 Service lifecycle is logged on the run's timeline with the same banners the
 Environments use (`Starting Service: <name>` / `Stopping Service: <name>`; a `WITH_CONSUMERS`
 Service's start banner adds ` (placement: WITH_CONSUMERS)`, see "Services placed with their
-consumers" above) and one line per event naming the Service. The lines that describe a state the scheduler
-tracks — `endpoints`, `is UNHEALTHY`, `is UNREADY`, `is FAILED`, `is stopping`, `is
-starting again` — also carry the scope: `(scope: every Step)`, `(scope: Step Render)`,
-or `(scope: Steps Gather, Scatter)` (sorted Step names), the `Display` of
+consumers" above) and one line per event naming the Service. The lines that describe a state
+the scheduler tracks — `endpoints`, `is UNHEALTHY`, `is UNREADY`, `is FAILED`, `is stopping`,
+`is starting again`, and a `WITH_CONSUMERS` Service's line that its `connectAddress` is
+loopback under a wrapper, logged once per Service Session — also carry the scope: `(scope:
+every Step)`, `(scope: Step Render)`, or `(scope: Steps Gather, Scatter)` (sorted Step names),
+the `Display` of
 `job::ServiceScope`; the per-Session and per-launch lines (`Session enters`, `working
 directory`, `onRun launched`, `is READY`, `onRun (launch N) …`, `Relaunching …`, `stopped`)
 do not. The lines: endpoints

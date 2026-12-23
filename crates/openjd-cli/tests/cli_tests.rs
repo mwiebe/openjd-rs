@@ -16750,6 +16750,166 @@ steps:
         );
     }
 
+    /// An attached dependent is named with its document: an attached
+    /// template `att.yaml` declares the `WITH_CONSUMERS` Services Detector
+    /// and Up, which lists Detector and requests the `ON_REQUEST` wrapper
+    /// `Box` of the attached `box.yaml`; a Step requests Up's client
+    /// Environment. Detector's line names `'Box' (from box.yaml) of Service
+    /// 'Up' (from att.yaml)`.
+    #[test]
+    fn the_line_names_an_attached_dependent_with_its_document() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let hooks: String = [
+            "onWrapEnvEnter",
+            "onWrapEnvExit",
+            "onWrapServiceEnter",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+            "onWrapServiceExit",
+        ]
+        .iter()
+        .map(|h| forwarding_hook(h).replace("        ", "      "))
+        .collect();
+        let boxed = write(
+            &dir,
+            "box.yaml",
+            &format!(
+                "specificationVersion: environment-2023-09\n\
+                 extensions: [SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]\n\
+                 environment:\n  name: Box\n  activation: ON_REQUEST\n  script:\n    actions:\n{}",
+                hooks
+                    .replace("\n      ", "\n        ")
+                    .replacen("      on", "        on", 1)
+            ),
+        );
+        let attached = write(
+            &dir,
+            "att.yaml",
+            &format!(
+                r#"specificationVersion: environment-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+- name: Up
+  placement: WITH_CONSUMERS
+  dependencies: [{{ service: Detector }}, {{ environment: Box, required: false }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('Up sees {address}', flush=True); print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+environment:
+  name: UpClient
+  activation: ON_REQUEST
+  dependencies: [{{ service: Up }}]
+  variables: {{ U: "{{{{ Service.Up.main.port }}}}" }}
+"#,
+                address = svc("Detector", "connectAddress"),
+            ),
+        );
+        let template = write(
+            &dir,
+            "job.yaml",
+            "specificationVersion: jobtemplate-2023-09\n\
+             extensions: [ENV_PARAMS, EXPR]\n\
+             name: J\n\
+             steps:\n\
+             - name: Use\n  dependencies: [{ environment: UpClient }]\n  \
+             script: { actions: { onRun: { command: python, args: [\"-c\", \"print('Use Ran')\"] } } }\n",
+        );
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &template,
+            "--environment",
+            &boxed,
+            "--environment",
+            &attached,
+        ]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let expected = format!(
+            "\tService 'Detector' (from {attached}) (scope: every Step): its connectAddress is \
+             this host's loopback address, as for an ANY_HOST Service, although a wrapping \
+             Environment may be entered: the Service Sessions of the Services that depend on it \
+             enter 'Box' (from {boxed}) of Service 'Up' (from {attached}). A wrapper that runs \
+             actions in a network namespace of their own does not reach it.\n"
+        );
+        assert_eq!(
+            stdout.matches(expected.as_str()).count(),
+            1,
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("[Service Up (from ") && stdout.contains("\tUse Ran\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// A dependent counts only when the run may start it: Up depends on
+    /// Detector and enters the wrapper `Box`, and only Step B lists Up.
+    /// With `--step A`, Up's scope holds no selected Step, and Detector logs
+    /// no line; with the whole Job it names `Box` of Service 'Up'.
+    #[test]
+    fn the_line_counts_only_the_dependents_the_run_may_start() {
+        let hooks: String = [
+            "onWrapEnvEnter",
+            "onWrapEnvExit",
+            "onWrapServiceEnter",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+            "onWrapServiceExit",
+        ]
+        .iter()
+        .map(|h| forwarding_hook(h))
+        .collect();
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Box
+  activation: ON_REQUEST
+  script:
+    actions:
+{hooks}services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+- name: Up
+  placement: WITH_CONSUMERS
+  dependencies: [{{ service: Detector }}, {{ environment: Box }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+steps:
+- name: A
+  dependencies: [{{ service: Detector }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('A Ran')"] }} }} }}
+- name: B
+  dependencies: [{{ service: Up }}, {{ dependsOn: A }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('B Ran')"] }} }} }}
+"#
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &["--step", "A"]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("\tA Ran\n")
+                && !stdout.contains("Service 'Detector' (scope: Steps A, B): its connectAddress"),
+            "stdout: {stdout}"
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let line = loopback_line(
+            "Detector",
+            "Steps A, B",
+            "the Service Sessions of the Services that depend on it enter 'Box' of Service 'Up'",
+        );
+        assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
+    }
+
     /// The Steps the line counts are those the run selects: with `--step A`,
     /// the wrapping Step Environment of Step B, in the scope but not
     /// selected, is not named, and no line is logged; with the whole Job it

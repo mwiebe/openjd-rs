@@ -300,12 +300,13 @@ fn wrapping_step_environments(
 /// Session enters; `steps`, the ones the Task Sessions of the Steps of its
 /// scope that the run selects enter ([`wrapping_step_environments`]); and
 /// `dependents`, the ones the Service Sessions of the Services that depend
-/// on it enter, each named `'X' of Service 'D'` (with the dependent's
-/// document for an attached one). `None` when all three are empty. The
-/// lists are decided when the run registers its Services, before any Step
-/// runs, from the Steps the run selects, so a selected Step that enters
-/// nothing is still counted: one the run does not reach because an earlier
-/// Step failed, and one that runs no Task (`--tasks '[]'`). How Jobs Are Run "Services placed with
+/// on it enter, among those whose scope holds a Step the run selects
+/// ([`ServiceScope::contains`]), each named `'X' of Service 'D'` (with the
+/// dependent's document for an attached one). `None` when all three are
+/// empty. The lists are decided when the run registers its Services,
+/// before any Step runs, from the Steps the run selects, so a selected
+/// Step that the run does not reach, because an earlier Step failed, is
+/// still counted. How Jobs Are Run "Services placed with
 /// their consumers" item 3 asks for an address that both sides reach, which
 /// `openjd run` cannot tell, since it does not know whether a wrapper gives
 /// its actions a network namespace; it gives the loopback address it gives
@@ -1367,9 +1368,16 @@ impl ServiceManager {
             }
             let key = registered[i].key.clone();
             let mut dependents: Vec<String> = Vec::new();
+            // A dependent counts when the run may start it: its scope holds
+            // a Step the run selects.
+            let selected = |d: &Managed| {
+                steps_to_run
+                    .iter()
+                    .any(|&s| d.scope.contains(&job.steps[s].name))
+            };
             for d in registered
                 .iter()
-                .filter(|d| d.depends_on_services.contains(&key))
+                .filter(|d| d.depends_on_services.contains(&key) && selected(d))
             {
                 for name in &d.wrapping_environment_names {
                     dependents.push(format!("{name} of {}", d.key));
