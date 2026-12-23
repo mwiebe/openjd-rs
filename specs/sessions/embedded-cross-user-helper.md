@@ -321,6 +321,7 @@ fn run_command(
     let mut child_killed = false;
     let mut command_exit = None;   // the direct command's status once it has exited
     let mut stdout_done = false;   // child output reached EOF or hung up
+    let mut stdin_open = true;     // cleared when stdin closes
 
     loop {
         // The direct command and its output can finish in either order. Output EOF
@@ -332,7 +333,6 @@ fn run_command(
             framer.finish(); return command_exit.code();
         }
         // Check BufReader buffer before poll — data may be buffered from main loop
-        // stdin_open starts true and is cleared when stdin closes.
         let stdin_has_buffered = stdin_open && !stdin_buf.buffer().is_empty();
         // Poll timeouts: 100ms after a kill, the remaining escalation/drain deadline,
         // otherwise 50ms so the direct command's exit is noticed without an fd event.
@@ -455,9 +455,10 @@ owns the session exited or was killed with SIGKILL. A closed pipe reports
 wait out its poll timeout, and would spin at 100% CPU for as long as the
 action runs.
 
-So the POSIX runner stops polling stdin, and polls only the child's output
-until it is done, once stdin reaches EOF, fails with a read error, or reports `POLLHUP`,
-`POLLERR` or `POLLNVAL` without `POLLIN`. While `POLLIN` reports data it
+So the POSIX runner stops polling stdin once stdin reaches EOF, fails with
+a read error, or reports `POLLHUP`, `POLLERR` or `POLLNVAL` without
+`POLLIN`. It then polls only the child's output until that is done, and
+after that only waits out the poll timeout. While `POLLIN` reports data it
 reads stdin first, so a cancel written just before the writers closed still
 reaches the action. A line that is not UTF-8 is ignored like any line that
 does not parse, and does not end stdin.
