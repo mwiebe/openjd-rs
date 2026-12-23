@@ -475,6 +475,18 @@ requirements](#step-8-combined-host-requirements)).
     such failure reported together in template order. The rest stay pending. See
     [job-outputs.md](job-outputs.md).
 
+**A Step Environment's own symbol table with `CONTROL_FLOW`.** Step 9 gives each Step
+Environment its own `job::Environment::resolved_symtab`, which a Session enters it with
+(`specs/sessions/session.md` § Enter). For a `CONTROL_FLOW` Job that table holds only the
+values known at Job creation. The `Steps.*` values a Step reads are bound later and
+written only into the Step's `resolved_symtab` (`attach_step_inputs`), and so are a body
+Step instance's `Loop.*` and `RawLoop.*` values and its `path_inputs`; none of them reaches
+the Step Environments' own tables. `openjd run` enters a `CONTROL_FLOW` Step Environment
+with the Step's table instead (`specs/cli/run.md` § Environments), so its Step Environments
+see them. A scheduler that enters every Step Environment with its own table, as the Session
+API describes, would see those symbols undefined. This is a known difference of the
+prototype until binding writes each Step Environment's own table too.
+
 #### Resolved-value checks on carried-forward fields
 
 Of the spec's three processing stages (Template Schemas §7.4: template
@@ -2638,8 +2650,10 @@ a loop:
   the transient copies the log line and the CLI's iteration-0 probe for `--step-inputs`
   build.
 - **The body Step instances' tables.** A body Step instance's resolved symbol table holds
-  every value its fields read, its Step Environments' included (they have no table of
-  their own): `Loop.*` and `RawLoop.*` values (each key its own copy), `Param.*` values,
+  every value its fields read, its Step Environments' included (their own tables hold
+  only what was known at Job creation, and `openjd run` enters them with the Step's; see
+  [create_job](#create_job)): `Loop.*` and `RawLoop.*` values (each key its own copy),
+  `Param.*` values,
   and the values of its step-level `let` bindings, however they were computed. Each
   instance's table counts once. The instance whose Task runs holds more: `RUNNING_COPIES`
   (7) more copies of its table (a caller's copy of the instance, the Session's table built
