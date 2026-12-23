@@ -1597,7 +1597,8 @@ impl Session {
     ///
     /// `resolved_symtab` is the Environment's full symbol table: every symbol
     /// its `variables`, script `let` bindings and actions read, as job
-    /// creation writes it for each Environment
+    /// creation writes it for each Environment other than a `CONTROL_FLOW`
+    /// Step Environment
     /// ([`Environment::resolved_symtab`]), with its parameter values added
     /// when it has them (see below). The Session builds no job-scope symbol
     /// from its own Job Parameter values: it adds only the path-mapped
@@ -1612,7 +1613,10 @@ impl Session {
     /// `create_job`, pass `env.resolved_symtab`, or, when the Step has values
     /// for the Environment, the symbol table
     /// [`EnvironmentParameterValues::environment_symbol_table`](openjd_model::job::EnvironmentParameterValues::environment_symbol_table)
-    /// writes on it.
+    /// writes on it. The exception is a Step Environment of a `CONTROL_FLOW`
+    /// Job: its own table is empty, because its symbols are bound into the
+    /// Step's table, so pass the Step's `resolved_symtab` instead (see
+    /// `specs/model/job-creation.md`).
     ///
     /// `ENV_PARAMS`: the Environment's parameter values (Template Schemas
     /// §3.2.2) travel in that symbol table as transport entries:
