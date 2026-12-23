@@ -23,7 +23,6 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
     // Step's Environment set, attached Environments included; what is left
     // is the Service Sessions' stack.
     let selection = prepare_selection(&args, &prepared.job)?;
-    refuse_with_consumers_services(&prepared.job, &selection)?;
 
     let cancel_token = CancellationToken::new();
     let teardown_cancel_token = CancellationToken::new();
@@ -228,45 +227,6 @@ fn services_that_may_start<'j>(
             ServiceScope::AllSteps => !running.is_empty(),
             ServiceScope::Steps { .. } => running.iter().any(|name| s.scope.contains(name)),
         })
-}
-
-/// Refuse a run that may start a Service whose placement is
-/// `WITH_CONSUMERS` (`COLOCATED_SERVICE`, RFC 0014, Template Schemas
-/// §9.10), before any Session starts: `openjd run` does not run one yet.
-/// The error names the first ten such Services and counts the rest. One the run would not start, such
-/// as an attached Service whose scope is empty or one outside the
-/// `--step` selection, does not stop it.
-fn refuse_with_consumers_services(job: &Job, selection: &RunSelection) -> Result<(), RunError> {
-    let names: Vec<String> = services_that_may_start(job, selection)
-        .filter(|s| s.placement == openjd_model::job::ServicePlacement::WithConsumers)
-        .map(|s| {
-            if s.document == openjd_model::job::Document::JobTemplate {
-                format!("'{}'", s.name)
-            } else {
-                format!("'{}' ({})", s.name, s.document)
-            }
-        })
-        .collect();
-    if names.is_empty() {
-        return Ok(());
-    }
-    // At most MAX_NAMED Services are named, so the message does not grow
-    // with the number of attached Services (Q14).
-    const MAX_NAMED: usize = 10;
-    let mut listed = names[..names.len().min(MAX_NAMED)].join(", ");
-    if names.len() > MAX_NAMED {
-        listed.push_str(&format!(" and {} more", names.len() - MAX_NAMED));
-    }
-    let noun = if names.len() == 1 {
-        "Service"
-    } else {
-        "Services"
-    };
-    Err(format!(
-        "openjd run does not run a Service whose placement is WITH_CONSUMERS \
-         (COLOCATED_SERVICE, RFC 0014) yet; this run would start {noun} {listed}. Nothing was run."
-    )
-    .into())
 }
 
 fn prepare_selection(args: &RunArgs, job: &Job) -> Result<RunSelection, RunError> {

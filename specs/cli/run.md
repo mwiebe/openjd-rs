@@ -122,9 +122,6 @@ execute(args).await
   │   ├── Determine step execution order (the Step entries of Step dependencies,
   │   │   plus the Step entries of a Service's `dependencies` folded into the
   │   │   Steps in its scope; `service` entries are the readiness gate's)
-  │   ├── Refuse a run that may start a WITH_CONSUMERS Service
-  │   │   (COLOCATED_SERVICE, RFC 0014; see "Services placed with their
-  │   │   consumers" below)
   │   └── (RFC 0008's single-wrap-layer rule needs no preflight: job creation
   │       has checked every Step's and every used Service's Environment set)
   │
@@ -580,16 +577,100 @@ Templates".
 
 ### Services placed with their consumers (COLOCATED_SERVICE)
 
-`openjd run` does not run a Service whose placement is `WITH_CONSUMERS` (RFC 0014, Template
-Schemas §9.10). Job creation validates it as any other, and then, before the Session is
-created, `refuse_with_consumers_services` fails the run if it may start one: `ERROR: openjd run
-does not run a Service whose placement is WITH_CONSUMERS (COLOCATED_SERVICE, RFC 0014) yet; this
-run would start Service 'Cache'. Nothing was run.`, naming the first ten such Services, an
-attached one with its document, and counting the rest (`… and 2 more.`), and exit status 1. The Services it may start are the ones the readiness gate
-could activate (`services_that_may_start`, which `reserve_requested_ports` uses too): one whose
-scope is every Step, or holds a selected Step, when a selected Step in its scope runs a Task. So
-an attached `WITH_CONSUMERS` Service whose scope is empty, one outside the `--step` selection,
-and one whose Steps a `--tasks '[]'` selection gives no Task, do not stop the run.
+`openjd run` runs a Service whose placement is `WITH_CONSUMERS` (RFC 0014, Template Schemas
+§9.10) as the *host instance* of its one host, through the same `ServiceManager` as an
+`ANY_HOST` one. Template Schemas §9.10 says every rule about a Service's instance, Service
+Session, state and restarts applies to each host instance "with the Tasks of the Service's scope
+that run on that host in place of the scope's Tasks"; the run is one host that runs one Task
+Session at a time, so its one host instance serves every Task of the scope that the run selects,
+and the substitution changes nothing. No decision of `ServiceManager` reads the placement. Two
+things do:
+
+- the banner of each new Service Session: `Starting Service: Detector (placement:
+  WITH_CONSUMERS)` (`placement_suffix`; an `ANY_HOST` Service's banner names no placement);
+- the line that follows its endpoints line when either side is wrapped (rule 5 below,
+  `loopback_under_wrapper`).
+
+How Jobs Are Run "Services placed with their consumers" (its items 1 to 8, with RFC 0009's
+lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for each:
+
+1. **One host instance per host.** Already does it: `ServiceManager` runs one instance of a
+   Service at a time, in one live Service Session (`Managed`, lifecycle constraint 5), and that
+   instance is the host instance of the only host.
+2. **Item 1: the host instance starts before the scope's first Task on the host.** Already does
+   it: a Service scoped to some Steps is activated when the first of them is about to run, once the
+   Steps it lists have completed (`activate_for_step`), and a Job-wide one before the Job
+   Environments are entered ("Start ordering (constraints 2, 9)" below).
+3. **Item 1: Tasks go only to hosts that meet the Service's host requirements, with its amounts
+   reserved apart.** Cannot be shown on one host: `openjd run` does not match host requirements
+   against the local host ("Environment Templates and Environment Parameters (ENV_PARAMS)" above), and with one host there is no other to
+   send a Task to. Job creation makes §9.10's combined attribute check.
+4. **Item 2: readiness gates only this host's Tasks and Environments.** Already does it: the
+   gate holds a Task, and an Environment that lists the Service, until the Service is READY
+   (`gate`, constraint 3). That a Session on another host does not wait cannot be shown on one
+   host.
+5. **Item 3: `connectAddress` reaches the service process from this host's Sessions, from inside
+   their wrapping Environments.** Already does it where neither side is wrapped: `bindAddress` and
+   `connectAddress` are both `127.0.0.1` ("Endpoint allocation (constraint 1)" below). Where a wrapping
+   Environment (one that defines an RFC 0008 wrap hook, an RFC 0009 `onWrapService*` hook or an
+   RFC 0014 `onWrapDaemon*` hook) is entered on either side, item 3 asks for an address of the
+   host that both sides reach, when the scheduler cannot tell whether the wrapper gives its
+   actions a network namespace. `openjd run` cannot tell, and gives the same loopback address as
+   for an `ANY_HOST` Service, which a wrapper with host networking reaches and one with a network
+   namespace of its own does not. This is a difference from item 3. It logs one line, after the
+   endpoints line of each new Service Session, naming the Service and each wrapping Environment
+   that its Service Session enters, or that the Sessions of a Step of its scope that the run runs
+   enter (a Job Environment the Step enters, or one of its Step Environments, named `'X' of Step
+   S`), at most ten per side and the rest counted:
+   `Service 'Detector' (scope: Step Render): its connectAddress is this host's loopback address, as
+   for an ANY_HOST Service, although a wrapping Environment is entered: the Sessions of its Steps
+   enter 'Sandbox' of Step Render. A wrapper that runs actions in a network namespace of their own
+   does not reach it.`
+6. **Item 4: a `KEEP` host instance may end early when its host gets no more Tasks of the
+   scope.** Nothing to change: whether the scope has work is judged over the whole scope, and on
+   one host "this host gets no more Tasks of the scope" is the scope completing, when
+   `stop_completed_scopes` stops the Service. Ending early is a separate event only with a second
+   host, so it cannot be shown on one; `openjd run` also never suspends a Service.
+7. **Item 7 case 3: a host's restart count is kept for the life of the Job.** Already does it:
+   `pending_relaunches` carries the count across every stop that is not a failure, a scope stop
+   and a `RERUN` restart included, so `maxRestarts` bounds relaunches for the whole run ("Failure
+   and restart" below). That the counts differ per host cannot be shown on one host.
+8. **Item 5: a host instance is relaunched on the same host; `RERUN` returns only this host's
+   completed Tasks of the scope, and the Steps that depend on them on every host.** Already does
+   it: a relaunch never moves, and `RERUN` returns the scope's completed Tasks and the Steps that
+   depend on them (`requeue_plan`); on one host this host's Tasks are all of them.
+9. **Item 6: a host instance with no restarts left makes the Service FAILED everywhere.**
+   Already does it: FAILED fails the scope, and the run exits 1 naming the Service. That one
+   host's failure fails the scope on the others cannot be shown on one host.
+10. **`completedTasks`.** Already does it: `KEEP`, `RERUN`, and an omitted value read as `RERUN`
+    for a dependent. An omitted value read as `RERUN` on host loss does not arise (rule 11).
+11. **Item 7 and step 6: host loss, and a host that reappears.** Cannot be shown on one host:
+    losing the host ends the run itself, and `openjd run` does not simulate it.
+12. **Item 8: a `WITH_CONSUMERS` dependent uses this host's instance of the Service it lists, and
+    step 8 applies per host.** Already does it: dependents are stopped and started again when a
+    Service they list begins a new Service Session (`restart_dependents`). Job creation enforces
+    §9.10 constraint 1, that an `ANY_HOST` Service does not depend on a `WITH_CONSUMERS` one.
+13. **Constraint 2: no action of a Service Session begins until the Steps the Service lists have
+    completed and the Services it lists are READY, and not while a Step it lists is being
+    returned.** Already does it, with `Holds::hold` at every first start, restart and relaunch,
+    and with the same gap as for `ANY_HOST` (row L24b of
+    [`service-extension-status.md`](../service-extension-status.md)).
+14. **Constraint 6: a Service is not stopped while a Session is inside an Environment that lists
+    it.** Already does it: `defer_stops_for_task_session` and `exit_task_session_before_stopping`
+    exit those Environments first.
+15. **Constraint 3 and step 8: a Task Session that entered a listing Environment runs no further
+    Task after a new Service Session.** Already does it (`end_session_for_new_service_sessions`).
+    Several Task Sessions on one host using one host instance at the same time cannot be shown,
+    since the run has one Task Session at a time ("Failure and restart" below); one after another can,
+    when the run replaces its Task Session to stop a different Service.
+16. **Constraints 7 and 10, as RFC 0014 adapts them: a daemon of the Service Session ends with
+    its Environment, and `onRun` and a daemon exit at their process's exit.** Already does it,
+    inside `openjd_sessions::ServiceSession` ([service-session.md](../sessions/service-session.md),
+    "Daemons in a Service Session"); the placement does not reach the Session.
+
+So a `WITH_CONSUMERS` Service under `openjd run` behaves as an `ANY_HOST` one on loopback, as the
+`COLOCATED_SERVICE` conformance README says. The rules above that cannot be shown on one host need
+a scheduler with more than one host, or one that runs several Sessions at once.
 
 ### Submission
 
@@ -1424,8 +1505,9 @@ Test:
 ### Output
 
 Service lifecycle is logged on the run's timeline with the same banners the
-Environments use (`Starting Service: <name>` / `Stopping Service: <name>`) and one
-line per event naming the Service. The lines that describe a state the scheduler
+Environments use (`Starting Service: <name>` / `Stopping Service: <name>`; a `WITH_CONSUMERS`
+Service's start banner adds ` (placement: WITH_CONSUMERS)`, see "Services placed with their
+consumers" above) and one line per event naming the Service. The lines that describe a state the scheduler
 tracks — `endpoints`, `is UNHEALTHY`, `is UNREADY`, `is FAILED`, `is stopping`, `is
 starting again` — also carry the scope: `(scope: every Step)`, `(scope: Step Render)`,
 or `(scope: Steps Gather, Scatter)` (sorted Step names), the `Display` of
@@ -1434,7 +1516,10 @@ directory`, `onRun launched`, `is READY`, `onRun (launch N) …`, `Relaunching �
 do not. The lines: endpoints
 (`Service 'Cache' (scope: every Step) endpoints: main -> 127.0.0.1:41235`; a UDP port's
 address is suffixed `/udp` — `ingest -> 127.0.0.1:50780/udp` — and a TCP port's is
-unsuffixed), the Job Environments the Service Session enters
+unsuffixed), for a `WITH_CONSUMERS` Service whose Service Session or Steps enter a
+wrapping Environment the line that says its `connectAddress` is loopback all the same (`Service
+'Detector' (scope: Step Render): its connectAddress is this host's loopback address, …`, rule 5
+of "Services placed with their consumers"), the Job Environments the Service Session enters
 (`Service 'Cache' Session enters Job Environment(s): Shared, Conda`, or `Service 'Cache'
 Session enters no Job Environment`; Template Schemas §4 item 8), `working directory: <path>` (the
 Service Session's, printed as soon as it is allocated — the only place the path appears unless

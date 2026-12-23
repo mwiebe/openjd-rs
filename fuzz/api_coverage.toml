@@ -179,8 +179,8 @@
 # --- openjd-model: ENV_DAEMON (RFC 0014) ---------------------------------
 "openjd_model::job::Environment::defines_daemon" = "called by the RFC 0014 refusal in Session::enter_environment and in openjd run, neither of which the fuzz targets run; covered by openjd-sessions' test_session_early_errors.rs and the CLI's env_daemon tests"
 # --- openjd-model: COLOCATED_SERVICE (RFC 0014) --------------------------
-"openjd_model::job::ServicePlacement::<Display>::fmt" = "a placement is displayed only in openjd run's refusal and in messages that print it as a constant; no target formats one; covered by the model test_colocated_service tests"
-"openjd_model::job::ServicePlacement::as_str" = "a placement is displayed only in openjd run's refusal and in messages that print it as a constant; no target formats one; covered by the model test_colocated_service tests"
+"openjd_model::job::ServicePlacement::<Display>::fmt" = "a placement is displayed only in messages that print it as a constant; no target formats one; covered by the model test_colocated_service tests"
+"openjd_model::job::ServicePlacement::as_str" = "a placement is displayed only in openjd run's Service banner and in messages that print it as a constant; no target formats one; covered by the model test_colocated_service tests and the openjd-cli colocated_service tests"
 "openjd_model::job::ServicePlacement::is_default" = "called only when a job::Service is serialized, which no target does; covered by the model test_colocated_service test the_placement_reaches_the_job"
 
 # --- unreachable through the public API ------------------------------------

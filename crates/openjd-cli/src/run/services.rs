@@ -109,7 +109,7 @@ use openjd_model::job::service_symbols::{build_service_symbol_table, ServiceEndp
 use openjd_model::job::RequirementBinding;
 use openjd_model::job::{
     CompletedTasksPolicy, Document, Environment, EnvironmentParameterValues, Job, Service,
-    ServiceScope,
+    ServicePlacement, ServiceScope,
 };
 use openjd_model::types::{JobParameterValues, ModelProfile};
 use openjd_sessions::path_mapping::PathMappingRule;
@@ -196,6 +196,123 @@ pub(super) fn origin_suffix(document: &Document) -> String {
     } else {
         format!(" (from {document})")
     }
+}
+
+/// ` (placement: WITH_CONSUMERS)` for a Service placed with its consumers
+/// (`COLOCATED_SERVICE`, RFC 0014, Template Schemas §9.10), for its
+/// `Starting Service:` banner; nothing for `ANY_HOST`, the placement of
+/// every RFC 0009 Service, whose banner stays as it was. `openjd run` runs
+/// both placements the same way, as the one instance on its one host
+/// (`specs/cli/run.md` "Services placed with their consumers"), so the
+/// banner is where a reader of the log tells them apart.
+pub(super) fn placement_suffix(placement: ServicePlacement) -> String {
+    match placement {
+        ServicePlacement::AnyHost => String::new(),
+        ServicePlacement::WithConsumers => format!(" (placement: {})", placement.as_str()),
+    }
+}
+
+/// At most this many Environments are named in one list of a
+/// [`loopback_under_wrapper`] line, so the line does not grow with the
+/// number of Steps (Q14).
+const MAX_NAMED_WRAPPERS: usize = 10;
+
+/// `'A', 'B' and 3 more`: `names`, the first [`MAX_NAMED_WRAPPERS`] of them
+/// named and the rest counted.
+fn bounded_name_list(names: &[String]) -> String {
+    let mut listed = names[..names.len().min(MAX_NAMED_WRAPPERS)].join(", ");
+    if names.len() > MAX_NAMED_WRAPPERS {
+        listed.push_str(&format!(" and {} more", names.len() - MAX_NAMED_WRAPPERS));
+    }
+    listed
+}
+
+/// Whether `env` is a wrapping Environment: it defines a wrap hook (RFC
+/// 0008's, RFC 0009's `onWrapService*` or RFC 0014's `onWrapDaemon*`).
+fn is_wrapping(env: &Environment) -> bool {
+    env.script
+        .as_ref()
+        .is_some_and(|script| script.actions.has_any_wrap_hook())
+}
+
+/// For a `WITH_CONSUMERS` Service, the log line's text (after its label and
+/// scope) that says its `connectAddress` is loopback although a wrapping
+/// Environment is entered on either side: by its Service Session (`entered`,
+/// indices into `job.job_environments`), or by the Sessions of a Step that
+/// the run runs (`steps_to_run`) in its scope, as a Job Environment the Step
+/// enters or as one of its Step Environments. `None` when neither side
+/// enters one. How Jobs Are Run "Services placed with their consumers" item
+/// 3 asks for an address that both sides reach, which `openjd run` cannot
+/// tell, since it does not know whether a wrapper gives its actions a
+/// network namespace; it gives the loopback address it gives an `ANY_HOST`
+/// Service, and says so here (`specs/cli/run.md` "Services placed with their
+/// consumers").
+fn loopback_under_wrapper(
+    job: &Job,
+    environment_documents: &[Document],
+    steps_to_run: &[usize],
+    service: &Service,
+    entered: &[usize],
+) -> Option<String> {
+    let envs: &[Environment] = job.job_environments.as_deref().unwrap_or_default();
+    let job_env_name = |e: usize| {
+        format!(
+            "'{}'{}",
+            envs[e].name,
+            origin_suffix(&environment_documents[e])
+        )
+    };
+    let own: Vec<String> = entered
+        .iter()
+        .copied()
+        .filter(|&e| is_wrapping(&envs[e]))
+        .map(job_env_name)
+        .collect();
+    let mut consumers: Vec<String> = Vec::new();
+    for step in steps_to_run.iter().map(|&i| &job.steps[i]) {
+        if !service.scope.contains(&step.name) {
+            continue;
+        }
+        let job_wrappers = (0..envs.len())
+            .filter(|&e| {
+                is_wrapping(&envs[e])
+                    && step.enters_job_environment(&environment_documents[e], &envs[e].name)
+            })
+            .map(job_env_name);
+        let step_wrappers = step
+            .step_environments
+            .iter()
+            .flatten()
+            .filter(|env| is_wrapping(env))
+            .map(|env| format!("'{}' of Step {}", env.name, step.name));
+        for name in job_wrappers.chain(step_wrappers) {
+            if !consumers.contains(&name) {
+                consumers.push(name);
+            }
+        }
+    }
+    let mut sides = Vec::new();
+    if !own.is_empty() {
+        sides.push(format!(
+            "its Service Session enters {}",
+            bounded_name_list(&own)
+        ));
+    }
+    if !consumers.is_empty() {
+        sides.push(format!(
+            "the Sessions of its Steps enter {}",
+            bounded_name_list(&consumers)
+        ));
+    }
+    if sides.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "its connectAddress is this host's loopback address, as for an ANY_HOST Service, \
+         although a wrapping Environment is entered: {}. A wrapper that runs actions in a \
+         network namespace of their own does not reach it.",
+        sides.join("; ")
+    ))
 }
 
 /// `(scope: every Step)` / `(scope: Steps A, B)` — how every log line names
@@ -689,6 +806,9 @@ struct Instance {
     /// `--preserve`: the Session's working directory is kept and its path
     /// reported when the Service stops.
     retain_working_dir: bool,
+    /// [`Managed::loopback_under_wrapper`], logged with each new Service
+    /// Session's endpoints.
+    loopback_under_wrapper: Option<String>,
 }
 
 /// How a background start/recovery ended.
@@ -837,6 +957,10 @@ struct Managed {
     /// recovery begun (`spawn_recovery`), a stop (`stop_managed`,
     /// `restart_dependents`), and a new instance held READY.
     deferred_failure: bool,
+    /// For a `WITH_CONSUMERS` Service whose Service Session or Steps enter a
+    /// wrapping Environment, the line that says its `connectAddress` is
+    /// loopback all the same ([`loopback_under_wrapper`]); `None` otherwise.
+    loopback_under_wrapper: Option<String>,
 }
 
 impl Managed {
@@ -864,6 +988,7 @@ impl Managed {
             // Sessions (`pending_relaunches`).
             relaunches: self.pending_relaunches,
             retain_working_dir,
+            loopback_under_wrapper: self.loopback_under_wrapper.clone(),
         }
     }
 
@@ -1196,6 +1321,17 @@ impl ServiceManager {
                 pending_new_session: false,
                 failed_noticed: false,
                 deferred_failure: false,
+                loopback_under_wrapper: (service.placement == ServicePlacement::WithConsumers)
+                    .then(|| {
+                        loopback_under_wrapper(
+                            job,
+                            environment_documents,
+                            steps_to_run,
+                            service,
+                            &entered,
+                        )
+                    })
+                    .flatten(),
             });
         }
         self.services = registered;
@@ -3744,9 +3880,10 @@ async fn launch_until_ready(
             .allocate(&inst.service)
             .map_err(FailureKind::Start)?;
         log_banner(&format!(
-            "Starting Service: {}{}",
+            "Starting Service: {}{}{}",
             inst.service.name,
-            origin_suffix(&inst.service.document)
+            origin_suffix(&inst.service.document),
+            placement_suffix(inst.service.placement)
         ));
         log_line(format!(
             "{} {} endpoints: {}",
@@ -3754,6 +3891,9 @@ async fn launch_until_ready(
             inst.scope_label,
             describe_endpoints(&endpoints)
         ));
+        if let Some(note) = &inst.loopback_under_wrapper {
+            log_line(format!("{} {}: {note}", inst.label, inst.scope_label));
+        }
         log_line(format!(
             "{} Session enters {}",
             inst.label,
@@ -4404,6 +4544,31 @@ mod tests {
             scope_label(&ServiceScope::steps(["B", "A"])),
             "(scope: Steps A, B)"
         );
+    }
+
+    /// The banner suffix names `WITH_CONSUMERS` only; an `ANY_HOST`
+    /// Service's banner is unchanged.
+    #[test]
+    fn placement_suffix_names_only_with_consumers() {
+        assert_eq!(placement_suffix(ServicePlacement::AnyHost), "");
+        assert_eq!(
+            placement_suffix(ServicePlacement::WithConsumers),
+            " (placement: WITH_CONSUMERS)"
+        );
+    }
+
+    /// A list of wrapping Environments names at most ten and counts the
+    /// rest: ten are all named, eleven name ten and count one.
+    #[test]
+    fn bounded_name_list_names_ten_and_counts_the_rest() {
+        let names = |n: usize| (0..n).map(|i| format!("'E{i}'")).collect::<Vec<_>>();
+        assert_eq!(bounded_name_list(&names(1)), "'E0'");
+        let ten = bounded_name_list(&names(10));
+        assert!(ten.ends_with("'E8', 'E9'"), "{ten}");
+        assert!(!ten.contains("more"), "{ten}");
+        let eleven = bounded_name_list(&names(11));
+        assert!(eleven.ends_with("'E8', 'E9' and 1 more"), "{eleven}");
+        assert!(!eleven.contains("'E10'"), "{eleven}");
     }
 
     #[test]

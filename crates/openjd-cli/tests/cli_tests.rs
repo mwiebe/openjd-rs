@@ -15503,11 +15503,18 @@ steps:
     }
 }
 
-/// RFC 0014 (`COLOCATED_SERVICE`): `openjd run` does not run a Service whose
-/// placement is `WITH_CONSUMERS`, and refuses a run that may start one
-/// before any Session starts.
+/// RFC 0014 (`COLOCATED_SERVICE`): `openjd run` runs a Service whose
+/// placement is `WITH_CONSUMERS` as the host instance of its one host,
+/// through the same `ServiceManager` as an `ANY_HOST` one; its banner names
+/// the placement, and a line says that its `connectAddress` is loopback when
+/// a wrapping Environment is entered on either side (`specs/cli/run.md`
+/// "Services placed with their consumers").
 mod colocated_service {
     use super::*;
+
+    /// The suffix of a `WITH_CONSUMERS` Service's `Starting Service:`
+    /// banner.
+    const WITH_CONSUMERS: &str = " (placement: WITH_CONSUMERS)";
 
     /// A Service that runs until it is killed, with one allocated port.
     fn service_yaml(name: &str, placement: &str) -> String {
@@ -15559,11 +15566,64 @@ mod colocated_service {
         path.to_str().unwrap().to_string()
     }
 
-    /// The refusal names the Service, and nothing runs: no Session starts,
-    /// and neither the Service nor the Step that runs before the one that
-    /// lists it prints anything.
+    /// Run the Job Template `yaml`, written to a new temporary directory,
+    /// with `extra` arguments.
+    fn run_job(yaml: &str, extra: &[&str]) -> (i32, String, String) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = write(&dir, "job.yaml", yaml);
+        let mut args = vec!["run", template.as_str()];
+        args.extend_from_slice(extra);
+        run_cli(&args)
+    }
+
+    /// The byte offset of `needle` in `stdout`, panicking with the output
+    /// when it is absent.
+    fn offset(stdout: &str, needle: &str) -> usize {
+        stdout
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} not in stdout:\n{stdout}"))
+    }
+
+    /// The `Starting Service:` banner line of Service `name`, with
+    /// `suffix` after its name, to its end of line.
+    fn banner(name: &str, suffix: &str) -> String {
+        format!("--------- Starting Service: {name}{suffix}\n")
+    }
+
+    /// Python source for `-c`, in a YAML double-quoted string: listen on
+    /// `address`:`port` (format strings), print the ready line, and send
+    /// `reply` to every connection.
+    fn serve(address: &str, port: &str, reply: &str) -> String {
+        format!(
+            "import socket; s = socket.socket(); s.bind(('{address}', {port})); s.listen(); \
+             print('openjd_service_ready: up', flush=True)\\nwhile True:\\n  c, _ = s.accept(); \
+             c.sendall(b'{reply}'); c.close()"
+        )
+    }
+
+    /// Python statements, for `-c` in a YAML double-quoted string, that
+    /// connect to `address`:`port` (format strings) and bind what they
+    /// read to `var`.
+    fn fetch(var: &str, address: &str, port: &str) -> String {
+        format!(
+            "import socket; {var} = socket.create_connection(('{address}', {port})).recv(100).decode()"
+        )
+    }
+
+    /// `{{ Service.<name>.main.<field> }}`.
+    fn svc(name: &str, field: &str) -> String {
+        format!("{{{{ Service.{name}.main.{field} }}}}")
+    }
+
+    // ------------------------------------------------------------------
+    // The templates that `openjd run` refused before it ran this placement.
+    // ------------------------------------------------------------------
+
+    /// A `WITH_CONSUMERS` Service runs for the Step that lists it, after
+    /// the Step before it and before the Step's Task, and is stopped after
+    /// it; its banner names the placement.
     #[test]
-    fn a_with_consumers_service_is_refused_before_anything_runs() {
+    fn a_with_consumers_service_runs_for_the_step_that_lists_it() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
@@ -15578,27 +15638,24 @@ mod colocated_service {
             ),
         );
         let (code, stdout, stderr) = run_cli(&["run", &template]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let first = offset(&stdout, "First Ran");
+        let started = offset(&stdout, &banner("Cache", WITH_CONSUMERS));
+        let ready = offset(&stdout, "Service 'Cache' is READY: up");
+        let used = offset(&stdout, "\tUse Ran");
+        let stopped = offset(&stdout, "--------- Stopping Service: Cache\n");
         assert!(
-            stderr.contains(
-                "openjd run does not run a Service whose placement is WITH_CONSUMERS \
-                 (COLOCATED_SERVICE, RFC 0014) yet; this run would start Service 'Cache'. \
-                 Nothing was run."
-            ),
-            "stderr: {stderr}"
-        );
-        assert!(
-            !stdout.contains("Session start")
-                && !stdout.contains("First Ran")
-                && !stdout.contains("Cache Served"),
+            first < started && started < ready && ready < used && used < stopped,
             "stdout: {stdout}"
         );
     }
 
-    /// Every Service the run may start is named, a Job-wide one included:
-    /// a Job Environment that every Step enters lists it.
+    /// Every Service the run starts runs, a Job-wide one included (a Job
+    /// Environment that every Step enters lists it); the banners of the
+    /// `WITH_CONSUMERS` ones name their placement, and the `ANY_HOST`
+    /// one's names none.
     #[test]
-    fn the_refusal_names_every_with_consumers_service_the_run_may_start() {
+    fn every_with_consumers_service_the_run_starts_names_its_placement() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
@@ -15618,18 +15675,29 @@ mod colocated_service {
             ),
         );
         let (code, stdout, stderr) = run_cli(&["run", &template]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        for line in [
+            banner("Wide", WITH_CONSUMERS),
+            banner("Near", WITH_CONSUMERS),
+            banner("Far", ""),
+            "\tUse Ran\n".to_string(),
+        ] {
+            assert!(stdout.contains(&line), "{line:?} not in stdout: {stdout}");
+        }
+        // The Job-wide Service is READY before the Job Environment that
+        // lists it is entered.
         assert!(
-            stderr.contains("this run would start Services 'Wide', 'Near'. Nothing was run."),
-            "stderr: {stderr}"
+            offset(&stdout, "Service 'Wide' is READY")
+                < offset(&stdout, "--------- Entering Environment: Client"),
+            "stdout: {stdout}"
         );
     }
 
-    /// A `WITH_CONSUMERS` Service the run would not start does not stop
-    /// it: one outside the `--step` selection, and an attached one whose
-    /// scope is empty. An `ANY_HOST` Service still runs.
+    /// A `WITH_CONSUMERS` Service the run would not start is not started:
+    /// one outside the `--step` selection, and an attached one whose scope
+    /// is empty. An `ANY_HOST` Service still runs.
     #[test]
-    fn a_with_consumers_service_the_run_does_not_start_is_not_refused() {
+    fn a_with_consumers_service_the_run_does_not_start_is_not_started() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
@@ -15668,10 +15736,10 @@ mod colocated_service {
     }
 
     /// A Service whose scope is some Steps starts only when a selected Step
-    /// of its scope runs a Task, so a `WITH_CONSUMERS` one does not stop a
-    /// run whose `--tasks '[]'` selection runs none; with one Task, it does.
+    /// of its scope runs a Task: not for a `--tasks '[]'` selection, which
+    /// runs none; with one Task, it starts before the Task.
     #[test]
-    fn a_step_scoped_with_consumers_service_is_refused_only_when_a_task_runs() {
+    fn a_step_scoped_with_consumers_service_starts_only_when_a_task_runs() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
@@ -15696,18 +15764,20 @@ mod colocated_service {
         );
         let (code, stdout, stderr) =
             run_cli(&["run", &template, "--step", "S", "--tasks", r#"[{"N": 1}]"#]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
         assert!(
-            stderr.contains("this run would start Service 'Svc'. Nothing was run."),
-            "stderr: {stderr}"
+            offset(&stdout, &banner("Svc", WITH_CONSUMERS))
+                < offset(&stdout, "Service 'Svc' is READY")
+                && offset(&stdout, "Service 'Svc' is READY") < offset(&stdout, "\tS Ran"),
+            "stdout: {stdout}"
         );
     }
 
     /// A Service whose scope is every Step starts only when a selected Step
-    /// runs a Task, so a `WITH_CONSUMERS` one does not stop a run whose
-    /// `--tasks '[]'` selection runs none; with one Task, it does.
+    /// runs a Task: not for a `--tasks '[]'` selection; with one Task, it
+    /// is READY before the Job Environment that lists it is entered.
     #[test]
-    fn a_job_wide_with_consumers_service_is_refused_only_when_a_task_runs() {
+    fn a_job_wide_with_consumers_service_starts_only_when_a_task_runs() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
@@ -15734,25 +15804,29 @@ mod colocated_service {
         );
         let (code, stdout, stderr) =
             run_cli(&["run", &template, "--step", "S", "--tasks", r#"[{"N": 1}]"#]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
         assert!(
-            stderr.contains("this run would start Service 'Wide'. Nothing was run."),
-            "stderr: {stderr}"
+            offset(&stdout, &banner("Wide", WITH_CONSUMERS))
+                < offset(&stdout, "Service 'Wide' is READY")
+                && offset(&stdout, "Service 'Wide' is READY")
+                    < offset(&stdout, "--------- Entering Environment: Client")
+                && offset(&stdout, "--------- Entering Environment: Client")
+                    < offset(&stdout, "\tS Ran"),
+            "stdout: {stdout}"
         );
     }
 
-    /// The refusal names ten Services and counts the rest: two attached
-    /// templates, each with six WITH_CONSUMERS Services that its
-    /// BY_DEFAULT Environment lists. With six and four, exactly ten, all
-    /// are named and none counted.
+    /// Attached `WITH_CONSUMERS` Services run, each named with its document
+    /// and its placement: two attached templates, each with six
+    /// `WITH_CONSUMERS` Services that its `BY_DEFAULT` Environment lists.
     #[test]
-    fn the_refusal_names_at_most_ten_services() {
+    fn attached_with_consumers_services_run_named_with_their_documents() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
             "job.yaml",
             "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n\
-             - name: S\n  script: { actions: { onRun: { command: python, args: [\"-c\", \"print()\"] } } }\n",
+             - name: S\n  script: { actions: { onRun: { command: python, args: [\"-c\", \"print('S Ran')\"] } } }\n",
         );
         let attached = |file: &str, prefix: &str, n: usize| {
             let services: String = (0..n)
@@ -15791,35 +15865,25 @@ mod colocated_service {
             "--environment",
             &second,
         ]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-        assert!(
-            stderr.contains("'B3' (") && stderr.contains("b.yaml) and 2 more. Nothing was run."),
-            "stderr: {stderr}"
-        );
-        assert!(!stderr.contains("'B4'"), "stderr: {stderr}");
-        // Exactly ten are all named, with no count.
-        let ten = attached("c.yaml", "C", 4);
-        let (code, stdout, stderr) = run_cli(&[
-            "run",
-            &template,
-            "--environment",
-            &first,
-            "--environment",
-            &ten,
-        ]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-        assert!(
-            stderr.contains("'C3' (") && stderr.contains("c.yaml). Nothing was run."),
-            "stderr: {stderr}"
-        );
-        assert!(!stderr.contains(" more."), "stderr: {stderr}");
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        for (prefix, file) in [("A", "a.yaml"), ("B", "b.yaml")] {
+            for i in 0..6 {
+                let start = format!("--------- Starting Service: {prefix}{i} (from ");
+                let line = stdout[offset(&stdout, &start)..].lines().next().unwrap();
+                assert!(
+                    line.ends_with(&format!("{file}){WITH_CONSUMERS}")),
+                    "{line:?}\nstdout: {stdout}"
+                );
+            }
+        }
+        assert!(stdout.contains("\tS Ran\n"), "stdout: {stdout}");
     }
 
-    /// An attached `WITH_CONSUMERS` Service that the run would start is
-    /// refused, named with its document: its client Environment, which a
-    /// Step requests, lists it.
+    /// An attached `WITH_CONSUMERS` Service runs for the Step that requests
+    /// its client Environment, which lists it, and is named with its
+    /// document.
     #[test]
-    fn an_attached_with_consumers_service_is_refused_with_its_document() {
+    fn an_attached_with_consumers_service_runs_for_the_step_that_requests_its_client() {
         let dir = tempfile::TempDir::new().unwrap();
         let template = write(
             &dir,
@@ -15845,12 +15909,717 @@ mod colocated_service {
             ),
         );
         let (code, stdout, stderr) = run_cli(&["run", &template, "--environment", &env]);
-        assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let start = "--------- Starting Service: NodeCache (from ";
+        let line = stdout[offset(&stdout, start)..].lines().next().unwrap();
         assert!(
-            stderr.contains("this run would start Service 'NodeCache' (")
-                && stderr.contains("env.yaml). Nothing was run."),
-            "stderr: {stderr}"
+            line.ends_with(&format!("env.yaml){WITH_CONSUMERS}")),
+            "{line:?}\nstdout: {stdout}"
         );
-        assert!(!stdout.contains("Use Ran"), "stdout: {stdout}");
+        assert!(
+            offset(&stdout, "env.yaml) is READY") < offset(&stdout, "\tUse Ran"),
+            "stdout: {stdout}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // What one host can show (plan for form B's runtime, part 3, items 1
+    // to 7).
+    // ------------------------------------------------------------------
+
+    /// A Job whose Service `Svc`, with `placement`, has the scope Steps A
+    /// (two Tasks) and B; Step First runs before them and Step Last after,
+    /// neither in the scope.
+    fn lifecycle_job(placement: &str) -> String {
+        r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Svc
+  placement: @PLACEMENT
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }
+steps:
+- name: First
+  script: { actions: { onRun: { command: python, args: ["-c", "print('First Ran')"] } } }
+- name: A
+  dependencies: [{ service: Svc }, { dependsOn: First }]
+  parameterSpace: { taskParameterDefinitions: [{ name: N, type: INT, range: [1, 2] }] }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('A Ran {{ Task.Param.N }}')"] } } }
+- name: B
+  dependencies: [{ service: Svc }, { dependsOn: A }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('B Ran')"] } } }
+- name: Last
+  dependencies: [{ dependsOn: B }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Last Ran')"] } } }
+"#
+        .replace("@PLACEMENT", placement)
+    }
+
+    /// Item 1: the host instance starts before the first Task of its scope,
+    /// once the Step before the scope has run, and stops after the scope's
+    /// last Task, before the Step after the scope.
+    #[test]
+    fn the_host_instance_starts_before_the_scope_s_first_task_and_stops_after_its_last() {
+        let (code, stdout, stderr) = run_job(&lifecycle_job("WITH_CONSUMERS"), &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let order = [
+            "\tFirst Ran\n".to_string(),
+            banner("Svc", WITH_CONSUMERS),
+            "Service 'Svc' is READY: up".to_string(),
+            "\tA Ran 1\n".to_string(),
+            "\tA Ran 2\n".to_string(),
+            "\tB Ran\n".to_string(),
+            "--------- Stopping Service: Svc\n".to_string(),
+            "\tLast Ran\n".to_string(),
+        ];
+        let offsets: Vec<usize> = order.iter().map(|n| offset(&stdout, n)).collect();
+        assert!(
+            offsets.windows(2).all(|w| w[0] < w[1]),
+            "{order:?} out of order in stdout:\n{stdout}"
+        );
+        assert_eq!(
+            stdout.matches("--------- Starting Service: Svc").count(),
+            1,
+            "stdout: {stdout}"
+        );
+    }
+
+    /// `stdout` with what differs from run to run removed: each line's
+    /// timestamp, the port numbers, and the lines that name a working
+    /// directory or the run's duration.
+    fn normalized_lifecycle(stdout: &str) -> Vec<String> {
+        stdout
+            .lines()
+            .map(|line| line.split_once('\t').map_or(line, |(_, rest)| rest))
+            .filter(|line| !line.contains("working directory") && !line.starts_with("Duration:"))
+            .map(|line| {
+                let mut out = String::new();
+                let mut rest = line;
+                while let Some(at) = rest.find("127.0.0.1:") {
+                    let (head, tail) = rest.split_at(at + "127.0.0.1:".len());
+                    out.push_str(head);
+                    out.push_str("<port>");
+                    rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+                }
+                out.push_str(rest);
+                out
+            })
+            .collect()
+    }
+
+    /// One template run under both placements logs the same lifecycle
+    /// lines, apart from the `WITH_CONSUMERS` banner's placement: on one
+    /// host, a `WITH_CONSUMERS` Service behaves as an `ANY_HOST` one on
+    /// loopback. Neither run is wrapped, so neither logs the loopback line.
+    #[test]
+    fn one_template_logs_the_same_lifecycle_under_both_placements_apart_from_the_banner() {
+        let (code, any_host, stderr) = run_job(&lifecycle_job("ANY_HOST"), &[]);
+        assert_eq!(code, 0, "stdout: {any_host}\nstderr: {stderr}");
+        let (code, with_consumers, stderr) = run_job(&lifecycle_job("WITH_CONSUMERS"), &[]);
+        assert_eq!(code, 0, "stdout: {with_consumers}\nstderr: {stderr}");
+        assert!(any_host.contains(&banner("Svc", "")), "stdout: {any_host}");
+        assert_eq!(
+            with_consumers.matches(WITH_CONSUMERS).count(),
+            1,
+            "stdout: {with_consumers}"
+        );
+        assert!(
+            !with_consumers.contains("its connectAddress is"),
+            "stdout: {with_consumers}"
+        );
+        let with_consumers = with_consumers.replace(WITH_CONSUMERS, "");
+        assert_eq!(
+            normalized_lifecycle(&any_host),
+            normalized_lifecycle(&with_consumers)
+        );
+    }
+
+    /// Item 2: the host instance's Service Session enters the Environment
+    /// it requests with its own values while the Step's Sessions enter the
+    /// same Environment with theirs.
+    #[test]
+    fn its_service_session_enters_its_own_requested_environment_with_its_own_values() {
+        let yaml = r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Container
+  activation: ON_REQUEST
+  envParameterDefinitions: [{ name: Image, type: STRING }]
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "print('Entered {{ Env.Param.Image }}')"] }
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  dependencies: [{ environment: Container, parameters: { Image: "detector:2.1" } }]
+  restartPolicy: { maxRestarts: 2, completedTasks: KEEP }
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }
+steps:
+- name: Render
+  dependencies: [{ service: Detector }, { environment: Container, parameters: { Image: "render:5" } }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Render Ran')"] } } }
+"#;
+        let (code, stdout, stderr) = run_job(yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let service_entered = offset(&stdout, "\t[Service Detector] Entered detector:2.1\n");
+        let step_entered = offset(&stdout, "\tEntered render:5\n");
+        assert!(
+            service_entered < offset(&stdout, "Service 'Detector' is READY")
+                && offset(&stdout, "Service 'Detector' is READY") < step_entered
+                && step_entered < offset(&stdout, "\tRender Ran\n"),
+            "stdout: {stdout}"
+        );
+        assert!(
+            !stdout.contains("[Service Detector] Entered render:5")
+                && !stdout.contains("\tEntered detector:2.1"),
+            "stdout: {stdout}"
+        );
+        // Container wraps nothing, so no line says the address is loopback
+        // under a wrapper.
+        assert!(
+            !stdout.contains("its connectAddress is"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// Item 3 and HJAR item 5: under `RERUN`, a failure of the host
+    /// instance returns the completed Tasks of its scope (on one host, all
+    /// of them) and the Step that depends on a returned Step, which is not
+    /// in the scope. Svc's first launch exits while Step B runs; A and C
+    /// have completed, so A, C and B each run twice.
+    #[test]
+    fn rerun_returns_the_scope_s_completed_tasks_and_a_step_that_depends_on_them() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let trace = dir.path().join("trace.txt");
+        std::fs::write(&trace, "").unwrap();
+        let yaml = r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions: [{ name: TraceFile, type: STRING }]
+services:
+- name: Svc
+  placement: WITH_CONSUMERS
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+  script:
+    actions:
+      onRun:
+        command: python
+        args: ["{{ Service.File.Serve }}", "{{ Param.TraceFile }}"]
+        cancelation: { mode: TERMINATE }
+    embeddedFiles:
+    - name: Serve
+      type: TEXT
+      data: |
+        import sys, time
+        trace = sys.argv[1]
+        n = open(trace).read().count("svc launch") + 1
+        with open(trace, "a") as f:
+            f.write(f"svc launch {n}\n")
+        print("openjd_service_ready: up", flush=True)
+        while True:
+            time.sleep(0.05)
+            if n == 1 and "task B start" in open(trace).read():
+                time.sleep(0.2)
+                sys.exit(1)
+steps:
+- name: A
+  dependencies: [{ service: Svc }]
+  script: { actions: { onRun: { command: python, args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('task A start\\n')"] } } }
+- name: C
+  dependencies: [{ dependsOn: A }]
+  script: { actions: { onRun: { command: python, args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('task C start\\n')"] } } }
+- name: B
+  dependencies: [{ service: Svc }, { dependsOn: C }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import time; t = r'{{ Param.TraceFile }}'; open(t, 'a').write('task B start\\n'); time.sleep(1.0); open(t, 'a').write('task B done\\n')"] } } }
+"#;
+        let (code, stdout, stderr) =
+            run_job(yaml, &["-p", &format!("TraceFile={}", trace.display())]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let lines: Vec<String> = std::fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let count = |s: &str| lines.iter().filter(|l| *l == s).count();
+        assert_eq!(
+            (
+                count("task A start"),
+                count("task C start"),
+                count("task B start"),
+                count("svc launch 1") + count("svc launch 2")
+            ),
+            (2, 2, 2, 2),
+            "{lines:?}\nstdout: {stdout}"
+        );
+        assert!(stdout.contains(&banner("Svc", WITH_CONSUMERS)), "{stdout}");
+    }
+
+    /// Item 4 and HJAR item 3: a Task reaches the host instance's process
+    /// at its `connectAddress` and `port`.
+    #[test]
+    fn a_task_reaches_the_host_instance_at_its_connect_address() {
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{serve}"] }} }} }}
+steps:
+- name: Render
+  dependencies: [{{ service: Detector }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{fetch}; print('Render got ' + r)"] }} }} }}
+"#,
+            serve = serve(
+                &svc("Detector", "bindAddress"),
+                &svc("Detector", "port"),
+                "detector says hi"
+            ),
+            fetch = fetch(
+                "r",
+                &svc("Detector", "connectAddress"),
+                &svc("Detector", "port")
+            ),
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("\tRender got detector says hi\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// Item 5 and HJAR item 8: a `WITH_CONSUMERS` Service reaches, from its
+    /// own Service Session, a `WITH_CONSUMERS` Service and an `ANY_HOST`
+    /// one that it lists, at their endpoints.
+    #[test]
+    fn a_with_consumers_service_reaches_the_services_it_lists() {
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Store
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{store}"] }} }} }}
+- name: Base
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{base}"] }} }} }}
+- name: Top
+  placement: WITH_CONSUMERS
+  dependencies: [{{ service: Base }}, {{ service: Store }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{fetch_base}; {fetch_store}; print('Top got ' + b + ' and ' + s, flush=True); print('openjd_service_ready: up', flush=True); import time; time.sleep(600)"] }} }} }}
+steps:
+- name: Use
+  dependencies: [{{ service: Top }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('Use Ran')"] }} }} }}
+"#,
+            store = serve(
+                &svc("Store", "bindAddress"),
+                &svc("Store", "port"),
+                "store says hi"
+            ),
+            base = serve(
+                &svc("Base", "bindAddress"),
+                &svc("Base", "port"),
+                "base says hi"
+            ),
+            fetch_base = fetch("b", &svc("Base", "connectAddress"), &svc("Base", "port")),
+            fetch_store = fetch("s", &svc("Store", "connectAddress"), &svc("Store", "port")),
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("\t[Service Top] Top got base says hi and store says hi\n"),
+            "stdout: {stdout}"
+        );
+        for name in ["Base", "Top"] {
+            assert!(
+                stdout.contains(&banner(name, WITH_CONSUMERS)),
+                "stdout: {stdout}"
+            );
+        }
+        assert!(stdout.contains(&banner("Store", "")), "stdout: {stdout}");
+        assert!(stdout.contains("\tUse Ran\n"), "stdout: {stdout}");
+    }
+
+    /// Item 6: a Step lists a `WITH_CONSUMERS` and an `ANY_HOST` Service
+    /// and enters a Step Environment with a form A daemon; its Task
+    /// reaches all three.
+    #[test]
+    fn a_step_reaches_both_placements_and_a_daemon_of_its_step_environment() {
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_DAEMON, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Central
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{central}"] }} }} }}
+- name: Local
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{local}"] }} }} }}
+steps:
+- name: Step1
+  dependencies: [{{ service: Central }}, {{ service: Local }}]
+  stepEnvironments:
+  - name: Helper
+    ports: [{{ name: main }}]
+    variables: {{ HELPER_PORT: "{{{{ Env.Port.main }}}}" }}
+    healthCheck: {{ type: TCP_CONNECT }}
+    script: {{ actions: {{ onDaemonRun: {{ command: python, args: ["-c", "{helper}"] }} }} }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import os; {fetch_helper}; {fetch_central}; {fetch_local}; print('Step1 got ' + h + ', ' + c + ', ' + l)"] }} }} }}
+"#,
+            central = serve(
+                &svc("Central", "bindAddress"),
+                &svc("Central", "port"),
+                "central"
+            ),
+            local = serve(&svc("Local", "bindAddress"), &svc("Local", "port"), "local"),
+            helper = serve("127.0.0.1", "{{ Env.Port.main }}", "helper"),
+            fetch_helper = fetch("h", "127.0.0.1", "int(os.environ['HELPER_PORT'])"),
+            fetch_central = fetch(
+                "c",
+                &svc("Central", "connectAddress"),
+                &svc("Central", "port")
+            ),
+            fetch_local = fetch("l", &svc("Local", "connectAddress"), &svc("Local", "port")),
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("\tStep1 got helper, central, local\n"),
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains(&banner("Local", WITH_CONSUMERS))
+                && stdout.contains(&banner("Central", "")),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// Item 7 and HJAR item 2: a Job Environment that lists a
+    /// `WITH_CONSUMERS` Service is entered only once the Service is READY.
+    /// Detector listens only after a second, so a Client entered before
+    /// READY could not connect.
+    #[test]
+    fn a_job_environment_that_lists_it_is_entered_only_once_it_is_ready() {
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Client
+  dependencies: [{{ service: Detector }}]
+  script: {{ actions: {{ onEnter: {{ command: python, args: ["-c", "{fetch}; print('Client got ' + r)"] }} }} }}
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  dependencies: [{{ environment: Client, enableIf: false }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; time.sleep(1); {serve}"] }} }} }}
+steps:
+- name: Step1
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('Step1 Ran')"] }} }} }}
+"#,
+            serve = serve(
+                &svc("Detector", "bindAddress"),
+                &svc("Detector", "port"),
+                "detector says hi"
+            ),
+            fetch = fetch(
+                "r",
+                &svc("Detector", "connectAddress"),
+                &svc("Detector", "port")
+            ),
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let ready = offset(&stdout, "Service 'Detector' is READY");
+        let entering = offset(&stdout, "--------- Entering Environment: Client\n");
+        let got = offset(&stdout, "\tClient got detector says hi\n");
+        assert!(
+            ready < entering && entering < got && got < offset(&stdout, "\tStep1 Ran\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// HJAR item 7 case 3: the host instance's relaunch count is kept for
+    /// the life of the Job, across a stop because its scope completed and
+    /// a start again when a `RERUN` returns its Step. The `ANY_HOST`
+    /// template `service_relaunch_count_carried_across_scope_completion.yaml`,
+    /// with both Services placed with their consumers: S uses its one
+    /// relaunch while A runs, stops when A completes, and is started again
+    /// when R's `RERUN` returns A; that start fails, and S, with no relaunch
+    /// left, is FAILED rather than relaunched.
+    #[test]
+    fn the_relaunch_count_is_carried_across_a_scope_stop_and_a_rerun_restart() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let trace = dir.path().join("trace.txt");
+        std::fs::write(&trace, "").unwrap();
+        let mut yaml = std::fs::read_to_string(
+            templates_dir().join("service_relaunch_count_carried_across_scope_completion.yaml"),
+        )
+        .unwrap();
+        for (from, to) in [
+            (
+                "extensions: [SERVICE, ENV_PARAMS, EXPR]",
+                "extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]",
+            ),
+            (
+                "  - name: S\n    ports:",
+                "  - name: S\n    placement: WITH_CONSUMERS\n    ports:",
+            ),
+            (
+                "  - name: R\n    ports:",
+                "  - name: R\n    placement: WITH_CONSUMERS\n    ports:",
+            ),
+        ] {
+            assert_eq!(yaml.matches(from).count(), 1, "{from:?}");
+            yaml = yaml.replace(from, to);
+        }
+        let (code, stdout, stderr) =
+            run_job(&yaml, &["-p", &format!("TraceFile={}", trace.display())]);
+        assert_ne!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(
+            stdout.contains(
+                "Service 'S' (scope: Step A) is FAILED: failed to start: Service 'S' onEnter \
+                 failed: exit code: 4; 1 of 1 relaunch(es) used (restartPolicy.maxRestarts)"
+            ),
+            "{stdout}"
+        );
+        assert!(
+            !stdout.contains("Relaunching Service 'S' in a new Service Session"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.matches(&banner("S", WITH_CONSUMERS)).count() >= 2,
+            "{stdout}"
+        );
+        let lines: Vec<String> = std::fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            lines.iter().filter(|l| *l == "task A start").count(),
+            1,
+            "{lines:?}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // The loopback address under a wrapper (How Jobs Are Run "Services
+    // placed with their consumers" item 3).
+    // ------------------------------------------------------------------
+
+    /// The `onWrap*` hook `name`, which runs the wrapped action.
+    fn forwarding_hook(name: &str) -> String {
+        format!(
+            "        {name}:\n          command: python\n          args: [\"-c\", \"import subprocess, sys; \
+             print('{name} wraps', flush=True); sys.exit(subprocess.run(sys.argv[1:]).returncode)\", \
+             \"{{{{WrappedAction.Command}}}}\", \"{{{{WrappedAction.Args}}}}\"]\n"
+        )
+    }
+
+    /// A consumer's wrapping Step Environment: the Service's
+    /// `connectAddress` is still loopback, and one line names the Service
+    /// and the wrapping Environment, with the Step that enters it.
+    #[test]
+    fn a_wrapped_consumer_gets_loopback_and_a_line_naming_the_wrapper() {
+        let hooks: String = ["onWrapEnvEnter", "onWrapEnvExit", "onWrapTaskRun"]
+            .iter()
+            .map(|h| forwarding_hook(h))
+            .collect();
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{serve}"] }} }} }}
+steps:
+- name: Render
+  dependencies: [{{ service: Detector }}]
+  stepEnvironments:
+  - name: Sandbox
+    script:
+      actions:
+{hooks}  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{fetch}; print('Render got ' + r + ' at {address}')"] }} }} }}
+"#,
+            serve = serve(
+                &svc("Detector", "bindAddress"),
+                &svc("Detector", "port"),
+                "detector says hi"
+            ),
+            fetch = fetch(
+                "r",
+                &svc("Detector", "connectAddress"),
+                &svc("Detector", "port")
+            ),
+            address = svc("Detector", "connectAddress"),
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let line = "\tService 'Detector' (scope: Step Render): its connectAddress is this host's \
+                    loopback address, as for an ANY_HOST Service, although a wrapping Environment \
+                    is entered: the Sessions of its Steps enter 'Sandbox' of Step Render. A \
+                    wrapper that runs actions in a network namespace of their own does not reach \
+                    it.\n";
+        assert_eq!(stdout.matches(line).count(), 1, "stdout: {stdout}");
+        assert!(
+            offset(
+                &stdout,
+                "Service 'Detector' (scope: Step Render) endpoints:"
+            ) < offset(&stdout, line),
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("onWrapTaskRun wraps")
+                && stdout.contains("\tRender got detector says hi at 127.0.0.1\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// A wrapping Job Environment that two Steps of the scope enter is named
+    /// once, and a wrapping Step Environment of a Step outside the scope is
+    /// not named. The Job Environment is `ON_REQUEST` and the Service does
+    /// not request it, so its own Session is not wrapped.
+    #[test]
+    fn the_line_names_each_consumer_wrapper_once_and_only_those_of_the_scope() {
+        let hooks: String = ["onWrapEnvEnter", "onWrapEnvExit", "onWrapTaskRun"]
+            .iter()
+            .map(|h| forwarding_hook(h))
+            .collect();
+        let step_hooks = hooks.replace("        ", "          ");
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Shell
+  activation: ON_REQUEST
+  script:
+    actions:
+{hooks}services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+steps:
+- name: A
+  dependencies: [{{ service: Detector }}, {{ environment: Shell }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('A Ran')"] }} }} }}
+- name: B
+  dependencies: [{{ service: Detector }}, {{ environment: Shell }}, {{ dependsOn: A }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('B Ran')"] }} }} }}
+- name: Other
+  dependencies: [{{ dependsOn: B }}]
+  stepEnvironments:
+  - name: Elsewhere
+    script:
+      actions:
+{step_hooks}  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('Other Ran')"] }} }} }}
+"#
+        );
+        let (code, stdout, stderr) = run_job(&yaml, &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let line = "\tService 'Detector' (scope: Steps A, B): its connectAddress is this host's \
+                    loopback address, as for an ANY_HOST Service, although a wrapping Environment \
+                    is entered: the Sessions of its Steps enter 'Shell'. A wrapper that runs \
+                    actions in a network namespace of their own does not reach it.\n";
+        assert_eq!(stdout.matches(line).count(), 1, "stdout: {stdout}");
+        assert!(
+            stdout.contains("\tA Ran\n")
+                && stdout.contains("\tB Ran\n")
+                && stdout.contains("\tOther Ran\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// A Job Environment with `onWrapService*` hooks that only the
+    /// Service's Session enters is named on the Service's side of the line;
+    /// the same template with an `ANY_HOST` Service logs no line.
+    #[test]
+    fn a_wrapped_service_session_is_named_and_an_any_host_service_logs_no_line() {
+        let hooks: String = [
+            "onWrapEnvEnter",
+            "onWrapEnvExit",
+            "onWrapServiceEnter",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+            "onWrapServiceExit",
+        ]
+        .iter()
+        .map(|h| forwarding_hook(h))
+        .collect();
+        let template = |placement: &str| {
+            format!(
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Box
+  activation: ON_REQUEST
+  script:
+    actions:
+{hooks}services:
+- name: Detector
+  placement: {placement}
+  dependencies: [{{ environment: Box }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"] }} }} }}
+steps:
+- name: Render
+  dependencies: [{{ service: Detector }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('Render Ran')"] }} }} }}
+"#
+            )
+        };
+        let (code, stdout, stderr) = run_job(&template("WITH_CONSUMERS"), &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let line = "\tService 'Detector' (scope: Step Render): its connectAddress is this host's \
+                    loopback address, as for an ANY_HOST Service, although a wrapping Environment \
+                    is entered: its Service Session enters 'Box'. A wrapper that runs actions in \
+                    a network namespace of their own does not reach it.\n";
+        assert_eq!(stdout.matches(line).count(), 1, "stdout: {stdout}");
+        assert!(
+            stdout.contains("onWrapServiceRun wraps") && stdout.contains("\tRender Ran\n"),
+            "stdout: {stdout}"
+        );
+        let (code, stdout, stderr) = run_job(&template("ANY_HOST"), &[]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            !stdout.contains("its connectAddress is") && stdout.contains(&banner("Detector", "")),
+            "stdout: {stdout}"
+        );
     }
 }
