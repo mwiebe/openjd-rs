@@ -1598,7 +1598,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openjd-expr"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "regex",
  "regex-automata",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "openjd-model"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "indexmap",
  "openjd-expr",
@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "openjd-sessions"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bitflags",
  "futures-util",
@@ -1672,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "openjd-snapshots"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "async-trait",
  "aws-sdk-s3",
