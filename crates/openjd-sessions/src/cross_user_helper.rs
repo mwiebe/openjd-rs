@@ -2197,10 +2197,10 @@ mod run_via_helper_gate_tests {
     }
 
     /// A daemon's `onDaemonRun` (`daemon_process` without `end_at_exit`) is
-    /// sent with `"daemon": true`, and any other action without it. A `late` line, a daemon's output that is
-    /// not its own (Template Schemas §4.6 item 4), is logged and its
-    /// `openjd_redacted_env` value registered, but no message in it is
-    /// honored: its `openjd_fail` neither fails the action nor reaches the
+    /// sent with `"daemon": true`, and any other action without it. A `late`
+    /// line, a daemon's output that is not its own (Template Schemas §4.6
+    /// item 4), is logged and its `openjd_redacted_env` value registered,
+    /// but no message in it is honored: its `openjd_fail` neither fails the action nor reaches the
     /// message channel.
     #[test]
     fn a_daemons_command_is_marked_and_its_late_lines_are_not_honored() {
