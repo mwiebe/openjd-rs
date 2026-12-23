@@ -467,6 +467,19 @@ impl<'a> FsCtx<'a> {
         self.step_let_scope_from(base, step, step_path, errors)
     }
 
+    /// [`step_let_scope_for`](Self::step_let_scope_for) without any
+    /// `Steps.*`, `Loop.*` or `RawLoop.*` symbol: a Step's template scope in
+    /// a template without `CONTROL_FLOW`. With `CONTROL_FLOW`, a `let`
+    /// binding that reads one of those is an error here.
+    pub(super) fn step_let_scope(
+        &self,
+        step: &StepTemplate,
+        step_path: &[PathElement],
+        errors: &mut ValidationErrors,
+    ) -> StepLetScope {
+        self.step_let_scope_from(self.step_base_scope(), step, step_path, errors)
+    }
+
     /// `base` with, under `EXPR`, `step`'s `let` bindings evaluated in.
     fn step_let_scope_from(
         &self,

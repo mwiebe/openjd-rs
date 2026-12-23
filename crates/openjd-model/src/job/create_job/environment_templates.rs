@@ -344,19 +344,37 @@ pub(crate) struct Attachments {
     /// for it (`ALWAYS` or `BY_DEFAULT`) and has parameters without a
     /// `default`: the attachment, the path, and the message, which
     /// [`report_unreachable`](Self::report_unreachable) reports where it
-    /// applies to some Step that is not stopped (§3.2 constraint 7).
-    unreachable_required: Vec<(usize, Vec<PathElement>, String)>,
+    /// applies to some Step that is not stopped (§3.2 constraint 7). Each
+    /// entry also says whether it is for an ambiguous name (§3.2.1 item 3)
+    /// rather than for a Job Environment's name (item 4) or a Job Template
+    /// that does not list `ENV_PARAMS`.
+    unreachable_required: Vec<(usize, Vec<PathElement>, String, bool)>,
+    /// With `CONTROL_FLOW`, the attachments whose parameters no Step can
+    /// supply because their name is ambiguous (§3.2.1 item 3), and not also
+    /// a Job Environment's (item 4), each with the error a Step it applies
+    /// to gets, at the Step's path. That is a constraint 7 error of the
+    /// Step, so it is part of its Environment selection (RFC 0011
+    /// `<Environment>` item 3), and
+    /// [`report_unreachable`](Self::report_unreachable) leaves out the
+    /// attachment-level error. Empty without `CONTROL_FLOW`.
+    ambiguous_required: HashMap<usize, String>,
+    /// Whether the Job Template lists `CONTROL_FLOW`.
+    control_flow: bool,
 }
 
 impl Attachments {
     /// Index the Environments of the Job, `candidates`, the first
     /// `attached` of which are the attachments, each with its document's
     /// name and whether that document lists `ENV_PARAMS`, in a Job
-    /// Template that lists `ENV_PARAMS` exactly when `job_lists_env_params`.
+    /// Template that lists `ENV_PARAMS` exactly when `job_lists_env_params`,
+    /// and `CONTROL_FLOW` exactly when `control_flow`, which also keeps the
+    /// per-Step form of an ambiguous name's error
+    /// ([`ambiguous_required`](Self::ambiguous_required)).
     pub(crate) fn new(
         candidates: &[super::Candidate<'_>],
         attached: usize,
         job_lists_env_params: bool,
+        control_flow: bool,
     ) -> Self {
         let (own, job_envs) = candidates.split_at(attached);
         let mut job = HashMap::new();
@@ -374,6 +392,7 @@ impl Attachments {
         let doc_names: Vec<String> = own.iter().map(|c| c.document.to_string()).collect();
         let mut unreachable = HashSet::new();
         let mut unreachable_required = Vec::new();
+        let mut ambiguous_required = HashMap::new();
         for (d, c) in own.iter().enumerate() {
             let env = c.environment;
             let same_name = &by_name[&env.name];
@@ -391,6 +410,31 @@ impl Attachments {
             }
             let required_list = capped_name_list(required.iter().copied(), required.len());
             let path = path_field(&c.path, "envParameterDefinitions");
+            let ambiguous = job_lists_env_params && !named_like_job;
+            if control_flow && ambiguous {
+                ambiguous_required.insert(
+                    d,
+                    format!(
+                        "Environment '{}' ({}) applies to this Step, and it is defined by {} \
+                         attached Environment Templates ({}), so no enabled 'environment:' \
+                         dependency can reach it (Template Schemas §3.2.1 item 3). It has \
+                         parameters without a default that the Step cannot supply: \
+                         {required_list} (§3.2 constraint 7).{}",
+                        env.name,
+                        doc_names[d],
+                        same_name.len(),
+                        capped_name_list(
+                            same_name.iter().map(|d| doc_names[*d].as_str()),
+                            same_name.len()
+                        ),
+                        if env.activation() == EnvironmentActivation::ByDefault {
+                            " A disabled 'environment:' dependency of the Step can decline it."
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
             let message = if !job_lists_env_params {
                 format!(
                     "Environment '{}' is attached to a Job Template that does not list \
@@ -424,7 +468,7 @@ impl Attachments {
                     applies_phrase(env, true)
                 )
             };
-            unreachable_required.push((d, path, message));
+            unreachable_required.push((d, path, message, ambiguous));
         }
         Self {
             len: attached,
@@ -433,7 +477,17 @@ impl Attachments {
             attached: by_name,
             unreachable,
             unreachable_required,
+            ambiguous_required,
+            control_flow,
         }
+    }
+
+    /// With `CONTROL_FLOW`, the constraint 7 error a Step that attachment
+    /// `doc` applies to gets when its name is ambiguous and it has
+    /// parameters without a `default` ([`ambiguous_required`](Self::ambiguous_required));
+    /// `None` otherwise, and for any index past the attachments.
+    pub(crate) fn ambiguous_required(&self, doc: usize) -> Option<&str> {
+        self.ambiguous_required.get(&doc).map(String::as_str)
     }
 
     /// What an entry naming `name` refers to: a `jobEnvironments` entry first,
@@ -549,12 +603,18 @@ impl Attachments {
     /// unreachable attachment with parameters no Step can supply
     /// ([`unreachable_required`](Self::unreachable_required)) for which
     /// `applies(doc)` holds: it applies to some Step that is not stopped.
+    /// With `CONTROL_FLOW`, the error for an ambiguous name (§3.2.1 item 3)
+    /// is left out: it is filed per Step instead
+    /// ([`ambiguous_required`](Self::ambiguous_required)).
     pub(crate) fn report_unreachable(
         &self,
         applies: impl Fn(usize) -> bool,
         mut add: impl FnMut(usize, &[PathElement], String),
     ) {
-        for (doc, path, message) in &self.unreachable_required {
+        for (doc, path, message, ambiguous) in &self.unreachable_required {
+            if self.control_flow && *ambiguous {
+                continue;
+            }
             if applies(*doc) {
                 add(*doc, path, message.clone());
             }
@@ -760,22 +820,39 @@ fn known_steps(
     // each `let` binding that reads only those), in which every field
     // that reads only what it holds is resolved by job creation's own
     // resolver. A field that reads anything else is left to job creation.
+    //
+    // With CONTROL_FLOW every Step, top-level or in a loop's body, in
+    // `step_templates()` order, and the checks whose outcome depends on
+    // whether a Step runs are made here only for a Step known to be enabled
+    // (Template Schemas §7.6 rule 5, RFC 0011 `<Environment>` item 3), and
+    // otherwise in its Environment selection, at job creation or later.
+    // Every Step is known to be enabled without CONTROL_FLOW.
+    let step_templates: Vec<_> = job_template.step_templates().collect();
+    let step_runs: Vec<bool> = (0..step_templates.len())
+        .map(|i| {
+            sub.known
+                .as_ref()
+                .is_none_or(|k| k.enable_ifs.step_known_enabled(i))
+        })
+        .collect();
     let mut aborted: Option<ModelError> = None;
-    let mut let_failed = Vec::with_capacity(job_template.steps.len());
-    let mut own_requirements = Vec::with_capacity(job_template.steps.len());
-    let mut states: Vec<StepState<'_>> = Vec::with_capacity(job_template.steps.len());
-    for (i, st) in job_template.steps.iter().enumerate() {
+    let mut let_failed = Vec::with_capacity(step_templates.len());
+    let mut own_requirements = Vec::with_capacity(step_templates.len());
+    let mut states: Vec<StepState<'_>> = Vec::with_capacity(step_templates.len());
+    for (i, sr) in step_templates.iter().enumerate() {
+        let st = sr.step;
         let (symtab, failed) = known_step_scope(&sub, st);
         let mut own = None;
         if !failed && wanted == Wanted::Errors {
-            match known_step_fields(&sub, i, st, &symtab) {
+            match known_step_fields(&sub, &sr.path(), st, &symtab) {
                 Ok(requirements) => own = requirements,
                 Err(e) => {
                     aborted.get_or_insert(e);
                 }
             }
         }
-        let mut state = StepState::new(&sub, i, st, symtab, Vec::new());
+        let path = sub.job_path.iter().cloned().chain(sr.path()).collect();
+        let mut state = StepState::new(&sub, i, st, path, symtab, Vec::new());
         if failed {
             // A Step whose `let` binding fails cannot be instantiated, so job
             // creation takes none of §7.4.1's steps for it and reports none
@@ -808,8 +885,17 @@ fn known_steps(
             })
         };
         super::env_params::report_enable_if_errors(&sub, &envs, no_step_evaluates, &mut staged);
-        super::env_params::report_unreachable_attachments(&envs, &states, &mut staged);
-        super::statuses::check_wrap_layers(&sub, &states, &mut staged);
+        super::env_params::report_unreachable_attachments(
+            &envs,
+            &states,
+            sub.control_flow,
+            &mut staged,
+        );
+        // The rule is checked for a Step known to be enabled only (RFC 0011
+        // `<Environment>` item 3), so a Step that is not neither joins a
+        // group nor heads one, whose error its own Step's drop would then
+        // take.
+        super::statuses::check_wrap_layers(&sub, &states, |i| step_runs[i], &mut staged);
         // Job creation stops a Step whose entry names an Environment two or
         // more attachments define, whether the entry is enabled (§3.2.1 item
         // 3) or, for an `ALWAYS` one, disabled, so it combines none of their
@@ -820,10 +906,18 @@ fn known_steps(
         super::host_requirements::check_known_combined_host_requirements(
             &sub,
             &own_requirements,
-            |s, c| known_use(&states[s], &envs, c),
+            |s, c| {
+                if step_runs[s] {
+                    known_use(&states[s], &envs, c)
+                } else {
+                    super::host_requirements::KnownUse::No
+                }
+            },
             &mut staged,
         );
     }
+    let not_run: HashSet<usize> = (0..step_runs.len()).filter(|&i| !step_runs[i]).collect();
+    staged.drop_steps(&not_run);
     // An abort stops job creation at once, with the errors filed so far
     // dropped.
     let result = match aborted {
@@ -831,7 +925,10 @@ fn known_steps(
         None => staged.finish(sub.model_name()),
     };
     let mut warnings = attachment_warnings(&sub, &envs.attachments);
-    for state in &states {
+    // A Step's entry warnings are reported only for a Step known to be
+    // enabled, since whether its entries apply depends on its `enableIf`
+    // (RFC 0011 `<Environment>` item 3).
+    for state in states.iter().filter(|s| step_runs[s.index]) {
         for entry in &state.not_found {
             let path = path_field(
                 &crate::error::path_index(
@@ -863,7 +960,7 @@ fn known_steps(
     }
     let statuses = states
         .into_iter()
-        .map(|state| super::statuses::step_statuses(&sub, &envs, state))
+        .map(|state| super::statuses::step_statuses(&sub, &envs, &state))
         .collect();
     (result, warnings, statuses)
 }
@@ -943,7 +1040,8 @@ fn known_step_scope(
     (symtab, false)
 }
 
-/// The fields of Step `st`, at index `i`, that job creation resolves while
+/// The fields of Step `st`, at `step_path` (relative to the Job Template),
+/// that job creation resolves while
 /// it instantiates the Step and whose failure aborts it, resolved by job
 /// creation's own resolvers in the Step's known scope `symtab` where they
 /// read only what it holds: its own `hostRequirements` (when every item
@@ -952,7 +1050,7 @@ fn known_step_scope(
 /// creation's. An error is job creation's abort.
 fn known_step_fields(
     sub: &super::Submission<'_>,
-    i: usize,
+    step_path: &[PathElement],
     st: &template::StepTemplate,
     symtab: &openjd_expr::SymbolTable,
 ) -> Result<Option<job::HostRequirements>, ModelError> {
@@ -966,7 +1064,12 @@ fn known_step_fields(
             hr,
             symtab,
             sub.ctx,
-            &super::host_requirements::Site::step(i, &st.name, sub.model_name(), &sub.job_path),
+            &super::host_requirements::Site::step_at(
+                step_path,
+                &st.name,
+                sub.model_name(),
+                &sub.job_path,
+            ),
             sub.budgets,
             sub.lists_env_params,
         )?
@@ -980,9 +1083,12 @@ fn known_step_fields(
             let resolved = super::ranges::resolve_parameter_space(
                 ps,
                 symtab,
-                sub.template_expr,
                 &sub.limits,
                 sub.budgets,
+                super::ranges::RangeRules {
+                    expr: sub.template_expr,
+                    control_flow: sub.control_flow,
+                },
             )?;
             crate::job::step_param_space::StepParameterSpaceIterator::new(&resolved)?;
         }
@@ -1057,7 +1163,7 @@ fn attachment_warnings(
     }
     // The Steps of each `stepEnvironments` name, in Step order, once each.
     let mut step_envs: HashMap<&str, Vec<&str>> = HashMap::new();
-    for st in &sub.job_template.steps {
+    for st in sub.job_template.step_templates().map(|r| r.step) {
         let mut seen = HashSet::new();
         for env in st.step_environments.iter().flatten() {
             if seen.insert(env.name.as_str()) {
@@ -1201,11 +1307,36 @@ fn check_fields_with_env_names(
     // Step's from a template of that Step alone, with its `Step.Name` known,
     // as job creation knows it. Each field is evaluated in one of the two. An error at another
     // path, such as a comprehension-variable error, which has none, is
-    // template validation's alone.
+    // template validation's alone. With CONTROL_FLOW a Step's fields read
+    // other Steps' outputs (`Steps.*`) and a loop's body Steps are in its
+    // entry, so a template of one entry alone would not validate; the Steps'
+    // errors are taken from a pass over the whole template's Steps
+    // ([`format_strings::Fields::Steps`]), with `Step.Name` unresolved as at
+    // template validation, so an error that only a known `Step.Name` shows
+    // is left to job creation.
     for e in found.errors.into_iter().filter(kept) {
         if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments") {
             environments.errors.push(prefix(&sub.job_path, e));
         }
+    }
+    if sub.control_flow {
+        let mut found = ValidationErrors::default();
+        format_strings::validate_format_strings_in_fields(
+            format_strings::Fields::Steps,
+            jt,
+            sub.ctx,
+            &known.enable_ifs,
+            &job_envs,
+            Some(&known.env_names),
+            None,
+            &mut found,
+        );
+        for e in found.errors.into_iter().filter(kept) {
+            if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "steps") {
+                steps.errors.push(prefix(&sub.job_path, e));
+            }
+        }
+        return (environments, steps);
     }
     // One template whose single Step is each Step in turn. Its other fields
     // are copied from `jt` once, without the `jobEnvironments`, and each
@@ -1222,6 +1353,7 @@ fn check_fields_with_env_names(
         parameter_definitions,
         job_environments: _,
         steps: _,
+        job_output_definitions: _,
     } = jt;
     let mut one = JobTemplate {
         specification_version: specification_version.clone(),
@@ -1232,6 +1364,7 @@ fn check_fields_with_env_names(
         parameter_definitions: parameter_definitions.clone(),
         job_environments: None,
         steps: Vec::new(),
+        job_output_definitions: None,
     };
     // What is known of the `enableIf`s is read only by the checks of the
     // fields left to job creation, which a Step's pass does not make
@@ -1248,7 +1381,7 @@ fn check_fields_with_env_names(
             &no_known,
             &one_envs,
             Some(&known.env_names),
-            Some(&st.name),
+            Some(st.name()),
             &mut found,
         );
         for mut e in found.errors.into_iter().filter(kept) {

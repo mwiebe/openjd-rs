@@ -4742,7 +4742,7 @@ mod tests {
         )
         .unwrap();
         let vctx = jt.default_validation_context().with_caller_limits(limits);
-        let job = openjd_model::create_job(&jt, &params, &vctx).unwrap();
+        let job = openjd_model::create_job(&jt, &[], &params, &vctx).unwrap();
         let to_run: Vec<Node> = match steps_to_run {
             Some(steps) => steps.iter().map(|&i| Node::Step(i)).collect(),
             None => (0..job.steps.len())

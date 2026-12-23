@@ -69,39 +69,21 @@ const STDOUT_DRAIN_AFTER_KILL: Duration = Duration::from_secs(1);
 /// helper's line framer.
 pub(crate) const LOG_LINE_MAX_LENGTH: usize = MAX_LINE_BYTES;
 
-/// A line's kept bytes, ready to decode.
-///
-/// `line` is a line [`read_line_capped`] read. Its [`BoundedLine`] holds at
-/// most `LOG_LINE_MAX_LENGTH` bytes of it, by the cap rule the cross-user
-/// helper's `LineFramer` also applies; this is where the two readers differ.
-/// A line that was not cut loses a trailing `\r` (a Windows line ending). A
-/// line cut at `LOG_LINE_MAX_LENGTH` keeps a `\r` at the cut, which is not its
-/// end, and loses a UTF-8 character the cut split, so a line of valid UTF-8
-/// decodes to the text [`truncate_line`] gives for the whole line, without a
-/// `\xNN` escape for the part kept. `LineFramer` does neither.
+/// A line's kept bytes, ready to decode: [`BoundedLine::text_bytes`], the
+/// rule the cross-user helper's `LineFramer` also finishes a line by, so
+/// both readers hand on the same text.
 fn kept_bytes(line: &BoundedLine) -> &[u8] {
-    let bytes = line.bytes();
-    if line.is_cut() {
-        &bytes[..utf8_complete_prefix_len(bytes)]
-    } else if line.may_end_with_terminator_cr() {
-        bytes.strip_suffix(b"\r").unwrap_or(bytes)
-    } else {
-        bytes
-    }
+    line.text_bytes()
 }
 
 /// A line's text: its [kept bytes](kept_bytes) decoded with
-/// [`decode_backslashreplace`] and cut by [`truncate_line`]. Leaves `line`
-/// empty for the next one, reusing its buffer.
-fn take_text(line: &mut BoundedLine) -> String {
-    take_text_with_flags(line).0
-}
-
-/// [`take_text`]'s text, with whether the line was cut, by the
-/// [`BoundedLine`] cap as it was read or by [`truncate_line`], and whether
-/// its kept bytes are not valid UTF-8 (`lossy`). `openjd_output_var` refuses
-/// a directive line that is either (RFC 0012 §Processing a directive).
-fn take_text_with_flags(line: &mut BoundedLine) -> (String, bool, bool) {
+/// [`decode_backslashreplace`] and cut by [`truncate_line`], with whether
+/// the line was cut, by the [`BoundedLine`] cap as it was read or by
+/// `truncate_line`, and whether its kept bytes are not valid UTF-8
+/// (`lossy`). `openjd_output_var` refuses a directive line that is either
+/// (RFC 0012 §Processing a directive). Leaves `line` empty for the next
+/// one, reusing its buffer.
+fn take_text(line: &mut BoundedLine) -> (String, bool, bool) {
     let decoded = decode_backslashreplace(kept_bytes(line));
     let lossy = matches!(decoded, Cow::Owned(_));
     let text = truncate_line(&decoded).to_string();
@@ -109,29 +91,6 @@ fn take_text_with_flags(line: &mut BoundedLine) -> (String, bool, bool) {
     drop(decoded);
     line.clear();
     (text, truncated, lossy)
-}
-
-/// The length of `bytes` without a UTF-8 character it ends partway through:
-/// a lead byte at most three bytes from the end, followed only by
-/// continuation bytes and fewer of them than it needs. Bytes that are not
-/// valid UTF-8 for any other reason are kept, for `decode_backslashreplace`
-/// to escape.
-fn utf8_complete_prefix_len(bytes: &[u8]) -> usize {
-    let len = bytes.len();
-    for back in 1..=len.min(3) {
-        let byte = bytes[len - back];
-        if byte & 0xC0 == 0x80 {
-            continue; // a continuation byte: keep looking for its lead byte
-        }
-        let needed = match byte {
-            0xC2..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            0xF0..=0xF4 => 4,
-            _ => return len,
-        };
-        return if back < needed { len - back } else { len };
-    }
-    len
 }
 
 /// Read the next line of `reader` into `line`, keeping at most
@@ -820,9 +779,9 @@ pub async fn run_subprocess(
         // An async closure, because an `openjd_output_var` directive's `@` file
         // is read before the next line is.
         let mut process_buffered_line = async |pending_line: &mut BoundedLine| {
-            // `take_text_with_flags` drops the newline or a Windows `\r` and
+            // `take_text` drops the newline or a Windows `\r` and
             // empties the line.
-            let (line, truncated, lossy) = take_text_with_flags(pending_line);
+            let (line, truncated, lossy) = take_text(pending_line);
             // `openjd_output_var` first: an `@` file is read (off the async
             // workers, bounded by the size limit) before the next line is read.
             let output = match filter.output_vars_mut().begin(&line, truncated, lossy) {
@@ -836,8 +795,14 @@ pub async fn run_subprocess(
                     Some(filter.output_vars_mut().finish_file(&request, content))
                 }
             };
-            let (display, log) =
-                process_line(&line, output, filter, session_id, &message_tx, &mut saw_fail);
+            let (display, log) = process_line(
+                &line,
+                output,
+                filter,
+                session_id,
+                &message_tx,
+                &mut saw_fail,
+            );
             if log {
                 session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
             }
@@ -2701,11 +2666,11 @@ mod tests {
         let mut reader = BufReader::new(&input[..]);
         let mut line = BoundedLine::default();
         assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
-        assert_eq!(take_text(&mut line), "a".repeat(LOG_LINE_MAX_LENGTH));
+        assert_eq!(take_text(&mut line).0, "a".repeat(LOG_LINE_MAX_LENGTH));
         assert!(!line.is_started());
         assert!(line.capacity() >= LOG_LINE_MAX_LENGTH);
         assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
-        assert_eq!(take_text(&mut line), "b\\xff");
+        assert_eq!(take_text(&mut line).0, "b\\xff");
         assert!(line.capacity() >= LOG_LINE_MAX_LENGTH);
     }
 
@@ -2721,7 +2686,7 @@ mod tests {
         assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
         assert_eq!(
             take_text(&mut line),
-            "\\xff".repeat(LOG_LINE_MAX_LENGTH / 4)
+            ("\\xff".repeat(LOG_LINE_MAX_LENGTH / 4), true, true)
         );
     }
 
@@ -2770,41 +2735,6 @@ mod tests {
         assert_eq!(take_bytes(&mut line), b"first half");
         assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
         assert_eq!(take_bytes(&mut line), b"second");
-    }
-
-    /// A cut that splits a UTF-8 character drops the part kept, so the line
-    /// decodes as `truncate_line` cuts the whole line; other bytes that are
-    /// not valid UTF-8 stay, to be escaped.
-    #[test]
-    fn utf8_complete_prefix_len_drops_only_a_split_character() {
-        assert_eq!(utf8_complete_prefix_len(b"ab"), 2);
-        assert_eq!(utf8_complete_prefix_len(b""), 0);
-        // "€" is E2 82 AC.
-        assert_eq!(utf8_complete_prefix_len(b"a\xe2"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xe2\x82"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xe2\x82\xac"), 4);
-        // "😀" is F0 9F 98 80.
-        assert_eq!(utf8_complete_prefix_len(b"a\xf0\x9f\x98"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xc3"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xc3\xa9"), 3);
-        // The edges of each lead-byte range.
-        assert_eq!(utf8_complete_prefix_len(b"a\xc2"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xdf"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xe0"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xef\xbf"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xf4\x8f\xbf"), 1);
-        // An overlong E0 80 and a surrogate ED A0 can never be valid, but the
-        // test is on the kept bytes alone, so they are dropped too.
-        assert_eq!(utf8_complete_prefix_len(b"a\xe0\x80"), 1);
-        assert_eq!(utf8_complete_prefix_len(b"a\xed\xa0"), 1);
-        // Not the start of a character: kept for decode_backslashreplace.
-        assert_eq!(utf8_complete_prefix_len(b"a\x97"), 2);
-        assert_eq!(utf8_complete_prefix_len(b"a\xff"), 2);
-        assert_eq!(utf8_complete_prefix_len(b"a\xc0"), 2);
-        assert_eq!(utf8_complete_prefix_len(b"a\xc1"), 2);
-        assert_eq!(utf8_complete_prefix_len(b"a\xf5"), 2);
-        assert_eq!(utf8_complete_prefix_len(b"a\xf7\x80"), 3);
-        assert_eq!(utf8_complete_prefix_len(b"\x82\x82\x82\x82"), 4);
     }
 
     /// A line of multi-byte characters longer than the limit gives the same
@@ -2862,21 +2792,23 @@ mod tests {
         );
     }
 
-    /// The same-user reader and the helper's `LineFramer` keep each line in a
-    /// `BoundedLine`, so they keep the same bytes of it. They differ only in
-    /// what they do with them: `kept_bytes` strips a Windows `\r` from a line
-    /// that was not cut and drops a UTF-8 character the cut split, and the
-    /// framer does neither.
+    /// The same-user reader and the cross-user helper's line framer give
+    /// the same line text, cut flag and lossy flag, whatever the read and
+    /// chunk sizes: both keep a line in a `BoundedLine` and finish it by one
+    /// rule (a CRLF terminator's `\r` stripped, and dropped without cutting
+    /// the line right after the cap; a UTF-8 character the cut split
+    /// dropped), so an `openjd_output_var` directive is read the same on
+    /// both paths (RFC 0012 §Limits item 1).
     #[test]
-    fn session_lines_differ_from_the_helper_framer_only_in_cr_and_split_character() {
+    fn session_lines_match_the_helper_framer() {
         let max = LOG_LINE_MAX_LENGTH;
         let framed_in_chunks_of = |input: &[u8], chunk: usize| {
             let mut framer = crate::helper_framer::LineFramer::new();
             let mut lines = Vec::new();
             for chunk in input.chunks(chunk) {
-                framer.push(chunk, &mut |l| lines.push(l));
+                framer.push(chunk, &mut |l| lines.push((l.text, l.truncated, l.lossy)));
             }
-            framer.finish(&mut |l| lines.push(l));
+            framer.finish(&mut |l| lines.push((l.text, l.truncated, l.lossy)));
             lines
         };
         let session_in_reads_of = |input: &[u8], read: usize| {
@@ -2893,26 +2825,59 @@ mod tests {
                 lines
             })
         };
-        let session = |input: &[u8]| session_in_reads_of(input, 8192);
-        let framed = |input: &[u8]| framed_in_chunks_of(input, 8192);
+        let line = |text: &str, truncated: bool, lossy: bool| (text.to_string(), truncated, lossy);
 
         let mut long = vec![b'x'; 3 * max];
         long.extend_from_slice(b"\nEND");
         let same = "x".repeat(max);
-        for size in [1, 7, 4096, 100_000] {
-            assert_eq!(session_in_reads_of(&long, size), [same.as_str(), "END"]);
-            assert_eq!(framed_in_chunks_of(&long, size), [same.as_str(), "END"]);
-        }
-
-        assert_eq!(session(b"a\r\nb\r"), ["a", "b"]);
-        assert_eq!(framed(b"a\r\nb\r"), ["a\r", "b\r"]);
-
+        let at_cap = |end: &[u8]| {
+            let mut v = vec![b'x'; max];
+            v.extend_from_slice(end);
+            v.extend_from_slice(b"END\n");
+            v
+        };
         let mut split = vec![b'x'; max - 1];
         split.extend_from_slice("€\n".as_bytes());
-        assert_eq!(session(&split), ["x".repeat(max - 1)]);
-        // The framer escapes the split character's lead byte as `\xe2` and
-        // then cuts the text to the limit, which keeps only the backslash.
-        assert_eq!(framed(&split), [format!("{}\\", "x".repeat(max - 1))]);
+        // Each line as (text, truncated, lossy).
+        type Lines = Vec<(String, bool, bool)>;
+        let cases: Vec<(Vec<u8>, Lines)> = vec![
+            (
+                long.clone(),
+                vec![line(&same, true, false), line("END", false, false)],
+            ),
+            (
+                b"a\r\nb\r".to_vec(),
+                vec![line("a", false, false), line("b", false, false)],
+            ),
+            (
+                b"a\xe2\x82\n".to_vec(),
+                vec![line(r"a\xe2\x82", false, true)],
+            ),
+            (split, vec![line(&"x".repeat(max - 1), true, false)]),
+            // A CRLF line of exactly the cap is not cut; one byte more is.
+            (
+                at_cap(b"\n"),
+                vec![line(&same, false, false), line("END", false, false)],
+            ),
+            (
+                at_cap(b"\r\n"),
+                vec![line(&same, false, false), line("END", false, false)],
+            ),
+            (
+                at_cap(b"\r\r\n"),
+                vec![line(&same, true, false), line("END", false, false)],
+            ),
+            (
+                at_cap(b"y\r\n"),
+                vec![line(&same, true, false), line("END", false, false)],
+            ),
+        ];
+        for (input, want) in &cases {
+            for size in [1, 2, 7, 4096, 100_000] {
+                assert_eq!(&session_in_reads_of(input, size), want, "read {size}");
+                assert_eq!(&framed_in_chunks_of(input, size), want, "chunk {size}");
+            }
+        }
     }
 
     /// A timeout partway through a line still hands on what was read of it:

@@ -166,14 +166,27 @@ async fn run_step(sub: &Submitted, step_name: &str, rules: Vec<PathMappingRule>)
     {
         let values = step.environment_parameters_for(doc, &env.name);
         let (id, stdout) = session
-            .enter_environment_with_output(env, &entry_table(env, None, values), None, None, &EnvironmentOptions::default())
+            .enter_environment_with_output(
+                env,
+                &entry_table(env, None, values),
+                None,
+                None,
+                &EnvironmentOptions::default(),
+            )
             .await
             .unwrap_or_else(|e| panic!("entering '{}' failed: {e}", env.name));
         out.push(stdout);
         ids.push(id);
     }
     let result = session
-        .run_task(&step.name, &step.script, None, &step.resolved_symtab, None, &RunTaskOptions::default())
+        .run_task(
+            &step.name,
+            &step.script,
+            None,
+            &step.resolved_symtab,
+            None,
+            &RunTaskOptions::default(),
+        )
         .await
         .unwrap();
     out.push(result.stdout);
@@ -385,7 +398,13 @@ async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
     let a = env("A", on_enter(echo("A={{Env.Param.Tag}}")));
     let values = string_values("A", "Tag", "a");
     let (_, out) = session
-        .enter_environment_with_output(&a, &entry_table(&a, None, Some(&values)), None, None, &EnvironmentOptions::default())
+        .enter_environment_with_output(
+            &a,
+            &entry_table(&a, None, Some(&values)),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "A=a");
@@ -406,7 +425,13 @@ async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
 
     let b = env("B", on_enter(echo("{{Env.RawParam.Tag}}")));
     let err = session
-        .enter_environment(&b, &b.resolved_symtab, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &b,
+            &b.resolved_symtab,
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .expect_err("another Environment must not see A's Env.RawParam.*");
     assert_eq!(
@@ -424,7 +449,13 @@ async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
         actions(None, Some(echo("hook {{Env.Param.Tag}}")), None, None, None),
     );
     session
-        .enter_environment(&wrap, &wrap.resolved_symtab, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &wrap,
+            &wrap.resolved_symtab,
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     let inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
@@ -435,7 +466,8 @@ async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
             &entry_table(&inner, None, Some(&values)),
             None,
             None,
-         &EnvironmentOptions::default(),)
+            &EnvironmentOptions::default(),
+        )
         .await
         .expect_err("the hook must not see Inner's Env.Param.Tag");
     assert_eq!(format_error(err), TAG_UNDEFINED);
@@ -452,7 +484,8 @@ async fn enter_err(table: serde_json::Value) -> String {
             &SerializedSymbolTable::from_value(table),
             Some("e"),
             None,
-         &EnvironmentOptions::default(),)
+            &EnvironmentOptions::default(),
+        )
         .await
         .expect_err("expected the values to be rejected");
     // Rejected before any state is recorded.
@@ -470,7 +503,13 @@ async fn enter_err(table: serde_json::Value) -> String {
 /// without values succeeds.
 async fn assert_identifier_is_free(session: &mut Session, env: &Environment, case: &str) {
     let again = session
-        .enter_environment(env, &env.resolved_symtab, Some("e"), None, &Default::default())
+        .enter_environment(
+            env,
+            &env.resolved_symtab,
+            Some("e"),
+            None,
+            &Default::default(),
+        )
         .await;
     assert!(again.is_ok(), "{case}: re-entering under 'e': {again:?}");
 }
@@ -490,7 +529,13 @@ async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values
         ),
     );
     session
-        .enter_environment(&wrap, &wrap.resolved_symtab, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &wrap,
+            &wrap.resolved_symtab,
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     let mut inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
@@ -502,7 +547,8 @@ async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values
             &entry_table(&inner, None, Some(&values)),
             None,
             None,
-         &EnvironmentOptions::default(),)
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "inner t");
@@ -559,7 +605,13 @@ async fn enter_wrapper(session: &mut Session, hooks: EnvironmentActions) {
     let w = env("W", hooks);
     let values = string_values("W", "Mode", "w");
     session
-        .enter_environment(&w, &entry_table(&w, None, Some(&values)), None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &w,
+            &entry_table(&w, None, Some(&values)),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
 }
@@ -646,7 +698,8 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
                 &entry_table(&inner, None, Some(&inner_values)),
                 None,
                 None,
-             &EnvironmentOptions::default(),)
+                &EnvironmentOptions::default(),
+            )
             .await
             .expect_err("an inner onEnter must not see W's values");
         assert_eq!(err.to_string(), format!("{prefix}{MODE_UNDEFINED_TAG}"));
@@ -681,7 +734,8 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
                 &entry_table(&inner, None, Some(&inner_values)),
                 None,
                 None,
-             &EnvironmentOptions::default(),)
+                &EnvironmentOptions::default(),
+            )
             .await
             .unwrap();
         let err = session
@@ -709,7 +763,8 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
             &entry_table(&inner, None, Some(&inner_values)),
             None,
             None,
-         &EnvironmentOptions::default(),)
+            &EnvironmentOptions::default(),
+        )
         .await
         .expect_err("inner variables must not see W's values");
     assert_eq!(
@@ -765,12 +820,25 @@ async fn one_session_reenters_an_environment_with_each_steps_values() {
     for step in [first, second, first] {
         let values = step.environment_parameters_for(&sub.documents[0], &env.name);
         let (id, stdout) = session
-            .enter_environment_with_output(env, &entry_table(env, None, values), None, None, &Default::default())
+            .enter_environment_with_output(
+                env,
+                &entry_table(env, None, values),
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         out.push(stdout);
         let result = session
-            .run_task(&step.name, &step.script, None, &step.resolved_symtab, None, &Default::default())
+            .run_task(
+                &step.name,
+                &step.script,
+                None,
+                &step.resolved_symtab,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
         out.push(result.stdout);
@@ -812,7 +880,13 @@ async fn on_exit_reuses_the_values_stored_at_entry() {
     let values =
         step(&sub.job, "Override").environment_parameters_for(&Document::JobTemplate, "License");
     let (id, _) = session
-        .enter_environment_with_output(env, &entry_table(env, None, values), Some("lic"), None, &Default::default())
+        .enter_environment_with_output(
+            env,
+            &entry_table(env, None, values),
+            Some("lic"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(id, "lic");
@@ -1012,7 +1086,13 @@ async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
     );
     let values = string_values("E", "Tag", "t");
     let err = session
-        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None, &EnvironmentOptions::default())
+        .enter_environment(
+            &e,
+            &entry_table(&e, None, Some(&values)),
+            Some("e"),
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .expect_err("onEnter fails");
     assert!(
@@ -1020,7 +1100,13 @@ async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
         "unexpected error {err:?}"
     );
     let out = session
-        .exit_environment(&"e".to_string(), None, false, None, &EnvironmentOptions::default())
+        .exit_environment(
+            &"e".to_string(),
+            None,
+            false,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit t");
@@ -1054,7 +1140,8 @@ async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
             &entry_table(&e, Some(&bad_symtab), Some(&values)),
             Some("e"),
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .expect_err("the symbol table does not deserialize");
     assert_eq!(
@@ -1065,7 +1152,13 @@ async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
     assert_eq!(session.environments_entered(), ["e"]);
     let empty_symtab = SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new());
     let out = session
-        .exit_environment(&"e".to_string(), Some(&empty_symtab), false, None, &Default::default())
+        .exit_environment(
+            &"e".to_string(),
+            Some(&empty_symtab),
+            false,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit t");
@@ -1084,7 +1177,13 @@ async fn stored_values_follow_the_environment_through_failures() {
     );
     let values = string_values("E", "Tag", "t");
     session
-        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None, &Default::default())
+        .enter_environment(
+            &e,
+            &entry_table(&e, None, Some(&values)),
+            Some("e"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     session
@@ -1101,7 +1200,13 @@ async fn stored_values_follow_the_environment_through_failures() {
     )]));
     let values = string_values("V", "Tag", "t");
     let err = session
-        .enter_environment(&v, &entry_table(&v, None, Some(&values)), Some("v"), None, &Default::default())
+        .enter_environment(
+            &v,
+            &entry_table(&v, None, Some(&values)),
+            Some("v"),
+            None,
+            &Default::default(),
+        )
         .await
         .expect_err("variables fail");
     assert_eq!(
@@ -1124,18 +1229,36 @@ async fn entering_without_values_binds_no_env_param_symbols() {
     let (_tmp, mut session) = bare_session();
     let plain = env("Plain", on_enter(echo("plain")));
     session
-        .enter_environment(&plain, &plain.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &plain,
+            &plain.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let (_, out) = session
-        .enter_environment_with_output(&plain, &plain.resolved_symtab, None, None, &Default::default())
+        .enter_environment_with_output(
+            &plain,
+            &plain.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "plain");
 
     let uses = env("Uses", on_enter(echo("{{Env.Param.X}}")));
     let err = session
-        .enter_environment(&uses, &uses.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &uses,
+            &uses.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect_err("Env.Param.X is unbound without values");
     assert_eq!(
@@ -1171,7 +1294,8 @@ async fn both_enter_functions_bind_the_values_and_only_with_output_returns_stdou
             &entry_table(&with_output, None, Some(&with_output_values)),
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter o o");
@@ -1184,7 +1308,8 @@ async fn both_enter_functions_bind_the_values_and_only_with_output_returns_stdou
             &entry_table(&plain, None, Some(&plain_values)),
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1307,7 +1432,13 @@ async fn path_mapping_uses_the_rules_current_at_each_use() {
         serde_json::json!([{"name": "D", "type": "path", "value": "/src/x"}]),
     );
     let (id, out) = session
-        .enter_environment_with_output(&e, &entry_table(&e, None, Some(&values)), None, None, &Default::default())
+        .enter_environment_with_output(
+            &e,
+            &entry_table(&e, None, Some(&values)),
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter /src/x /src/x");
@@ -1399,7 +1530,8 @@ async fn a_path_value_is_mapped_or_bound_as_given() {
                 ),
                 None,
                 None,
-             &Default::default(),)
+                &Default::default(),
+            )
             .await
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(out.trim(), expected, "{name}");
@@ -1619,7 +1751,8 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
             &entry_table(&wrap, None, Some(&string_values("W", "Tag", "w"))),
             None,
             None,
-         &EnvironmentOptions::default(),)
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     let a = env("A", on_enter(echo("a")));
@@ -1629,7 +1762,8 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
             &entry_table(&a, None, Some(&string_values("A", "Tag", "a"))),
             None,
             None,
-         &EnvironmentOptions::default(),)
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter-hook w");
@@ -1638,7 +1772,13 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
         actions(Some(echo("b")), None, None, None, Some(echo("b-exit"))),
     );
     let (b_id, out) = session
-        .enter_environment_with_output(&b, &b.resolved_symtab, None, None, &EnvironmentOptions::default())
+        .enter_environment_with_output(
+            &b,
+            &b.resolved_symtab,
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter-hook w");
@@ -1665,12 +1805,19 @@ async fn a_wrap_environments_let_bindings_read_its_values_in_its_hooks() {
             &entry_table(&wrap, None, Some(&string_values("W", "Mode", "w"))),
             None,
             None,
-         &Default::default(),)
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = env("Inner", on_enter(echo("inner")));
     let (_, out) = session
-        .enter_environment_with_output(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment_with_output(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "hook w");
@@ -1700,7 +1847,13 @@ async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
         ),
     );
     session
-        .enter_environment(&wrap, &wrap.resolved_symtab, None, None, &EnvironmentOptions::default())
+        .enter_environment(
+            &wrap,
+            &wrap.resolved_symtab,
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     let mut inner = env(
@@ -1728,7 +1881,13 @@ async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
         serde_json::json!([{"name": "N", "type": "int", "value": "21"}]),
     );
     let (id, out) = session
-        .enter_environment_with_output(&inner, &entry_table(&inner, None, Some(&n)), None, None, &EnvironmentOptions::default())
+        .enter_environment_with_output(
+            &inner,
+            &entry_table(&inner, None, Some(&n)),
+            None,
+            None,
+            &EnvironmentOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter file=21 let=42");
@@ -1754,7 +1913,8 @@ async fn names_with_underscores_and_digits_are_accepted() {
                 &entry_table(&e, None, Some(&string_values("E", name, "u"))),
                 None,
                 None,
-             &Default::default(),)
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(out.trim(), "u", "name {name}");
@@ -2307,7 +2467,13 @@ async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
         let e = env("E", on_enter(echo("x")));
         let v = values("E", table);
         let err = session
-            .enter_environment(&e, &entry_table(&e, None, Some(&v)), Some("e"), None, &Default::default())
+            .enter_environment(
+                &e,
+                &entry_table(&e, None, Some(&v)),
+                Some("e"),
+                None,
+                &Default::default(),
+            )
             .await
             .expect_err("expected the value to be rejected");
         assert_eq!(
@@ -2343,7 +2509,13 @@ async fn the_path_length_error_shortens_a_long_name() {
         serde_json::json!([{"name": name, "type": "path", "value": format!("/{}", "p".repeat(max))}]),
     );
     let err = session
-        .enter_environment(&e, &entry_table(&e, None, Some(&v)), Some("e"), None, &Default::default())
+        .enter_environment(
+            &e,
+            &entry_table(&e, None, Some(&v)),
+            Some("e"),
+            None,
+            &Default::default(),
+        )
         .await
         .expect_err("expected the value to be rejected");
     assert_eq!(

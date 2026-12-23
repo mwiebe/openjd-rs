@@ -275,7 +275,13 @@ async fn run_scenario(scenario_path: &Path) {
     if let Some(ref envs) = job.job_environments {
         for env in envs {
             match session
-                .enter_environment_with_output(env, &env.resolved_symtab, None, None, &Default::default())
+                .enter_environment_with_output(
+                    env,
+                    &env.resolved_symtab,
+                    None,
+                    None,
+                    &Default::default(),
+                )
                 .await
             {
                 Ok((id, stdout)) => {
@@ -298,7 +304,13 @@ async fn run_scenario(scenario_path: &Path) {
         if let Some(ref envs) = step.step_environments {
             for env in envs {
                 match session
-                    .enter_environment_with_output(env, &step.resolved_symtab, None, None, &Default::default())
+                    .enter_environment_with_output(
+                        env,
+                        &step.resolved_symtab,
+                        None,
+                        None,
+                        &Default::default(),
+                    )
                     .await
                 {
                     Ok((id, stdout)) => {
@@ -346,7 +358,14 @@ async fn run_scenario(scenario_path: &Path) {
         } else {
             // No parameter space — run once with no task params
             let result = session
-                .run_task("test_step", &step.script, None, &step.resolved_symtab, None, &Default::default())
+                .run_task(
+                    "test_step",
+                    &step.script,
+                    None,
+                    &step.resolved_symtab,
+                    None,
+                    &Default::default(),
+                )
                 .await;
             match result {
                 Ok(r) => {
@@ -363,7 +382,13 @@ async fn run_scenario(scenario_path: &Path) {
     for id in step_env_ids.iter().rev() {
         if session.state() == SessionState::Ready || session.state() == SessionState::ReadyEnding {
             let _ = session
-                .exit_environment(id, Some(&step.resolved_symtab), true, None, &Default::default())
+                .exit_environment(
+                    id,
+                    Some(&step.resolved_symtab),
+                    true,
+                    None,
+                    &Default::default(),
+                )
                 .await
                 .map(|out| {
                     for line in out.lines() {

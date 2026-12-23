@@ -144,7 +144,7 @@ loop {
                     // decoded and cut to 64KB, without its newline or a
                     // Windows \r (see below), with whether it was cut or
                     // decoded lossily
-                    let (line, truncated, lossy) = take_text_with_flags(&mut pending_line);
+                    let (line, truncated, lossy) = take_text(&mut pending_line);
                     // openjd_output_var first; an @ file is read before the next line.
                     let output = match filter.output_vars_mut().begin(&line, truncated, lossy) {
                         Begin::NotDirective => None,
@@ -207,21 +207,25 @@ allocated up to twice that, plus the `BufReader`'s 8KB buffer
 `BoundedLine` (`helper/src/bounded_line.rs`, included here with `#[path]`) holds the cap
 rule, and the cross-user helper's line framer (`helper/src/framer.rs`) keeps each line in
 one too, so both readers keep the same bytes of a line; `LOG_LINE_MAX_LENGTH` is its
-`MAX_LINE_BYTES`. What happens to the bytes next differs: `kept_bytes` strips a trailing
-`\r` from a line that was not cut (a `\r` at a cut is not the line's end and stays), and
-from a cut line drops a UTF-8 character the cut split, while the framer keeps both
-(`session_lines_differ_from_the_helper_framer_only_in_cr_and_split_character`).
+`MAX_LINE_BYTES`. Both finish the bytes by one rule too, `BoundedLine::text_bytes`: a line
+that was not cut loses a trailing `\r` (a `\r` at a cut is not the line's end and stays), and
+a cut line loses a UTF-8 character the cut split. One CRLF `\r` right after the cap is dropped
+without cutting the line, since RFC 0012 §Limits item 1 does not count the terminator, so a
+line of exactly 64KB ending `\r\n` is not cut, and one more byte before the newline cuts it.
+So both readers give the same text, cut flag and lossy flag for every line, whatever the read
+and chunk sizes (`session_lines_match_the_helper_framer`).
 
 The cap counts raw bytes. Dropping the split character means a line of valid UTF-8 decodes
 to the same text `truncate_line` gives for the whole line
 (`a_cut_line_of_multibyte_characters_matches_truncate_line`). The test is on the kept bytes
-alone (`utf8_complete_prefix_len`): a lead byte in the last three, followed only by fewer
+alone (`bounded_line::utf8_complete_prefix_len`): a lead byte in the last three, followed only by fewer
 continuation bytes than it needs, is dropped even when the whole line shows the sequence
 is not valid UTF-8 (an overlong `E0 80`, a surrogate `ED A0`, or `E2` followed after the
 cut by `a`), where escaping the whole line would have left part of a `\xNN` escape.
 `take_text` decodes the kept bytes, cuts the text to 64KB again with
-`truncate_line`, since escaping can lengthen it (below), and empties the `BoundedLine`
-for the next line, keeping its buffer. `read_line_capped` finds the newline with
+`truncate_line`, since escaping can lengthen it (below), returns the text with whether the
+line was cut and whether it was decoded lossily, which `openjd_output_var` reads, and empties
+the `BoundedLine` for the next line, keeping its buffer. `read_line_capped` finds the newline with
 `memchr`.
 
 The Python library splits a long line instead: it reads with `readline(64000)`, so a

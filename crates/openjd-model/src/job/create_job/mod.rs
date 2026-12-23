@@ -11,9 +11,9 @@ mod env_params;
 mod environment_templates;
 mod host_requirements;
 mod instantiate;
+mod job_outputs;
 #[cfg(test)]
 mod layer_agreement_tests;
-mod job_outputs;
 mod loop_memory;
 mod loops;
 pub mod parameters;
@@ -231,7 +231,7 @@ pub fn create_job(
     statuses::created_job(&sub, &envs, job, states, staged)
 }
 
-/// The rest of [`create_job_with_environment_templates`] for a Job Template
+/// The rest of [`create_job`] for a Job Template
 /// that lists `CONTROL_FLOW` (RFC 0011 `<Environment>` items 3 to 6): make
 /// every Step's Environment selection, top-level or in a loop's body, with
 /// what job creation knows (§7.4.1 steps 2–8 for that Step, on a
@@ -242,24 +242,16 @@ pub fn create_job(
 /// errors are dropped; and any other Step, and every loop body Step, keeps
 /// its selection, errors included, for step input binding.
 ///
-/// `staged` holds the errors so far, and `attachment_errors` the
-/// attachments' literal `default`s.
-fn control_flow_job(
-    sub: &Submission<'_>,
-    envs: &env_params::Environments<'_>,
+/// `staged` holds the errors so far: the Environments of the Job's
+/// carried-forward checks, which [`Submission::new`] makes once for the Job
+/// whichever Steps enter them and whenever their selections are applied,
+/// and their literal `default`s.
+fn control_flow_job<'a>(
+    sub: &Submission<'a>,
+    envs: &env_params::Environments<'a>,
     mut staged: StagedErrors,
-    attachment_errors: crate::error::ValidationErrors,
 ) -> Result<job::Job, ModelError> {
     let jt = sub.job_template;
-    staged
-        .at(Stage::Validation, staged::NO_SINGLE_INDEX, 0)
-        .errors
-        .extend(attachment_errors.errors);
-    // The attached Environments' resolved values, checked once for the Job
-    // as without `CONTROL_FLOW`, whichever Steps enter them and whenever
-    // their selections are applied: the checks read only the Job
-    // Parameters, `Job.Name` and `Job.EnvNames`.
-    sub.check_attached_environments_carried_forward(&mut staged)?;
     let step_templates: Vec<_> = jt.step_templates().collect();
     // RFC 0011 `<Environment>` items 2 and 3: every Step's selection, from
     // the values concrete at job creation. Its `environment:` entries may
@@ -267,9 +259,6 @@ fn control_flow_job(
     // through `let`.
     let mut subjects = Vec::with_capacity(step_templates.len());
     let mut states = Vec::with_capacity(step_templates.len());
-    // Job creation reports no warnings (see the caller); the optional
-    // entries that name nothing are in each Step's statuses.
-    let mut warnings = Vec::new();
     for (i, st) in step_templates.iter().enumerate() {
         let path: Vec<PathElement> = sub.job_path.iter().cloned().chain(st.path()).collect();
         let (symtab, let_errors) =
@@ -286,13 +275,14 @@ fn control_flow_job(
                 .extend(let_errors);
             state.entries_failed = true;
         }
-        take_job_creation_steps(sub, envs, &mut state, &mut staged, &mut warnings);
+        take_job_creation_steps(sub, envs, &mut state, &mut staged);
         let mut shell = instantiate::step_shell(st.step)?;
-        external::set_environment_parameters(&mut shell, &mut state);
+        statuses::set_environment_parameters(&mut shell, &mut state);
         subjects.push(shell);
         states.push(state);
     }
-    env_params::report_shared_errors(sub, envs, &states, &mut staged);
+    env_params::report_enable_if_errors(sub, envs, |_| true, &mut staged);
+    env_params::report_unreachable_attachments(envs, &states, true, &mut staged);
     // The entered Environments' requirements, resolved for each Step and
     // combined with each other (RFC 0011 `<Environment>` item 5); the
     // Steps' own are combined with them in host selection.
@@ -300,6 +290,7 @@ fn control_flow_job(
     let requirements_resolved_for = host_requirements::combine_step_host_requirements(
         &mut subjects,
         sub,
+        envs,
         &mut states,
         &mut staged,
         Some(&mut kept),
@@ -326,7 +317,8 @@ fn control_flow_job(
             // Environments are listed once the Step's remaining group
             // decides them. A selection with errors has no fixed set.
             let (environment_statuses, discarded_host_requirements) = if errors.is_empty() {
-                let (mut statuses, discarded) = external::step_statuses(sub, state);
+                let mut statuses = statuses::step_statuses(sub, envs, state);
+                let discarded = state.discarded_host_requirements.clone();
                 statuses
                     .environments
                     .retain(|s| s.scope != job::EnvironmentScope::Step);
@@ -344,7 +336,7 @@ fn control_flow_job(
                 wrap_layers: if state.stopped {
                     Vec::new()
                 } else {
-                    external::job_wrap_layers(sub, state)
+                    statuses::job_wrap_layers(sub, state)
                 },
                 errors,
                 model: sub.model_name().to_string(),
@@ -519,10 +511,16 @@ fn control_flow_job(
             .map_err(|e| binding::for_submission(e, !sub.attached.is_empty()))?;
 
     let mut job = sub.job(Vec::new());
-    // The caller limits measure the Job Template's own Environments, as
-    // without CONTROL_FLOW (`external::created_job`).
-    check_caller_limits(&steps, job.job_environments.as_deref(), false, sub.ctx)?;
-    let environments = external::combined_environments(sub, job.job_environments.take());
+    // The caller limits measure the Job Template's own Environments.
+    check_caller_limits(
+        &steps,
+        job.job_environments.as_deref(),
+        None,
+        false,
+        sub.ctx,
+    )?;
+    let environments = statuses::combined_environments(sub, job.job_environments.take());
+    let documents = statuses::job_environment_documents(sub);
     // Every Step's script and Step Environments as written, top-level and
     // a loop's body Steps alike (RFC 0013 §Limits item 3): a body Step's
     // instances share its script, and whether one of its Step Environments
@@ -536,13 +534,13 @@ fn control_flow_job(
             .iter()
             .map(|st| instantiate::step_shell(st.step))
             .collect::<Result<_, _>>()?;
-        check_caller_limits(&all, None, false, sub.ctx)?;
+        check_caller_limits(&all, None, None, false, sub.ctx)?;
     }
     job.steps = steps;
     job.loops = loops;
     job.outputs = outputs;
     job.job_environments = (!environments.is_empty()).then_some(environments);
-    job.job_environment_documents = external::job_environment_documents(sub);
+    job.job_environment_documents = documents;
     Ok(job)
 }
 
@@ -1256,7 +1254,7 @@ fn candidates<'a>(
 }
 
 /// `Job.EnvNames` as an expression value: a `list[string]`.
-fn env_names_value(names: &[String]) -> ExprValue {
+pub(super) fn env_names_value(names: &[String]) -> ExprValue {
     ExprValue::make_list(
         names.iter().cloned().map(ExprValue::String).collect(),
         openjd_expr::ExprType::STRING,

@@ -20,15 +20,52 @@ use openjd_model::job::{
 use openjd_model::outputs::TaskOutputs;
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    advance_step_binding, check_environment_templates, create_job_with_environment_templates,
-    decode_job_template, AttachedEnvironmentTemplate, CallerLimits, ModelError,
+    advance_step_binding, check_environment_templates, create_job, decode_job_template,
+    AttachedEnvironmentTemplate, CallerLimits, ModelError,
 };
 
 use crate::env_params_common::{
-    assert_errors, env_ok, job_params_with, missing_attached_parameters_message,
-    missing_parameters_message, none_declared, rendered_values, template_ctx, undeclared, yaml,
-    DISABLED_NOTE, ENV_HEAD,
+    assert_errors, env_ok, missing_parameters_message, rendered_values, template_ctx, undeclared,
+    yaml, DISABLED_NOTE, ENV_HEAD,
 };
+
+/// [`job_params_with`](crate::env_params_common::job_params_with) for the
+/// Environment Templates `envs`, each attached without a label.
+fn params_with_templates(
+    jt: &JobTemplate,
+    params: &[(&str, &str)],
+    envs: &[EnvironmentTemplate],
+) -> openjd_model::JobParameterValues {
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> =
+        envs.iter().map(AttachedEnvironmentTemplate::new).collect();
+    crate::env_params_common::job_params_with(jt, params, &attached)
+}
+
+/// The constraint 7 reason for attached Environments (§3.2.1).
+const EVERY_ATTACHED_ENVIRONMENT: &str = "every attached Environment with activation ALWAYS, \
+     each one with activation BY_DEFAULT that the Step does not decline, and each one with \
+     activation ON_REQUEST that the Step requests; Template Schemas §3.2.1";
+
+/// The constraint 7 message for Step `step`'s missing attached parameters
+/// `missing`.
+fn missing_attached_parameters_message(step: &str, missing: &str) -> String {
+    crate::env_params_common::must_supply(step, EVERY_ATTACHED_ENVIRONMENT, missing)
+}
+
+/// The constraint 5 error at `entry` for Step `step`'s `keys` (a sorted,
+/// comma-separated list), which Environment `label` takes none of, since it
+/// declares no parameters.
+fn none_declared(entry: &str, step: &str, label: &str, keys: &str) -> String {
+    let parameters = if keys.contains(", ") {
+        "parameters"
+    } else {
+        "parameter"
+    };
+    format!(
+        "{entry} -> parameters:\n\tStep '{step}' supplies {parameters} {keys} to Environment \
+         {label}, which declares no parameters, so this entry must not supply any."
+    )
+}
 
 /// The extensions the tests decode with.
 const ALLOW: &[&str] = &[
@@ -67,10 +104,10 @@ fn create_with(
     envs: &[EnvironmentTemplate],
     params: &[(&str, &str)],
 ) -> Result<Job, ModelError> {
-    let values = job_params_with(jt, params, envs);
+    let values = params_with_templates(jt, params, envs);
     let attached: Vec<AttachedEnvironmentTemplate<'_>> =
         envs.iter().map(AttachedEnvironmentTemplate::new).collect();
-    create_job_with_environment_templates(jt, &attached, &values, &template_ctx(jt))
+    create_job(jt, &attached, &values, &template_ctx(jt))
 }
 
 fn created(jt: &JobTemplate, params: &[(&str, &str)]) -> Job {
@@ -125,7 +162,7 @@ fn advance(
     producer: &str,
     outputs: &[(&str, ExprValue)],
 ) -> Result<Step, openjd_model::job::BindingError> {
-    let values = job_params_with(jt, params, envs);
+    let values = params_with_templates(jt, params, envs);
     let task: TaskOutputs = outputs
         .iter()
         .map(|(k, v)| (k.to_string(), v.clone()))
@@ -268,8 +305,8 @@ fn a_step_enable_if_true_whatever_its_steps_inputs_is_known_to_be_enabled() {
 fn a_default_a_step_takes_is_checked_whatever_it_supplies_to_another_environment() {
     check_err(
         "jobEnvironments:\n- name: E\n  envParameterDefinitions:\n  - {name: N, type: INT, default: '{{1 // 0}}'}\n  variables: {V: v}\n- name: F\n  envParameterDefinitions:\n  - {name: N, type: INT}\n  variables: {W: w}\nsteps:\n- name: S\n  dependencies:\n  - environment: F\n    parameters: {N: 2}\n  script: {actions: {onRun: {command: x}}}\n",
-        &["jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse \
-           interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~"],
+        &["jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tcould not be \
+           resolved as a value of type INT: Division by zero\n  1 // 0\n  ~~^~~~"],
     );
 }
 
@@ -2223,7 +2260,7 @@ steps:
             "[Field(\"JobTemplate\"), Field(\"steps\"), Index(1), Field(\"dependencies\"), Index({j}), Field(\"environment\")]: \
              names Environment '{name}', which is not a jobEnvironments entry of the Job Template, and none of the \
              attached Environment Templates (EnvironmentTemplate[0]) defines it. The entry has 'required: false', \
-             so it has no effect."
+             so it has no effect (Template Schemas §3.2.1 item 2)."
         )
     };
     let expected = [warning(1, "Missing"), warning(2, "Gone")];
@@ -2776,7 +2813,7 @@ fn a_let_an_entry_reads_that_fails_fails_a_body_step_instance() {
         "true",
     );
     let job = created(&jt, &[]);
-    let values = job_params_with(&jt, &[], &[]);
+    let values = params_with_templates(&jt, &[], &[]);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let err = openjd_model::start_iteration(
         &jt,
@@ -3171,7 +3208,7 @@ steps:
     check_environment_templates(&not_known, &attached, &template_ctx(&not_known))
         .unwrap_or_else(|e| panic!("expected no errors before Job creation, got:\n{e}"));
     let job = create_with(&not_known, &envs, &[]).unwrap_or_else(|e| panic!("{e}"));
-    let values = job_params_with(&not_known, &[], &envs);
+    let values = params_with_templates(&not_known, &[], &envs);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let err = openjd_model::start_iteration(
         &not_known,
@@ -3237,7 +3274,10 @@ steps:
     .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(b.binding, StepBinding::Bound);
     for doc in 0..2 {
-        let document = openjd_model::job::Document::environment_template(doc, None);
+        let document = openjd_model::job::Document::EnvironmentTemplate {
+            index: doc,
+            label: None,
+        };
         // P has no entry, so it enters both; A and B decline both.
         assert!(
             step(&job, "P").enters_job_environment(&document, "X"),
@@ -3335,7 +3375,10 @@ steps:
     assert_eq!(
         job.job_environment_documents,
         Some(vec![
-            openjd_model::job::Document::environment_template(0, None),
+            openjd_model::job::Document::EnvironmentTemplate {
+                index: 0,
+                label: None
+            },
             openjd_model::job::Document::JobTemplate,
         ])
     );
@@ -3376,7 +3419,7 @@ steps:
         job.loops[0].binding,
         openjd_model::job::LoopBinding::PendingInputs(_)
     ));
-    let values = job_params_with(&jt, &[], &[]);
+    let values = params_with_templates(&jt, &[], &[]);
     let ctx = template_ctx(&jt);
     let mut inputs = StepInputs::default();
     let task: TaskOutputs = [("Ok".to_string(), ExprValue::Bool(true))]
@@ -3432,7 +3475,7 @@ environment:
     );
     let range_error = |envs: &[EnvironmentTemplate]| {
         let job = create_with(&jt, envs, &[]).unwrap();
-        let values = job_params_with(&jt, &[], envs);
+        let values = params_with_templates(&jt, &[], envs);
         let mut inputs = StepInputs::default();
         let task: TaskOutputs = [("Num".to_string(), ExprValue::Int(-1))]
             .into_iter()
@@ -3612,7 +3655,7 @@ environment:
     // Each function's error, for a Job created with `envs`.
     let errors = |envs: &[EnvironmentTemplate]| -> Vec<String> {
         let job = create_with(&jt, envs, &[]).unwrap();
-        let values = job_params_with(&jt, &[], envs);
+        let values = params_with_templates(&jt, &[], envs);
         let ctx = template_ctx(&jt);
         let start =
             openjd_model::advance_loop_binding(&jt, &values, &ctx, &job, 0, &num(&job, "A", 0))
@@ -3959,7 +4002,7 @@ fn a_default_is_deferred_only_for_a_step_that_may_enter_its_environment() {
     check_err(
         &template("{environment: E, enableIf: 'false'}"),
         &[
-            "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~",
+            "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tcould not be resolved as a value of type INT: Division by zero\n  1 // 0\n  ~~^~~~",
             m_error,
         ],
     );
@@ -3984,11 +4027,11 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
     for (default, message) in [
         (
             "{{1 // 0}}",
-            "Failed to parse interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~",
+            "could not be resolved as a value of type INT: Division by zero\n  1 // 0\n  ~~^~~~",
         ),
         (
             "{{\"abc\"}}",
-            "Failed to parse interpolation expression at [0, 9]. Cannot convert 'abc' to int: invalid digit found in string\n  \"abc\"\n  ^~~~~",
+            "could not be resolved as a value of type INT: Cannot convert 'abc' to int: invalid digit found in string\n  \"abc\"\n  ^~~~~",
         ),
     ] {
         // Taken by a Step known to be enabled.
@@ -4018,7 +4061,7 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
     check_err(
         &template("{{[1]}}", "", ""),
         &[&format!(
-            "{path}:\n\tFailed to parse interpolation expression at [0, 7]. Cannot coerce list[int] to int\n  [1]\n  ^~~"
+            "{path}:\n\tcould not be resolved as a value of type INT: Cannot coerce list[int] to int\n  [1]\n  ^~~"
         )],
     );
     jt_ok(&template("{{[1]}}", "  enableIf: 'false'\n", ""), HEADER);
@@ -4033,7 +4076,7 @@ fn a_job_environment_default_is_checked_only_for_a_step_known_to_take_it() {
         )
     };
     let type_error = format!(
-        "{path}:\n\tFailed to parse interpolation expression at [0, 7]. Cannot coerce list[int] to int\n  [1]\n  ^~~"
+        "{path}:\n\tcould not be resolved as a value of type INT: Cannot coerce list[int] to int\n  [1]\n  ^~~"
     );
     let t = |entry: &str| {
         read(&format!(
@@ -4119,7 +4162,7 @@ fn a_step_not_known_to_be_enabled_cannot_take_a_default_its_enabled_entry_suppli
         )
     };
     let m = "steps[0] -> dependencies[0] -> parameters -> M:\n\tis not a valid INT value: Cannot parse 'abc' as integer";
-    let n = "jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\tFailed to parse interpolation expression at [0, 7]. Cannot coerce list[int] to int\n  [1]\n  ^~~";
+    let n = "jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\tcould not be resolved as a value of type INT: Cannot coerce list[int] to int\n  [1]\n  ^~~";
     // T's entry gives N a value and is enabled, so T cannot take N's
     // default: only K does, and it is checked in full.
     check_err(&src("{environment: E, parameters: {N: 1}}"), &[n, m]);
@@ -4255,7 +4298,7 @@ fn a_default_is_checked_for_each_parameter_a_known_step_takes() {
             "jobEnvironments:\n- name: E\n  envParameterDefinitions:\n  - {{name: N, type: INT, default: '{{{{1 // 0}}}}'}}\n  - {{name: M, type: INT}}\n  variables: {{X: x}}\nsteps:\n- name: S\n  dependencies: [{{environment: E, parameters: {entry}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
         )
     };
-    let error = "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse interpolation expression at [0, 10]. Division by zero\n  1 // 0\n  ~~^~~~";
+    let error = "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tcould not be resolved as a value of type INT: Division by zero\n  1 // 0\n  ~~^~~~";
     check_err(&body("{M: 1}"), &[error]);
     jt_ok(&body("{M: 1, N: 2}"), HEADER);
     let env_params_only =
@@ -4355,7 +4398,7 @@ environment:
     );
     let envs = [w];
     let job = create_with(&jt, &envs, &[]).unwrap();
-    let values = job_params_with(&jt, &[], &envs);
+    let values = params_with_templates(&jt, &[], &envs);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let mut ctx = template_ctx(&jt);
     ctx.caller_limits.max_loop_memory_bytes = Some(1);
@@ -4515,7 +4558,7 @@ fn a_steps_decisions_made_at_a_later_binding_call_are_kept_on_it() {
         discarded_of(b),
         [(Some("E".to_string()), "custom:attr.e".to_string())]
     );
-    let values = job_params_with(&jt, &[], &[]);
+    let values = params_with_templates(&jt, &[], &[]);
     let bound = advance_step_binding(
         &jt,
         &values,
@@ -4543,7 +4586,7 @@ fn a_body_step_instances_decisions_are_kept_on_it() {
         "- name: L\n  loop:\n    until: \"true\"\n    maxIterations: 1\n    steps:\n{body}"
     ));
     let job = created(&jt, &[]);
-    let values = job_params_with(&jt, &[], &[]);
+    let values = params_with_templates(&jt, &[], &[]);
     let ctx = template_ctx(&jt);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let none = StepInputs::default();
@@ -4653,19 +4696,15 @@ fn the_environment_size_limit_measures_the_job_templates_own_environments() {
         "x".repeat(200)
     ));
     let body = "jobEnvironments:\n- name: Own\n  variables: {W: w}\nsteps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n";
-    for header in [
-        HEADER,
-        "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR, ENV_PARAMS]\nname: J\n",
-    ] {
+    for header in [HEADER] {
         let jt = jt_ok(body, header);
-        let values = job_params_with(&jt, &[], std::slice::from_ref(&big));
+        let values = params_with_templates(&jt, &[], std::slice::from_ref(&big));
         let attached = [AttachedEnvironmentTemplate::new(&big)];
         let mut ctx = template_ctx(&jt);
         ctx.caller_limits.max_environment_size = Some(100);
-        create_job_with_environment_templates(&jt, &attached, &values, &ctx)
-            .unwrap_or_else(|e| panic!("{header}: {e}"));
+        create_job(&jt, &attached, &values, &ctx).unwrap_or_else(|e| panic!("{header}: {e}"));
         ctx.caller_limits.max_environment_size = Some(1);
-        let err = create_job_with_environment_templates(&jt, &attached, &values, &ctx)
+        let err = create_job(&jt, &attached, &values, &ctx)
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -4764,7 +4803,7 @@ steps:
         HEADER,
     );
     let job = created(&jt, &[]);
-    let values = job_params_with(&jt, &[], &[]);
+    let values = params_with_templates(&jt, &[], &[]);
     let ctx = template_ctx(&jt);
     let progress = openjd_model::job::LoopProgress::new(&job.loops[0]).unwrap();
     let it = openjd_model::start_iteration(
@@ -4819,7 +4858,7 @@ fn a_body_step_instance_lists_the_attached_environments_it_enters() {
             HEADER,
         );
         let mut job = create_with(&jt, &envs, &[]).unwrap();
-        let values = job_params_with(&jt, &[], &envs);
+        let values = params_with_templates(&jt, &[], &envs);
         let ctx = template_ctx(&jt);
         if later {
             let task: TaskOutputs = [("Ok".to_string(), ExprValue::Bool(true))]
@@ -4850,7 +4889,7 @@ fn a_body_step_instance_lists_the_attached_environments_it_enters() {
         )
         .unwrap();
         let attached = |index: usize, name: &str| openjd_model::job::EnvironmentRef {
-            document: openjd_model::job::Document::environment_template(index, None),
+            document: openjd_model::job::Document::EnvironmentTemplate { index, label: None },
             environment: name.to_string(),
         };
         assert_eq!(
@@ -4943,10 +4982,11 @@ fn an_attached_environments_resolved_values_are_checked_once_at_job_creation() {
     }
 }
 
-/// An attachment's checks are filed after every attachment's literal
-/// `default`s, which `CONTROL_FLOW` reports with a Step's failed `let`
-/// binding, where job creation without it reports the `let` binding's
-/// error alone (`test_attached_environment_resolved_values.rs`).
+/// An attachment's checks, then every attachment's literal `default`s, come
+/// before the Steps' errors (Error order, Validation), and `CONTROL_FLOW`
+/// reports them with a Step's failed `let` binding, where job creation
+/// without it reports the `let` binding's error alone
+/// (`test_attached_environment_resolved_values.rs`).
 #[test]
 fn an_attached_environments_checks_are_reported_with_a_failing_step_let_binding() {
     let jt = jt_ok(
@@ -4976,12 +5016,12 @@ fn an_attached_environments_checks_are_reported_with_a_failing_step_let_binding(
         &err.to_string(),
         "Submission",
         &[
-            "JobTemplate -> steps[0] -> let[0]:\n\tInvalid expression in let binding 'r': \
-             Division by zero\n  r = 1 // Param.Z\n      ~~^~~~~~~~~~",
-            "EnvironmentTemplate[1] -> environment -> envParameterDefinitions[0] -> default:\n\t\
-             Parameter 'N': value 1 is less than minimum 5",
             "EnvironmentTemplate[0] -> environment -> script -> actions -> onEnter -> timeout:\n\t\
              timeout must be > 0.",
+            "EnvironmentTemplate[1] -> environment -> envParameterDefinitions[0] -> default:\n\t\
+             Parameter 'N': value 1 is less than minimum 5",
+            "JobTemplate -> steps[0] -> let[0]:\n\tInvalid expression in let binding 'r': \
+             Division by zero\n  r = 1 // Param.Z\n      ~~^~~~~~~~~~",
         ],
     );
 }

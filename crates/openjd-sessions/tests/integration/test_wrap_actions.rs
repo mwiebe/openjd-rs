@@ -245,7 +245,13 @@ async fn wrap_env_enter_intercepts_inner_on_enter() {
         None,
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -257,7 +263,13 @@ async fn wrap_env_enter_intercepts_inner_on_enter() {
         None,
     );
     session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -303,7 +315,13 @@ async fn wrap_env_enter_does_not_wrap_outer_env_itself() {
         None,
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -345,7 +363,13 @@ async fn wrap_env_exit_intercepts_inner_on_exit() {
         Some(wrap_env_exit),
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -356,7 +380,13 @@ async fn wrap_env_exit_intercepts_inner_on_exit() {
         Some(action_with_command("sh", vec!["-c", &inner_exit_cmd])),
     );
     let inner_id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -424,7 +454,13 @@ async fn full_cycle_wraps_every_inner_action() {
         Some(wrap_env_exit),
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -441,7 +477,13 @@ async fn full_cycle_wraps_every_inner_action() {
         )),
     );
     let id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -535,7 +577,13 @@ async fn wrapped_action_visible_in_wrap_env_enter_and_wrap_env_exit() {
         Some(wrap_env_exit),
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -548,7 +596,13 @@ async fn wrapped_action_visible_in_wrap_env_enter_and_wrap_env_exit() {
         Some(action_with_command("inner-exit-cmd", vec![])),
     );
     let id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     session
@@ -839,7 +893,13 @@ async fn wrap_env_enter_notify_period_defaults_to_30_when_env_omits_period() {
     let inner_env = plain_env("InnerEnv", Some(inner_on_enter), None);
 
     session
-        .enter_environment(&inner_env, &inner_env.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner_env,
+            &inner_env.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -890,7 +950,13 @@ async fn entering_second_wrap_env_rejected_and_session_stays_usable() {
         Some(wrap_task("[a-exit]")),
     );
     let a_id = session
-        .enter_environment(&wrap_a, &wrap_a.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &wrap_a,
+            &wrap_a.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -902,7 +968,13 @@ async fn entering_second_wrap_env_rejected_and_session_stays_usable() {
         Some(wrap_task("[b-exit]")),
     );
     let err = session
-        .enter_environment(&wrap_b, &wrap_b.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &wrap_b,
+            &wrap_b.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .expect_err("entering a second wrap-defining environment must be rejected");
     let msg = err.to_string();
@@ -1053,7 +1125,13 @@ async fn wrap_env_argument_symtab_params_available_in_wrap_hooks() {
     );
 
     session
-        .enter_environment(&env, &prefix_symtab("FROM_ENV_PARAM"), None, None, &Default::default())
+        .enter_environment(
+            &env,
+            &prefix_symtab("FROM_ENV_PARAM"),
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1093,7 +1171,13 @@ async fn wrap_env_argument_symtab_takes_precedence_over_the_field() {
     env.resolved_symtab = prefix_symtab("FROM_THE_FIELD");
 
     session
-        .enter_environment(&env, &prefix_symtab("FROM_THE_ARGUMENT"), None, None, &Default::default())
+        .enter_environment(
+            &env,
+            &prefix_symtab("FROM_THE_ARGUMENT"),
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1265,7 +1349,13 @@ async fn wrapped_action_environment_includes_variables_map_and_openjd_env() {
         None,
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1280,7 +1370,13 @@ async fn wrapped_action_environment_includes_variables_map_and_openjd_env() {
     );
     inner.variables = Some(fs_map(&[("STATIC_VAR", "hello")]));
     session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1346,7 +1442,13 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
         None,
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1361,7 +1463,13 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
     );
     inner.variables = Some(fs_map(&[("STATIC_SECRET", "static_canary")]));
     let inner_id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -1698,7 +1806,13 @@ async fn env_file_resolves_in_wrap_env_enter_and_exit() {
         Some(action_with_command("true", vec![])),
     );
     let inner_id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     // Exit the inner env so onWrapEnvExit fires
@@ -2273,7 +2387,13 @@ async fn wrap_env_file_same_name_inner_shadows_correctly() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -2312,7 +2432,13 @@ async fn wrap_env_file_same_name_inner_shadows_correctly() {
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -2370,7 +2496,13 @@ async fn wrap_env_file_different_name_inner_cannot_reference_wrapper_file() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -2401,7 +2533,13 @@ async fn wrap_env_file_different_name_inner_cannot_reference_wrapper_file() {
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     let result = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await;
     assert!(
         result.is_err(),
@@ -2458,7 +2596,13 @@ async fn wrap_env_file_eviction_on_exit_gives_fresh_path() {
     // First enter + task → record path. Use a stable identifier so both
     // enters share the same cache key — without this, the test is vacuous.
     let env_id = session
-        .enter_environment(&env, &env.resolved_symtab, Some("env-1"), None, &Default::default())
+        .enter_environment(
+            &env,
+            &env.resolved_symtab,
+            Some("env-1"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let task_cmd = format!("echo first >> '{}'", trace.display());
@@ -2484,7 +2628,13 @@ async fn wrap_env_file_eviction_on_exit_gives_fresh_path() {
     // Re-enter the same wrap env with the same identifier → new allocation
     // because exit evicted the cached paths.
     let env_id2 = session
-        .enter_environment(&env, &env.resolved_symtab, Some("env-1"), None, &Default::default())
+        .enter_environment(
+            &env,
+            &env.resolved_symtab,
+            Some("env-1"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     // The returned ids must be equal — proving the same cache key was used.
@@ -2643,7 +2793,13 @@ async fn wrap_env_file_does_not_leak_into_wrapped_step_scope() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -2710,7 +2866,13 @@ async fn wrap_env_file_does_not_leak_into_wrapped_inner_exit_scope() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -2739,7 +2901,13 @@ async fn wrap_env_file_does_not_leak_into_wrapped_inner_exit_scope() {
         resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     let inner_id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
@@ -2779,7 +2947,13 @@ async fn wrap_env_exit_seeding_failure_skips_the_hook() {
         Some(action_with_command("rm", vec![&m])),
     );
     let outer_id = session
-        .enter_environment(&outer, &outer.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &outer,
+            &outer.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let inner = plain_env(
@@ -2788,7 +2962,13 @@ async fn wrap_env_exit_seeding_failure_skips_the_hook() {
         Some(action_with_command("echo", vec!["{{Param.Missing}}"])),
     );
     let inner_id = session
-        .enter_environment(&inner, &inner.resolved_symtab, None, None, &Default::default())
+        .enter_environment(
+            &inner,
+            &inner.resolved_symtab,
+            None,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert!(

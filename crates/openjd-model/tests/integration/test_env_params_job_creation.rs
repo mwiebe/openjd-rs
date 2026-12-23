@@ -1590,7 +1590,7 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#,
                 |jt| {
-                    let deps = jt.steps[0].dependencies.as_mut().unwrap();
+                    let deps = jt.steps[0].as_step_mut().unwrap().dependencies.as_mut().unwrap();
                     let map = &mut deps[0].parameters.as_mut().unwrap().0;
                     map.insert(
                         "L".to_string(),

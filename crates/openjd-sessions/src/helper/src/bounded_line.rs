@@ -79,15 +79,28 @@ impl BoundedLine {
         self.cut
     }
 
-    /// Whether the line's kept bytes still hold its CRLF terminator's `\r`
-    /// if it has one: `false` when that `\r` came right after the cap and
-    /// was dropped, so a reader that strips a trailing `\r` from a line that
-    /// was not cut must not strip another.
-    pub fn may_end_with_terminator_cr(&self) -> bool {
-        !self.cr_past_cap
+    /// The line's text bytes, ready to decode, by the rule both readers
+    /// finish a line with: a line that was not cut loses a trailing `\r`
+    /// (its CRLF terminator's, unless that came right after the cap and was
+    /// dropped already); a cut line keeps a `\r` at the cut, which is not
+    /// its end, and loses a UTF-8 character the cut split
+    /// ([`utf8_complete_prefix_len`]), so a line of valid UTF-8 decodes to
+    /// the text the whole line's first `MAX_LINE_BYTES` give on a character
+    /// boundary, without a `\xNN` escape for the part kept.
+    pub fn text_bytes(&self) -> &[u8] {
+        let bytes = &self.bytes;
+        if self.cut {
+            &bytes[..utf8_complete_prefix_len(bytes)]
+        } else if self.cr_past_cap {
+            bytes
+        } else {
+            bytes.strip_suffix(b"\r").unwrap_or(bytes)
+        }
     }
 
-    /// The line's kept bytes, at most `MAX_LINE_BYTES`.
+    /// The line's kept bytes, at most `MAX_LINE_BYTES`, before
+    /// [`text_bytes`](Self::text_bytes)' rule; for tests that bound them.
+    #[cfg(test)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -104,6 +117,29 @@ impl BoundedLine {
     pub fn capacity(&self) -> usize {
         self.bytes.capacity()
     }
+}
+
+/// The length of `bytes` without a UTF-8 character it ends partway through:
+/// a lead byte at most three bytes from the end, followed only by
+/// continuation bytes and fewer of them than it needs. Bytes that are not
+/// valid UTF-8 for any other reason are kept, for `decode_backslashreplace`
+/// to escape.
+pub fn utf8_complete_prefix_len(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let byte = bytes[len - back];
+        if byte & 0xC0 == 0x80 {
+            continue; // a continuation byte: keep looking for its lead byte
+        }
+        let needed = match byte {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return len,
+        };
+        return if back < needed { len - back } else { len };
+    }
+    len
 }
 
 #[cfg(test)]
@@ -209,8 +245,46 @@ mod tests {
         line.append(b"\r");
         line.append(b"");
         assert!(!line.is_cut());
-        assert!(!line.may_end_with_terminator_cr());
+        assert_eq!(line.text_bytes().len(), MAX_LINE_BYTES);
+        // Without the dropped `\r`, the line's own trailing `\r` is its
+        // terminator's.
         line.clear();
-        assert!(line.may_end_with_terminator_cr());
+        line.append(b"a\r");
+        assert_eq!(line.text_bytes(), b"a");
+    }
+
+    /// A cut that splits a UTF-8 character drops the part kept, so the line
+    /// decodes as `truncate_line` cuts the whole line; other bytes that are
+    /// not valid UTF-8 stay, to be escaped.
+    #[test]
+    fn utf8_complete_prefix_len_drops_only_a_split_character() {
+        assert_eq!(utf8_complete_prefix_len(b"ab"), 2);
+        assert_eq!(utf8_complete_prefix_len(b""), 0);
+        // "€" is E2 82 AC.
+        assert_eq!(utf8_complete_prefix_len(b"a\xe2"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xe2\x82"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xe2\x82\xac"), 4);
+        // "😀" is F0 9F 98 80.
+        assert_eq!(utf8_complete_prefix_len(b"a\xf0\x9f\x98"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc3"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc3\xa9"), 3);
+        // The edges of each lead-byte range.
+        assert_eq!(utf8_complete_prefix_len(b"a\xc2"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xdf"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xe0"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xef\xbf"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xf4\x8f\xbf"), 1);
+        // An overlong E0 80 and a surrogate ED A0 can never be valid, but the
+        // test is on the kept bytes alone, so they are dropped too.
+        assert_eq!(utf8_complete_prefix_len(b"a\xe0\x80"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xed\xa0"), 1);
+        // Not the start of a character: kept for decode_backslashreplace.
+        assert_eq!(utf8_complete_prefix_len(b"a\x97"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xff"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc0"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc1"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xf5"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xf7\x80"), 3);
+        assert_eq!(utf8_complete_prefix_len(b"\x82\x82\x82\x82"), 4);
     }
 }
