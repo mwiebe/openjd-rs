@@ -5332,6 +5332,11 @@ mod control_flow_catch;
 #[path = "cli_tests/control_flow_strands.rs"]
 mod control_flow_strands;
 
+/// `CONTROL_FLOW` Step Environments that read their Step's bound inputs
+/// end to end; see the module.
+#[path = "cli_tests/control_flow_step_environments.rs"]
+mod control_flow_step_environments;
+
 /// Every YAML document the CLI reads goes through openjd-model's YAML parser
 /// (specs/model/parsing.md, "Pass 1: Raw Parsing"): it takes an anchor
 /// aliased any number of times in job and environment templates for
