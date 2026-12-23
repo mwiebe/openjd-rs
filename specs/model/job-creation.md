@@ -479,13 +479,14 @@ requirements](#step-8-combined-host-requirements)).
 Environment its own `job::Environment::resolved_symtab`, which a Session enters it with
 (`specs/sessions/session.md` § Enter). A `CONTROL_FLOW` Job skips step 9 (step 11 replaces
 it), so each of its Step Environments' own tables is empty. Every symbol a Step Environment
-reads is in its Step's `resolved_symtab` instead: the `Param.*`, `RawParam.*`, `Step.Name`
-and step `let` values written when the Step is bound (`bind_step`), the `Steps.*` values
+reads is in its Step's `resolved_symtab` instead: the job-scope and Step-scope symbols
+(`Param.*`, `RawParam.*`, `Job.Name`, `Job.EnvNames`, `Step.Name` and step `let` values)
+written when the Step is bound (`bind_step`), the `Steps.*` values
 written later (`attach_step_inputs`), and a body Step instance's `Loop.*` and `RawLoop.*`
 values, with the Step's `path_inputs`. `openjd run` enters a `CONTROL_FLOW` Step Environment
 with the Step's table and `path_inputs` (`specs/cli/run.md` § Environments). A scheduler that
-enters every Step Environment with its own table, as the Session API describes, would see
-every symbol the Step Environment reads undefined. This is a known difference of the
+enters every Step Environment with its own table, as it does for a Job without
+`CONTROL_FLOW`, would see every symbol the Step Environment reads undefined. This is a known difference of the
 prototype until job creation and binding write each Step Environment's own table.
 
 #### Resolved-value checks on carried-forward fields

@@ -23,8 +23,10 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
 2. `Session::with_config(config)?` to create the session.
 3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …, &EnvironmentOptions { origin, path_inputs }).await?`,
    where `resolved_symtab` is the Environment's full symbol table: for an Environment of a
-   Job from `create_job`, its own `resolved_symtab`. The session builds no job-scope symbol
-   from its job parameter values.
+   Job from `create_job`, its own `resolved_symtab`, except for a Step Environment of a
+   `CONTROL_FLOW` Job, whose own table is empty: pass its Step's `resolved_symtab` and
+   `path_inputs` (see [session.md § Enter](session.md#enter)). The session builds no
+   job-scope symbol from its job parameter values.
    With `ENV_PARAMS`, enter only the Job Environments the Step enters
    (`job::Job::entered_job_environments`, in that order; for a Job from `create_job`, the
    `job_environments` entries for which `job::Step::enters_job_environment` holds, in Job

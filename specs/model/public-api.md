@@ -1596,7 +1596,9 @@ pub struct job::Environment {
     pub variables: Option<HashMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references,
     /// which job creation writes for every Environment, a Step Environment's
-    /// from its Step's scope. Serde: required, a JSON array.
+    /// from its Step's scope, except in a CONTROL_FLOW Job, whose Step
+    /// Environments' tables are empty (their symbols are in the Step's; see
+    /// job-creation.md § create_job). Serde: required, a JSON array.
     pub resolved_symtab: SerializedSymbolTable,
 }
 
@@ -2574,7 +2576,7 @@ pub struct CallerLimits {
     pub max_step_script_size: Option<usize>,
     /// JSON-encoded size of each `job::Environment` of the created Job,
     /// its `resolved_symtab` included (for a Step Environment, the
-    /// Step-scope symbols it references).
+    /// Step-scope symbols it references; with CONTROL_FLOW, an empty table).
     pub max_environment_size: Option<usize>,
     pub max_template_size: Option<usize>,
     /// Cap on any resolved string destined for a process argument: the
