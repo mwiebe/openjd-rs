@@ -588,8 +588,8 @@ things do:
 
 - the banner of each new Service Session: `Starting Service: Detector (placement:
   WITH_CONSUMERS)` (`placement_suffix`; an `ANY_HOST` Service's banner names no placement);
-- the line that follows its endpoints line when either side is wrapped (rule 5 below,
-  `loopback_under_wrapper`).
+- the line that follows its endpoints line when a wrapping Environment may be entered on either
+  side (rule 5 below, `loopback_under_wrapper`).
 
 How Jobs Are Run "Services placed with their consumers" (its items 1 to 8, with RFC 0009's
 lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for each:
@@ -619,13 +619,22 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
    for an `ANY_HOST` Service, which a wrapper with host networking reaches and one with a network
    namespace of its own does not. This is a difference from item 3. It logs one line, after the
    endpoints line of each new Service Session, naming the Service and each wrapping Environment
-   that its Service Session enters, or that the Sessions of a Step of its scope that the run runs
-   enter (a Job Environment the Step enters, or one of its Step Environments, named `'X' of Step
-   S`), at most ten per side and the rest counted:
-   `Service 'Detector' (scope: Step Render): its connectAddress is this host's loopback address, as
-   for an ANY_HOST Service, although a wrapping Environment is entered: the Sessions of its Steps
-   enter 'Sandbox' of Step Render. A wrapper that runs actions in a network namespace of their own
-   does not reach it.`
+   that may be entered on the consumers' side or its own, in three lists, each of at most ten
+   names with the rest counted:
+   1. the Job Environments its own Service Session enters, `'X'` (with ` (from <document>)` for
+      an attached one);
+   2. the Environments the Task Sessions of the Steps of its scope that the run selects enter: the
+      Job Environments each Step enters, named as in list 1, and its Step Environments, `'X' of
+      Step S`;
+   3. the Job Environments that the Service Sessions of the Services that depend on it enter
+      (item 8's dependents), `'X' of Service D`.
+
+   The lists are decided when the run registers its Services, before any Step runs, so a Step
+   that the run selects but does not reach, because an earlier one failed, is still counted. For
+   example: `Service 'Detector' (scope: Step Render): its connectAddress is this host's loopback
+   address, as for an ANY_HOST Service, although a wrapping Environment may be entered: the
+   Sessions of the Steps of its scope enter 'Sandbox' of Step Render. A wrapper that runs actions
+   in a network namespace of their own does not reach it.`
 6. **Item 4: a `KEEP` host instance may end early when its host gets no more Tasks of the
    scope.** Nothing to change: whether the scope has work is judged over the whole scope, and on
    one host "this host gets no more Tasks of the scope" is the scope completing, when
@@ -1516,10 +1525,10 @@ directory`, `onRun launched`, `is READY`, `onRun (launch N) …`, `Relaunching �
 do not. The lines: endpoints
 (`Service 'Cache' (scope: every Step) endpoints: main -> 127.0.0.1:41235`; a UDP port's
 address is suffixed `/udp` — `ingest -> 127.0.0.1:50780/udp` — and a TCP port's is
-unsuffixed), for a `WITH_CONSUMERS` Service whose Service Session or Steps enter a
-wrapping Environment the line that says its `connectAddress` is loopback all the same (`Service
+unsuffixed), for a `WITH_CONSUMERS` Service a wrapping Environment may be entered for, on
+either side, the line that says its `connectAddress` is loopback all the same (`Service
 'Detector' (scope: Step Render): its connectAddress is this host's loopback address, …`, rule 5
-of "Services placed with their consumers"), the Job Environments the Service Session enters
+of "Services placed with their consumers", which names each wrapping Environment), the Job Environments the Service Session enters
 (`Service 'Cache' Session enters Job Environment(s): Shared, Conda`, or `Service 'Cache'
 Session enters no Job Environment`; Template Schemas §4 item 8), `working directory: <path>` (the
 Service Session's, printed as soon as it is allocated — the only place the path appears unless
@@ -1633,8 +1642,9 @@ becomes `Service '<name>' (scope: <scope>) failed: <reason>`), and as `failed_se
 `Session ended with errors.` The exit code is 1.
 
 **Before any Service starts**, the Services the selection may start (`services_that_may_start`:
-see [Services placed with their consumers](#services-placed-with-their-consumers-colocated_service);
-a Service none of whose selected Steps runs a Task is not one) are checked for two
+one whose scope is every Step, or holds a selected Step, when a selected Step in its scope runs a
+Task, the rule the readiness gate follows; a Service none of whose selected Steps runs a Task is
+not one) are checked for two
 that pin the same `(protocol, port)` number (`PortAllocator::reserve_requested`, through
 `ServiceManager::reserve_requested_ports`):
 template validation accepts the template (the two could be placed on different hosts),

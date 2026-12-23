@@ -132,13 +132,14 @@ Currently implements `2023-09` with extensions:
   table. See [template-types.md](template-types.md),
   [validation.md](validation.md#pass-13-env_daemon-rfc-0014), and
   [job-creation.md](job-creation.md).
-- `COLOCATED_SERVICE` (RFC 0014, unreleased) — decode, template validation and job creation; no
-  runtime. The schema: `placement` on `<Service>` (`ServicePlacement`, `ANY_HOST` or
-  `WITH_CONSUMERS`), kept on `job::Service::placement`. Template validation: the `SERVICE`
-  prerequisite, the gating of `placement`, and Template Schemas §9.10 constraints 1 and 3 (pass
-  14). Job creation checks constraint 1 over the combined Job (constraint 2) and the combined
-  attribute check of §9.10, and `check_environment_templates` makes the first with what is
-  certain before the values are known. `openjd run` runs a `WITH_CONSUMERS`
-  Service as the one instance on its one host (see
-  [run.md](../cli/run.md#services-placed-with-their-consumers-colocated_service)). See [validation.md](validation.md#pass-14-colocated_service-rfc-0014) and
+- `COLOCATED_SERVICE` (RFC 0014, unreleased) — decode, template validation and job creation;
+  openjd-model has no runtime for it. The schema: `placement` on `<Service>`
+  (`ServicePlacement`, `ANY_HOST` or `WITH_CONSUMERS`), kept on `job::Service::placement`.
+  Template validation: the `SERVICE` prerequisite, the gating of `placement`, and Template
+  Schemas §9.10 constraints 1 and 3 (pass 14). Job creation checks constraint 1 over the
+  combined Job (constraint 2) and the combined attribute check of §9.10, and
+  `check_environment_templates` makes the first with what is certain before the values are
+  known. `openjd run` runs a `WITH_CONSUMERS` Service as the one instance on its one host (see
+  [run.md](../cli/run.md#services-placed-with-their-consumers-colocated_service)). See
+  [validation.md](validation.md#pass-14-colocated_service-rfc-0014) and
   [job-creation.md](job-creation.md#placement-colocated_service).

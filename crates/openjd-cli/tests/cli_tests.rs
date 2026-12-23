@@ -15616,7 +15616,7 @@ mod colocated_service {
     }
 
     // ------------------------------------------------------------------
-    // The templates that `openjd run` refused before it ran this placement.
+    // Services the run starts, or does not, and how each is named.
     // ------------------------------------------------------------------
 
     /// A `WITH_CONSUMERS` Service runs for the Step that lists it, after
@@ -16436,6 +16436,17 @@ steps:
     // placed with their consumers" item 3).
     // ------------------------------------------------------------------
 
+    /// The loopback line of Service `name` with scope text `scope`, whose
+    /// lists of wrapping Environments read `lists`, to its end of line.
+    fn loopback_line(name: &str, scope: &str, lists: &str) -> String {
+        format!(
+            "\tService '{name}' (scope: {scope}): its connectAddress is this host's loopback \
+             address, as for an ANY_HOST Service, although a wrapping Environment may be \
+             entered: {lists}. A wrapper that runs actions in a network namespace of their own \
+             does not reach it.\n"
+        )
+    }
+
     /// The `onWrap*` hook `name`, which runs the wrapped action.
     fn forwarding_hook(name: &str) -> String {
         format!(
@@ -16487,12 +16498,12 @@ steps:
         );
         let (code, stdout, stderr) = run_job(&yaml, &[]);
         assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-        let line = "\tService 'Detector' (scope: Step Render): its connectAddress is this host's \
-                    loopback address, as for an ANY_HOST Service, although a wrapping Environment \
-                    is entered: the Sessions of its Steps enter 'Sandbox' of Step Render. A \
-                    wrapper that runs actions in a network namespace of their own does not reach \
-                    it.\n";
-        assert_eq!(stdout.matches(line).count(), 1, "stdout: {stdout}");
+        let line = &loopback_line(
+            "Detector",
+            "Step Render",
+            "the Sessions of the Steps of its scope enter 'Sandbox' of Step Render",
+        );
+        assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
         assert!(
             offset(
                 &stdout,
@@ -16551,15 +16562,108 @@ steps:
         );
         let (code, stdout, stderr) = run_job(&yaml, &[]);
         assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-        let line = "\tService 'Detector' (scope: Steps A, B): its connectAddress is this host's \
-                    loopback address, as for an ANY_HOST Service, although a wrapping Environment \
-                    is entered: the Sessions of its Steps enter 'Shell'. A wrapper that runs \
-                    actions in a network namespace of their own does not reach it.\n";
-        assert_eq!(stdout.matches(line).count(), 1, "stdout: {stdout}");
+        let line = &loopback_line(
+            "Detector",
+            "Steps A, B",
+            "the Sessions of the Steps of its scope enter 'Shell'",
+        );
+        assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
         assert!(
             stdout.contains("\tA Ran\n")
                 && stdout.contains("\tB Ran\n")
                 && stdout.contains("\tOther Ran\n"),
+            "stdout: {stdout}"
+        );
+    }
+
+    /// All three lists, with an attached wrapper: an attached `ON_REQUEST`
+    /// Environment `Box` with every wrap hook is requested by Detector's own
+    /// Service Session, by Step Render, and by Up, a `WITH_CONSUMERS`
+    /// Service that depends on Detector. Up reaches Detector from inside
+    /// `Box`. Detector's line names `Box` with its document on each side,
+    /// the dependent's as `of Service Up`.
+    #[test]
+    fn the_line_names_the_service_s_steps_and_its_dependents_wrappers_with_their_documents() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let hooks: String = [
+            "onWrapEnvEnter",
+            "onWrapEnvExit",
+            "onWrapTaskRun",
+            "onWrapServiceEnter",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+            "onWrapServiceExit",
+        ]
+        .iter()
+        .map(|h| forwarding_hook(h).replace("        ", "      "))
+        .collect();
+        let env = write(
+            &dir,
+            "box.yaml",
+            &format!(
+                "specificationVersion: environment-2023-09\n\
+                 extensions: [SERVICE, WRAP_ACTIONS, ENV_PARAMS, EXPR]\n\
+                 environment:\n  name: Box\n  activation: ON_REQUEST\n  script:\n    actions:\n{}",
+                hooks
+                    .replace("\n      ", "\n        ")
+                    .replacen("      on", "        on", 1)
+            ),
+        );
+        let yaml = format!(
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+services:
+- name: Detector
+  placement: WITH_CONSUMERS
+  dependencies: [{{ environment: Box }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{serve}"] }} }} }}
+- name: Up
+  placement: WITH_CONSUMERS
+  dependencies: [{{ service: Detector }}, {{ environment: Box }}]
+  ports: [{{ name: main }}]
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "{fetch}; print('Up got ' + r, flush=True); print('openjd_service_ready: up', flush=True); import time; time.sleep(600)"] }} }} }}
+steps:
+- name: Render
+  dependencies: [{{ service: Up }}, {{ environment: Box }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('Render Ran')"] }} }} }}
+"#,
+            serve = serve(
+                &svc("Detector", "bindAddress"),
+                &svc("Detector", "port"),
+                "detector says hi"
+            ),
+            fetch = fetch(
+                "r",
+                &svc("Detector", "connectAddress"),
+                &svc("Detector", "port")
+            ),
+        );
+        let template = write(&dir, "job.yaml", &yaml);
+        let (code, stdout, stderr) = run_cli(&["run", &template, "--environment", &env]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        let boxed = format!("'Box' (from {env})");
+        let detector = loopback_line(
+            "Detector",
+            "Step Render",
+            &format!(
+                "its Service Session enters {boxed}; the Sessions of the Steps of its scope \
+                 enter {boxed}; the Service Sessions of the Services that depend on it enter \
+                 {boxed} of Service Up"
+            ),
+        );
+        assert_eq!(
+            stdout.matches(detector.as_str()).count(),
+            1,
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("\t[Service Up] Up got detector says hi\n")
+                && stdout.contains("onWrapServiceRun wraps")
+                && stdout.contains("\tRender Ran\n"),
             "stdout: {stdout}"
         );
     }
@@ -16606,11 +16710,12 @@ steps:
         };
         let (code, stdout, stderr) = run_job(&template("WITH_CONSUMERS"), &[]);
         assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-        let line = "\tService 'Detector' (scope: Step Render): its connectAddress is this host's \
-                    loopback address, as for an ANY_HOST Service, although a wrapping Environment \
-                    is entered: its Service Session enters 'Box'. A wrapper that runs actions in \
-                    a network namespace of their own does not reach it.\n";
-        assert_eq!(stdout.matches(line).count(), 1, "stdout: {stdout}");
+        let line = &loopback_line(
+            "Detector",
+            "Step Render",
+            "its Service Session enters 'Box'",
+        );
+        assert_eq!(stdout.matches(line.as_str()).count(), 1, "stdout: {stdout}");
         assert!(
             stdout.contains("onWrapServiceRun wraps") && stdout.contains("\tRender Ran\n"),
             "stdout: {stdout}"
