@@ -1225,7 +1225,11 @@ fn run_time_resolution(
         environment_parameter_entry
     );
     for task in tasks {
-        let mut st = match session.build_symbol_table(Some(task), &step.resolved_symtab) {
+        let mut st = match session.build_symbol_table(
+            Some(task),
+            &step.resolved_symtab,
+            &step.path_inputs,
+        ) {
             Ok(st) => st,
             Err(e) => {
                 oracle!(

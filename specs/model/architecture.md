@@ -22,6 +22,11 @@ src/
 ├── error.rs                  # ModelError, ValidationErrors, PathElement
 ├── types.rs                  # Shared types: ValidationContext, parameter types, limits, rules
 ├── capabilities.rs           # Standard capability constants and validation functions
+├── outputs/                  # CONTROL_FLOW output values (no I/O)
+│   ├── mod.rs                # OutputError, OutputErrorKind, MIN_OUTPUT_BYTES_LIMIT
+│   ├── directive.rs          # parse_output_directive, OutputDirective
+│   ├── convert.rs            # JSON → typed ExprValue (private)
+│   └── collector.rs          # OutputCollector
 ├── template/                 # Unresolved template types (phase 1)
 │   ├── mod.rs
 │   ├── parse.rs              # YAML/JSON decoding, version dispatch
@@ -31,9 +36,11 @@ src/
 │   ├── expr_parameters.rs    # EXPR extension parameter types (§2.9-2.16)
 │   ├── task_parameters.rs    # Task parameter definitions (§3.4)
 │   ├── step.rs               # StepTemplate, StepDependency, SimpleAction (§3)
+│   ├── output_variables.rs   # OutputVariableDefinition, JobOutputDefinition, LoopVariableDefinition, LoopOutputVariableDefinition (CONTROL_FLOW)
+│   ├── step_loop.rs          # StepEntry, StepLoop, LoopDefinition, StepTemplateRef (CONTROL_FLOW, RFC 0013)
 │   ├── environment.rs        # Environment, EnvironmentActivation, EmbeddedFile (§4, §6)
 │   ├── env_parameters.rs     # EnvironmentParameterDefinition / Value (§4.5, ENV_PARAMS)
-│   ├── expr_field.rs         # ExprField and the expression-field checker (§7.6)
+│   ├── expr_field.rs         # ExprField and the expression-field checker (§7.6), for every enableIf and a loop's while and until
 │   ├── actions.rs            # Action, CancelationMode (§5)
 │   ├── host_requirements.rs  # HostRequirements (§3.3)
 │   ├── numeric_format_string.rs # Number-or-format-string fields (timeout, notifyPeriodInSeconds, amount min/max)
@@ -56,10 +63,17 @@ src/
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating
 │       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's `jobEnvironments` entry index
+│       ├── control_flow.rs   # Pass 12: CONTROL_FLOW gating, prerequisites, and structure
+│       ├── steps_scope.rs    # CONTROL_FLOW Steps.* and Loop.* seeding and reference checks (pass 8, create_job)
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
     ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
+    ├── output_variable.rs    # OutputVariable, OutputConstraints, StepBinding, PendingBinding, GroupState, PathInput
+    ├── binding.rs            # CONTROL_FLOW StepInputs, ProducerState, BindingError, BindingReport, Step::tasks_known
+    ├── job_output.rs         # CONTROL_FLOW JobOutput, JobOutputValue
+    ├── step_loop.rs          # CONTROL_FLOW (RFC 0013) Loop, LoopBinding, LoopProgress, LoopIteration, BoundaryOutcome, LoopError
+    ├── chunk_task_index.rs   # CONTROL_FLOW ChunkTaskIndex: per-Task indices of an Action's Tasks
     ├── create_job/           # Job creation pipeline
     │   ├── mod.rs            # create_job() entry point
     │   ├── environment_templates.rs # Attached Environment Templates (§7.4), entry name resolution, check_environment_templates (ENV_PARAMS)
@@ -69,6 +83,9 @@ src/
     │   ├── statuses.rs       # Each Step's Environment statuses and values, the single-layer rule
     │   ├── host_requirements.rs # Host requirement resolution
     │   ├── staged.rs         # Job-creation errors filed by §7.4.1 step, Step and position
+    │   ├── binding.rs        # CONTROL_FLOW progressive step input binding: group inputs, the core, advance_step_binding, attach_step_inputs
+    │   ├── job_outputs.rs    # CONTROL_FLOW job output evaluation: at creation, job_output_inputs, evaluate_job_output
+    │   ├── loops.rs          # CONTROL_FLOW (RFC 0013) loop binding, iterations, the iteration boundary
     │   └── ranges.rs         # Range expression evaluation
     ├── step_param_space.rs   # Lazy parameter space iteration
     └── step_dependency_graph.rs # Step dependency graph
@@ -80,34 +97,50 @@ The crate re-exports a curated public API from `lib.rs`:
 
 **Functions:**
 - `decode_job_template`, `decode_environment_template`, `decode_template` — Template parsing
+- `decode_job_template_with_warnings` — `decode_job_template`, also returning template
+  validation's warnings (RFC 0011's null-discard warning)
 - `create_job` — Full job instantiation pipeline, with any attached Environment Templates
 - `check_environment_templates`, `known_environment_statuses` — The checks of job creation that
   need no Job Parameter values, and the Environment statuses known before the Job is created
+- `advance_step_binding`, `attach_step_inputs`, `step_group_inputs` — `CONTROL_FLOW` step
+  input binding after job creation
+- `job_output_inputs`, `evaluate_job_output` — `CONTROL_FLOW` job output evaluation after job creation
+- `advance_loop_binding`, `start_iteration`, `advance_body_step_binding`,
+  `evaluate_iteration_boundary`, `end_without_iterations`, `loop_inputs` — `CONTROL_FLOW`
+  loops (RFC 0013) after job creation
 - `preprocess_job_parameters` — Parameter validation and coercion
 - `merge_job_parameter_definitions` — Cross-template parameter merging
 - `build_symbol_table` — Symbol table construction from parameter values
-- `convert_environment` — Template environment to resolved environment
+- `convert_environment`, `convert_environment_with_symtab` — Template environment to resolved environment
 - `evaluate_let_bindings` — Let binding expression evaluation
 
 **Types:**
 - `DecodedTemplate`, `DocumentType` — Parse output types
 - `StepParameterSpaceIterator` — Lazy parameter space iteration
 - `StepDependencyGraph` — Step dependency graph
-- `TaskParameterDefinition` — Task parameter definition (from template module)
+- `ChunkTaskIndex` — a chunked Step's Tasks by `CHUNK[INT]` value (`CONTROL_FLOW` output
+  placement)
 - `MergedParameterDefinition` — Merged parameter from multiple templates
 - `PathParameterOptions` — Options for PATH parameter resolution
 - `AttachedEnvironmentTemplate` — An Environment Template attached to a submission, with its label
-- `SubmissionWarning` — A condition of a submission that `check_environment_templates` warns of
+- `SubmissionWarning` — A condition of a submission that `check_environment_templates` warns of,
+  and the type of template validation's warnings, from `decode_job_template_with_warnings`
 - `FormatString`, `SymbolTable` — Re-exported from `openjd-expr`
 - `format_string`, `symbol_table` — Modules re-exported wholesale from `openjd-expr`
-- From `types` module: `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,
+- From `types` module: `CallerLimits`, `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,
   `JobParameterInputValues`, `JobParameterType`, `JobParameterValue`, `JobParameterValues`,
-  `KnownExtension`, `ObjectType`, `SpecificationRevision`, `TaskParameterSet`,
+  `ModelExtension`, `ObjectType`, `OutputCollectMode`, `SpecificationRevision`, `TaskParameterSet`,
   `TaskParameterType`, `TaskParameterValue`, `TemplateSpecificationVersion`,
-  `ValidationContext`
+  `ModelProfile`, `ValidationContext`
 
 **Error types:**
 - `ModelError` — Primary error enum
+- `ValidationErrors`, `ValidationError`, `PathElement`, `ErrorDetail`, `DiagnosticSpan` — Structured validation errors
+
+Template types such as `TaskParameterDefinition` are reached through the `template`
+module (`openjd_model::template::TaskParameterDefinition`), not the crate root.
+Likewise the `CONTROL_FLOW` output types (`OutputCollector`, `parse_output_directive`,
+`OutputError`, ...) are reached through the `outputs` module; see [outputs.md](outputs.md).
 
 ## Key Dependencies
 

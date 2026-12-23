@@ -75,6 +75,8 @@ mod test_range_expr;
 mod test_range_expr_canonical;
 #[path = "integration/test_regex_equivalence.rs"]
 mod test_regex_equivalence;
+#[path = "integration/test_refused_symbol.rs"]
+mod test_refused_symbol;
 #[path = "integration/test_regex_validation.rs"]
 mod test_regex_validation;
 #[path = "integration/test_repr_pwsh_roundtrip.rs"]
@@ -105,6 +107,8 @@ mod test_type_depth;
 mod test_types;
 #[path = "integration/test_types_evaluate.rs"]
 mod test_types_evaluate;
+#[path = "integration/test_unapply_rules.rs"]
+mod test_unapply_rules;
 #[path = "integration/test_unicode_codepoint.rs"]
 mod test_unicode_codepoint;
 #[path = "integration/test_unresolved_eval.rs"]

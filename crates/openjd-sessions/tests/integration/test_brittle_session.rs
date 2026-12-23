@@ -116,6 +116,7 @@ async fn run_ending_task(s: &mut Session, ending: Ending) {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -133,6 +134,7 @@ async fn assert_refuses_new_actions(s: &mut Session) {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
     {
@@ -145,7 +147,7 @@ async fn assert_refuses_new_actions(s: &mut Session) {
             &(env("New", Some(action("echo new")), None)).resolved_symtab,
             None,
             None,
-        )
+         &Default::default(),)
         .await
     {
         Err(SessionError::InvalidState { .. }) => {}
@@ -157,6 +159,7 @@ async fn assert_refuses_new_actions(s: &mut Session) {
             &(env("NoAction", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
     {
@@ -185,6 +188,7 @@ async fn check_task_ending_then_exit(ending: Ending, keep_session_running: bool,
             &(env("Env", None, on_exit.clone())).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -194,7 +198,7 @@ async fn check_task_ending_then_exit(ending: Ending, keep_session_running: bool,
     assert_refuses_new_actions(&mut s).await;
 
     let out = s
-        .exit_environment(&id, None, keep_session_running, None)
+        .exit_environment(&id, None, keep_session_running, None, &Default::default())
         .await
         .unwrap();
     if on_exit.is_some() {
@@ -250,7 +254,7 @@ async fn failed_task_then_exit_nested_environments_keep_running() {
             &(env("Outer", None, Some(action("echo outer")))).resolved_symtab,
             None,
             None,
-        )
+         &Default::default(),)
         .await
         .unwrap();
     let inner = s
@@ -259,16 +263,21 @@ async fn failed_task_then_exit_nested_environments_keep_running() {
             &(env("Inner", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
     run_ending_task(&mut s, Ending::Failed).await;
 
-    s.exit_environment(&inner, None, true, None).await.unwrap();
+    s.exit_environment(&inner, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 
-    s.exit_environment(&outer, None, true, None).await.unwrap();
+    s.exit_environment(&outer, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -282,7 +291,7 @@ async fn failed_on_enter_then_exit_keep_running() {
     let failing = env("Env", Some(action("exit 3")), None);
     let id = "env-id";
     let err = s
-        .enter_environment(&failing, &failing.resolved_symtab, Some(id), None)
+        .enter_environment(&failing, &failing.resolved_symtab, Some(id), None, &Default::default())
         .await
         .unwrap_err();
     assert!(
@@ -291,7 +300,7 @@ async fn failed_on_enter_then_exit_keep_running() {
     );
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
-    s.exit_environment(&id.to_string(), None, true, None)
+    s.exit_environment(&id.to_string(), None, true, None, &Default::default())
         .await
         .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -310,6 +319,7 @@ async fn failed_on_exit_keep_running_then_exit_outer_keep_running() {
             &(env("Outer", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -319,13 +329,18 @@ async fn failed_on_exit_keep_running_then_exit_outer_keep_running() {
             &(env("Inner", None, Some(action("exit 4")))).resolved_symtab,
             None,
             None,
-        )
+         &Default::default(),)
         .await
         .unwrap();
-    assert!(s.exit_environment(&inner, None, true, None).await.is_err());
+    assert!(s
+        .exit_environment(&inner, None, true, None, &Default::default())
+        .await
+        .is_err());
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
-    s.exit_environment(&outer, None, true, None).await.unwrap();
+    s.exit_environment(&outer, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -342,6 +357,7 @@ async fn runner_error_then_exit_keep_running() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -358,6 +374,7 @@ async fn runner_error_then_exit_keep_running() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await;
     let failed = match result {
@@ -367,7 +384,9 @@ async fn runner_error_then_exit_keep_running() {
     assert!(failed, "a missing command must fail the action");
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
-    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -385,6 +404,7 @@ async fn unresolvable_arg_then_exit_keep_running() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -395,13 +415,16 @@ async fn unresolvable_arg_then_exit_keep_running() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await;
     assert!(result.is_err(), "an unresolvable arg must fail the action");
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_eq!(s.action_status().unwrap().state, ActionState::Failed);
 
-    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -417,7 +440,7 @@ async fn setup_failure_then_exit_keep_running() {
     let mut wrap = env("Wrap", None, None);
     wrap.script.as_mut().unwrap().actions.on_wrap_task_run = Some(action("echo wrapped"));
     let id = s
-        .enter_environment(&wrap, &wrap.resolved_symtab, None, None)
+        .enter_environment(&wrap, &wrap.resolved_symtab, None, None, &Default::default())
         .await
         .unwrap();
     let script = step_action(Action {
@@ -431,6 +454,7 @@ async fn setup_failure_then_exit_keep_running() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -438,7 +462,9 @@ async fn setup_failure_then_exit_keep_running() {
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_eq!(s.action_status().unwrap().state, ActionState::Failed);
 
-    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -454,6 +480,7 @@ async fn failed_subprocess_then_exit_keep_running() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -471,7 +498,9 @@ async fn failed_subprocess_then_exit_keep_running() {
     assert_eq!(r.state, ActionState::Failed);
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
-    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -488,6 +517,7 @@ async fn cancel_marked_failed_then_exit_keep_running() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -508,13 +538,16 @@ async fn cancel_marked_failed_then_exit_keep_running() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Failed);
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
-    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert_refuses_new_actions(&mut s).await;
 }
@@ -535,7 +568,7 @@ async fn successful_actions_keep_running_controls_reopening() {
                 &(env("Env", None, Some(action("echo bye")))).resolved_symtab,
                 None,
                 None,
-            )
+             &Default::default(),)
             .await
             .unwrap();
         let r = s
@@ -545,12 +578,15 @@ async fn successful_actions_keep_running_controls_reopening() {
                 None,
                 &crate::symbol_tables::empty_symbol_table(),
                 None,
+                &Default::default(),
             )
             .await
             .unwrap();
         assert_eq!(r.state, ActionState::Success);
         assert_eq!(s.state(), SessionState::Ready);
-        s.exit_environment(&id, None, keep, None).await.unwrap();
+        s.exit_environment(&id, None, keep, None, &Default::default())
+            .await
+            .unwrap();
         assert_eq!(s.state(), expected, "keep_session_running = {keep}");
         if expected == SessionState::Ready {
             let r = s
@@ -560,6 +596,7 @@ async fn successful_actions_keep_running_controls_reopening() {
                     None,
                     &crate::symbol_tables::empty_symbol_table(),
                     None,
+                    &Default::default(),
                 )
                 .await
                 .unwrap();
@@ -614,6 +651,7 @@ async fn refusals_in_ending_only_report_ready_ending() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await,
         SessionState::Ready,
@@ -625,6 +663,7 @@ async fn refusals_in_ending_only_report_ready_ending() {
             &(env("New", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await,
         SessionState::Ready,
@@ -663,6 +702,7 @@ async fn assert_accepts_new_actions(s: &mut Session) {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -675,7 +715,7 @@ async fn assert_accepts_new_actions(s: &mut Session) {
             &(env("New", Some(action("echo new")), None)).resolved_symtab,
             None,
             None,
-        )
+         &Default::default(),)
         .await
         .unwrap();
     assert_eq!(s.state(), SessionState::Ready);
@@ -683,7 +723,9 @@ async fn assert_accepts_new_actions(s: &mut Session) {
     expected.push(new_id.clone());
     assert_eq!(s.environments_entered(), expected.as_slice());
 
-    s.exit_environment(&new_id, None, true, None).await.unwrap();
+    s.exit_environment(&new_id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::Ready);
     assert_eq!(s.environments_entered(), entered.as_slice());
 }
@@ -709,6 +751,7 @@ async fn assert_task_sees_var(s: &mut Session, value: &str) {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -748,7 +791,7 @@ async fn check_clear_after_task_ending(ending: Ending, exit_inner_first: bool) {
     let mut outer_env = env("Outer", None, Some(action("echo outer-exited")));
     outer_env.variables = env_with_var("Outer", "outer").variables;
     let outer = s
-        .enter_environment(&outer_env, &outer_env.resolved_symtab, None, None)
+        .enter_environment(&outer_env, &outer_env.resolved_symtab, None, None, &Default::default())
         .await
         .unwrap();
     let inner = s
@@ -757,12 +800,15 @@ async fn check_clear_after_task_ending(ending: Ending, exit_inner_first: bool) {
             &(env_with_var("Inner", "inner")).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
     run_ending_task(&mut s, ending).await;
     if exit_inner_first {
-        s.exit_environment(&inner, None, true, None).await.unwrap();
+        s.exit_environment(&inner, None, true, None, &Default::default())
+            .await
+            .unwrap();
         assert_eq!(
             s.state(),
             SessionState::ReadyEnding,
@@ -785,14 +831,22 @@ async fn check_clear_after_task_ending(ending: Ending, exit_inner_first: bool) {
 
     // An exited environment stays exited, and the rest exit in LIFO order.
     if exit_inner_first {
-        match s.exit_environment(&inner, None, true, None).await {
+        match s
+            .exit_environment(&inner, None, true, None, &Default::default())
+            .await
+        {
             Err(SessionError::UnknownEnvironment { identifier }) => assert_eq!(identifier, inner),
             other => panic!("the exited environment must stay exited, got {other:?}"),
         }
     } else {
-        s.exit_environment(&inner, None, true, None).await.unwrap();
+        s.exit_environment(&inner, None, true, None, &Default::default())
+            .await
+            .unwrap();
     }
-    let out = s.exit_environment(&outer, None, false, None).await.unwrap();
+    let out = s
+        .exit_environment(&outer, None, false, None, &Default::default())
+        .await
+        .unwrap();
     assert!(out.contains("outer-exited"), "{out:?}");
     assert_eq!(s.state(), SessionState::ReadyEnding);
     assert!(s.environments_entered().is_empty());
@@ -830,16 +884,25 @@ async fn clear_ending_only_after_default_exit() {
                 &(env_with_var("Outer", "outer")).resolved_symtab,
                 None,
                 None,
+                &Default::default(),
             )
             .await
             .unwrap();
         let mut inner_env = env("Inner", None, on_exit.clone());
         inner_env.variables = env_with_var("Inner", "inner").variables;
         let inner = s
-            .enter_environment(&inner_env, &inner_env.resolved_symtab, None, None)
+            .enter_environment(
+                &inner_env,
+                &inner_env.resolved_symtab,
+                None,
+                None,
+                &Default::default(),
+            )
             .await
             .unwrap();
-        s.exit_environment(&inner, None, false, None).await.unwrap();
+        s.exit_environment(&inner, None, false, None, &Default::default())
+            .await
+            .unwrap();
         assert_eq!(s.state(), SessionState::ReadyEnding);
         assert_refuses_new_actions(&mut s).await;
 
@@ -862,6 +925,7 @@ async fn clear_ending_only_then_fail_again() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -870,7 +934,9 @@ async fn clear_ending_only_then_fail_again() {
 
     run_ending_task(&mut s, Ending::Failed).await;
     assert_refuses_new_actions(&mut s).await;
-    s.exit_environment(&id, None, true, None).await.unwrap();
+    s.exit_environment(&id, None, true, None, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
     clear_and_check(&mut s);
@@ -915,6 +981,7 @@ async fn clear_ending_only_refused_in_ready() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -925,6 +992,7 @@ async fn clear_ending_only_refused_in_ready() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -993,6 +1061,8 @@ fn config_for_test(tmp: &TempDir) -> openjd_sessions::session::SessionConfig {
         debug_collect_stdout: false,
         echo_openjd_directives: false,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+        control_flow: false,
+        output_callback: None,
     }
 }
 
@@ -1023,8 +1093,7 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let id = s
-        .enter_environment(
-            &env(
+        .enter_environment(&env(
                 "Env",
                 Some(action(
                     "echo 'openjd_redacted_env: CLEAR_TEST_SECRET=hunter2-clear'",
@@ -1045,15 +1114,14 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
         .await
         .unwrap();
     let r = s
-        .run_task(
-            "t",
-            &step(
+        .run_task("t", &step(
                 "echo 'openjd_progress: 50.0'; echo 'openjd_status: halfway'; \
                  echo 'openjd_fail: clear-test failure'; exit 1",
             ),
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1069,7 +1137,9 @@ async fn clear_ending_only_keeps_action_status_and_redactions() {
     clear_and_check(&mut s);
     assert_eq!(s.redact("x hunter2-clear y"), "x ******** y");
 
-    s.exit_environment(&id, None, false, None).await.unwrap();
+    s.exit_environment(&id, None, false, None, &Default::default())
+        .await
+        .unwrap();
     let working_dir = s.working_directory().to_path_buf();
     assert!(working_dir.exists());
     s.cleanup();
@@ -1098,6 +1168,7 @@ async fn clear_ending_only_refused_after_session_cancel_token() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1112,6 +1183,7 @@ async fn clear_ending_only_refused_after_session_cancel_token() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1136,7 +1208,10 @@ async fn clear_ending_only_refused_after_session_cancel_token() {
     assert_eq!(s.state(), SessionState::ReadyEnding);
 
     // exit_environment and cleanup still work after the refusal.
-    let out = s.exit_environment(&id, None, false, None).await.unwrap();
+    let out = s
+        .exit_environment(&id, None, false, None, &Default::default())
+        .await
+        .unwrap();
     assert!(out.is_empty(), "no onExit action to run: {out:?}");
     assert_eq!(s.state(), SessionState::ReadyEnding);
     let working_dir = s.working_directory().to_path_buf();
@@ -1167,6 +1242,7 @@ async fn clear_ending_only_with_uncanceled_session_token() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1199,6 +1275,7 @@ async fn clear_ending_only_after_per_action_cancel_with_session_token() {
             &(env("Env", None, None)).resolved_symtab,
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();

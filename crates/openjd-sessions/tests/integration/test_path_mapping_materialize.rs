@@ -45,6 +45,7 @@ async fn test_path_mapping_file_created_with_rules() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -80,6 +81,7 @@ async fn test_path_mapping_file_created_empty_when_no_rules() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -118,6 +120,7 @@ async fn test_has_path_mapping_rules_true() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -147,6 +150,7 @@ async fn test_has_path_mapping_rules_false() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -190,6 +194,7 @@ async fn test_path_mapping_multiple_rules() {
             None,
             &crate::symbol_tables::empty_symbol_table(),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();

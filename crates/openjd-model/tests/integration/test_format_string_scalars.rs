@@ -332,9 +332,18 @@ fn numeric_fields_accept_numbers_and_strings() {
             serde_json::Value::String(s) => s.clone(),
             other => other.as_f64().unwrap().to_string(),
         };
-        let on_run = &jt.steps[0].script.as_ref().unwrap().actions.on_run;
+        let on_run = &jt.steps[0]
+            .as_step()
+            .unwrap()
+            .script
+            .as_ref()
+            .unwrap()
+            .actions
+            .on_run;
         assert_eq!(on_run.timeout.as_ref().unwrap().to_string(), text(&timeout));
         let amount = &jt.steps[0]
+            .as_step()
+            .unwrap()
             .host_requirements
             .as_ref()
             .unwrap()
@@ -466,7 +475,7 @@ fn numeric_fields_read_null_as_unset() {
         ]
     });
     let jt = decode_job_template(template, Some(EXTENSIONS), &CallerLimits::default()).unwrap();
-    let a = &jt.steps[0];
+    let a = jt.steps[0].as_step().unwrap();
     assert!(a.script.as_ref().unwrap().actions.on_run.timeout.is_none());
     let amount = &a
         .host_requirements
@@ -477,7 +486,14 @@ fn numeric_fields_read_null_as_unset() {
         .unwrap()[0];
     assert_eq!(amount.min.as_ref().unwrap().to_string(), "1");
     assert!(amount.max.is_none());
-    assert!(jt.steps[1].bash.as_ref().unwrap().timeout.is_none());
+    assert!(jt.steps[1]
+        .as_step()
+        .unwrap()
+        .bash
+        .as_ref()
+        .unwrap()
+        .timeout
+        .is_none());
 
     let action: Action =
         serde_json::from_value(serde_json::json!({"command": "echo", "timeout": null})).unwrap();
