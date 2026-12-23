@@ -246,15 +246,20 @@ send a command, read responses until `exited` or `error`, then send the next.
 the session sends it when `SubprocessConfig::daemon_process` is set). The Unix
 runner then ends the run at the process's exit, as the session's same-user
 loop does ([subprocess.md](subprocess.md) "Daemon processes"), rather than
-once the output has closed:
+with the drain after the exit every other command gets:
 
 1. A thread waits for the exit with `waitid(WEXITED | WNOWAIT)`, which leaves
    the child to the runner's own `wait`, and closes a pipe the runner polls
    beside stdin and the child's output (`ExitWatch`). So the exit is seen
    while a process outside the group holds the output open.
 2. At the end of the output the runner keeps polling stdin and the exit
-   watch: a daemon may close its output and run on, and stays cancelable.
-3. At the exit it kills what is left of the process group, then reads what
+   watch, as it polls stdin for every command: a daemon may close its output
+   and run on, and stays cancelable. It does not poll for the exit with
+   `try_wait`, which would reap the daemon before the exit watch reports it.
+3. At the exit it kills what is left of the process group itself, before the
+   read below (Template Schemas §4.6 item 4 case 5), rather than leave it to
+   the second command `run_via_helper` sends after an `end_at_exit` exit,
+   which would come only once the exit had been read and reported. It then reads what
    the pipe gives at once (`read_at_exit`: the bytes counted with `FIONREAD`,
    or 65,536 when they cannot be counted, each read after a zero-timeout
    `poll`, so it never waits), at most that many lines plus those the reader
@@ -264,8 +269,9 @@ once the output has closed:
    §4.6 item 4 case 2 says a daemon's line ends at its newline. The session
    logs and redacts a `late` line and honors no message in it.
 
-The Windows runner ignores `daemon`, and a daemon's run there still ends once
-its output has closed. Tests: `test_helper_daemon_*` in
+The Windows runner ignores `daemon`: a daemon's run there ends as every
+command's does, at the process's exit after a drain of at most 5 s, and its
+process tree is not ended. Tests: `test_helper_daemon_*` in
 `helper/tests/test_helper_protocol.rs`.
 
 ## Helper Implementation
