@@ -199,6 +199,7 @@ async fn variables_for_table(
             &SerializedSymbolTable::from_value(table),
             None,
             None,
+            &Default::default(),
         )
         .await?;
     let all = session.evaluate_env_vars(None);
@@ -406,7 +407,7 @@ fn values_on_the_environments_own_symbol_table_are_bound() {
             }])
             .unwrap();
         session
-            .enter_environment(&env, &env.resolved_symtab, None, None)
+            .enter_environment(&env, &env.resolved_symtab, None, None, &Default::default())
             .await
             .unwrap();
         session.evaluate_env_vars(None)

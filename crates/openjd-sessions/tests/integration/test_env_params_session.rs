@@ -917,7 +917,13 @@ async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_symbol_ta
     );
     let values = string_values("E", "Tag", "entered");
     session
-        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None)
+        .enter_environment(
+            &e,
+            &entry_table(&e, None, Some(&values)),
+            Some("e"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
@@ -926,7 +932,13 @@ async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_symbol_ta
         {"name": "Job.Name", "type": "string", "value": "J"},
     ]));
     let out = session
-        .exit_environment(&"e".to_string(), Some(&exit_table), false, None)
+        .exit_environment(
+            &"e".to_string(),
+            Some(&exit_table),
+            false,
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit entered entered J");
@@ -959,7 +971,7 @@ async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_symbo
             e.resolved_symtab.clone()
         };
         session
-            .enter_environment(&e, &table, Some("e"), None)
+            .enter_environment(&e, &table, Some("e"), None, &Default::default())
             .await
             .unwrap();
         let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
@@ -967,7 +979,13 @@ async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_symbo
             {"name": "Env.Param.Other", "type": "string", "value": "injected"},
         ]));
         let err = session
-            .exit_environment(&"e".to_string(), Some(&exit_table), false, None)
+            .exit_environment(
+                &"e".to_string(),
+                Some(&exit_table),
+                false,
+                None,
+                &Default::default(),
+            )
             .await
             .expect_err(case);
         assert_eq!(
@@ -993,20 +1011,26 @@ async fn an_identifier_entered_again_without_values_binds_none() {
     );
     let values = string_values("E", "Tag", "t");
     session
-        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None)
+        .enter_environment(
+            &e,
+            &entry_table(&e, None, Some(&values)),
+            Some("e"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let out = session
-        .exit_environment(&"e".to_string(), None, true, None)
+        .exit_environment(&"e".to_string(), None, true, None, &Default::default())
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit t");
     session
-        .enter_environment(&e, &e.resolved_symtab, Some("e"), None)
+        .enter_environment(&e, &e.resolved_symtab, Some("e"), None, &Default::default())
         .await
         .unwrap();
     let err = session
-        .exit_environment(&"e".to_string(), None, false, None)
+        .exit_environment(&"e".to_string(), None, false, None, &Default::default())
         .await
         .expect_err("no values are stored for the second entry");
     assert_eq!(
@@ -1027,7 +1051,13 @@ async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_value
     );
     let values = string_values("A", "Tag", "a");
     session
-        .enter_environment(&a, &entry_table(&a, None, Some(&values)), Some("a"), None)
+        .enter_environment(
+            &a,
+            &entry_table(&a, None, Some(&values)),
+            Some("a"),
+            None,
+            &Default::default(),
+        )
         .await
         .unwrap();
     let plain = env(
@@ -1038,12 +1068,12 @@ async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_value
         {"name": "Job.Name", "type": "string", "value": "J"},
     ]));
     session
-        .enter_environment(&plain, &job_table, Some("plain"), None)
+        .enter_environment(&plain, &job_table, Some("plain"), None, &Default::default())
         .await
         .unwrap();
     let uses = env("Uses", on_enter(echo("{{Env.RawParam.Tag}}")));
     let err = session
-        .enter_environment(&uses, &job_table, None, None)
+        .enter_environment(&uses, &job_table, None, None, &Default::default())
         .await
         .expect_err("no Environment parameter symbols are bound");
     assert_eq!(
@@ -1054,16 +1084,16 @@ async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_value
     // `Uses` failed its action and stays entered; exit it first.
     let uses_id = session.environments_entered().last().unwrap().clone();
     session
-        .exit_environment(&uses_id, None, true, None)
+        .exit_environment(&uses_id, None, true, None, &Default::default())
         .await
         .unwrap();
     let out = session
-        .exit_environment(&"plain".to_string(), None, true, None)
+        .exit_environment(&"plain".to_string(), None, true, None, &Default::default())
         .await
         .unwrap();
     assert_eq!(out.trim(), "plain J");
     let out = session
-        .exit_environment(&"a".to_string(), None, true, None)
+        .exit_environment(&"a".to_string(), None, true, None, &Default::default())
         .await
         .unwrap();
     assert_eq!(out.trim(), "A a");
@@ -2370,7 +2400,7 @@ async fn a_symbol_table_with_a_nameless_entry_is_not_split() {
             param
         ]));
         let err = session
-            .enter_environment(&e, &table, Some("e"), None)
+            .enter_environment(&e, &table, Some("e"), None, &Default::default())
             .await
             .expect_err(case);
         assert_eq!(
@@ -2404,6 +2434,7 @@ async fn the_entry_cap_counts_the_whole_symbol_table() {
             &SerializedSymbolTable::from_value(serde_json::Value::Array(entries)),
             Some("e"),
             None,
+            &Default::default(),
         )
         .await
         .expect_err("the symbol table is over the cap");
@@ -2440,6 +2471,7 @@ async fn a_symbol_table_at_the_entry_cap_is_bound() {
             &SerializedSymbolTable::from_value(serde_json::Value::Array(entries)),
             Some("e"),
             None,
+            &Default::default(),
         )
         .await
         .unwrap();

@@ -480,7 +480,7 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     );
     let err = f
         .session
-        .enter_environment(&e, None, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(&e, None, None, None, &EnvironmentOptions::default())
         .await
         .unwrap_err();
     assert_eq!(
@@ -495,7 +495,7 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     x.script.as_mut().unwrap().actions.on_exit = Some(sh_action("echo 'openjd_output_var: N=1'"));
     let id = f
         .session
-        .enter_environment(&x, None, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(&x, None, None, None, &EnvironmentOptions::default())
         .await
         .unwrap();
     let err = f
@@ -522,7 +522,7 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     );
     let err = f
         .session
-        .enter_environment(&e2, None, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(&e2, None, None, None, &EnvironmentOptions::default())
         .await
         .unwrap_err();
     assert_eq!(
@@ -537,7 +537,7 @@ async fn job_template_on_enter_fails_and_environment_template_is_ordinary() {
     };
     let (_, out) = f
         .session
-        .enter_environment_with_output(&e, None, None, None, None, &options)
+        .enter_environment_with_output(&e, None, None, None, &options)
         .await
         .unwrap();
     assert!(out.contains("openjd_output_var: N=1"));
@@ -570,7 +570,6 @@ async fn wrap_env_enter_follows_the_wrapped_environment() {
                 None,
                 None,
                 None,
-                None,
                 &EnvironmentOptions {
                     origin: EnvironmentOrigin::EnvironmentTemplate,
                     path_inputs: &[],
@@ -583,7 +582,6 @@ async fn wrap_env_enter_follows_the_wrapped_environment() {
             .session
             .enter_environment(
                 &inner,
-                None,
                 None,
                 None,
                 None,
@@ -607,7 +605,6 @@ async fn wrap_task_run_directives_count_for_the_task() {
     f.session
         .enter_environment(
             &wrapper,
-            None,
             None,
             None,
             None,
@@ -1403,7 +1400,7 @@ async fn a_model_built_loop_instance_runs_with_its_loop_values_mapped() {
         };
         let id = f
             .session
-            .enter_environment(env, base, None, None, None, &options)
+            .enter_environment(env, base, None, None, &options)
             .await
             .unwrap();
         let r = f
@@ -1662,7 +1659,6 @@ async fn directive_lines_are_redacted() {
     f.session
         .enter_environment(
             &env,
-            None,
             None,
             None,
             None,
@@ -2158,7 +2154,7 @@ async fn environments_read_path_inputs_on_enter_and_exit() {
     };
     let id = f
         .session
-        .enter_environment(&e, Some(&base), None, None, None, &options)
+        .enter_environment(&e, Some(&base), None, None, &options)
         .await
         .unwrap();
     f.session
@@ -2195,7 +2191,7 @@ async fn an_exit_that_falls_back_to_the_entered_table_maps_path_inputs() {
     };
     let id = f
         .session
-        .enter_environment(&e, Some(&base), None, None, None, &options)
+        .enter_environment(&e, Some(&base), None, None, &options)
         .await
         .unwrap();
     let bad: openjd_expr::SerializedSymbolTable =
@@ -2228,7 +2224,7 @@ async fn exit_environment_follows_its_origin() {
         };
         let id = f
             .session
-            .enter_environment(&e, None, None, None, None, &options)
+            .enter_environment(&e, None, None, None, &options)
             .await
             .unwrap();
         let r = f
@@ -2327,7 +2323,7 @@ async fn a_final_fail_message_does_not_carry_into_the_next_action() {
         Some(sh_action("echo 'openjd_fail: exit failed'; exit 1"));
     let id = f
         .session
-        .enter_environment(&e, None, None, None, None, &EnvironmentOptions::default())
+        .enter_environment(&e, None, None, None, &EnvironmentOptions::default())
         .await
         .unwrap();
     let d = decls(N_INT);
@@ -2411,7 +2407,7 @@ async fn job_environment_without_control_flow_prints_ordinary_output() {
     let e = env("E", Some(sh_action("echo 'openjd_output_var: N=1'")), None);
     let (_, out) = f
         .session
-        .enter_environment_with_output(&e, None, None, None, None, &EnvironmentOptions::default())
+        .enter_environment_with_output(&e, None, None, None, &EnvironmentOptions::default())
         .await
         .unwrap();
     assert!(out.contains("openjd_output_var: N=1"));
