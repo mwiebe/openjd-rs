@@ -1342,8 +1342,8 @@ pub struct job::Step {
     /// Task failed. Serde: `onFailure`, skipped when `FAIL`.
     pub on_failure: StepFailurePolicy,
     /// CONTROL_FLOW: the binding state. A pending or skipped Step keeps
-    /// `parameter_space`, `host_requirements`, and `resolved_symtab` `None`,
-    /// and, until its `enableIf` is `true`, `environment_parameters` and
+    /// `parameter_space` and `host_requirements` `None` and `resolved_symtab`
+    /// the empty symbol table, and, until its `enableIf` is `true`, `environment_parameters` and
     /// `environment_statuses` `None` too.
     pub binding: StepBinding,
     /// CONTROL_FLOW: path-typed `Steps.*` values stored in

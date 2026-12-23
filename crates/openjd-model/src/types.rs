@@ -758,7 +758,7 @@ pub struct CallerLimits {
     /// Maximum JSON-encoded size of an environment, in bytes, measured on
     /// each `job::Environment` of the created Job, its `resolved_symtab`
     /// included (for a Step Environment, the Step-scope symbols it
-    /// references). It is checked in `create_job` for each of the Job
+    /// references; with `CONTROL_FLOW`, an empty table). It is checked in `create_job` for each of the Job
     /// Template's own `jobEnvironments` (not the attached Environment
     /// Templates') and every Step Environment. With `CONTROL_FLOW` that
     /// includes each loop's body Steps', and every Step Environment counts

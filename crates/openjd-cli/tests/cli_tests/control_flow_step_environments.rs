@@ -4,11 +4,11 @@
 
 //! `CONTROL_FLOW` Step Environments through `openjd run`: a Step
 //! Environment's `variables`, `onEnter` and `onExit` see the `Steps.*` and
-//! `Loop.*` values its Step is bound with after Job creation. Job creation
-//! writes a Step Environment's own `resolved_symtab` with the values known
-//! then, and binding writes the later ones into the Step's, so `run` enters a
-//! `CONTROL_FLOW` Step Environment with the Step's symbol table. See
-//! `specs/cli/run.md` § Environments.
+//! `Loop.*` values its Step is bound with after Job creation. With
+//! `CONTROL_FLOW`, job creation leaves a Step Environment's own
+//! `resolved_symtab` empty and binding writes every symbol into the Step's,
+//! so `run` enters a `CONTROL_FLOW` Step Environment with the Step's symbol
+//! table. See `specs/cli/run.md` § Environments.
 
 use super::*;
 use std::io::Write;

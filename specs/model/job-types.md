@@ -467,10 +467,11 @@ caught (`CONTINUE`): the Step then runs all of its Tasks, succeeds, and gives it
 Step as far as the values concrete at job creation allow, so `binding` is any of the three
 states, and `advance_step_binding` moves a pending Step on (see
 [job-creation.md](job-creation.md) § Step input binding). A `PendingInputs` Step keeps
-`parameter_space`, `host_requirements`, and `resolved_symtab` as `None`: what is known of
-them waits in its `PendingBinding` and moves into the Step's fields when it is bound. Its
+`parameter_space` and `host_requirements` as `None` and `resolved_symtab` as the empty symbol
+table: what is known of them waits in its `PendingBinding` and moves into the Step's fields
+when it is bound. Its
 script, Step Environments, dependencies, and outputs are filled in as for a bound Step. A
-`Skipped` Step has the same three fields `None` for good, and zero Tasks. `path_inputs` is
+`Skipped` Step keeps the same three fields so for good, and has zero Tasks. `path_inputs` is
 recorded by `attach_step_inputs` for `Steps.*` values, and, for a loop body Step instance,
 by the model when the instance is bound, for its `RawLoop.*` values (its loop variables'
 and its strand's `PATH` loop parameters).
@@ -661,7 +662,9 @@ by this environment's worker-resolved format strings — its variables, script a
 if a format string references `Param.X` for a PATH-typed parameter, `RawParam.X` is
 included instead. Job creation writes it for every Environment: a Job Environment's from
 the Job's scope, and a Step Environment's from its Step's scope, so a Step Environment's
-holds the Step's `let` values and `Step.Name` it references. The step's `resolved_symtab`
+holds the Step's `let` values and `Step.Name` it references. In a `CONTROL_FLOW` Job a Step
+Environment's table is empty, and its symbols are in the Step's table (see
+[job-creation.md](job-creation.md) § create_job). The step's `resolved_symtab`
 also carries the symbols its step environments reference, collected from the same fields.
 An `Environment` whose `resolvedSymTab` is missing, `null` or not a JSON array does not deserialize.
 

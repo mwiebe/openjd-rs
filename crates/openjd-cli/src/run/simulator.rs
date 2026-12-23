@@ -5740,6 +5740,11 @@ steps:
             symbol: "Steps.A.RawOutput.P".into(),
             ty: openjd_expr::ExprType::PATH,
         }];
+        // The Steps.* value attach_step_inputs would add, so that the table
+        // is not empty before the reduction.
+        b.resolved_symtab = openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Steps.A.RawOutput.P", "type": "string", "value": "/p"}
+        ]));
         assert!(b.description.is_some() && b.script.let_bindings.is_some());
         assert!(b.script.embedded_files.is_some() && b.script.actions.on_run.args.is_some());
         assert!(b.script.actions.on_run.timeout.is_some());

@@ -292,10 +292,10 @@ pub struct Step {
     pub on_failure: StepFailurePolicy,
     /// The Step's binding state (`CONTROL_FLOW`): [`StepBinding::Bound`]
     /// unless the Step is pending inputs or skipped. A pending Step keeps
-    /// `parameter_space`, `host_requirements`, and `resolved_symtab` as
-    /// `None`, and until its `enableIf` is `true` also
-    /// `environment_parameters` and `environment_statuses`; a skipped Step
-    /// keeps them `None` for good.
+    /// `parameter_space` and `host_requirements` as `None` and
+    /// `resolved_symtab` as the empty symbol table, and until its `enableIf`
+    /// is `true` also `environment_parameters` and `environment_statuses`
+    /// as `None`; a skipped Step keeps them so for good.
     #[serde(default, skip_serializing_if = "StepBinding::is_bound")]
     pub binding: StepBinding,
     /// The path-typed `Steps.*` values stored in `resolved_symtab` in their
@@ -919,7 +919,9 @@ pub struct Environment {
     /// format strings (variables, actions, embedded files) and `let`
     /// bindings reference, in JSON transport format, as
     /// [`Step::resolved_symtab`] is for a Step. Job creation writes it for
-    /// every Environment, a Step Environment's from its Step's scope.
+    /// every Environment, a Step Environment's from its Step's scope, except
+    /// in a `CONTROL_FLOW` Job, whose Step Environments' tables are empty
+    /// (their symbols are in the Step's table; see `specs/model/job-creation.md`).
     /// Without Environment parameter values it is the symbol table a
     /// Session enters the Environment with; with them it is the `base` of
     /// [`EnvironmentParameterValues::environment_symbol_table`].
