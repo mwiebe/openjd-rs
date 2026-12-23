@@ -574,10 +574,9 @@ fn pipe_bytes_waiting(fd: Option<std::os::fd::RawFd>) -> Option<usize> {
 pub(crate) struct PidSlot {
     state: std::sync::Arc<std::sync::Mutex<PidState>>,
     /// Set to `true`, and never back, once `run_subprocess` has collected
-    /// the process's exit: while it reads what is left of the output
-    /// ([`PidState::Exited`]), when it waits for the process after the
-    /// output has closed, or, for a daemon's `onDaemonRun`, once its exit
-    /// read is done.
+    /// the process's exit, for every action as soon as the loop has waited
+    /// for it, while it may still read what is left of the output
+    /// ([`PidState::Exited`]), or in the final wait.
     exited: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 }
 
