@@ -255,6 +255,18 @@ fn terminate_rest_of_group(pid: i32, root_identity: RootIdentity) -> bool {
     }
 }
 
+/// Whether a cancel or a timeout that `run_subprocess` finds due is not acted
+/// on because the command's exit is due in the same poll: with
+/// [`SubprocessConfig::end_at_exit`], before the read loop has collected the
+/// exit (`exit_collected`), when the process is known to have exited
+/// (`surely_exited`, [`process_surely_exited`]). Once the exit is collected
+/// the answer is `false` whatever `surely_exited` says, which on Windows still
+/// reads the collected process as exited: a timeout then comes due during the
+/// drain and is acted on (Template Schemas §5).
+fn exit_is_due_with(end_at_exit: bool, exit_collected: bool, surely_exited: bool) -> bool {
+    end_at_exit && !exit_collected && surely_exited
+}
+
 /// Configuration for running a subprocess.
 pub struct SubprocessConfig {
     pub args: Vec<String>,
@@ -1095,7 +1107,11 @@ pub async fn run_subprocess(
                     // action has exited once its process has, whoever still
                     // holds its output): the cancel is not acted on, and the
                     // exit branch below collects the exit.
-                    if config.end_at_exit && process_surely_exited(pid) {
+                    if exit_is_due_with(
+                        config.end_at_exit,
+                        command_exit_status.is_some(),
+                        process_surely_exited(pid),
+                    ) {
                         exited_at_end = true;
                         continue;
                     }
@@ -1145,12 +1161,12 @@ pub async fn run_subprocess(
                     // exit (Template Schemas §5: the Action's timeout
                     // continues to apply during the drain): the group is
                     // terminated, and the drain deadline it arms ends the
-                    // read. The collected exit is checked first, because on
-                    // Windows `process_surely_exited` still reads it then.
-                    if config.end_at_exit
-                        && command_exit_status.is_none()
-                        && process_surely_exited(pid)
-                    {
+                    // read. See `exit_is_due_with`.
+                    if exit_is_due_with(
+                        config.end_at_exit,
+                        command_exit_status.is_some(),
+                        process_surely_exited(pid),
+                    ) {
                         exited_at_end = true;
                         timeout_due_at_exit = true;
                         continue;
@@ -2775,8 +2791,11 @@ mod tests {
             args: vec![
                 "sh".into(),
                 "-c".into(),
+                // `yes` floods the output; `sleep`, silent, is in the group
+                // too, so only the group kill ends it (`yes` would also end
+                // on SIGPIPE once the read stops).
                 format!(
-                    "yes & echo $! > '{}'; sleep 0.2; exit 0",
+                    "yes & sleep 30 & echo $! > '{}'; sleep 0.2; exit 0",
                     pid_file.display()
                 ),
             ],
@@ -2799,10 +2818,84 @@ mod tests {
             .parse()
             .unwrap();
         // The group is terminated, as on any timeout.
-        assert!(gone_or_killed(pid), "descendant {pid}");
+        assert!(gone_or_killed(pid), "silent descendant {pid}");
         assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
         assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
         assert!(elapsed < STDOUT_GRACE_TIME, "took {elapsed:?}");
+    }
+
+    /// With `end_at_exit`, a timeout during the drain after the exit ends
+    /// the drain within `STDOUT_DRAIN_AFTER_KILL` of the timeout, even when
+    /// the descendant that floods the output is outside the process group,
+    /// so the group kill does not stop the flood: here the 1 s timeout comes
+    /// due during the drain, and the run returns about 2 s in, not at the
+    /// drain's 5 s bound.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_timeout_during_the_drain_ends_it_after_the_kill_drain() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pid_file = dir.path().join("pid");
+        let started = std::time::Instant::now();
+        let r = run_with_config(SubprocessConfig {
+            args: vec![
+                "sh".into(),
+                "-c".into(),
+                format!(
+                    "setsid yes & echo $! > '{}'; sleep 0.2; exit 0",
+                    pid_file.display()
+                ),
+            ],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: Some(Duration::from_secs(1)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: true,
+        })
+        .0;
+        let elapsed = started.elapsed();
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Outside the group, it ends on SIGPIPE once the read stops.
+        gone_or_killed(pid);
+        assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
+        assert!(
+            elapsed < Duration::from_secs(1) + STDOUT_DRAIN_AFTER_KILL + Duration::from_secs(2),
+            "took {elapsed:?}"
+        );
+    }
+
+    /// [`exit_is_due_with`] on every combination: only an exit not yet
+    /// collected, known to have happened, with `end_at_exit`, wins the poll.
+    /// The collected row is the one Windows reaches (there
+    /// `process_surely_exited` still reads the collected process as
+    /// exited), so this pins it on every platform.
+    #[test]
+    fn an_exit_is_due_with_a_cancel_or_timeout_only_before_it_is_collected() {
+        // (end_at_exit, exit_collected, surely_exited, expected)
+        for (end_at_exit, exit_collected, surely_exited, expected) in [
+            (true, false, true, true),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, false),
+            (false, false, true, false),
+            (false, false, false, false),
+            (false, true, true, false),
+            (false, true, false, false),
+        ] {
+            assert_eq!(
+                exit_is_due_with(end_at_exit, exit_collected, surely_exited),
+                expected,
+                "{end_at_exit} {exit_collected} {surely_exited}"
+            );
+        }
     }
 
     /// With `end_at_exit`, a cancel that comes once the process has exited

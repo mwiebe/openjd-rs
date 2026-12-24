@@ -503,7 +503,9 @@ long, and a hold never ends before the exit, so no held verdict ever applies.
 
 **A probe's length and the hold.** A `TCP_CONNECT` probe lasts at most its phase's interval
 (`readinessIntervalSeconds` or `healthIntervalSeconds`, "Health" below), and a `COMMAND`
-invocation at most `onHealthCheck`'s `timeout`. Neither length enters the hold. A `TCP_CONNECT`
+invocation at most `onHealthCheck`'s `timeout` and the bounded read and wait after the kill
+([subprocess.md](subprocess.md) "Final Wait After a Cancel or Timeout"). Neither length enters the
+hold. A `TCP_CONNECT`
 probe in flight when `onRun`'s process exits is never awaited: its branch is off once a verdict is
 held, and off once the run returns, so the exit is published within the drain's bound however
 much of its interval the probe has left. A `COMMAND` invocation in flight is stopped before the

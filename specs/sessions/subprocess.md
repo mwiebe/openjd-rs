@@ -375,12 +375,16 @@ Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
    continues to apply during this drain"): a timeout that comes due after the exit and before the
    drain ends is acted on as any timeout is, the process group SIGKILLed (on Windows, the tree
    killed with the root identity pinned at spawn) and the drain deadline armed, so the drain ends
-   at EOF, after `EXIT_DRAIN_IDLE` or at `STDOUT_DRAIN_AFTER_KILL` (1 s), whichever is first, and
-   the action is a Timeout with the exit's code
-   (`a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`). The branch checks
-   the collected exit before `process_surely_exited`, because on Windows that still reads the
-   collected process as exited. In the biased order the timeout is polled before the drain's two
-   ends, so a timeout due in the poll in which the drain would end is acted on;
+   at EOF, after `EXIT_DRAIN_IDLE`, at `STDOUT_DRAIN_AFTER_KILL` (1 s) after the timeout, or at the
+   drain's own `STDOUT_GRACE_TIME` bound from the exit, whichever is first, and the action is a
+   Timeout with the exit's code
+   (`a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`,
+   `a_timeout_during_the_drain_ends_it_after_the_kill_drain`). The same-poll check of rule 1 applies
+   only while the exit is not yet collected (`exit_is_due_with`), because on Windows
+   `process_surely_exited` still reads the collected process as exited
+   (`an_exit_is_due_with_a_cancel_or_timeout_only_before_it_is_collected`). In the biased order the
+   timeout is polled before the drain's two ends, so a timeout due in the poll in which the drain
+   would end is acted on;
 4. when the process exited on its own (no cancel was requested before it exited), what is left
    of its process group (on Windows, its process tree) is terminated once the drain ends:
    `killpg(SIGKILL)` on POSIX, the tree kill on Windows with the root identity pinned at spawn.
@@ -440,9 +444,9 @@ The paths X must hold on, and the test of each:
 | The exit, then EOF | the drain reads to EOF; group terminated | `an_action_that_ends_at_exit_is_not_held_by_a_descendant` (the leader's own lines) |
 | The exit, a descendant holds the output idle | `exit_idle` after 50 ms; group terminated | `an_action_that_ends_at_exit_is_not_held_by_a_descendant` |
 | The exit, a descendant floods | `command_exit_drain_deadline`, ahead of the read in the biased order, after 5 s; `consume_budget` lets the timer fire | `the_drain_after_the_exit_is_bounded`, `a_flooding_action_does_not_starve_the_runtime` |
-| The exit and a cancel or the timeout in one poll, the exit not yet collected | the cancel or timeout branch sees the exit (`process_surely_exited`), sets `exited_at_end` (the timeout also `timeout_due_at_exit`, which keeps its branch off) and is not acted on; `command_wait` then collects the exit | `an_exit_with_a_cancel_in_the_same_poll_after_eof_is_the_exit`, `without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins` |
+| The exit and a cancel or the timeout in one poll, the exit not yet collected | the cancel or timeout branch sees the exit (`exit_is_due_with`, `process_surely_exited`), sets `exited_at_end` (the timeout also `timeout_due_at_exit`, which keeps its branch off) and is not acted on; `command_wait` then collects the exit | `an_exit_with_a_cancel_in_the_same_poll_after_eof_is_the_exit`, `without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins`, `an_exit_is_due_with_a_cancel_or_timeout_only_before_it_is_collected` |
 | A cancel after the exit | the branch is off (`exited_at_end`) | `a_cancel_after_the_exit_is_not_acted_on` |
-| The timeout during the drain, a descendant floods | acted on: SIGKILL of the group, the cancel drain deadline (1 s) armed; the drain ends at EOF, `exit_idle` or that deadline; state Timeout, the exit's code | `a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`; for a `COMMAND` probe, `a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe` (service-session) |
+| The timeout during the drain, a descendant floods | acted on: SIGKILL of the group, the cancel drain deadline (1 s) armed; the drain ends at EOF, `exit_idle`, that deadline or the 5 s bound; state Timeout, the exit's code | `a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5` (a silent group member is gone), `a_timeout_during_the_drain_ends_it_after_the_kill_drain` (a flood outside the group: the 1 s deadline ends it); for a `COMMAND` probe, `a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe` (service-session) |
 | The timeout and the drain's end (`exit_idle` or the 5 s bound) in one poll | the timeout, polled first in the biased order, is acted on | (none) |
 | A cancel before the exit | the cancel branch; the exit, if it comes in the loop, does not terminate the group; state Canceled | `a_canceled_on_run_s_descendant_gets_the_cancelation_grace` (service-session) |
 | The timeout before the exit | SIGKILL of the group; the cancel drain deadline (1 s) ends the loop; state Timeout | `test_run_subprocess_*` timeout tests (base) |
