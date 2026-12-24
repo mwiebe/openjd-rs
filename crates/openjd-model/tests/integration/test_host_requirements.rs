@@ -256,6 +256,24 @@ fn test_attr_cpu_arch_empty_all_of() {
     );
 }
 
+/// RFC 0009 (Template Schemas §3.3.2.1): a host has at most one value of
+/// `attr.worker.preemptible`, so its `allOf` has at most one element, as
+/// for `attr.worker.os.family`; the name is compared ignoring case.
+#[test]
+fn test_attr_preemptible_all_of_multiple() {
+    for name in ["attr.worker.preemptible", "Attr.Worker.Preemptible"] {
+        check_err(
+            &job_with_host_req(&format!(
+                r#"{{"attributes": [{{"name": "{name}", "allOf": ["true", "false"]}}]}}"#
+            )),
+            &["steps[0] -> hostRequirements -> attributes[0] -> allOf:\n\tsingle-valued attribute cannot have more than 1 element."],
+        );
+    }
+    decode_ok(&job_with_host_req(
+        r#"{"attributes": [{"name": "attr.worker.preemptible", "allOf": ["false"]}]}"#,
+    ));
+}
+
 #[test]
 fn test_attr_cpu_arch_all_of_multiple() {
     check_err(&job_with_host_req(r#"{"attributes": [{"name": "attr.worker.cpu.arch", "allOf": ["x86_64", "arm64"]}]}"#), &[

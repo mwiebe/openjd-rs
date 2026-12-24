@@ -254,7 +254,13 @@ pub fn pipeline(
     if !env_templates.is_empty() {
         attached(template, env_templates, &values, &ctx, source);
     }
-    let job = match create_job(template, &[], &values, &ctx) {
+    // Job creation matches each `externalServices` entry to an attached
+    // Service (Template Schemas §1.2.2 item 2), so a Job Template that
+    // requires one is created with a services-only Environment Template that
+    // provides each, and its Services reach the oracles below.
+    let providers = requirement_providers(template);
+    let provided: Vec<AttachedEnvironmentTemplate<'_>> = providers.iter().map(Into::into).collect();
+    let job = match create_job(template, &provided, &values, &ctx) {
         Ok(j) => j,
         Err(e) => {
             if let Some(x) = model_static_error(&e) {
@@ -266,7 +272,7 @@ pub fn pipeline(
             return;
         }
     };
-    match create_job(template, &[], &values, &ctx) {
+    match create_job(template, &provided, &values, &ctx) {
         Ok(j2) => {
             oracle!(j2 == job, "create_job is nondeterministic");
             oracle!(hash_of(&j2) == hash_of(&job), "equal jobs hash differently");
@@ -274,14 +280,14 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
-    // Nothing is attached here, so job creation names no Environment's
-    // document, and records statuses exactly for a Job Template that lists
+    // Nothing attached here defines an Environment (a provider defines only
+    // `services`), so job creation names no Environment's document, and records statuses exactly for a Job Template that lists
     // ENV_PARAMS. Without ENV_PARAMS the Job has no `environment:` entries
     // and no Environment parameters, every Step enters every Environment
     // of the Job, and job creation discards no host requirements.
     oracle!(
         job.job_environment_documents.is_none(),
-        "a Job with nothing attached names its Environments' documents"
+        "a Job with no attached Environment names its Environments' documents"
     );
     let lists_env_params = template.profile().has_extension(ModelExtension::EnvParams);
     for step in &job.steps {
@@ -355,10 +361,50 @@ pub fn pipeline(
     }
     surface(template, &job, &ctx);
     bind_job_parameters_as_environment_parameters(&values);
+    service_surface(template, &job);
     check_dependencies(&job);
     for step in &job.steps {
         let tasks = check_param_space(step);
         run_time_resolution(template, &job, step, &values, &tasks, u);
+    }
+}
+
+/// One services-only Environment Template that provides every
+/// `externalServices` entry of `template` with the ports it lists, or none
+/// when it lists none. The names were validated with the template.
+fn requirement_providers(template: &JobTemplate) -> Vec<EnvironmentTemplate> {
+    let required = template.external_services();
+    if required.is_empty() {
+        return Vec::new();
+    }
+    let services: Vec<serde_json::Value> = required
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "name": r.name,
+                "ports": r.ports.iter().map(|p| serde_json::json!({
+                    "name": p.name,
+                    "protocol": p.protocol.as_str(),
+                })).collect::<Vec<_>>(),
+                "healthCheck": {"type": "STDOUT"},
+                "script": {"actions": {"onRun": {"command": "run"}}},
+            })
+        })
+        .collect();
+    let value = serde_json::json!({
+        "specificationVersion": "environment-2023-09",
+        "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+        "services": services,
+    });
+    match decode_environment_template(value, Some(all_extensions().as_slice()), &limits()) {
+        Ok(provider) => vec![provider],
+        Err(e) => {
+            oracle!(
+                false,
+                "requirement_providers: no provider for validated requirements: {e}"
+            );
+            Vec::new()
+        }
     }
 }
 
@@ -404,13 +450,19 @@ fn check_dependencies(job: &Job) {
         oracle!(order.len() == job.steps.len(), "topo sort dropped steps");
         let pos = |name: &str| order.iter().position(|&i| job.steps[i].name == name);
         for step in &job.steps {
-            for dep in step.dependencies.iter().flatten() {
-                let (a, b) = (pos(&dep.depends_on), pos(&step.name));
+            // A `service` entry (SERVICE) is not a Step edge.
+            for depends_on in step
+                .dependencies
+                .iter()
+                .flatten()
+                .filter_map(|d| d.depends_on.as_deref())
+            {
+                let (a, b) = (pos(depends_on), pos(&step.name));
                 oracle!(
                     a < b,
                     "topo order puts {:?} before its dependency {:?}",
                     step.name,
-                    dep.depends_on
+                    depends_on
                 );
             }
         }
@@ -599,25 +651,37 @@ fn attached(
         ),
     }
     let environments = job.job_environments.as_deref().unwrap_or_default();
-    let documents = job.job_environment_documents.as_deref().unwrap_or_default();
+    // With SERVICE an attachment may define only `services`, and then no
+    // Environment of the Job is its; each other one's Environment comes
+    // first, in attachment order.
+    let with_environment: Vec<(usize, &openjd_model::template::Environment)> = env_templates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| t.environment().map(|e| (i, e)))
+        .collect();
+    let documents = match job.job_environment_documents.as_deref() {
+        Some(d) => d.to_vec(),
+        None if with_environment.is_empty() => vec![Document::JobTemplate; environments.len()],
+        None => Vec::new(),
+    };
     oracle!(
         documents.len() == environments.len()
             && environments.len()
-                == env_templates.len() + template.job_environments.iter().flatten().count(),
+                == with_environment.len() + template.job_environments.iter().flatten().count(),
         "a Job with {} attachments has {} Environments and {} documents",
         env_templates.len(),
         environments.len(),
         documents.len()
     );
-    for (i, (env, d)) in environments.iter().zip(documents).enumerate() {
-        let attached = env_templates.get(i);
+    for (i, (env, d)) in environments.iter().zip(&documents).enumerate() {
+        let attached = with_environment.get(i);
         let shown = d.to_string();
         let as_expected = match (d, attached) {
-            (Document::EnvironmentTemplate { index, label }, Some(t)) => {
-                *index == i
-                    && label.as_ref() == Some(&labels[i])
-                    && shown == labels[i]
-                    && env.name == t.environment().name
+            (Document::EnvironmentTemplate { index, label }, Some((a, t))) => {
+                *index == *a
+                    && label.as_ref() == Some(&labels[*a])
+                    && shown == labels[*a]
+                    && env.name == t.name
             }
             (Document::JobTemplate, None) => shown == "JobTemplate",
             _ => false,
@@ -953,6 +1017,176 @@ where
         Err(e) => {
             oracle!(false, "{what} does not serialize: {e}");
             None
+        }
+    }
+}
+
+/// The read-only SERVICE (RFC 0009) and Environment accessors of a created
+/// Job and its template, which job creation itself does not call. Nothing
+/// here draws from the input, so committed inputs generate what they did.
+fn service_surface(template: &JobTemplate, job: &Job) {
+    use openjd_model::job::{self, Document};
+    use openjd_model::template::{self as t, service_scope};
+    let profile = template.default_validation_context().profile;
+    let _ =
+        capabilities::standard_attribute_capability_names(profile.revision(), profile.extensions());
+    let _ = (
+        job.has_extension(ModelExtension::Service),
+        job.service_active(),
+    );
+    for env in job.job_environments.iter().flatten() {
+        let _ = env.depends_on_service("X");
+        if let Some(s) = &env.script {
+            let _ = (
+                s.actions.has_any_service_wrap_hook(),
+                s.actions.service_wrap_hooks().len(),
+            );
+        }
+        for step in &job.steps {
+            let _ = step.environment_parameters_for(&Document::JobTemplate, &env.name);
+        }
+    }
+    for svc in job.services.iter().flatten() {
+        let names: Vec<&str> = svc.port_names().collect();
+        for n in &names {
+            if let Some(p) = svc.port(n) {
+                let _ = (
+                    p.protocol.as_str(),
+                    p.protocol.is_default(),
+                    p.protocol.to_string(),
+                );
+            }
+        }
+        let _ = (
+            svc.depends_on_services().count(),
+            svc.depends_on_steps().count(),
+            svc.depends_on_service("X"),
+            svc.enters_job_environment(&Document::JobTemplate, "X"),
+        );
+        // As for a Step: the statuses are the one record of what a Service
+        // enters, and `SERVICE` requires `ENV_PARAMS`, so it has them.
+        oracle!(
+            svc.environment_statuses.is_some(),
+            "service {:?} has no environment statuses",
+            svc.name
+        );
+        for r in job.service_entered_job_environments(svc) {
+            oracle!(
+                svc.enters_job_environment(&r.document, &r.environment),
+                "service {:?} lists {:?} but does not enter it",
+                svc.name,
+                r.environment
+            );
+        }
+        let h = &svc.health_check;
+        let _ = (
+            h.type_name(),
+            h.readiness_interval_seconds(),
+            h.readiness_timeout_seconds(),
+            h.health_interval_seconds(),
+            h.failure_threshold(),
+            h.monitors_health(),
+        );
+        let r = &svc.restart_policy;
+        let _ = (
+            r.completed_tasks_on_relaunch().map(|c| c.as_str()),
+            r.completed_tasks_on_dependent_restart().as_str(),
+            r.may_be_suspended(),
+        );
+        let a = &svc.script.actions;
+        let _ = (
+            a.iter_actions().count(),
+            a.iter_named().count(),
+            a.named_slots().len(),
+        );
+        let _ = (
+            svc.scope.to_string(),
+            svc.scope.contains("X"),
+            svc.scope.is_all_steps(),
+            svc.scope.step_names().map(|n| n.len()),
+        );
+        let mut hasher = DefaultHasher::new();
+        svc.hash(&mut hasher);
+    }
+    for req in job.external_services.iter().flatten() {
+        let _ = req.port_names().count();
+    }
+    let _ = (
+        job::ServiceScope::all_steps_default(),
+        job::StepDependency::on_step("X"),
+        job::StepDependency::on_service("X"),
+    );
+
+    for svc in template.services() {
+        let _ = (
+            svc.port_names().count(),
+            svc.restart_policy(),
+            svc.health_check().type_name(),
+            svc.script.actions.iter_actions().count(),
+            service_scope::service_references(svc).len(),
+        );
+    }
+    for req in template.external_services() {
+        let _ = req.port_names().count();
+    }
+    for name in ["onEnter", "onRun", "onHealthCheck", "onExit"] {
+        let _ = (
+            t::ServiceActions::default_timeout_seconds(name),
+            t::EnvironmentActions::default_timeout_seconds(name),
+        );
+    }
+    for env in template.job_environments.iter().flatten() {
+        let _ = (
+            env.references_service(),
+            env.depends_on_service(),
+            service_scope::environment_references(env).len(),
+            service_scope::environment_references_service(env),
+        );
+        if let Some(s) = &env.script {
+            let _ = (
+                s.actions.has_any_service_wrap_hook(),
+                s.actions.service_wrap_hooks().len(),
+            );
+        }
+    }
+    for step in &template.steps {
+        let _ = service_scope::step_references(step).len();
+        for d in step.dependencies.iter().flatten() {
+            let _ = (d.describe(), d.is_well_formed(), d.literal_enabled());
+            match d.target() {
+                Some(target @ t::DependencyTarget::Step(_, key)) => {
+                    let _ = (target.to_string(), key.as_str());
+                }
+                Some(target) => {
+                    let _ = target.to_string();
+                }
+                None => {}
+            }
+        }
+    }
+    let _ = (
+        t::StepDependency::on_environment("X"),
+        t::StepDependency::on_service("X"),
+    );
+    let entrances = service_scope::Entrances::of(template);
+    for e in entrances.steps.iter().chain(&entrances.services).flatten() {
+        let _ = e.may_enter();
+    }
+    match t::compute_service_scopes(template) {
+        Ok(scopes) => {
+            let _ = (
+                scopes.iter().count(),
+                scopes.required_service_scopes().len(),
+            );
+            for svc in template.services() {
+                let _ = scopes.scope_of(&svc.name);
+            }
+            for req in template.external_services() {
+                let _ = scopes.requirement_possibly_used(&req.name);
+            }
+        }
+        Err(cycle) => {
+            let _ = cycle.to_string();
         }
     }
 }
@@ -1322,7 +1556,11 @@ fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
         Ok(openjd_model::DecodedTemplate::Environment(e)) => {
             let again = decode_environment_template(value, supported, &lim);
             oracle!(again.is_ok(), "decode_template accepts an environment template decode_environment_template rejects");
-            let _ = openjd_model::convert_environment(e.environment());
+            // A services-only Environment Template (SERVICE) has no
+            // Environment.
+            if let Some(env) = e.environment() {
+                let _ = openjd_model::convert_environment(env);
+            }
         }
         Err(e) => {
             let _ = e.to_string();
@@ -1444,6 +1682,12 @@ pub fn env_gen(data: &[u8]) {
     let Ok(t) = decode_environment_template(g.doc, Some(&exts), &lim) else {
         return;
     };
+    // Template validation rejects a cycle among the template's own Services
+    // (SERVICE), so a decoded one has none.
+    oracle!(
+        openjd_model::template::environment_template_service_cycle(&t).is_none(),
+        "a decoded environment template has a Service dependency cycle"
+    );
     // The default context is the template's own profile.
     let (ctx, own) = (t.default_validation_context().profile, t.profile());
     oracle!(
@@ -1458,7 +1702,11 @@ pub fn env_gen(data: &[u8]) {
         let v = crate::gen::value::value_of(&mut u, &p.ty, PathFormat::Posix);
         let _ = st.set(&format!("Param.{}", p.name), v);
     }
-    let env = openjd_model::convert_environment_with_symtab(t.environment(), Some(&st));
+    // A services-only Environment Template (SERVICE) has no Environment.
+    let Some(template_env) = t.environment() else {
+        return;
+    };
+    let env = openjd_model::convert_environment_with_symtab(template_env, Some(&st));
     oracle!(
         env.resolved_symtab.to_symtab(PathFormat::Posix).is_ok(),
         "convert_environment_with_symtab produced an undecodable resolved_symtab"

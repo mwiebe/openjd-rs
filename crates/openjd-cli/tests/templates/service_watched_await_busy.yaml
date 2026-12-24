@@ -1,0 +1,25 @@
+# Invariant W (specs/sessions/service-session.md), stretch "await_busy": the
+# gate before T's second Task waits for Coord's relaunch, which takes 3 s to
+# be READY. X (job-wide, KEEP, two restarts) dies 0.3 s into it. The gate
+# stops waiting and relaunches X at once, before Coord's relaunch is READY.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: WatchedAwaitBusy
+parameterDefinitions: [{ name: Dir, type: STRING }]
+services:
+  - name: X
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 2, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'x_exit')): time.sleep(0.05)\n    print('X_EXITS', flush=True)\n    raise SystemExit(1)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+  - name: Coord
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 20 }
+    restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'coord_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nif n == 1:\n    print('openjd_service_ready: up', flush=True)\n    while not os.path.exists(os.path.join(d, 'task1')): time.sleep(0.05)\n    raise SystemExit(1)\ntime.sleep(0.3)\nopen(os.path.join(d, 'x_exit'), 'w').close()\ntime.sleep(2.7)\nprint('COORD_READY_AGAIN', flush=True)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+steps:
+  - name: T
+    dependencies: [{ service: X }, { service: Coord }]
+    parameterSpace:
+      taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'coord_launches')\nif {{ Task.Param.N }} == 1:\n    open(os.path.join(d, 'task1'), 'w').close()\n    end = time.time() + 20\n    while (open(c).read() if os.path.exists(c) else '1') == '1' and time.time() < end: time.sleep(0.05)\nprint('TASK_{{ Task.Param.N }}_DONE')"] } } }

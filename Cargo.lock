@@ -2188,6 +2188,7 @@ name = "openjd-cli"
 version = "0.10.0"
 dependencies = [
  "clap",
+ "futures-util",
  "jiff 1.1.1",
  "log",
  "openjd-expr",
@@ -2197,6 +2198,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "tempfile",
+ "testing_logger",
  "tokio",
  "tokio-util",
  "windows",

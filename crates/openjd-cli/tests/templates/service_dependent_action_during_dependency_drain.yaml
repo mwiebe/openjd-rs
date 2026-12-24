@@ -1,0 +1,63 @@
+# Lifecycle constraint 10: D lists X; D's onEnter makes X's onRun leader exit
+# while a descendant keeps writing to its output, so X's exit is published
+# only once the drain ends (about 3 s). D's onRun is checked in that window
+# and is not launched against the exited X: D starts again in a new Service
+# Session once X has relaunched.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: DependentActionDuringDrain
+parameterDefinitions:
+- name: Dir
+  type: STRING
+services:
+- name: X
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 2
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, sys, time, subprocess\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, f'x_pid_{n}'), 'w').write(str(os.getpid()))\nprint(f'X_LAUNCH_{n}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'go')): time.sleep(0.02)\n    subprocess.Popen([sys.executable, '-c', 'import time\\nfor i in range(150):\\n    print(\"flood\", i, flush=True); time.sleep(0.02)'])\n    open(os.path.join(d, 'x1_exited'), 'w').write(str(time.time()))\n    raise SystemExit(1)\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+- name: D
+  dependencies:
+  - service: X
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 0
+  script:
+    actions:
+      onEnter:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nif not os.path.exists(os.path.join(d, 'go')):\n    open(os.path.join(d, 'go'), 'w').close()\n    time.sleep(1.0)\nprint('D_ONENTER_DONE', flush=True)"
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nn = int(open(os.path.join(d, 'x_launches')).read())\nex = os.path.exists(os.path.join(d, 'x1_exited'))\nprint(f'AT_D_ONRUN x_launches={n} x1_exited={ex}', flush=True)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+steps:
+- name: A
+  dependencies:
+  - service: D
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - print('TASK_A_DONE')

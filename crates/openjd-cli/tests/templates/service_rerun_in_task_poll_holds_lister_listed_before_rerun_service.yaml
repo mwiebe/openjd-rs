@@ -1,0 +1,107 @@
+# While the first Task of Step T runs, three Services fail. Service C
+# (completedTasks: KEEP, maxRestarts: 1, scope: Step T) fails first: its first
+# launch exits once T's Task has started (T creates '<Dir>/t_started'), and
+# its second creates '<Dir>/c2' and stays READY. Service B (completedTasks:
+# KEEP, maxRestarts: 1, scope: Step T) lists Step S1, which is in the scope of
+# Service A (completedTasks: RERUN, maxRestarts: 1, scope: Steps S1 and S3);
+# B is declared before A. The first launches of B and A exit once '<Dir>/c2'
+# exists. The CLI test runs this with the test hook that sleeps after
+# each failure the manager handles, so both have exited by the time the
+# in-Task watcher, having begun C's relaunch, looks again: it wakes for B's
+# failure, and the same poll shows A's (How Jobs Are Run "Service failure and
+# restart" step 1). A's RERUN returns S1, so B's relaunch is not begun until
+# S1 has completed again (lifecycle constraint 2). T's first Task finishes
+# once B's Session has ended (B's onExit creates '<Dir>/b_ended') or B has
+# launched twice; T then waits for the requeue, which A's RERUN, pending while
+# T runs outside A's scope, brings, and resumes at its second Task once B has
+# started again in a new Service Session. Each launch of B, and each Task of
+# T, prints how many times S1 has run. Each wait gives up after 60 s, so a run
+# that never gets there ends rather than hangs.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RerunInTaskPollHoldsListerListedFirst
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: B
+    dependencies: [{ step: S1 }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Run }}"]
+          cancelation: { mode: TERMINATE }
+        onExit:
+          command: python
+          args: ["-c", "import os\nopen(os.path.join(r'{{ Param.Dir }}', 'b_ended'), 'w').close()"]
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, time
+            d = r'{{ Param.Dir }}'
+            c = os.path.join(d, 'b')
+            n = int(open(c).read()) + 1 if os.path.exists(c) else 1
+            open(c, 'w').write(str(n))
+            p = os.path.join(d, 's1')
+            runs = open(p).read() if os.path.exists(p) else '0'
+            print('B_LAUNCH ' + str(n) + ' s1runs=' + runs, flush=True)
+            print('openjd_service_ready: up', flush=True)
+            end = time.time() + 60
+            if n == 1:
+                while not os.path.exists(os.path.join(d, 'c2')) and time.time() < end: time.sleep(0.05)
+                raise SystemExit(1)
+            while True: time.sleep(0.2)
+  - name: A
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'a')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('A_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'c2')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+  - name: C
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'c')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('C_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nif n == 1:\n    while not os.path.exists(os.path.join(d, 't_started')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nopen(os.path.join(d, 'c2'), 'w').close()\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: S1
+    dependencies: [{ service: A }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nc = os.path.join(r'{{ Param.Dir }}', 's1')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('S1_RAN ' + str(n))"] } } }
+  - name: T
+    dependencies: [{ service: B }, { service: C }]
+    parameterSpace:
+      taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+    script:
+      actions:
+        onRun: { command: python, args: ["{{ Task.File.Run }}"] }
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, time
+            d = r'{{ Param.Dir }}'
+            def count(f):
+                p = os.path.join(d, f)
+                return int((open(p).read() if os.path.exists(p) else '') or 0)
+            open(os.path.join(d, 't_started'), 'w').close()
+            k = count('t') + 1
+            open(os.path.join(d, 't'), 'w').write(str(k))
+            end = time.time() + 60
+            while k == 1 and not os.path.exists(os.path.join(d, 'b_ended')) and count('b') < 2 and time.time() < end: time.sleep(0.05)
+            print('T_RAN ' + str(k) + ' b=' + str(count('b')) + ' s1runs=' + str(count('s1')))
+  - name: S3
+    dependencies: [{ service: A }, { step: T }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S3_RAN')"] } } }

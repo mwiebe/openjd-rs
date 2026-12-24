@@ -26,7 +26,10 @@ src/
 │   ├── mod.rs    # RunArgs, RunContext, lifecycle primitives
 │   ├── execution.rs # Preflight, step/task execution, reporting phases
 │   ├── params.rs # Job/task parameter and path mapping parsing
-│   └── result.rs # Structured run result
+│   ├── result.rs # Structured run result
+│   ├── services.rs # RFC 0009 scheduler side: ServiceManager (start order,
+│   │               # readiness gate, failure/restart, stop)
+│   └── service_ports.rs # Loopback endpoint allocation for Services
 └── help.rs       # Context-aware help: template-driven --help for run command
 ```
 
@@ -37,14 +40,16 @@ Each command module exports an `Args` struct (clap derive) and an `execute()` fu
 
 | Dependency | Purpose |
 |------------|---------|
-| `openjd-model` | `parse::*` (template, job parameter file and task file parsing and template decoding), `create_job`, `preprocess_job_parameters`, `check_environment_templates` and `known_environment_statuses` (`ENV_PARAMS`), `StepParameterSpaceIterator`, job/template types |
-| `openjd-sessions` | `Session`, `SessionConfig`, `ActionState`, `PathMappingRule` |
+| `openjd-model` | `parse::*` (template, job parameter file and task file parsing and template decoding), `create_job`, `preprocess_job_parameters`, `check_environment_templates`, `known_environment_statuses` and `known_service_environment_statuses` (`ENV_PARAMS`), `StepParameterSpaceIterator`, `job::service_symbols` (endpoint symbols, Service references), job/template types |
+| `openjd-sessions` | `Session`, `SessionConfig`, `ServiceSession`, `ServiceSessionConfig`, `ActionState`, `PathMappingRule` |
 | `openjd-expr` | `ExprValue`, `SymbolTable`, serialized symbol tables, host path format |
 | `clap` | Argument parsing via derive macros (`Parser`, `Subcommand`, `Args`) |
 | `serde_json` | JSON output formatting, inline JSON parameter parsing, path mapping rule loading |
 | `serde-saphyr` | YAML output formatting and YAML parameter/task file loading |
-| `tokio` | Async runtime (`rt-multi-thread`, `macros`, `signal`) for session execution |
-| `log` | Logging facade; custom `Log` impl that prints subprocess output and `EXCEPTION_INFO` warnings and errors |
+| `tokio` | Async runtime (`rt-multi-thread`, `macros`, `signal`) for session execution; Service Sessions start and relaunch on spawned tasks |
+| `tokio-util` | `CancellationToken` for interruption and Service stop |
+| `futures-util` | `select_all` over the Services' exit channels while a Task runs |
+| `log` | Logging facade; custom `Log` impl that prints subprocess output, `EXCEPTION_INFO` warnings and errors, and a Service Session's banners |
 | `jiff` | Timestamp formatting (local, UTC) for session logs |
 
 ## Public API Surface
@@ -119,6 +124,22 @@ preflight, environment lifecycle, step/task execution, adaptive chunking, and re
 helpers. This keeps cleanup state centralized without introducing a reusable session
 abstraction that no other command needs.
 
+### Services: the CLI is the scheduler
+
+RFC 0009 splits a Service between a runtime (one Service Session:
+`openjd_sessions::ServiceSession`) and a scheduler (endpoints, start order, Task
+gating, restart policy, stop). `openjd run` is a scheduler with one host, so
+`run/services.rs` holds that side: a `ServiceManager` owned by `RunContext` that
+registers the combined Job's Services and each Step's, starts them on background
+tokio tasks in reference-ordered waves, gates every Task on their readiness, watches
+their `onRun` exit channels while a Task runs, applies `restartPolicy` (relaunch in
+the same Session, or a new Session with new ports when a port conflict is possible,
+restarting dependents and ending a Task Session that entered an Environment that lists a
+Service whose endpoints changed, the remaining Tasks running in a new one), and ends every Session when its scope completes. `run/service_ports.rs`
+holds the loopback port policy (TCP and UDP ports allocated each in its own space). The Task Session is replaced after a
+`completedTasks: RERUN` cancelation because a canceled action leaves a Session
+ending-only. See [run.md § Services](run.md#services-rfc-0009).
+
 ### Runtime
 
 `main` is synchronous. Only the `run` command is async (it awaits session actions), so
@@ -127,8 +148,12 @@ abstraction that no other command needs.
 the core count, and on a many-core host it exceeds validating a small template.
 
 The `run` runtime has `RUN_WORKER_THREADS` (2) workers rather than one per core, unless
-`TOKIO_WORKER_THREADS` sets the count. A session runs one action at a time, and one worker
-per core makes every task start slower on a many-core host. When `run` fails, `main`
+`TOKIO_WORKER_THREADS` sets the count. The Task Session runs one action at a time, and one
+worker per core makes every task start slower on a many-core host. With Services (RFC 0009)
+each Service Session's driver runs on a spawned task beside the Task, so the worker count
+changes when the run observes events from separate processes relative to each other, but
+not what it decides once it observes them: the orderings the run relies on are those of
+branches polled within one task (see `specs/sessions/service-session.md`). When `run` fails, `main`
 prints the error and exits while the runtime is still alive, because dropping the runtime
 waits for its blocking-pool work. A runtime that cannot be built is reported as
 `ERROR: Failed to start the async runtime: <error>` with exit code 1.

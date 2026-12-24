@@ -61,14 +61,29 @@ pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
             }
             // Only a document that lists `ENV_PARAMS` can disable or
             // supersede an Environment, so without one there is no line to
-            // print and the statuses are not computed.
+            // print and the statuses are not computed. A document that
+            // lists `SERVICE` lists `ENV_PARAMS` too.
             let lists_env_params = std::iter::once(job_template.profile())
                 .chain(env_templates.iter().map(|t| t.profile()))
                 .any(|p| p.has_extension(openjd_model::ModelExtension::EnvParams));
             if lists_env_params {
                 let statuses =
                     openjd_model::known_environment_statuses(&job_template, &attached, &ctx);
-                for line in left_out_lines(&job_template, &statuses) {
+                let service_statuses = openjd_model::known_service_environment_statuses(
+                    &job_template,
+                    &attached,
+                    &ctx,
+                );
+                let entities = job_template
+                    .steps
+                    .iter()
+                    .map(|step| format!("Step '{}'", step.name))
+                    .zip(&statuses)
+                    .chain(
+                        service_labels(&job_template, &env_templates, &labels)
+                            .zip(&service_statuses),
+                    );
+                for line in left_out_lines(entities) {
                     println!("{line}");
                 }
             }
@@ -125,15 +140,45 @@ fn check_with_environments(
     Ok(())
 }
 
-/// The lines for each Step's Environments that its Sessions would enter
+/// The labels of the Services of a Job of `jt` with `env_templates`
+/// attached (RFC 0009), in the Job's order (`job::Job::services`): each
+/// attached one, as `Service 'X' (<label>)`, then the Job Template's own,
+/// as `Service 'X'`.
+fn service_labels<'a>(
+    jt: &'a openjd_model::template::JobTemplate,
+    env_templates: &'a [openjd_model::template::EnvironmentTemplate],
+    labels: &'a [Option<String>],
+) -> impl Iterator<Item = String> + 'a {
+    env_templates
+        .iter()
+        .zip(labels)
+        .enumerate()
+        .flat_map(|(i, (t, label))| {
+            // Named as job creation names the document: its label, or
+            // `EnvironmentTemplate[i]` when it has none.
+            let document = label
+                .clone()
+                .unwrap_or_else(|| format!("EnvironmentTemplate[{i}]"));
+            t.services()
+                .iter()
+                .map(move |s| format!("Service '{}' ({document})", s.name))
+        })
+        .chain(
+            jt.services()
+                .iter()
+                .map(|s| format!("Service '{}'", s.name)),
+        )
+}
+
+/// The lines for each entity's Environments that its Sessions would enter
 /// but that are certainly left out before the Job is created
-/// (`ENV_PARAMS`, Template Schemas §4 items 6 and 7): one naming those its
-/// own `enableIf` disables, in the order a Session enters them, then one
-/// for each that an earlier Environment of its `exclusiveGroup`
+/// (`ENV_PARAMS`, Template Schemas §4 items 6 and 7), for each Step and then,
+/// with `SERVICE`, each Service, given as `(label, statuses)`: one naming
+/// those its own `enableIf` disables, in the order a Session enters them,
+/// then one for each that an earlier Environment of its `exclusiveGroup`
 /// supersedes, naming the winner when that is known.
-fn left_out_lines(
-    jt: &openjd_model::template::JobTemplate,
-    statuses: &[openjd_model::job::StepEnvironmentStatuses],
+fn left_out_lines<'a>(
+    entities: impl Iterator<Item = (String, &'a openjd_model::job::StepEnvironmentStatuses)>,
 ) -> Vec<String> {
     use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
     let label =
@@ -144,7 +189,7 @@ fn left_out_lines(
             _ => format!("'{name}' ({document})"),
         };
     let mut lines = Vec::new();
-    for (step, statuses) in jt.steps.iter().zip(statuses) {
+    for (entity, statuses) in entities {
         let envs = &statuses.environments;
         let disabled: Vec<String> = envs
             .iter()
@@ -158,8 +203,7 @@ fn left_out_lines(
                 "Environments"
             };
             lines.push(format!(
-                "Step '{}': enableIf: false disables {noun} {} for its Sessions.",
-                step.name,
+                "{entity}: enableIf: false disables {noun} {} for its Sessions.",
                 disabled.join(", ")
             ));
         }
@@ -171,9 +215,8 @@ fn left_out_lines(
                 format!(" with {}", label(&w.environment, w.scope, &w.document))
             });
             lines.push(format!(
-                "Step '{}': exclusiveGroup '{}' supersedes Environment {}{winner} for its \
+                "{entity}: exclusiveGroup '{}' supersedes Environment {}{winner} for its \
                  Sessions.",
-                step.name,
                 s.exclusive_group.as_deref().unwrap_or_default(),
                 label(&s.environment, s.scope, &s.document),
             ));

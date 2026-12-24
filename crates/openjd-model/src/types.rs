@@ -515,7 +515,8 @@ pub enum ModelExtension {
     FeatureBundle1,
     Expr,
     /// `WRAP_ACTIONS` — enables `onWrapEnvEnter`, `onWrapTaskRun`, and
-    /// `onWrapEnvExit` on `<EnvironmentActions>`. See RFC 0008.
+    /// `onWrapEnvExit` on `<EnvironmentActions>` (and, with `SERVICE`, the
+    /// four `onWrapService*` hooks). See RFC 0008.
     WrapActions,
     /// `ENV_PARAMS` — enables `envParameterDefinitions`, `activation`,
     /// `hostRequirements`, `enableIf` and `exclusiveGroup` on
@@ -529,6 +530,12 @@ pub enum ModelExtension {
     /// list [`Expr`](Self::Expr) (Template Schemas §1.1 item 3). See
     /// RFC 0010.
     EnvParams,
+    /// `SERVICE` — enables `services` and `externalServices` on the job
+    /// template, `services` on the environment template, `dependencies` on
+    /// `<Environment>`, the `service` key of a `<StepDependency>`, and the
+    /// `<Service>` entity. Requires `EXPR` and [`EnvParams`](Self::EnvParams).
+    /// See RFC 0009.
+    Service,
 }
 
 impl ModelExtension {
@@ -542,6 +549,7 @@ impl ModelExtension {
         Self::Expr,
         Self::WrapActions,
         Self::EnvParams,
+        Self::Service,
     ];
 
     #[allow(
@@ -556,6 +564,7 @@ impl ModelExtension {
             Self::Expr => "EXPR",
             Self::WrapActions => "WRAP_ACTIONS",
             Self::EnvParams => "ENV_PARAMS",
+            Self::Service => "SERVICE",
         }
     }
 }
@@ -570,6 +579,7 @@ impl std::str::FromStr for ModelExtension {
             "EXPR" => Ok(Self::Expr),
             "WRAP_ACTIONS" => Ok(Self::WrapActions),
             "ENV_PARAMS" => Ok(Self::EnvParams),
+            "SERVICE" => Ok(Self::Service),
             _ => Err(format!("Unknown extension: {s}")),
         }
     }
@@ -629,8 +639,11 @@ pub struct CallerLimits {
     /// Maximum number of environments (job + all step environments combined)
     /// in a job template.
     pub max_env_count: Option<usize>,
-    /// Maximum number of `environment:` entries (`ENV_PARAMS`) in one
-    /// Step's `dependencies`. Template Schemas §3 sets no maximum on
+    /// Maximum number of `environment:` entries (`ENV_PARAMS`) in one Step's
+    /// `dependencies`, and with `SERVICE` in one Service's (Template Schemas
+    /// §3.2, the paragraph before constraint 10: a Service's entries work
+    /// exactly as a Step's; this applies to the Services of Job Templates and
+    /// of Environment Templates alike). Template Schemas §3 sets no maximum on
     /// `dependencies` but lets an implementation constrain it.
     ///
     /// Any value is accepted, including one below the 50 entries that §3
@@ -643,10 +656,12 @@ pub struct CallerLimits {
     /// `required: false` entry that names no Environment, and so does an
     /// entry that also has another form, or one in a document that does not
     /// list `ENV_PARAMS`, beside the error for it. `dependsOn` and `step`
-    /// entries do not count. Checked per Step at template validation, where
-    /// the count is literal, and reported at the Step's `dependencies` path.
-    /// Job creation does not check it again, since Job Parameter values do
-    /// not change how many entries a Step has, so set it in the limits
+    /// entries do not count, nor do a Service's `service` entries. Checked
+    /// per Step and per Service at template validation, where the count is
+    /// literal, and reported at the Step's or Service's `dependencies` path
+    /// (`steps[i] -> dependencies`, `services[k] -> dependencies`). Job
+    /// creation does not check it again, since Job Parameter values do not
+    /// change how many entries a Step or Service has, so set it in the limits
     /// passed to template decoding: setting it only on a later stage's
     /// context has no effect, as for [`max_step_count`](Self::max_step_count)
     /// and [`max_env_count`](Self::max_env_count).
@@ -818,13 +833,16 @@ impl ModelProfile {
         let revision = match self.revision {
             SpecificationRevision::V2023_09 => openjd_expr::ExprRevision::V2026_02,
         };
-        // `ExprExtension` is empty today — no expression-level
-        // extensions exist yet. Model-side `ModelExtension` variants
-        // gate *where* expressions are permitted in templates (EXPR,
-        // FEATURE_BUNDLE_1, TASK_CHUNKING, REDACTED_ENV_VARS), not
-        // which functions are registered once they are permitted, so
-        // the expression-level extension set is always empty for now.
-        let extensions = std::collections::HashSet::new();
+        // Most model-side `ModelExtension` variants gate *where*
+        // expressions are permitted in templates (EXPR, FEATURE_BUNDLE_1,
+        // TASK_CHUNKING, REDACTED_ENV_VARS), not which functions are
+        // registered once they are permitted. SERVICE is the exception:
+        // it adds the host and port functions (RFC 0009), so it maps to
+        // an expression-level extension.
+        let mut extensions = std::collections::HashSet::new();
+        if self.has_extension(ModelExtension::Service) {
+            extensions.insert(openjd_expr::ExprExtension::Service);
+        }
         openjd_expr::ExprProfile::new(revision)
             .with_extensions(extensions)
             .with_host_context(host_context)

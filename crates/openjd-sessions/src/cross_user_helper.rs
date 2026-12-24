@@ -21,7 +21,6 @@ use crate::logging::LogContent;
 /// Maximum bytes for a single JSON response line from the helper's stdout.
 /// Matches the helper binary's own `MAX_LINE_LENGTH` (128 KB).
 pub(crate) const MAX_RESPONSE_LINE_LENGTH: usize = 128 * 1024;
-use crate::session_log;
 use crate::session_user::SessionUser;
 
 /// Length of the shared auth token in characters.
@@ -280,7 +279,7 @@ pub(crate) struct CrossUserHelper {
 /// not a `std::process::Child`. We wrap stdin/stdout from the pipe handles.
 #[cfg(windows)]
 pub(crate) struct CrossUserHelperWin {
-    process_handle: windows::Win32::Foundation::HANDLE,
+    process_handle: HelperProcessHandle,
     stdin: std::io::BufWriter<std::fs::File>,
     pub(crate) async_reader: WindowsAsyncHelperReader,
     /// 22-char auth token shared with the helper. Included in every command
@@ -288,18 +287,28 @@ pub(crate) struct CrossUserHelperWin {
     auth_token: String,
 }
 
-// SAFETY: `CrossUserHelperWin` is Send because all of its fields can be
-// sent across threads:
-// - `process_handle: HANDLE` is a Windows kernel object handle (pointer-
-//   sized integer). Kernel handles are process-wide and safe to use from
-//   any thread. `HANDLE` is `!Send` in `windows-rs` out of caution, but the
-//   process handle here is only used for wait/terminate operations that
-//   accept any thread's handle.
-// - `stdin: BufWriter<File>` is already Send.
-// - `async_reader: WindowsAsyncHelperReader` owns an `UnboundedReceiver`
-//   and a `JoinHandle`, both of which are Send.
+/// The helper's process handle from `win32::spawn_as_user_with_stdin`, owned by one
+/// [`CrossUserHelperWin`], which closes it in `shutdown` or `Drop`.
+///
+/// `HANDLE` holds a raw pointer, so it is neither `Send` nor `Sync`, and
+/// without this wrapper neither would be `CrossUserHelperWin`, the `Session`
+/// that holds one, or a `ServiceSession`. The rest of the helper's fields are
+/// `Send + Sync`, and the compiler checks that from their types.
 #[cfg(windows)]
-unsafe impl Send for CrossUserHelperWin {}
+struct HelperProcessHandle(windows::Win32::Foundation::HANDLE);
+
+// SAFETY: the handle is a process-wide kernel object handle, not memory the
+// pointer refers to, so the thread that uses it doesn't matter: the only
+// calls made with it are `WaitForSingleObject`, `TerminateProcess` and
+// `CloseHandle`, which accept a handle from any thread of the process.
+// `HANDLE` is `!Send` only because it holds a raw pointer.
+#[cfg(windows)]
+unsafe impl Send for HelperProcessHandle {}
+// SAFETY: `&HelperProcessHandle` gives nothing to call: `CrossUserHelperWin`
+// uses the handle only through `&mut self` (`shutdown`) and in `Drop`, so a
+// shared reference on another thread cannot use or close it concurrently.
+#[cfg(windows)]
+unsafe impl Sync for HelperProcessHandle {}
 
 #[cfg(unix)]
 impl CrossUserHelper {
@@ -502,7 +511,7 @@ impl CrossUserHelperWin {
 
         Ok((
             Self {
-                process_handle: spawned.process_handle,
+                process_handle: HelperProcessHandle(spawned.process_handle),
                 stdin,
                 async_reader,
                 auth_token,
@@ -538,9 +547,9 @@ impl CrossUserHelperWin {
         let _ = self.send_command(&serde_json::json!({"shutdown": true}));
         unsafe {
             let _ =
-                windows::Win32::System::Threading::WaitForSingleObject(self.process_handle, 5000);
-            let _ = windows::Win32::Foundation::CloseHandle(self.process_handle);
-            self.process_handle = windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+                windows::Win32::System::Threading::WaitForSingleObject(self.process_handle.0, 5000);
+            let _ = windows::Win32::Foundation::CloseHandle(self.process_handle.0);
+            self.process_handle.0 = windows::Win32::Foundation::INVALID_HANDLE_VALUE;
         }
     }
 }
@@ -549,11 +558,12 @@ impl CrossUserHelperWin {
 impl Drop for CrossUserHelperWin {
     fn drop(&mut self) {
         // Safety net: terminate the process if shutdown() wasn't called.
-        if !self.process_handle.is_invalid() {
+        if !self.process_handle.0.is_invalid() {
             log::warn!(target: "openjd.sessions", "CrossUserHelperWin dropped without shutdown(), terminating child process");
             unsafe {
-                let _ = windows::Win32::System::Threading::TerminateProcess(self.process_handle, 1);
-                let _ = windows::Win32::Foundation::CloseHandle(self.process_handle);
+                let _ =
+                    windows::Win32::System::Threading::TerminateProcess(self.process_handle.0, 1);
+                let _ = windows::Win32::Foundation::CloseHandle(self.process_handle.0);
             }
         }
     }
@@ -608,6 +618,15 @@ pub(crate) async fn run_via_helper(
     // Resolution failures come back over the protocol as an error response
     // and are mapped to SessionError::SubprocessStart below.
     let args = &config.args;
+    // Attribute every record about this action to it when it runs
+    // concurrently with another action (Template Schemas §9.7.1 rule 3);
+    // `None` otherwise.
+    let action_tag: Option<String> = filter.action_tag().map(str::to_string);
+    let session_tag: Option<String> = filter.session_tag().map(str::to_string);
+    let tag = crate::logging::LogTag {
+        session: session_tag.as_deref(),
+        action: action_tag.as_deref(),
+    };
 
     // Build the env map (only set values; unsets are excluded).
     let env: serde_json::Map<String, serde_json::Value> = config
@@ -642,7 +661,7 @@ pub(crate) async fn run_via_helper(
                 // Run is already written, so a failure here doesn't fail the
                 // action: the run loop goes on reading the helper's
                 // responses, and a broken pipe surfaces there.
-                if send_cancel_command(helper, &config.cancel_method, time_limit, session_id) {
+                if send_cancel_command(helper, &config.cancel_method, time_limit, session_id, tag) {
                     pending_cancel_sent = true;
                 }
                 Ok(())
@@ -652,25 +671,18 @@ pub(crate) async fn run_via_helper(
     }
 
     // Log the actual command (not the helper protocol)
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::FILE_PATH | LogContent::PROCESS_CONTROL,
         "Running command {}",
         crate::subprocess::format_command_for_log(args)
     );
 
     // Timeout as async future instead of OS thread
-    let timeout_fut = match config.timeout {
-        Some(d) => {
-            use futures_util::FutureExt;
-            tokio::time::sleep(d).boxed()
-        }
-        None => {
-            use futures_util::FutureExt;
-            futures_util::future::pending::<()>().boxed()
-        }
-    };
+    let timeout_fut =
+        crate::subprocess::action_timeout(config.timeout, config.timeout_disarm.clone());
     tokio::pin!(timeout_fut);
     let mut timed_out = false;
     // Latches so each one-shot cancel source fires once. `CancellationToken`'s
@@ -689,9 +701,11 @@ pub(crate) async fn run_via_helper(
         config,
         filter,
         session_id,
+        tag,
         message_tx: &message_tx,
         stdout_collected: String::new(),
         saw_fail: false,
+        pid: None,
     };
 
     // A cancel reaches a cross-user action over either the watch channel
@@ -734,9 +748,9 @@ pub(crate) async fn run_via_helper(
                 if !cancel_delivered && !watch_fired {
                     let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
                     if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
-                        return Ok(result);
+                        return Ok(exited_before_the_stop(helper, &responses, result, session_id, tag).await);
                     }
-                    send_cancel_command(helper, &config.cancel_method, None, session_id);
+                    send_cancel_command(helper, &config.cancel_method, None, session_id, tag);
                 }
                 cancel_delivered = true;
             }
@@ -749,18 +763,157 @@ pub(crate) async fn run_via_helper(
                 cancel_delivered = true;
                 let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
                 if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
-                    return Ok(result);
+                    return Ok(exited_before_the_stop(helper, &responses, result, session_id, tag).await);
                 }
-                send_cancel_command(helper, &config.cancel_method, None, session_id);
+                send_cancel_command(helper, &config.cancel_method, None, session_id, tag);
             }
             resp = helper.async_reader().next_response() => {
                 let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
                 if let Some(result) = responses.handle(resp, stop)? {
+                    // With `end_at_exit`, a command that exited on its own
+                    // has what it left running ended, as on the same-user
+                    // path (subprocess.md "Ending at the process's exit"
+                    // rule 4). The helper leaves the command's process group
+                    // alone after an exit it was not asked to stop, so the
+                    // group is killed by a second command the helper runs as
+                    // the same user, before this action returns. After a
+                    // cancel sent as a terminate the group is killed too:
+                    // the helper has killed it already if the cancel reached
+                    // it before it reported the exit, and ignores one that
+                    // came after. After a `NOTIFY_THEN_TERMINATE`
+                    // cancel the helper's own escalation ends the group at
+                    // the notify deadline, so the grace stands.
+                    #[cfg(unix)]
+                    if config.end_at_exit
+                        && result.exit_code.is_some()
+                        && (stop.is_none() || terminate_is_sent(config, timed_out))
+                    {
+                        if let Some(pid) = responses.pid {
+                            end_rest_of_group(helper, pid, session_id, tag).await;
+                        }
+                    }
                     return Ok(result);
                 }
             }
         }
     }
+}
+
+/// `result`, which [`HelperResponses::handle_queued`] gave when a cancel or the
+/// timeout came while the command's exit was already queued, before any
+/// cancel was written to the helper. With `end_at_exit` the command exited
+/// before the stop, so the stop is not acted on (subprocess.md invariant X):
+/// the result is the exit's own state and, on POSIX, the command's group is
+/// killed as after any exit on its own. Otherwise `result` unchanged.
+async fn exited_before_the_stop(
+    helper: &mut dyn AsyncHelper,
+    responses: &HelperResponses<'_>,
+    mut result: crate::subprocess::SubprocessResult,
+    session_id: &str,
+    tag: crate::logging::LogTag<'_>,
+) -> crate::subprocess::SubprocessResult {
+    let Some(code) = result.exit_code else {
+        return result;
+    };
+    if !responses.config.end_at_exit {
+        return result;
+    }
+    result.state = if responses.saw_fail || code != 0 {
+        ActionState::Failed
+    } else {
+        ActionState::Success
+    };
+    #[cfg(unix)]
+    if let Some(pid) = responses.pid {
+        end_rest_of_group(helper, pid, session_id, tag).await;
+    }
+    #[cfg(not(unix))]
+    let _ = (helper, session_id, tag);
+    result
+}
+
+/// Whether the latest cancel the session asked for, and after a timeout the
+/// timeout's cancel too, is written to the helper as `TERMINATE`
+/// ([`helper_cancel_line`]): its method is `TERMINATE`, or its notify period,
+/// limited by the latest time limit on the cancel watch, is under a second,
+/// and, when the timeout fired (`timed_out`: the timeout's cancel is written
+/// with no time limit, and may be the last one the helper got), also with no
+/// time limit.
+#[cfg(unix)]
+fn terminate_is_sent(config: &crate::subprocess::SubprocessConfig, timed_out: bool) -> bool {
+    let time_limit = config
+        .cancel_request_rx
+        .as_ref()
+        .and_then(|rx| *rx.borrow());
+    wire_notify_period_secs(&config.cancel_method, time_limit) == 0
+        && (!timed_out || wire_notify_period_secs(&config.cancel_method, None) == 0)
+}
+
+/// The script [`end_rest_of_group`] has the helper run: SIGKILL the process
+/// group `$1`, whatever is left in it, and succeed either way.
+#[cfg(unix)]
+const KILL_GROUP_SCRIPT: &str = r#"kill -s KILL -- "-$1" 2>/dev/null; exit 0"#;
+
+/// Have the helper SIGKILL what is left of process group `pid`, the group of
+/// a command it has run and reported the exit of, and wait for that to finish.
+/// The helper runs each command as a group leader, so the group id is the
+/// command's process id. Runs `/bin/sh` with [`KILL_GROUP_SCRIPT`] as the
+/// helper's user, the only user allowed to signal the group. Does nothing for
+/// a `pid` below 2, which would name every process the user may signal. A
+/// failure is logged and otherwise ignored: the command's own result stands.
+#[cfg(unix)]
+async fn end_rest_of_group(
+    helper: &mut dyn AsyncHelper,
+    pid: i64,
+    session_id: &str,
+    tag: crate::logging::LogTag<'_>,
+) {
+    if pid < 2 {
+        return;
+    }
+    let cmd = serde_json::json!({
+        "command": "/bin/sh",
+        "args": ["-c", KILL_GROUP_SCRIPT, "sh", pid.to_string()],
+        "env": {},
+        // The helper requires a working directory; any the user can enter.
+        "cwd": "/",
+    });
+    let failed = |why: String| {
+        crate::session_tagged_log!(
+            warn,
+            session_id,
+            tag,
+            LogContent::PROCESS_CONTROL,
+            "Could not terminate what was left of process group {} after the process exited: {}",
+            pid,
+            why
+        );
+    };
+    if let Err(e) = helper.send_command(&cmd) {
+        return failed(e.to_string());
+    }
+    loop {
+        match helper.async_reader().next_response().await {
+            None => return failed("the helper closed its output".into()),
+            Some(Err(e)) => return failed(e.to_string()),
+            Some(Ok(v)) => {
+                if let Some(e) = v.get("error") {
+                    return failed(e.to_string());
+                }
+                if v.get("exited").is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    crate::session_tagged_log!(
+        info,
+        session_id,
+        tag,
+        LogContent::PROCESS_CONTROL,
+        "Sent a terminate to what was left of process group {} after the process exited",
+        pid
+    );
 }
 
 /// The part of [`run_via_helper`] that handles the helper's responses.
@@ -770,9 +923,14 @@ struct HelperResponses<'a> {
     config: &'a crate::subprocess::SubprocessConfig,
     filter: &'a mut crate::action_filter::ActionFilter,
     session_id: &'a str,
+    /// The action's log tags, carried by every record about it
+    /// (specs/sessions/logging.md).
+    tag: crate::logging::LogTag<'a>,
     message_tx: &'a tokio::sync::mpsc::UnboundedSender<ActionMessage>,
     stdout_collected: String,
     saw_fail: bool,
+    /// The command's process id, once the helper has reported it.
+    pid: Option<i64>,
 }
 
 impl HelperResponses<'_> {
@@ -786,6 +944,7 @@ impl HelperResponses<'_> {
         stop: Option<ActionState>,
     ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
         let session_id = self.session_id;
+        let tag = self.tag;
         let resp = match resp {
             // The helper exited without reporting the command's exit.
             // After a timeout or a cancel, that is classified as an
@@ -800,9 +959,10 @@ impl HelperResponses<'_> {
                         "Helper process closed stdout unexpectedly".into(),
                     ));
                 };
-                session_log!(
+                crate::session_tagged_log!(
                     warn,
                     session_id,
+                    tag,
                     LogContent::PROCESS_CONTROL,
                     "Cross-user helper exited during the {} without reporting the command's exit code",
                     if state == ActionState::Timeout {
@@ -821,9 +981,11 @@ impl HelperResponses<'_> {
         };
 
         if let Some(pid) = resp.get("pid").and_then(|v| v.as_i64()) {
-            session_log!(
+            self.pid = Some(pid);
+            crate::session_tagged_log!(
                 info,
                 session_id,
+                tag,
                 LogContent::PROCESS_CONTROL,
                 "Command started as pid: {}",
                 pid
@@ -841,7 +1003,14 @@ impl HelperResponses<'_> {
                 &mut self.saw_fail,
             );
             if pass_through && self.filter.min_log_level() <= 20 {
-                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+                crate::session_tagged_log!(
+                    info,
+                    session_id,
+                    tag,
+                    LogContent::COMMAND_OUTPUT,
+                    "{}",
+                    display
+                );
             }
             if self.config.debug_collect_stdout {
                 self.stdout_collected.push_str(&display);
@@ -852,9 +1021,10 @@ impl HelperResponses<'_> {
 
         if let Some(code) = resp.get("exited").and_then(|v| v.as_i64()) {
             let exit_code = code as i32;
-            session_log!(
+            crate::session_tagged_log!(
                 info,
                 session_id,
+                tag,
                 LogContent::PROCESS_CONTROL,
                 "Process exit code: {}",
                 exit_code
@@ -959,17 +1129,27 @@ impl HelperResponses<'_> {
 /// test-only injection path in `session.rs` (a cancel writer with no
 /// helper) has no token. The token alphabet excludes `"` and `\`, so it is
 /// embedded without escaping.
+/// The notify period, in whole seconds, of the cancel command
+/// [`helper_cancel_line`] writes for `method` and `time_limit`; 0 means the
+/// command is `TERMINATE`.
+fn wire_notify_period_secs(
+    method: &crate::runner::CancelMethod,
+    time_limit: Option<std::time::Duration>,
+) -> u64 {
+    match method {
+        crate::runner::CancelMethod::Terminate => 0,
+        crate::runner::CancelMethod::NotifyThenTerminate { terminate_delay } => time_limit
+            .map_or(*terminate_delay, |limit| limit.min(*terminate_delay))
+            .as_secs(),
+    }
+}
+
 pub(crate) fn helper_cancel_line(
     token: Option<&str>,
     method: &crate::runner::CancelMethod,
     time_limit: Option<std::time::Duration>,
 ) -> String {
-    let notify_period_secs = match method {
-        crate::runner::CancelMethod::Terminate => 0,
-        crate::runner::CancelMethod::NotifyThenTerminate { terminate_delay } => time_limit
-            .map_or(*terminate_delay, |limit| limit.min(*terminate_delay))
-            .as_secs(),
-    };
+    let notify_period_secs = wire_notify_period_secs(method, time_limit);
     let token_field = match token {
         Some(t) => format!(r#""token":"{t}","#),
         None => String::new(),
@@ -1000,11 +1180,15 @@ pub(crate) fn helper_cancel_line(
 /// loop reads `None` from the watch channel too), so they get the action's
 /// own method. The same-user loop kills at once on a timeout instead; that
 /// difference is known and not changed here.
+///
+/// The warning is a record about the action, so it carries the action's
+/// `tag`, as its other records do (specs/sessions/logging.md).
 fn send_cancel_command(
     helper: &mut dyn AsyncHelper,
     cancel_method: &crate::runner::CancelMethod,
     time_limit: Option<std::time::Duration>,
     session_id: &str,
+    tag: crate::logging::LogTag<'_>,
 ) -> bool {
     let line = helper_cancel_line(None, cancel_method, time_limit);
     let sent = serde_json::from_str::<serde_json::Value>(&line)
@@ -1013,9 +1197,10 @@ fn send_cancel_command(
     match sent {
         Ok(()) => true,
         Err(e) => {
-            session_log!(
+            crate::session_tagged_log!(
                 warn,
                 session_id,
+                tag,
                 LogContent::PROCESS_CONTROL,
                 "Failed to send a cancel command to the cross-user helper: {e}"
             );
@@ -1345,7 +1530,13 @@ mod send_command_concurrency_tests {
                 terminate_delay: Duration::from_secs(99),
             };
             for _ in 0..N {
-                assert!(send_cancel_command(&mut helper, &method, None, "s"));
+                assert!(send_cancel_command(
+                    &mut helper,
+                    &method,
+                    None,
+                    "s",
+                    Default::default()
+                ));
             }
             helper
         });
@@ -1390,6 +1581,8 @@ mod run_via_helper_gate_tests {
         exit_after_cancel: Option<i64>,
         /// Set by [`FakeHelper::send_command`] when it sends a cancel.
         cancel_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The Run commands [`FakeHelper::send_command`] has sent.
+        runs: usize,
     }
 
     /// How a [`FakeReader`] answers before a cancel is sent.
@@ -1428,7 +1621,10 @@ mod run_via_helper_gate_tests {
                 }
                 match &self.mode {
                     ReaderMode::Channel => self.rx.recv().await.map(Ok),
-                    ReaderMode::Hold if self.cancel_sent() => self.rx.recv().await.map(Ok),
+                    // A second Run is `end_rest_of_group`'s, after the exit.
+                    ReaderMode::Hold if self.cancel_sent() || self.runs >= 2 => {
+                        self.rx.recv().await.map(Ok)
+                    }
                     ReaderMode::Hold => std::future::pending().await,
                     ReaderMode::Flood => {
                         // A ready response charges the task's cooperative
@@ -1489,7 +1685,19 @@ mod run_via_helper_gate_tests {
                 return Err(SessionError::HelperCommunication("broken pipe".into()));
             }
             match cmd.get("command").and_then(|c| c.as_str()) {
-                Some(command) => writeln!(self.pipe, "RUN {command}").unwrap(),
+                Some(command) => {
+                    self.reader.runs += 1;
+                    let args: Vec<&str> = cmd
+                        .get("args")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                        .unwrap_or_default();
+                    if args.is_empty() {
+                        writeln!(self.pipe, "RUN {command}").unwrap()
+                    } else {
+                        writeln!(self.pipe, "RUN {command} {}", args.join(" | ")).unwrap()
+                    }
+                }
                 None => writeln!(self.pipe, "{}", augment_with_token(cmd, TOKEN)?).unwrap(),
             }
             Ok(())
@@ -1522,6 +1730,7 @@ mod run_via_helper_gate_tests {
                     mode: ReaderMode::Channel,
                     exit_after_cancel: None,
                     cancel_sent: Default::default(),
+                    runs: 0,
                 },
                 pipe,
                 fail_after_run: false,
@@ -1535,6 +1744,9 @@ mod run_via_helper_gate_tests {
                 cancel_method: method,
                 cancel_request_rx: Some(cancel_rx),
                 debug_collect_stdout: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
             },
             path,
             _tmp: tmp,
@@ -1580,6 +1792,190 @@ mod run_via_helper_gate_tests {
 
     fn run_line() -> Line {
         Line::Run("work".into())
+    }
+
+    /// The pipe line of the command `end_rest_of_group` has the helper run.
+    #[cfg(unix)]
+    fn kill_group_line(pid: i64) -> Line {
+        Line::Run(format!("/bin/sh -c | {KILL_GROUP_SCRIPT} | sh | {pid}"))
+    }
+
+    /// With `end_at_exit`, a command the helper reports exited on its own
+    /// has its process group killed by a second command before the action
+    /// returns, and the action keeps the command's own result; so does one
+    /// canceled with `TERMINATE`. Without `end_at_exit`, after a
+    /// `NOTIFY_THEN_TERMINATE` cancel, or for a reported pid below 2, no
+    /// second command is sent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_end_at_exit_command_s_group_is_killed_after_its_own_exit() {
+        // (end_at_exit, cancel method, cancel before the exit and its time
+        // limit, reported pid, kill expected)
+        let none: Option<Option<Duration>> = None;
+        let plain = Some(None);
+        for (end_at_exit, method, cancel, pid, killed) in [
+            (true, CancelMethod::Terminate, none, 7, true),
+            (false, CancelMethod::Terminate, none, 7, false),
+            (true, CancelMethod::Terminate, plain, 7, true),
+            (true, ntt(5), plain, 7, false),
+            // Under a second of notify period: written as TERMINATE.
+            (true, ntt(0), plain, 7, true),
+            (
+                true,
+                ntt(5),
+                Some(Some(Duration::from_millis(500))),
+                7,
+                true,
+            ),
+            (true, ntt(5), Some(Some(Duration::from_secs(1))), 7, false),
+            (true, CancelMethod::Terminate, none, 1, false),
+            (true, CancelMethod::Terminate, none, 2, true),
+        ] {
+            let canceled = cancel.is_some();
+            let mut s = setup(method, None);
+            s.config.end_at_exit = end_at_exit;
+            let token = tokio_util::sync::CancellationToken::new();
+            if let Some(limit) = cancel {
+                s.cancel_tx.send(limit).unwrap();
+            }
+            s.responses.send(serde_json::json!({"pid": pid})).unwrap();
+            s.responses.send(serde_json::json!({"exited": 3})).unwrap();
+            // The kill command's own responses.
+            s.responses.send(serde_json::json!({"pid": 9})).unwrap();
+            s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+            let r = run(&mut s, None, &token).await;
+            let mut expected = vec![run_line()];
+            if killed {
+                expected.push(kill_group_line(pid));
+            }
+            assert_eq!(
+                pipe(&s),
+                expected,
+                "{end_at_exit} {cancel:?} {pid} {killed}"
+            );
+            assert_eq!(r.exit_code, Some(3));
+            let state = if canceled {
+                ActionState::Canceled
+            } else {
+                ActionState::Failed
+            };
+            assert_eq!(r.state, state);
+        }
+    }
+
+    /// With `end_at_exit`, a cancel that comes while the command's exit is
+    /// already queued, before any cancel is written to the helper, is not
+    /// acted on: the action gets the exit's own state, and the group is
+    /// killed as after any exit on its own. Without `end_at_exit` the
+    /// action is Canceled. (The timeout branch takes the same
+    /// path through `exited_before_the_stop`.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancel_behind_a_queued_exit_is_not_acted_on_with_end_at_exit() {
+        for end_at_exit in [true, false] {
+            let mut s = setup(ntt(5), None);
+            s.config.end_at_exit = end_at_exit;
+            let token = tokio_util::sync::CancellationToken::new();
+            token.cancel();
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            s.responses.send(serde_json::json!({"exited": 3})).unwrap();
+            s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+            let r = run(&mut s, None, &token).await;
+            assert_eq!(r.exit_code, Some(3));
+            if end_at_exit {
+                assert_eq!(pipe(&s), [run_line(), kill_group_line(7)]);
+                assert_eq!(r.state, ActionState::Failed);
+            } else {
+                assert_eq!(pipe(&s), [run_line()]);
+                assert_eq!(r.state, ActionState::Canceled);
+            }
+        }
+    }
+
+    /// The timeout branch's queued exit takes the same path as the
+    /// cancel's: with `end_at_exit`, the exit's own state and a group kill.
+    /// An `openjd_fail` line read before the exit makes that state Failed
+    /// even with exit code 0.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_behind_a_queued_exit_is_not_acted_on_with_end_at_exit() {
+        for (fail_line, code, state) in [
+            (false, 0, ActionState::Success),
+            (true, 0, ActionState::Failed),
+            (false, 3, ActionState::Failed),
+        ] {
+            let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+            s.config.end_at_exit = true;
+            s.helper.reader.mode = ReaderMode::Hold;
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            if fail_line {
+                s.responses
+                    .send(serde_json::json!({"out": "openjd_fail: broken"}))
+                    .unwrap();
+            }
+            s.responses
+                .send(serde_json::json!({"exited": code}))
+                .unwrap();
+            // The kill command's response.
+            s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+            let r = run(&mut s, None, &Default::default()).await;
+            assert_eq!(
+                pipe(&s),
+                [run_line(), kill_group_line(7)],
+                "{fail_line} {code}"
+            );
+            assert_eq!(
+                (r.state, r.exit_code),
+                (state, Some(code)),
+                "{fail_line} {code}"
+            );
+        }
+    }
+
+    /// After the timeout, whose cancel is written with no time limit, the
+    /// group is killed only when that cancel is a `TERMINATE` too: a watch
+    /// time limit under a second does not make a `NOTIFY_THEN_TERMINATE`
+    /// timeout cancel one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timeout_s_cancel_decides_the_group_kill_without_the_watch_s_limit() {
+        for (method, killed) in [(ntt(5), false), (CancelMethod::Terminate, true)] {
+            let mut s = setup(method, Some(Duration::from_millis(50)));
+            s.config.end_at_exit = true;
+            s.helper.reader.mode = ReaderMode::Hold;
+            s.helper.reader.exit_after_cancel = Some(3);
+            s.cancel_tx.send(Some(Duration::from_millis(500))).unwrap();
+            // Seen by the timeout branch's `handle_queued`, before its cancel.
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            // The kill command's response, if it is sent, after the
+            // timeout's cancel and the exit.
+            let responses = s.responses.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let _ = responses.send(serde_json::json!({"exited": 0}));
+            });
+            let r = run(&mut s, None, &Default::default()).await;
+            assert_eq!(r.state, ActionState::Timeout);
+            let lines = pipe(&s);
+            assert_eq!(lines.contains(&kill_group_line(7)), killed, "{lines:?}");
+        }
+    }
+
+    /// A kill command that fails does not change the action's result.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_group_kill_keeps_the_command_s_result() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.config.end_at_exit = true;
+        s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        s.responses
+            .send(serde_json::json!({"error": "no sh"}))
+            .unwrap();
+        let r = run(&mut s, None, &Default::default()).await;
+        assert_eq!(pipe(&s), [run_line(), kill_group_line(7)]);
+        assert_eq!(r.state, ActionState::Success);
+        assert_eq!(r.exit_code, Some(0));
     }
 
     fn ntt(secs: u64) -> CancelMethod {
@@ -1858,6 +2254,26 @@ mod run_via_helper_gate_tests {
         }
     }
 
+    /// A timeout disarmed before it elapses (`timeout_disarm`, a Service
+    /// Session's end decision) sends no command, and the action ends as
+    /// the process does.
+    #[tokio::test]
+    async fn a_disarmed_timeout_sends_no_command() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        let disarm = tokio_util::sync::CancellationToken::new();
+        disarm.cancel();
+        s.config.timeout_disarm = Some(disarm);
+        let token = tokio_util::sync::CancellationToken::new();
+        let responses = s.responses.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            responses.send(serde_json::json!({"exited": 0})).unwrap();
+        });
+        let r = run(&mut s, Some(&HelperRunGate::new()), &token).await;
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(r.state, ActionState::Success);
+    }
+
     /// A bare token cancel disarms the timeout: one command, and the action
     /// stays Canceled.
     #[tokio::test]
@@ -2082,6 +2498,101 @@ mod run_via_helper_gate_tests {
         );
     }
 
+    /// The warning for a helper that exits during a cancel is a record
+    /// about the action, so it carries the action's tags as the action's
+    /// other records do (specs/sessions/logging.md): a Service's concurrent
+    /// `onHealthCheck` run through the helper reads
+    /// `[Service svc] [onHealthCheck] Cross-user helper exited …`.
+    #[tokio::test]
+    async fn helper_exit_warning_carries_the_actions_log_tags() {
+        let mut s = setup(ntt(8), None);
+        s.cancel_tx.send(Some(Duration::from_secs(2))).unwrap();
+        helper_exits_after(
+            &mut s,
+            &[serde_json::json!({"pid": 7})],
+            Duration::from_millis(50),
+        );
+        testing_logger::setup();
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        filter.set_session_tag(Some("Service svc".into()));
+        filter.set_action_tag(Some("onHealthCheck".into()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let gate = HelperRunGate::new();
+        let r = run_via_helper(
+            &mut s.helper,
+            &s.config,
+            &mut filter,
+            "s",
+            tx,
+            Some(&gate),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(
+            captured_warnings(),
+            [
+                "[Service svc] [onHealthCheck] Cross-user helper exited during the cancel without \
+              reporting the command's exit code"
+            ]
+        );
+    }
+
+    /// The warning for a cancel command the helper could not be sent is a
+    /// record about the action, so it carries the action's tags as the
+    /// action's other records do (specs/sessions/logging.md), for each of
+    /// the three cancels `run_via_helper` writes: the one held until Run,
+    /// the bare token's, and the timeout's.
+    #[tokio::test]
+    async fn failed_cancel_send_warning_carries_the_actions_log_tags() {
+        for source in ["held", "token", "timeout"] {
+            let mut s = setup(
+                CancelMethod::Terminate,
+                (source == "timeout").then_some(Duration::from_millis(10)),
+            );
+            s.helper.fail_after_run = true;
+            let gate = HelperRunGate::new();
+            if source == "held" {
+                gate.deliver_cancel(None, || panic!("before Run"));
+            }
+            let token = tokio_util::sync::CancellationToken::new();
+            if source == "token" {
+                token.cancel();
+            }
+            let responses = s.responses.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                responses.send(serde_json::json!({"exited": 0})).unwrap();
+            });
+            testing_logger::setup();
+            let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+            filter.set_session_tag(Some("Service svc".into()));
+            filter.set_action_tag(Some("onHealthCheck".into()));
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let r = run_via_helper(
+                &mut s.helper,
+                &s.config,
+                &mut filter,
+                "s",
+                tx,
+                Some(&gate),
+                &token,
+            )
+            .await
+            .unwrap();
+            assert_eq!(r.exit_code, Some(0), "{source}");
+            assert_eq!(
+                captured_warnings(),
+                [
+                    "[Service svc] [onHealthCheck] Failed to send a cancel command to the \
+                     cross-user helper: Cross-user helper error: broken pipe"
+                ],
+                "{source}"
+            );
+        }
+    }
+
     /// A helper that exits after both the timeout and a cancel ends the
     /// action Timeout: Timeout comes first, as for an `exited` response.
     #[tokio::test]
@@ -2283,6 +2794,9 @@ mod torn_line_after_cancel_tests {
             cancel_method: crate::runner::CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2443,6 +2957,9 @@ mod torn_line_after_cancel_tests {
             cancel_method: crate::runner::CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2726,5 +3243,131 @@ mod token_tests {
             Some("good"),
             "augment_with_token must not let the caller override the token",
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod real_helper_group_kill_tests {
+    //! [`run_via_helper`] over the real helper binary, run as the current
+    //! user: with `end_at_exit`, what a command left running is killed after
+    //! the command exits on its own, which the helper itself does not do.
+    use super::*;
+    use std::time::Duration;
+
+    struct RealHelper {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+        reader: UnixAsyncHelperReader,
+    }
+
+    const TOKEN: &str = "RealHelperGroupKillTok";
+
+    impl RealHelper {
+        fn spawn() -> Self {
+            let mut child = std::process::Command::new(env!("OPENJD_HELPER_BINARY_PATH"))
+                .args(["--auth-token", TOKEN])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn the helper");
+            let stdin = child.stdin.take().unwrap();
+            let reader = UnixAsyncHelperReader::new(child.stdout.take().unwrap()).unwrap();
+            Self {
+                child,
+                stdin,
+                reader,
+            }
+        }
+    }
+
+    impl Drop for RealHelper {
+        fn drop(&mut self) {
+            let _ = self.send_command(&serde_json::json!({"shutdown": true}));
+            let _ = self.child.wait();
+        }
+    }
+
+    impl AsyncHelper for RealHelper {
+        fn async_reader(&mut self) -> &mut dyn AsyncHelperReader {
+            &mut self.reader
+        }
+        fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
+            use std::io::Write;
+            let line = augment_with_token(cmd, TOKEN)?;
+            writeln!(self.stdin, "{line}")
+                .and_then(|()| self.stdin.flush())
+                .map_err(|e| SessionError::HelperCommunication(e.to_string()))
+        }
+    }
+
+    /// Whether `pid` is gone within 2 s; SIGKILLs it when it is not.
+    fn gone_or_killed(pid: i32) -> bool {
+        for _ in 0..100 {
+            if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        false
+    }
+
+    #[tokio::test]
+    async fn a_descendant_of_an_end_at_exit_command_is_killed_after_its_exit() {
+        for end_at_exit in [true, false] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let pid_file = dir.path().join("pid");
+            let mut helper = RealHelper::spawn();
+            let config = crate::subprocess::SubprocessConfig {
+                args: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    format!(
+                        "echo before-close; exec >/dev/null 2>&1; sleep 30 & echo $! > '{}'; exit 4",
+                        pid_file.display()
+                    ),
+                ],
+                env_vars: Default::default(),
+                working_dir: Some(dir.path().to_path_buf()),
+                timeout: Some(Duration::from_secs(60)),
+                user: None,
+                cancel_method: crate::runner::CancelMethod::Terminate,
+                cancel_request_rx: None,
+                debug_collect_stdout: true,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit,
+            };
+            let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let r = run_via_helper(
+                &mut helper,
+                &config,
+                &mut filter,
+                "s",
+                tx,
+                None,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+            let pid: i32 = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let gone = gone_or_killed(pid);
+            assert_eq!(r.exit_code, Some(4));
+            assert_eq!(r.state, ActionState::Failed);
+            assert!(r.stdout.contains("before-close"), "{}", r.stdout);
+            assert_eq!(
+                gone, end_at_exit,
+                "end_at_exit {end_at_exit}: descendant {pid}"
+            );
+        }
     }
 }

@@ -447,6 +447,101 @@ fn numeric_fields_report_a_non_number_scalar_with_a_located_message() {
     );
 }
 
+/// An integer too large or too small for `i64` in `notifyPeriodInSeconds`
+/// or a `timeout`, written as a literal or as a format string known at
+/// template validation, and in a `CHUNK[INT]` parameter's
+/// `defaultTaskCount` or `targetRuntimeSeconds` written as a format
+/// string, is reported with the field's parse message. Only the `SERVICE`
+/// fields read such an integer as out of range.
+#[test]
+fn integers_beyond_i64_in_base_fields_are_not_integers_in_every_form() {
+    let big = "99999999999999999999";
+    for (form, notify_msg, timeout_msg) in [
+        (
+            big.to_string(),
+            "notifyPeriodInSeconds must be a positive integer.",
+            "timeout must be a positive integer.",
+        ),
+        (
+            format!("1{{{{ 2 }}}}{big}"),
+            "notifyPeriodInSeconds must be a positive integer.",
+            "timeout must be a positive integer.",
+        ),
+        (
+            format!("-1{{{{ 2 }}}}{big}"),
+            "notifyPeriodInSeconds must be a positive integer.",
+            "timeout must be a positive integer.",
+        ),
+    ] {
+        let (notify_path, timeout_path) = if form.contains("{{") {
+            (
+                "steps[0] -> script -> actions -> onRun -> cancelation",
+                "steps[0] -> script -> actions -> onRun -> timeout",
+            )
+        } else {
+            (
+                "steps[0] -> script -> actions -> onRun",
+                "steps[0] -> script -> actions -> onRun",
+            )
+        };
+        let mut t = job(
+            serde_json::json!({
+                "command": "echo",
+                "cancelation": {"mode": "NOTIFY_THEN_TERMINATE", "notifyPeriodInSeconds": form}
+            }),
+            serde_json::json!({"extensions": ["EXPR", "FEATURE_BUNDLE_1"]}),
+        );
+        assert_job_err(
+            t.clone(),
+            &format!(
+                "Model validation error: 1 validation error for JobTemplate\n{notify_path}:\n\t\
+                 {notify_msg}"
+            ),
+        );
+        t["steps"][0]["script"]["actions"]["onRun"] =
+            serde_json::json!({"command": "echo", "timeout": form});
+        assert_job_err(
+            t,
+            &format!(
+                "Model validation error: 1 validation error for JobTemplate\n{timeout_path}:\n\t\
+                 {timeout_msg}"
+            ),
+        );
+    }
+    for form in [format!("1{{{{ 2 }}}}{big}"), format!("-1{{{{ 2 }}}}{big}")] {
+        for (field, message) in [
+            ("defaultTaskCount", "defaultTaskCount must be an integer."),
+            (
+                "targetRuntimeSeconds",
+                "targetRuntimeSeconds must be an integer.",
+            ),
+        ] {
+            let mut chunks = serde_json::json!({
+                "defaultTaskCount": 1,
+                "rangeConstraint": "CONTIGUOUS"
+            });
+            chunks[field] = serde_json::json!(form);
+            let t = job_with_step(serde_json::json!({
+                "name": "S",
+                "parameterSpace": {"taskParameterDefinitions": [
+                    {"name": "F", "type": "CHUNK[INT]", "range": "1-10", "chunks": chunks}
+                ]},
+                "script": {"actions": {"onRun": echo()}}
+            }));
+            let mut t = t;
+            t["extensions"] = serde_json::json!(["EXPR", "TASK_CHUNKING"]);
+            assert_job_err(
+                t,
+                &format!(
+                    "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> \
+                     parameterSpace -> taskParameterDefinitions[0] -> chunks -> {field}:\n\t\
+                     {message}"
+                ),
+            );
+        }
+    }
+}
+
 /// A `null` numeric field is the same as an absent one.
 #[test]
 fn numeric_fields_read_null_as_unset() {

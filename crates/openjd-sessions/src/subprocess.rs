@@ -21,7 +21,6 @@ use crate::bounded_line::{BoundedLine, MAX_LINE_BYTES};
 use crate::error::SessionError;
 use crate::logging::LogContent;
 use crate::runner::CancelMethod;
-use crate::session_log;
 use crate::session_user::SessionUser;
 use std::sync::Arc;
 
@@ -38,7 +37,7 @@ use std::sync::Arc;
 ///
 /// Mirrors `helper/src/runner_common.rs::OUTPUT_DRAIN_AFTER_COMMAND_EXIT`; the
 /// `helper_output_drain_grace_matches_subprocess` test pins the crate-local copies together.
-const STDOUT_GRACE_TIME: Duration = Duration::from_secs(5);
+pub(crate) const STDOUT_GRACE_TIME: Duration = Duration::from_secs(5);
 
 /// Grace time to wait for `c.wait()` to reap the child after we have
 /// already issued `send_terminate` from inside the stdout-read loop
@@ -238,6 +237,24 @@ pub(crate) fn stop_requested_state(timed_out: bool, cancel_requested: bool) -> O
     }
 }
 
+/// Terminate what is left of the process group (on Windows, the process
+/// tree) of `pid`, a process [`run_subprocess`] has waited for, with
+/// [`SubprocessConfig::end_at_exit`]. Whether the terminate was sent: on
+/// POSIX, whether the group still had a member; always `true` on Windows,
+/// whose tree kill does not report it.
+fn terminate_rest_of_group(pid: i32, root_identity: RootIdentity) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = root_identity;
+        platform::terminate_process_group(pid).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        send_terminate(pid, root_identity);
+        true
+    }
+}
+
 /// Configuration for running a subprocess.
 pub struct SubprocessConfig {
     pub args: Vec<String>,
@@ -253,6 +270,161 @@ pub struct SubprocessConfig {
     /// Default is `false` — lines are still streamed through the filter and
     /// callback in real time, but the collected string stays empty.
     pub debug_collect_stdout: bool,
+    /// When set, the process's id while it runs, so the caller can tell
+    /// whether it has exited before this future has seen the exit: a
+    /// Service's `onRun` driver deciding a verdict that came due with the
+    /// exit (service-session.md). See [`PidSlot`].
+    pub pid_slot: Option<PidSlot>,
+    /// When set and canceled before `timeout` elapses, the timeout no longer
+    /// fires; one that has fired stands. A Service's `onRun` driver sets it
+    /// to the Service Session's end decision (service-session.md, invariant
+    /// E). See [`action_timeout`].
+    pub timeout_disarm: Option<CancellationToken>,
+    /// When set, the action is a Service's `onRun` or an `onHealthCheck`
+    /// invocation (How Jobs Are Run lifecycle constraint 10; Template
+    /// Schemas §9.4 `COMMAND`), which ends at its process's exit with two
+    /// rules beyond the base's (every action ends at its command's exit,
+    /// with a drain of at most [`STDOUT_GRACE_TIME`]): the drain also ends
+    /// once no line has come for [`EXIT_DRAIN_IDLE`], and a cancel or a
+    /// timeout due at or after the exit is not acted on. When the process
+    /// exited on its own, the rest of its process group (on Windows, its
+    /// process tree) is then terminated; when it exited after a cancel, the
+    /// cancelation method's own terminate of the group applies. `false`
+    /// keeps the base behavior, which leaves a descendant running.
+    pub end_at_exit: bool,
+}
+
+/// With [`SubprocessConfig::end_at_exit`], the read after the process has
+/// exited ends once no line has come for this long: the output a process
+/// leaves in its pipe is readable at once, so a pause this long means what
+/// is left is open to a descendant and idle.
+pub(crate) const EXIT_DRAIN_IDLE: Duration = Duration::from_millis(50);
+
+/// Completes when an action's `timeout` elapses, unless `disarm` is
+/// canceled first ([`SubprocessConfig::timeout_disarm`]); never completes
+/// without a timeout. Both [`run_subprocess`] and the cross-user helper's
+/// loop wait on it.
+pub(crate) async fn action_timeout(timeout: Option<Duration>, disarm: Option<CancellationToken>) {
+    let Some(d) = timeout else {
+        return std::future::pending().await;
+    };
+    match disarm {
+        None => tokio::time::sleep(d).await,
+        Some(disarm) => {
+            tokio::select! {
+                biased;
+                () = disarm.cancelled() => std::future::pending().await,
+                () = tokio::time::sleep(d) => {}
+            }
+        }
+    }
+}
+
+/// Where [`run_subprocess`] records the id of the process it runs while it
+/// runs, for a caller that must tell whether the process has exited before
+/// `run_subprocess` has seen the exit ([`recorded_process_exited`]), and
+/// whether it has collected the exit ([`exited_watch`](Self::exited_watch)).
+#[derive(Clone)]
+pub(crate) struct PidSlot {
+    state: std::sync::Arc<std::sync::Mutex<PidState>>,
+    /// Set to `true`, and never back, once `run_subprocess` has collected
+    /// the process's exit: while it reads what is left of the output
+    /// ([`PidState::Exited`]), or when it waits for the process after the
+    /// output has closed.
+    exited: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Default for PidSlot {
+    fn default() -> Self {
+        Self {
+            state: std::sync::Arc::default(),
+            exited: std::sync::Arc::new(tokio::sync::watch::Sender::new(false)),
+        }
+    }
+}
+
+impl PidSlot {
+    /// A receiver that becomes `true` once `run_subprocess` has collected
+    /// the recorded process's exit, whatever still holds its output, and
+    /// before it returns the result.
+    pub(crate) fn exited_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.exited.subscribe()
+    }
+}
+
+/// What a [`PidSlot`] holds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PidState {
+    /// No process runs.
+    #[default]
+    Idle,
+    /// This process runs, and has not been waited for.
+    Running(i32),
+    /// The process has exited and been waited for, and the run is reading
+    /// what is left of its output ([`SubprocessConfig::end_at_exit`]).
+    Exited,
+}
+
+fn lock_slot(slot: &PidSlot) -> std::sync::MutexGuard<'_, PidState> {
+    slot.state.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Records a running process in a [`PidSlot`] and clears it when the run
+/// has waited for the process, or when the run's future is dropped.
+struct PidGuard {
+    slot: Option<PidSlot>,
+}
+
+impl PidGuard {
+    fn new(slot: Option<PidSlot>, pid: i32) -> Self {
+        if let Some(slot) = &slot {
+            *lock_slot(slot) = PidState::Running(pid);
+        }
+        Self { slot }
+    }
+
+    /// The process has been waited for.
+    fn finished(self) {}
+
+    /// The process has exited and been waited for, while the run reads
+    /// what is left of its output.
+    fn exited(&self) {
+        if let Some(slot) = &self.slot {
+            *lock_slot(slot) = PidState::Exited;
+            slot.exited.send_replace(true);
+        }
+    }
+
+    /// The process has been waited for after its output closed: its exit is
+    /// collected ([`PidSlot::exited_watch`]).
+    fn waited(&self) {
+        if let Some(slot) = &self.slot {
+            slot.exited.send_replace(true);
+        }
+    }
+}
+
+impl Drop for PidGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            *lock_slot(&slot) = PidState::Idle;
+        }
+    }
+}
+
+/// Whether the process recorded in `slot` has exited, without waiting for
+/// it: the exit is left for [`run_subprocess`] to collect. `true` once
+/// `run_subprocess` has collected it while it reads the remaining output
+/// ([`PidState::Exited`]); `false` when no process is recorded. On POSIX a non-reaping `waitid(WNOWAIT)`. On
+/// Windows the process's exit code: an exit with code 259 (`STILL_ACTIVE`)
+/// reads as running, and a process that cannot be opened or queried reads
+/// as exited.
+pub(crate) fn recorded_process_exited(slot: &PidSlot) -> bool {
+    match *lock_slot(slot) {
+        PidState::Running(pid) => process_exited(pid),
+        PidState::Exited => true,
+        PidState::Idle => false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +466,37 @@ mod platform {
     /// Send SIGKILL to the process group.
     pub fn send_terminate(pid: i32, _root_identity: RootIdentity) {
         let _ = terminate_process_group(pid);
+    }
+
+    /// Whether child `pid` is known to have exited, without reaping it: on
+    /// POSIX the same as [`process_exited`], which reads as running when it
+    /// cannot tell.
+    pub fn process_surely_exited(pid: i32) -> bool {
+        process_exited(pid)
+    }
+
+    /// Whether child `pid` has exited, without reaping it.
+    pub fn process_exited(pid: i32) -> bool {
+        let Ok(id) = nix::libc::id_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: `info` is a zeroed, writable `siginfo_t`; `waitid` writes
+        // it and reads nothing else. WNOWAIT leaves the child waitable, so
+        // the run's own wait still collects it.
+        unsafe {
+            let mut info: nix::libc::siginfo_t = std::mem::zeroed();
+            let rc = nix::libc::waitid(
+                nix::libc::P_PID,
+                id,
+                &mut info,
+                nix::libc::WEXITED | nix::libc::WNOHANG | nix::libc::WNOWAIT,
+            );
+            // WNOHANG with no exited child leaves `info` zeroed. An error
+            // (no such child) reads as running: a recorded process is
+            // waited for only by `run_subprocess`, which clears the slot
+            // before it returns.
+            rc == 0 && info.si_signo != 0
+        }
     }
 
     /// Send SIGTERM to the process group.
@@ -380,8 +583,31 @@ mod platform {
         }
     }
 
+    /// Whether process `pid` has exited, without waiting for it.
+    pub fn process_exited(pid: i32) -> bool {
+        u32::try_from(pid).is_ok_and(|pid| !is_process_alive(pid))
+    }
+
+    /// Whether process `pid` is known to have exited: its exit code was
+    /// read and is not `STILL_ACTIVE`. A process that cannot be opened or
+    /// queried, or that exited with code 259, reads as running, so a caller
+    /// that would skip a cancel for an exit errs towards acting on it.
+    pub fn process_surely_exited(pid: i32) -> bool {
+        let Ok(pid) = u32::try_from(pid) else {
+            return false;
+        };
+        unsafe {
+            let Ok(h) = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut code = 0u32;
+            let read = GetExitCodeProcess(h, &mut code).is_ok();
+            let _ = CloseHandle(h);
+            read && code != STILL_ACTIVE.0 as u32
+        }
+    }
+
     /// Check if a process is still alive.
-    #[allow(dead_code)]
     fn is_process_alive(pid: u32) -> bool {
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid);
@@ -622,6 +848,15 @@ pub async fn run_subprocess(
     if args.is_empty() {
         return Err(SessionError::Runtime("No command specified".into()));
     }
+    // Attribute every record about this action to it when it runs
+    // concurrently with another action (Template Schemas §9.7.1 rule 3);
+    // `None` otherwise.
+    let action_tag: Option<String> = filter.action_tag().map(str::to_string);
+    let session_tag: Option<String> = filter.session_tag().map(str::to_string);
+    let tag = crate::logging::LogTag {
+        session: session_tag.as_deref(),
+        action: action_tag.as_deref(),
+    };
 
     // Cross-user execution must go through the helper binary.
     if config.user.as_deref().is_some_and(|u| !u.is_process_user()) {
@@ -645,9 +880,10 @@ pub async fn run_subprocess(
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         crate::win32_locate::locate_windows_executable(args, Some(&config.env_vars), &wd).map_err(
             |msg| {
-                session_log!(
+                crate::session_tagged_log!(
                     info,
                     session_id,
+                    tag,
                     LogContent::EXCEPTION_INFO | LogContent::PROCESS_CONTROL,
                     "{}",
                     msg
@@ -674,18 +910,20 @@ pub async fn run_subprocess(
     }
 
     // Log the command line (redacting any openjd_redacted_env tokens)
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::FILE_PATH | LogContent::PROCESS_CONTROL,
         "Running command {}",
         format_command_for_log(args)
     );
 
     // Spawn the process via tokio::process::Command (same-user only;
-    // cross-user was rejected above).
-    #[cfg(windows)]
-    let win32_process_handle: Option<windows::Win32::Foundation::HANDLE> = None;
+    // cross-user was rejected above). Nothing non-`Send` is held across an
+    // await here, so this future can be `tokio::spawn`ed — the Service
+    // Session runtime relies on that to run a Service's `onRun` in the
+    // background (RFC 0009).
 
     #[allow(unused_mut)]
     let (mut child, pid, stdout_for_reading): (
@@ -707,9 +945,10 @@ pub async fn run_subprocess(
             cmd.stdout(std::process::Stdio::piped());
         }
         let mut c = cmd.spawn().map_err(|e| {
-            session_log!(
+            crate::session_tagged_log!(
                 info,
                 session_id,
+                tag,
                 LogContent::EXCEPTION_INFO | LogContent::PROCESS_CONTROL,
                 "Process failed to start: '{}': {}",
                 args[0],
@@ -728,19 +967,22 @@ pub async fn run_subprocess(
         });
         (Some(c), p, stdout)
     };
+    let pid_guard = PidGuard::new(config.pid_slot.clone(), pid);
 
     let root_identity = pin_root_identity(pid);
 
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::PROCESS_CONTROL,
         "Command started as pid: {}",
         pid
     );
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::BANNER | LogContent::COMMAND_OUTPUT,
         "Output:"
     );
@@ -763,18 +1005,16 @@ pub async fn run_subprocess(
     let mut stdout_collected = String::new();
     let mut saw_fail = false;
     let mut command_exit_status = None;
+    // With `end_at_exit`, whether the read loop has seen the command exit:
+    // from then on a cancel or a timeout is not acted on.
+    let mut exited_at_end = false;
 
     if let Some(stdout) = stdout_for_reading {
         let mut reader = BufReader::new(stdout);
         let mut pending_line = BoundedLine::default();
 
         // Create timeout future once, pin it for reuse across loop iterations
-        let timeout_fut = async {
-            match config.timeout {
-                Some(d) => tokio::time::sleep(d).await,
-                None => std::future::pending().await,
-            }
-        };
+        let timeout_fut = action_timeout(config.timeout, config.timeout_disarm.clone());
         tokio::pin!(timeout_fut);
 
         // Grace period for stdout to drain after process termination.
@@ -800,6 +1040,10 @@ pub async fn run_subprocess(
         tokio::pin!(command_wait);
         let command_exit_drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(command_exit_drain_deadline);
+        // `end_at_exit`: once the command has exited, the drain also ends
+        // when `exit_idle` passes with no line read.
+        let exit_idle = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(exit_idle);
         let mut stdout_done = false;
 
         let mut process_buffered_line = |pending_line: &mut BoundedLine| {
@@ -808,7 +1052,14 @@ pub async fn run_subprocess(
             let (display, pass_through) =
                 process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
             if pass_through && filter.min_log_level() <= 20 {
-                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+                crate::session_tagged_log!(
+                    info,
+                    session_id,
+                    tag,
+                    LogContent::COMMAND_OUTPUT,
+                    "{}",
+                    display
+                );
             }
             if config.debug_collect_stdout {
                 stdout_collected.push_str(&display);
@@ -826,12 +1077,21 @@ pub async fn run_subprocess(
                     if pending_line.is_started() {
                         process_buffered_line(&mut pending_line);
                     }
-                    session_log!(info, session_id, LogContent::PROCESS_CONTROL,
+                    crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL,
                         "Stdout drain grace period expired, stopping read loop");
                     break;
                 }
 
-                _ = cancel_token.cancelled(), if !cancel_requested => {
+                _ = cancel_token.cancelled(), if !cancel_requested && !exited_at_end => {
+                    // With `end_at_exit`, an exit that is due with the cancel
+                    // is the action's end (lifecycle constraint 10: the
+                    // action has exited once its process has, whoever still
+                    // holds its output): the cancel is not acted on, and the
+                    // exit branch below collects the exit.
+                    if config.end_at_exit && process_surely_exited(pid) {
+                        exited_at_end = true;
+                        continue;
+                    }
                     cancel_requested = true;
                     drain_deadline.as_mut().reset(tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL);
                     let time_limit = config.cancel_request_rx.as_ref()
@@ -839,12 +1099,12 @@ pub async fn run_subprocess(
 
                     match (&config.cancel_method, time_limit) {
                         (_, Some(limit)) if limit.is_zero() => {
-                            session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Urgent cancel (time_limit=0), sending SIGKILL to process group {}", pid);
+                            crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Urgent cancel (time_limit=0), sending SIGKILL to process group {}", pid);
                             send_terminate(pid, root_identity);
                             terminate_sent = true;
                         }
                         (CancelMethod::Terminate, _) => {
-                            session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Sending SIGKILL to process group {}", pid);
+                            crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Sending SIGKILL to process group {}", pid);
                             send_terminate(pid, root_identity);
                             terminate_sent = true;
                         }
@@ -856,7 +1116,7 @@ pub async fn run_subprocess(
                             if let Some(dir) = &config.working_dir {
                                 write_cancel_info(dir, delay);
                             }
-                            session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Sending SIGTERM to process group {} (grace period: {:?})", pid, delay);
+                            crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Sending SIGTERM to process group {} (grace period: {:?})", pid, delay);
                             send_notify(pid, root_identity);
                             spawn_delayed_terminate(pid, delay, root_identity);
                             // Deliberately do NOT set terminate_sent here —
@@ -870,11 +1130,17 @@ pub async fn run_subprocess(
                     }
                 }
 
-                _ = &mut timeout_fut, if !cancel_requested && !timed_out => {
+                _ = &mut timeout_fut, if !cancel_requested && !timed_out && !exited_at_end => {
+                    // As for the cancel: with `end_at_exit`, an exit due with
+                    // the timeout is the action's end.
+                    if config.end_at_exit && process_surely_exited(pid) {
+                        exited_at_end = true;
+                        continue;
+                    }
                     timed_out = true;
                     cancel_requested = true;
                     drain_deadline.as_mut().reset(tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL);
-                    session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Action timed out, sending SIGKILL to process group");
+                    crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL, "Action timed out, sending SIGKILL to process group");
                     send_terminate(pid, root_identity);
                     terminate_sent = true;
                 }
@@ -883,12 +1149,20 @@ pub async fn run_subprocess(
                     match status {
                         Ok(status) => {
                             command_exit_status = Some(status);
+                            pid_guard.exited();
+                            // With `end_at_exit`, from the exit on a cancel or
+                            // a timeout is not acted on.
+                            if config.end_at_exit {
+                                exited_at_end = true;
+                            }
                             if stdout_done {
                                 break;
                             }
-                            command_exit_drain_deadline.as_mut().reset(
-                                tokio::time::Instant::now() + STDOUT_GRACE_TIME,
-                            );
+                            let now = tokio::time::Instant::now();
+                            command_exit_drain_deadline.as_mut().reset(now + STDOUT_GRACE_TIME);
+                            if config.end_at_exit {
+                                exit_idle.as_mut().reset(now + EXIT_DRAIN_IDLE);
+                            }
                         }
                         Err(_) => break,
                     }
@@ -898,7 +1172,7 @@ pub async fn run_subprocess(
                     if pending_line.is_started() {
                         process_buffered_line(&mut pending_line);
                     }
-                    session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
+                    crate::session_tagged_log!(warn, session_id, tag, LogContent::PROCESS_CONTROL,
                         "Command exited but stdout is still open after {:?}; ending action",
                         STDOUT_GRACE_TIME);
                     break;
@@ -908,7 +1182,12 @@ pub async fn run_subprocess(
                     match n {
                         // A line: one that ended with a newline, or the final,
                         // newline-less one at EOF.
-                        Ok(true) => process_buffered_line(&mut pending_line),
+                        Ok(true) => {
+                            process_buffered_line(&mut pending_line);
+                            if exited_at_end {
+                                exit_idle.as_mut().reset(tokio::time::Instant::now() + EXIT_DRAIN_IDLE);
+                            }
+                        }
                         // EOF with no line started.
                         Ok(false) => stdout_done = true,
                         Err(_) => stdout_done = true,
@@ -916,6 +1195,21 @@ pub async fn run_subprocess(
                     if stdout_done && (command_exit_status.is_some() || !have_child) {
                         break;
                     }
+                    // A line read from the reader's buffer does not touch the
+                    // pipe, so it costs no cooperative budget: charge it here,
+                    // so an action that floods its output yields to the
+                    // runtime's timers (the drain deadlines above), process
+                    // reaping and other actions.
+                    tokio::task::consume_budget().await;
+                }
+
+                _ = &mut exit_idle, if exited_at_end => {
+                    if pending_line.is_started() {
+                        process_buffered_line(&mut pending_line);
+                    }
+                    crate::session_tagged_log!(info, session_id, tag, LogContent::PROCESS_CONTROL,
+                        "The process has exited and its output is still open; stopping read loop");
+                    break;
                 }
             }
         }
@@ -924,9 +1218,25 @@ pub async fn run_subprocess(
     // The loop above returns the command's status unless it ended early on a wait error
     // or a cancelation drain deadline. Reap the command here in those cases.
     let exit_status = if command_exit_status.is_some() {
+        if config.end_at_exit && !cancel_requested && terminate_rest_of_group(pid, root_identity) {
+            // The process exited on its own: what it left running is ended
+            // now (How Jobs Are Run "Service failure and restart" step 3,
+            // lifecycle constraint 7). After a cancel, the cancelation
+            // method's own terminate of the group applies (lifecycle
+            // constraint 10: canceling reaches a descendant only as the
+            // cancelation method in use says).
+            crate::session_tagged_log!(
+                info,
+                session_id,
+                tag,
+                LogContent::PROCESS_CONTROL,
+                "Sent a terminate to what was left of process group {} after the process exited",
+                pid
+            );
+        }
         command_exit_status
     } else if let Some(ref mut c) = child {
-        match tokio::time::timeout(final_wait_grace(terminate_sent), c.wait()).await {
+        let status = match tokio::time::timeout(final_wait_grace(terminate_sent), c.wait()).await {
             Ok(Ok(s)) => Some(s),
             Ok(Err(_)) => {
                 send_terminate(pid, root_identity);
@@ -936,41 +1246,30 @@ pub async fn run_subprocess(
                 send_terminate(pid, root_identity);
                 c.wait().await.ok()
             }
-        }
+        };
+        pid_guard.waited();
+        status
     } else {
-        // Windows cross-user: wait on the raw process handle
-        #[cfg(windows)]
-        {
-            win32_process_handle.map(|h| {
-                use std::os::windows::process::ExitStatusExt;
-                use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-                unsafe {
-                    let _ = WaitForSingleObject(h, 60000);
-                    let mut code = 0u32;
-                    let _ = GetExitCodeProcess(h, &mut code);
-                    let _ = windows::Win32::Foundation::CloseHandle(h);
-                    std::process::ExitStatus::from_raw(code)
-                }
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
+        // Unreachable in practice: the spawn block above always yields a
+        // child (cross-user execution was rejected before it).
+        None
     };
+    pid_guard.finished();
 
     let exit_code = exit_status.and_then(|s| s.code());
-    session_log!(
+    crate::session_tagged_log!(
         info,
         session_id,
+        tag,
         LogContent::PROCESS_CONTROL,
         "Process exit code: {}",
         exit_code.map_or("N/A".to_string(), |c| c.to_string())
     );
 
-    let state = if let Some(state) =
-        stop_requested_state(timed_out, cancel_requested || cancel_token.is_cancelled())
-    {
+    // A cancel that comes once the process has exited, with `end_at_exit`,
+    // is not acted on: the action keeps its own exit.
+    let canceled = cancel_requested || (!exited_at_end && cancel_token.is_cancelled());
+    let state = if let Some(state) = stop_requested_state(timed_out, canceled) {
         state
     } else if saw_fail {
         ActionState::Failed
@@ -1057,7 +1356,14 @@ pub(crate) fn process_line(
                     None
                 }
             }
-            _ => None,
+            ActionMessageKind::ServiceReady => {
+                if let ActionMessageValue::String(s) = cb.value {
+                    Some(ActionMessage::ServiceReady(s))
+                } else {
+                    None
+                }
+            }
+            ActionMessageKind::SessionRuntimeLoglevel => None,
         };
         if let Some(msg) = msg {
             let _ = message_tx.send(msg);
@@ -1129,6 +1435,9 @@ mod tests {
             },
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
 
         let t = token.clone();
@@ -1189,6 +1498,9 @@ mod tests {
             },
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
 
         let t = token.clone();
@@ -1243,6 +1555,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
 
         let t = token.clone();
@@ -1290,6 +1605,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: Some(cancel_rx),
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
 
         let t = token.clone();
@@ -1542,6 +1860,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         })
     }
 
@@ -1669,6 +1990,9 @@ mod tests {
             cancel_method,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
         let cancel_task = cancel_at.map(|cancel_at| {
             let t = token.clone();
@@ -2188,6 +2512,418 @@ mod tests {
         );
     }
 
+    /// `sh -c script` with `end_at_exit` as given and the output collected.
+    #[cfg(unix)]
+    fn run_sh(script: &str, end_at_exit: bool) -> SubprocessResult {
+        run_with_config(SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), script.into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: None,
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit,
+        })
+        .0
+    }
+
+    /// With `end_at_exit`, the action ends when its process exits: a
+    /// descendant holding the output open, idle, does not keep it running
+    /// (the drain ends 50 ms after the last line), what the process wrote
+    /// before it exited is read, its exit code is kept, and the descendant
+    /// is terminated, since the process exited on its own.
+    #[cfg(unix)]
+    #[test]
+    fn an_action_that_ends_at_exit_is_not_held_by_a_descendant() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pid_file = dir.path().join("pid");
+        let started = std::time::Instant::now();
+        let r = run_sh(
+            &format!(
+                "sleep 30 & echo $! > '{}'; echo before-exit; exit 3",
+                pid_file.display()
+            ),
+            true,
+        );
+        let elapsed = started.elapsed();
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid: i32 = pid.trim().parse().unwrap();
+        // The descendant was killed and, orphaned, reaped by init; give
+        // the kernel a moment.
+        let mut gone = false;
+        for _ in 0..100 {
+            if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !gone {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        assert_eq!(r.exit_code, Some(3));
+        assert_eq!(r.state, ActionState::Failed);
+        assert!(r.stdout.contains("before-exit"), "{}", r.stdout);
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+        assert!(gone, "the descendant {pid} still runs");
+    }
+
+    /// Runs `sh -c script` on a current-thread runtime that is blocked from
+    /// 0.3 s to 1.5 s, so that the command's exit at about 0.6 s and, when
+    /// `cancel` is set, a cancel triggered at 0.4 s are both ready in the
+    /// first poll after the block. The cancel comes through a socket a
+    /// thread writes, so the driver sees it in the same turn as the exit.
+    /// Returns the state and exit code.
+    #[cfg(unix)]
+    fn run_with_a_shared_poll(
+        script: &str,
+        end_at_exit: bool,
+        timeout: Option<Duration>,
+        cancel: bool,
+    ) -> (ActionState, Option<i32>) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let token = CancellationToken::new();
+            let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                use std::io::Write;
+                let _ = (&a).write_all(b"x");
+            });
+            b.set_nonblocking(true).unwrap();
+            let b = tokio::net::UnixStream::from_std(b).unwrap();
+            let t = token.clone();
+            let canceller = tokio::spawn(async move {
+                if cancel {
+                    let _ = b.readable().await;
+                    t.cancel();
+                }
+            });
+            let script = script.to_string();
+            let run = tokio::spawn(async move {
+                let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+                let mut filter = ActionFilter::new("test", true, false);
+                let config = SubprocessConfig {
+                    args: vec!["sh".into(), "-c".into(), script],
+                    env_vars: HashMap::new(),
+                    working_dir: None,
+                    timeout,
+                    user: None,
+                    cancel_method: CancelMethod::Terminate,
+                    cancel_request_rx: None,
+                    debug_collect_stdout: false,
+                    pid_slot: None,
+                    timeout_disarm: None,
+                    end_at_exit,
+                };
+                run_subprocess(config, &mut filter, "test", msg_tx, token)
+                    .await
+                    .unwrap()
+            });
+            // Block the runtime's only thread across the exit and the
+            // cancel's trigger.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::thread::sleep(Duration::from_millis(1200));
+            let r = run.await.unwrap();
+            canceller.abort();
+            writer.join().unwrap();
+            (r.state, r.exit_code)
+        })
+    }
+
+    /// With `end_at_exit`, an exit and a cancel ready in the same poll, the
+    /// output closed first: the exit is the action's end (invariant X).
+    /// Without the exit check in the cancel branch this gives
+    /// `(Canceled, Some(3))`, so the poll is shared.
+    #[cfg(unix)]
+    #[test]
+    fn an_exit_with_a_cancel_in_the_same_poll_after_eof_is_the_exit() {
+        let r = run_with_a_shared_poll("exec >/dev/null 2>&1; sleep 0.6; exit 3", true, None, true);
+        assert_eq!(r, (ActionState::Failed, Some(3)));
+    }
+
+    /// Without `end_at_exit`, the base's order stands: an exit and a timeout
+    /// ready in the same poll, the output closed first, is the timeout.
+    #[cfg(unix)]
+    #[test]
+    fn without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins() {
+        let r = run_with_a_shared_poll(
+            "exec >/dev/null 2>&1; sleep 0.6; exit 0",
+            false,
+            Some(Duration::from_secs(1)),
+            false,
+        );
+        assert_eq!(r, (ActionState::Timeout, Some(0)));
+        // With `end_at_exit`, the same race is the exit.
+        let r = run_with_a_shared_poll(
+            "exec >/dev/null 2>&1; sleep 0.6; exit 0",
+            true,
+            Some(Duration::from_secs(1)),
+            false,
+        );
+        assert_eq!(r, (ActionState::Success, Some(0)));
+    }
+
+    /// Whether `pid` is gone within 2 s; SIGKILLs it when it is not, so a
+    /// test leaves nothing behind.
+    #[cfg(unix)]
+    fn gone_or_killed(pid: i32) -> bool {
+        for _ in 0..100 {
+            if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        false
+    }
+
+    /// With `end_at_exit`, a process that closed its output before it
+    /// exited still has what it left running terminated at its exit: the
+    /// loop keeps waiting for the exit after EOF, and the exit, its own,
+    /// ends the rest of the group. Without `end_at_exit` the base leaves the
+    /// descendant running.
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_is_terminated_at_the_exit_after_the_output_closed() {
+        for end_at_exit in [true, false] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let pid_file = dir.path().join("pid");
+            let r = run_sh(
+                &format!(
+                    "echo before-close; exec >/dev/null 2>&1; sleep 30 & echo $! > '{}'; sleep 0.3; exit 0",
+                    pid_file.display()
+                ),
+                end_at_exit,
+            );
+            let pid: i32 = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let gone = gone_or_killed(pid);
+            assert_eq!(r.exit_code, Some(0));
+            assert_eq!(r.state, ActionState::Success);
+            assert!(r.stdout.contains("before-close"), "{}", r.stdout);
+            assert_eq!(
+                gone, end_at_exit,
+                "end_at_exit {end_at_exit}: descendant {pid}"
+            );
+        }
+    }
+
+    /// With `end_at_exit`, a descendant that keeps writing to the output
+    /// once the process has exited is read for at most `STDOUT_GRACE_TIME`.
+    #[cfg(unix)]
+    #[test]
+    fn the_drain_after_the_exit_is_bounded() {
+        let started = std::time::Instant::now();
+        let r = run_sh("yes > /dev/stdout & sleep 0.2; exit 0", true);
+        let elapsed = started.elapsed();
+        assert_eq!(r.exit_code, Some(0));
+        assert!(elapsed >= STDOUT_GRACE_TIME, "{elapsed:?}");
+        assert!(
+            elapsed < STDOUT_GRACE_TIME + Duration::from_secs(5),
+            "{elapsed:?}"
+        );
+    }
+
+    /// With `end_at_exit`, a timeout that comes due once the process has
+    /// exited is not acted on: the process exits 0 at once while a
+    /// descendant floods the output, so the drain runs to its bound, past
+    /// the 1 s timeout. The action is a success, not a timeout.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_after_the_exit_is_not_acted_on() {
+        let r = run_with_config(SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: Some(Duration::from_secs(1)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: true,
+        })
+        .0;
+        assert_eq!((r.state, r.exit_code), (ActionState::Success, Some(0)));
+    }
+
+    /// Template Schemas §5 (Action completion, openjd-specifications #244)
+    /// says an Action's timeout "continues to apply" during the drain after
+    /// its command exits, while `end_at_exit` (Invariant X) takes the exit
+    /// as the outcome and acts on no timeout due after it, as
+    /// [`a_timeout_after_the_exit_is_not_acted_on`] pins. Which one holds
+    /// for a Service's `onRun` and `onHealthCheck` is open (Q15 in
+    /// `specs/service-extension-status.md`). This is the outcome the planned
+    /// fix gives, the strict reading of §5: the drain ends at the timeout,
+    /// and the action is a Timeout.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "open spec question Q15 in specs/service-extension-status.md: a timeout during the post-exit drain under end_at_exit"]
+    fn a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5() {
+        let started = std::time::Instant::now();
+        let r = run_with_config(SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: Some(Duration::from_secs(1)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: true,
+        })
+        .0;
+        let elapsed = started.elapsed();
+        assert_eq!(r.state, ActionState::Timeout);
+        assert!(elapsed < STDOUT_GRACE_TIME, "took {elapsed:?}");
+    }
+
+    /// With `end_at_exit`, a cancel that comes once the process has exited
+    /// is not acted on: the action keeps its own exit, not Canceled.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_after_the_exit_is_not_acted_on() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let r = rt.block_on(async {
+            let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+            let mut filter = ActionFilter::new("test", true, false);
+            let token = CancellationToken::new();
+            let canceler = {
+                let token = token.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    token.cancel();
+                })
+            };
+            let config = SubprocessConfig {
+                args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
+                env_vars: HashMap::new(),
+                working_dir: None,
+                timeout: None,
+                user: None,
+                cancel_method: CancelMethod::Terminate,
+                cancel_request_rx: None,
+                debug_collect_stdout: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: true,
+            };
+            let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
+                .await
+                .unwrap();
+            canceler.await.unwrap();
+            r
+        });
+        assert_eq!((r.state, r.exit_code), (ActionState::Success, Some(0)));
+    }
+
+    /// With `end_at_exit`, the slot's `exited_watch` becomes `true` at the
+    /// process's exit, while a descendant still writes to the output and
+    /// before the run returns (the drain runs to its bound here), and stays
+    /// `true` once it has returned.
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_is_on_the_slot_before_the_drain_ends() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+            let mut filter = ActionFilter::new("test", true, false);
+            let slot = PidSlot::default();
+            let mut exited = slot.exited_watch();
+            assert!(!*exited.borrow());
+            let config = SubprocessConfig {
+                args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
+                env_vars: HashMap::new(),
+                working_dir: None,
+                timeout: None,
+                user: None,
+                cancel_method: CancelMethod::Terminate,
+                cancel_request_rx: None,
+                debug_collect_stdout: false,
+                pid_slot: Some(slot.clone()),
+                timeout_disarm: None,
+                end_at_exit: true,
+            };
+            let started = std::time::Instant::now();
+            let run = run_subprocess(config, &mut filter, "test", msg_tx, CancellationToken::new());
+            tokio::pin!(run);
+            tokio::select! {
+                r = &mut run => panic!("the run returned before the exit was on the slot: {:?}", r.map(|r| r.state)),
+                r = exited.wait_for(|e| *e) => { r.unwrap(); }
+            }
+            let at_exit = started.elapsed();
+            assert!(at_exit < Duration::from_secs(3), "{at_exit:?}");
+            let r = run.await.unwrap();
+            assert_eq!(r.exit_code, Some(0));
+            assert!(started.elapsed() >= STDOUT_GRACE_TIME);
+            assert!(*slot.exited_watch().borrow());
+        });
+    }
+
+    /// Without `end_at_exit` the slot records the exit too, and its
+    /// `exited_watch` is `true` once the run returns.
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_is_on_the_slot_without_end_at_exit() {
+        let slot = PidSlot::default();
+        let r = run_with_config(SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), "exit 3".into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: None,
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: Some(slot.clone()),
+            timeout_disarm: None,
+            end_at_exit: false,
+        })
+        .0;
+        assert_eq!(r.exit_code, Some(3));
+        assert!(*slot.exited_watch().borrow());
+    }
+
+    /// Without `end_at_exit` the base behavior stands: after the exit, the
+    /// drain has no idle end, so a descendant holding the output keeps the
+    /// action until it closes the output (within `STDOUT_GRACE_TIME`).
+    #[cfg(unix)]
+    #[test]
+    fn an_action_that_does_not_end_at_exit_drains_until_eof() {
+        let started = std::time::Instant::now();
+        let r = run_sh("sleep 1.5 & exit 0", false);
+        let elapsed = started.elapsed();
+        assert_eq!(r.exit_code, Some(0));
+        assert!(elapsed >= Duration::from_millis(1400), "{elapsed:?}");
+        assert!(elapsed < STDOUT_GRACE_TIME, "{elapsed:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_run_subprocess_success() {
@@ -2225,6 +2961,9 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token).await
         });
@@ -2253,6 +2992,9 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token).await
         });
@@ -2261,6 +3003,57 @@ mod tests {
             err.unwrap_err().to_string().contains("No command"),
             "expected empty args error"
         );
+    }
+
+    /// A timeout disarmed before it elapses (`timeout_disarm`, a Service
+    /// Session's end decision) does not fire: the process runs to its own
+    /// exit. One disarmed after it fired stands (the action is Timeout).
+    #[cfg(unix)]
+    #[test]
+    fn a_disarmed_timeout_does_not_fire() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for disarm_after in [Duration::ZERO, Duration::from_millis(600)] {
+            let r = rt.block_on(async {
+                let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+                let mut filter = ActionFilter::new("test", true, false);
+                let disarm = CancellationToken::new();
+                let later = disarm.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(disarm_after).await;
+                    later.cancel();
+                });
+                let config = SubprocessConfig {
+                    args: vec!["sh".into(), "-c".into(), "sleep 1; exit 4".into()],
+                    env_vars: HashMap::new(),
+                    working_dir: None,
+                    timeout: Some(Duration::from_millis(300)),
+                    user: None,
+                    cancel_method: CancelMethod::Terminate,
+                    cancel_request_rx: None,
+                    debug_collect_stdout: false,
+                    pid_slot: None,
+                    timeout_disarm: Some(disarm),
+                    end_at_exit: false,
+                };
+                run_subprocess(
+                    config,
+                    &mut filter,
+                    "test",
+                    msg_tx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap()
+            });
+            if disarm_after.is_zero() {
+                assert_eq!((r.state, r.exit_code), (ActionState::Failed, Some(4)));
+            } else {
+                assert_eq!(r.state, ActionState::Timeout);
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -2283,6 +3076,9 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -2320,6 +3116,9 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: true,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -2352,6 +3151,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         });
         assert_eq!(r.state, ActionState::Success);
         assert!(r.stdout.contains("test_value_42"), "stdout: {}", r.stdout);
@@ -2377,6 +3179,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         });
         assert_eq!(r.state, ActionState::Success);
         assert!(r.stdout.contains("VAL=UNSET"), "stdout: {}", r.stdout);
@@ -2395,6 +3200,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         });
         assert_eq!(r.state, ActionState::Success);
         // Resolve symlinks for comparison (macOS /tmp -> /private/tmp)
@@ -2526,6 +3334,9 @@ mod tests {
                 cancel_method: CancelMethod::Terminate,
                 cancel_request_rx: None,
                 debug_collect_stdout: false,
+                pid_slot: None,
+                timeout_disarm: None,
+                end_at_exit: false,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -2846,6 +3657,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         });
         assert_eq!(r.state, ActionState::Timeout);
         assert_eq!(r.stdout, "partial\n");
@@ -3191,6 +4005,9 @@ mod tests {
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
         };
 
         // Cancel from OS thread — simulates the pyo3 binding's cancel path
@@ -3215,5 +4032,118 @@ mod tests {
             "Non-zero exit with cancelled token should be Canceled, not {:?}",
             result.state
         );
+    }
+
+    /// An action that floods its output still yields to the runtime: on a
+    /// current-thread runtime, a timer task beside it wakes about on time.
+    /// Each line the read loop takes from the reader's buffer is charged to
+    /// the task's cooperative budget; without the charge one poll of the
+    /// run would read up to 128 buffer refills (about 1 MB of `y` lines)
+    /// before yielding.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_flooding_action_does_not_starve_the_runtime() {
+        use tokio_util::sync::CancellationToken;
+
+        let token = CancellationToken::new();
+        let (msg_tx, _msg_rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = SubprocessConfig {
+            args: vec!["yes".into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: None,
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
+        };
+
+        // A ticker that wakes every 10 ms for 2 s, records the longest gap
+        // between wakes, then cancels the action.
+        let t = token.clone();
+        let ticker = tokio::spawn(async move {
+            let mut longest = Duration::ZERO;
+            let started = std::time::Instant::now();
+            let mut last = started;
+            while started.elapsed() < Duration::from_secs(2) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let now = std::time::Instant::now();
+                longest = longest.max(now - last);
+                last = now;
+            }
+            t.cancel();
+            longest
+        });
+
+        let mut filter = crate::action_filter::ActionFilter::new("test", true, false);
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            run_subprocess(config, &mut filter, "test", msg_tx, token),
+        )
+        .await
+        .expect("the flooding action was canceled")
+        .unwrap();
+        assert_eq!(result.state, ActionState::Canceled);
+        let longest = ticker.await.unwrap();
+        assert!(
+            longest < Duration::from_millis(250),
+            "the ticker waited {longest:?} between wakes"
+        );
+    }
+
+    /// On Windows `process_surely_exited` reads a running child as running
+    /// and an exited one as exited; a negative pid, and pid 0, which
+    /// `OpenProcess` refuses, read as running.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_child_is_surely_exited_only_once_it_has_exited() {
+        let mut child = tokio::process::Command::new("cmd")
+            .args(["/C", "ping -n 2 127.0.0.1 >NUL & exit 7"])
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap() as i32;
+        assert!(!process_surely_exited(pid));
+        let started = std::time::Instant::now();
+        while !process_surely_exited(pid) {
+            assert!(started.elapsed() < Duration::from_secs(20), "never exited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(child.wait().await.unwrap().code(), Some(7));
+        assert!(!process_surely_exited(-1));
+        assert!(!process_surely_exited(0));
+    }
+
+    /// `recorded_process_exited` reads a recorded child's exit without
+    /// reaping it: false while it runs (and for an empty slot), true once it
+    /// has exited, and the child's own wait still collects its status.
+    #[tokio::test]
+    async fn a_recorded_exit_is_seen_without_reaping_it() {
+        let slot = PidSlot::default();
+        assert!(!recorded_process_exited(&slot));
+        #[cfg(unix)]
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "sleep 0.3; exit 7"])
+            .spawn()
+            .unwrap();
+        #[cfg(windows)]
+        let mut child = tokio::process::Command::new("cmd")
+            .args(["/C", "ping -n 2 127.0.0.1 >NUL & exit 7"])
+            .spawn()
+            .unwrap();
+        let guard = PidGuard::new(Some(slot.clone()), child.id().unwrap() as i32);
+        assert!(!recorded_process_exited(&slot));
+        let started = std::time::Instant::now();
+        while !recorded_process_exited(&slot) {
+            assert!(started.elapsed() < Duration::from_secs(20), "never exited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Still waitable: the check did not reap it.
+        assert_eq!(child.wait().await.unwrap().code(), Some(7));
+        guard.finished();
+        assert_eq!(*lock_slot(&slot), PidState::Idle);
+        assert!(!recorded_process_exited(&slot));
     }
 }

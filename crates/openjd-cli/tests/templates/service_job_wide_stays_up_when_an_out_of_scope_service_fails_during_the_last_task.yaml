@@ -1,0 +1,136 @@
+# How Jobs Are Run lifecycle constraint 6 and "Service failure and restart"
+# when a Service becomes FAILED during a Step's last Task and that Step is
+# outside its scope: T's scope is Steps A and C, with no restarts, and T
+# exits while B's only Task runs. B's Task finishes, and the run then fails
+# and runs no further Task (C never runs), so every scope has completed when
+# B's Task returns, and every Service's end must be decided before B's
+# Environments exit. JobClient, an ALWAYS Job Environment that S and T
+# decline, lists S, which makes S's scope every Step. B lists S, so its Step
+# Environment StepClient does too. S's onRun beats until StepClient's onExit
+# begins; that onExit then waits 3 s and records whether S's onRun is still
+# alive, which it is only if no missed heartbeat stopped it. The run's
+# result names T, whose failure failed the run.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "JobWideServiceStaysUpWhenAnOutOfScopeServiceFailsDuringTheLastTask"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: S
+    dependencies:
+      - environment: JobClient
+        enableIf: false
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      healthIntervalSeconds: 1
+      failureThreshold: 1
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            with open(os.path.join(d, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            print("openjd_service_ready: up", flush=True)
+            while not os.path.exists(os.path.join(d, "stop_beats")):
+                print("openjd_service_ready: beat", flush=True)
+                time.sleep(0.3)
+            time.sleep(60)
+  - name: T
+    dependencies:
+      - environment: JobClient
+        enableIf: false
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: 0
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            print("openjd_service_ready: up", flush=True)
+            while not os.path.exists(os.path.join(d, "b_running")):
+                time.sleep(0.05)
+            print("T_EXITS_DURING_B", flush=True)
+            sys.exit(1)
+jobEnvironments:
+  - name: JobClient
+    dependencies:
+      - service: S
+    variables:
+      S_PORT: "{{ Service.S.main.port }}"
+steps:
+  - name: A
+    dependencies:
+      - service: T
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_DONE')"]
+  - name: B
+    dependencies:
+      - dependsOn: A
+      - service: S
+    stepEnvironments:
+      - name: StepClient
+        script:
+          actions:
+            onExit:
+              command: python
+              args: ["{{ Env.File.Exit }}", "{{ Param.Dir }}"]
+          embeddedFiles:
+            - name: Exit
+              type: TEXT
+              data: |
+                import os, sys, time
+                d = sys.argv[1]
+                open(os.path.join(d, "stop_beats"), "w").close()
+                time.sleep(3)
+                pid = int(open(os.path.join(d, "pid")).read())
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except OSError:
+                    alive = False
+                stat = f"/proc/{pid}/stat"
+                if alive and os.path.exists(stat):
+                    # A killed process not yet reaped is a zombie.
+                    alive = open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+                print("SERVICE_ALIVE_AT_STEP_CLIENT_EXIT=" + ("yes" if alive else "no"), flush=True)
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, sys, time; open(os.path.join(sys.argv[1], 'b_running'), 'w').close(); time.sleep(3); print('TASK_B_DONE')", "{{ Param.Dir }}"]
+  - name: C
+    dependencies:
+      - dependsOn: B
+      - service: T
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_C_MUST_NOT_RUN')"]

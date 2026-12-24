@@ -51,13 +51,21 @@ fn signatures() -> &'static [(String, ExprType)] {
     })
 }
 
-/// The validation-time library: every function, host-context functions as
-/// `Unresolved` stubs, and the functions that read a literal string as a
-/// path (`path`, `with_number(string, int)`) returning `unresolved[T]`
-/// (see `register_unresolved_host_context_functions`). The static-fold
-/// oracle in `targets::expr::check_expression` relies on the last part.
+/// The validation-time library: every function of the base revision,
+/// host-context functions as `Unresolved` stubs, and the functions that read
+/// a literal string as a path (`path`, `with_number(string, int)`) returning
+/// `unresolved[T]` (see `register_unresolved_host_context_functions`). The
+/// static-fold oracle in `targets::expr::check_expression` relies on the last
+/// part.
+///
+/// It is built from `ExprProfile::current()`, which enables no expression
+/// extension, rather than `latest()`: the generators pick a function by
+/// index into this library's signatures, so a function an extension adds
+/// (`ExprExtension::Service`'s host and port functions) would shift every
+/// later pick and change what each committed corpus and regression input
+/// generates. See "Known gaps" in `fuzz/README.md`.
 pub fn validation_library() -> Arc<FunctionLibrary> {
-    FunctionLibrary::for_profile(&ExprProfile::latest().with_host_context(HostContext::Unresolved))
+    FunctionLibrary::for_profile(&ExprProfile::current().with_host_context(HostContext::Unresolved))
 }
 
 /// The functions that read a literal string as a path, which the

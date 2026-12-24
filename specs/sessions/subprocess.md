@@ -25,6 +25,9 @@ pub struct SubprocessConfig {
     /// Whether to accumulate stdout into `SubprocessResult.stdout`.
     /// Intended for debugging only.
     pub debug_collect_stdout: bool,
+    pub pid_slot: Option<PidSlot>,      // Records the process id while it runs (see below)
+    pub timeout_disarm: Option<CancellationToken>, // Canceled: `timeout` no longer fires (see below)
+    pub end_at_exit: bool,              // A Service's onRun / onHealthCheck: stricter end at exit (see below)
 }
 ```
 
@@ -49,6 +52,15 @@ In Rust, a callback that mutates `Session` would require `Arc<Mutex<Session>>` o
 interior mutability. Instead, the subprocess sends `ActionMessage` values through an mpsc
 channel, and the `Session::drive_action()` method receives them with `&mut self`. This
 avoids shared mutable state entirely.
+
+### The future is `Send`
+
+`run_subprocess`'s future holds nothing non-`Send` across an await on any
+platform, so it can be `tokio::spawn`ed. The RFC 0009 Service Session relies
+on this to run a Service's `onRun` on a background task while the caller keeps
+using the `ServiceSession` ([service-session.md](service-session.md)). The `Session` methods still box their
+runner futures without a `+ Send` bound for the stack-size reason noted in
+`session.rs`; that is independent of spawnability.
 
 ### Windows executable resolution
 
@@ -186,6 +198,34 @@ randomly. This ensures:
 Without `biased`, a flood of stdout could starve cancel/timeout handling due to tokio's
 random branch selection.
 
+Each line the loop reads also charges the task's cooperative budget
+(`tokio::task::consume_budget`). A line taken from the reader's buffer does not touch the
+pipe, so without the charge an action that floods its output with short lines would poll
+for up to 1 MB of output (128 buffer refills) without yielding, holding up the runtime's
+timers, process reaping and the Session's other work, such as a Service's readiness timeout
+and health checks ([service-session.md](service-session.md)), on a current-thread runtime
+(`a_flooding_action_does_not_starve_the_runtime`). The loop yields only when the budget (128
+units) is spent, so an action that writes little output never yields because of it.
+
+When `SubprocessConfig::pid_slot` is set, the process's id is recorded in it (`PidSlot`,
+`PidState::Running`) from the spawn until the process has been waited for, or the future is
+dropped. `recorded_process_exited` then tells whether that process has exited without
+waiting for it: on POSIX a `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`, which leaves the
+exit for this loop's own wait to collect; on Windows its exit code is not `STILL_ACTIVE` (a
+process that cannot be opened or queried reads as exited, which at worst holds a verdict for
+the exit a little early). It also reads as exited once the loop has collected the exit and
+reads what is left (`PidState::Exited`). A Service's `onRun` driver uses it
+to hold a verdict that comes due once `onRun`'s process has exited for that exit
+([service-session.md](service-session.md) invariant H; `a_recorded_exit_is_seen_without_reaping_it`).
+
+When `SubprocessConfig::timeout_disarm` is set and canceled before `timeout` elapses, the
+timeout no longer fires, and the process runs until it exits or is canceled; a timeout that
+has fired stands. `action_timeout` is the timeout future, shared with the cross-user
+helper's loop (`run_via_helper`), so both behave the same. A Service's `onRun` driver sets
+it to the Service Session's end decision ([service-session.md](service-session.md),
+invariant E; `a_disarmed_timeout_does_not_fire`, and
+`cross_user_helper::run_via_helper_gate_tests::a_disarmed_timeout_sends_no_command`).
+
 ### 64KB Line Length Limit
 
 Lines longer than 64KB (`LOG_LINE_MAX_LENGTH`) are truncated, while they are read.
@@ -309,6 +349,106 @@ exited (it is gated on `proc.poll() is None`), where the three Rust runners stil
 the notify signal to the remaining group; all of them kill that group at the notify
 deadline when it falls before the Action ends, and the Rust runners also do so after the
 Action ended while their runtime or helper is still alive (see above).
+
+### Ending at the process's exit
+
+With `end_at_exit` (set only for a Service's `onRun` and each `onHealthCheck` invocation,
+[service-session.md](service-session.md) "`onRun` exits when its process exits"), the action
+ends at its process's exit as every action does, above, with these rules beyond it (How Jobs Are
+Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
+
+1. the exit wins a poll in which a cancel or the timeout is also due: before acting on either,
+   the branch checks whether the process is known to have exited (`process_surely_exited`, which
+   does not reap it and, on Windows, reads a process it cannot open or query as running),
+   and if it has, it is not acted on and the `command_wait` branch collects the exit. Without
+   `end_at_exit` the base's order stands: the cancel and timeout branches come before
+   `command_wait`, so a timeout due in the poll that also sees the exit after EOF is acted on
+   (`without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins`);
+2. the drain also ends once no line has come for `EXIT_DRAIN_IDLE` (50 ms), since output a
+   process leaves in its pipe is readable at once, so a pause that long means what is left is
+   open to a descendant and idle; it still ends at EOF or after `STDOUT_GRACE_TIME` (5 s);
+3. from the exit on, the cancel and timeout branches are off: the action has already exited,
+   and a cancel or timeout that comes now does not change its state, which is its exit's
+   (`a_timeout_after_the_exit_is_not_acted_on`, `a_cancel_after_the_exit_is_not_acted_on`);
+4. when the process exited on its own (no cancel was requested before it exited), what is left
+   of its process group (on Windows, its process tree) is terminated once the drain ends:
+   `killpg(SIGKILL)` on POSIX, the tree kill on Windows with the root identity pinned at spawn.
+   When it exited after a cancel, the cancelation method's own handling of the group applies
+   (the scheduled terminate of `NotifyThenTerminate`, or the immediate one of `Terminate`), so a
+   descendant gets the grace the method gives.
+
+A cross-user action runs through the helper, which leaves the child's process group running
+after an exit it was not asked to stop, and whose exit `run_via_helper` learns only from the
+helper's report. On POSIX, with `end_at_exit`, `run_via_helper` has the helper run a second
+command, as the same user, that SIGKILLs the reported child's process group
+(`end_rest_of_group`; never for a pid below 2), in these cases:
+
+1. the helper reports the exit and no cancel or timeout was asked for: the action gets the exit's
+   own state;
+2. a cancel or the timeout comes while the report is already queued, before any cancel is
+   written to the helper (`exited_before_the_stop`, through `handle_queued`): the action gets the
+   exit's own state;
+3. a cancel that is written to the helper as `TERMINATE` (`terminate_is_sent`: the method is
+   `TERMINATE`, or its notify period limited by the cancel's latest time limit is under a second
+   and, after a timeout, whose cancel carries no time limit, also without one): the
+   action is Canceled or Timeout (even when the cancel reached the helper after the child exited);
+   the helper killed the group already if the cancel reached it before it reported the exit, and
+   ignores one that came after.
+
+It does not kill the group after a cancel written as `NOTIFY_THEN_TERMINATE`, whose grace the
+helper's own escalation ends at the notify deadline. So these cases leave the group running and
+report a stop, not the exit's own state: such a cancel that reaches the helper after it reported
+the exit, either written by `cancel_action` before `run_via_helper` read the report (including a
+`TERMINATE` cancel followed by a `NOTIFY_THEN_TERMINATE` one, since the last cancel's method
+decides), or written by `run_via_helper` itself when more than `PRE_CANCEL_RESPONSE_LIMIT`
+responses were queued ahead of the report. After a timeout whose cancel is a
+`NOTIFY_THEN_TERMINATE`, a `TERMINATE` cancel from `cancel_action` that reaches the helper after
+the report does not lead to a kill either: the group keeps the timeout's notify period, or, when
+that cancel came after the report too, keeps running. An idle helper ignores a cancel. On Windows a cross-user action's descendants are not
+ended at its exit.
+
+**Invariant X: with `end_at_exit`, once the command has exited, `run_subprocess` returns its
+exit's own state within `STDOUT_GRACE_TIME` of the exit (plus the group terminate), and the exit is
+on the `pid_slot` before it returns.** A cross-user action returns its exit's own state only in
+cases 1 and 2 above. A cancel or timeout first due at or after the exit changes
+nothing; one acted on before it decides the state as it does for any action. Without
+`end_at_exit` the base's rule holds unchanged: the run ends within `STDOUT_GRACE_TIME` of the
+exit, a cancel or timeout during the drain is acted on, and a descendant is left running.
+
+A timeout first due during the drain is the one place X departs from Template Schemas §5
+(openjd-specifications #244), which says the timeout continues to apply then. This is open
+spec question Q15 in [service-extension-status.md](../service-extension-status.md); its
+planned outcome is pinned by the ignored test
+`a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`.
+
+The paths X must hold on, and the test of each:
+
+| Path | What happens | Test |
+|------|--------------|------|
+| EOF, then the exit | `stdout_done`, then `command_wait` breaks; the group is terminated (`end_at_exit`, no cancel) | `a_descendant_is_terminated_at_the_exit_after_the_output_closed` |
+| The exit, then EOF | the drain reads to EOF; group terminated | `an_action_that_ends_at_exit_is_not_held_by_a_descendant` (the leader's own lines) |
+| The exit, a descendant holds the output idle | `exit_idle` after 50 ms; group terminated | `an_action_that_ends_at_exit_is_not_held_by_a_descendant` |
+| The exit, a descendant floods | `command_exit_drain_deadline`, ahead of the read in the biased order, after 5 s; `consume_budget` lets the timer fire | `the_drain_after_the_exit_is_bounded`, `a_flooding_action_does_not_starve_the_runtime` |
+| The exit and a cancel or the timeout in one poll | the cancel or timeout branch sees the exit (`process_surely_exited`), sets `exited_at_end` and is not acted on; `command_wait` then collects the exit | `an_exit_with_a_cancel_in_the_same_poll_after_eof_is_the_exit`, `without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins` |
+| A cancel or the timeout after the exit | the branches are off (`exited_at_end`) | `a_cancel_after_the_exit_is_not_acted_on`, `a_timeout_after_the_exit_is_not_acted_on` |
+| A cancel before the exit | the cancel branch; the exit, if it comes in the loop, does not terminate the group; state Canceled | `a_canceled_on_run_s_descendant_gets_the_cancelation_grace` (service-session) |
+| The timeout before the exit | SIGKILL of the group; the cancel drain deadline (1 s) ends the loop; state Timeout | `test_run_subprocess_*` timeout tests (base) |
+| `Child::wait` fails | the loop ends; the final wait collects or terminates | (base) |
+| No `end_at_exit`, a descendant holds the output | the base drain: EOF or 5 s, no idle end, descendant kept | `an_action_that_does_not_end_at_exit_drains_until_eof`, `test_run_subprocess_ends_when_command_exits_with_stdout_still_open` |
+| The exit on the slot | `PidGuard::exited` at the `command_wait` branch, for every action; `waited` after the final wait | `the_exit_is_on_the_slot_before_the_drain_ends`, `the_exit_is_on_the_slot_without_end_at_exit` |
+| Cross-user (POSIX), the exit on its own | `end_rest_of_group` through the helper | `an_end_at_exit_command_s_group_is_killed_after_its_own_exit`, `real_helper_group_kill_tests::*` |
+| Cross-user, a cancel or the timeout behind a queued exit (case 2) | `exited_before_the_stop` | `a_cancel_behind_a_queued_exit_is_not_acted_on_with_end_at_exit`, `a_timeout_behind_a_queued_exit_is_not_acted_on_with_end_at_exit` |
+| Cross-user, a cancel written as `TERMINATE` (case 3) | `terminate_is_sent`, then `end_rest_of_group` | `an_end_at_exit_command_s_group_is_killed_after_its_own_exit` (the cancel rows) |
+
+Every action records its exit in the `pid_slot`, when one is set, as the loop sees it
+(`PidState::Exited`), so `recorded_process_exited` reports it while the rest is read, and the
+slot's `exited_watch` becomes `true`, for a caller that must not take the action as running from
+then on (a Service Session's `run_process_exit_watch`, [service-session.md](service-session.md)).
+When the loop ends before it has seen the exit (after a cancel's drain deadline, or on a wait
+error), the final wait below collects it, and `exited_watch` becomes `true` then; it stays `true`
+after the run returns. Each record about the action carries its tag (`session_tagged_log!`), and
+each line read costs cooperative budget (`consume_budget`), so an action that floods its output
+from the reader's buffer still yields to the runtime's timers, the drain deadlines among them.
 
 ### Final Wait After a Cancel or Timeout
 

@@ -113,7 +113,7 @@ fn one_anchor_aliased_by_many_environment_variables_decodes() {
     }
     let value = parse_yaml(&doc).unwrap();
     let template = decode_environment_template(value, None, &CallerLimits::default()).unwrap();
-    let variables = template.environment.variables.as_ref().unwrap();
+    let variables = template.environment.unwrap().variables.unwrap();
     assert_eq!(variables.len(), 151);
 }
 

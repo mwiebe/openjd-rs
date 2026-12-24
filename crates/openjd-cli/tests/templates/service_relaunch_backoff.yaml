@@ -1,0 +1,34 @@
+# openjd run waits before each relaunch after the first (specs/cli/run.md
+# "Relaunch backoff"): none before relaunch 1, then 250 ms, doubling with each
+# relaunch, at most 30 s. S's onRun prints a line and exits before READY on
+# every launch, so S relaunches until MaxRestarts is used and is FAILED; with
+# a large MaxRestarts the run is interrupted during a wait instead.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "ServiceRelaunchBackoff"
+parameterDefinitions:
+  - name: MaxRestarts
+    type: INT
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: "{{ Param.MaxRestarts }}"
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import sys; print('S_LAUNCH_EXITS', flush=True); sys.exit(1)"]
+steps:
+  - name: A
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_MUST_NOT_RUN')"]

@@ -1,0 +1,354 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! RFC 0009: names that template validation rejects never make it panic.
+//!
+//! Format string validation (pass 8) runs after a name error is reported,
+//! so it seeds `Service.<name>.<port>.*`, `Service.File.*` and
+//! `WrappedService.*` from names that may fail the `<Identifier>` rule, be
+//! the reserved `File`, or nest under each other (`p` and `p.port`, `X` and
+//! `X.p`), and from `let` names that collide with a scope root. Each is
+//! reported as the name error it is, as for `Task.File.*`, `Env.File.*` and
+//! `WrappedEnv.*`; a key that conflicts is dropped.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
+
+const EXTS: &[&str] = &["EXPR", "ENV_PARAMS", "SERVICE", "WRAP_ACTIONS"];
+
+fn yaml_val(s: &str) -> serde_json::Value {
+    serde_saphyr::from_str(s).unwrap()
+}
+
+/// Template validation of `yaml`, which must fail; its error text.
+fn job_err(yaml: &str) -> String {
+    decode_job_template(yaml_val(yaml), Some(EXTS), &CallerLimits::default())
+        .expect_err("expected a validation error")
+        .to_string()
+}
+
+/// [`job_err`] for an Environment Template.
+fn env_err(yaml: &str) -> String {
+    decode_environment_template(yaml_val(yaml), Some(EXTS), &CallerLimits::default())
+        .expect_err("expected a validation error")
+        .to_string()
+}
+
+const JT: &str = "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, SERVICE, WRAP_ACTIONS]
+name: J
+";
+const ET: &str = "specificationVersion: environment-2023-09
+extensions: [EXPR, ENV_PARAMS, SERVICE, WRAP_ACTIONS]
+";
+
+/// A Service `name` with ports `ports`, listing `deps`.
+fn service(name: &str, ports: &[&str], deps: &[&str]) -> String {
+    let ports: Vec<String> = ports.iter().map(|p| format!("{{name: '{p}'}}")).collect();
+    let deps = if deps.is_empty() {
+        String::new()
+    } else {
+        let d: Vec<String> = deps.iter().map(|d| format!("{{service: '{d}'}}")).collect();
+        format!("  dependencies: [{}]\n", d.join(", "))
+    };
+    format!(
+        "- name: '{name}'\n  ports: [{}]\n{deps}  healthCheck: {{type: STDOUT}}\n  \
+         script: {{actions: {{onRun: {{command: run}}}}}}\n",
+        ports.join(", ")
+    )
+}
+
+/// A Step that lists `deps`.
+fn step(deps: &[&str]) -> String {
+    let d: Vec<String> = deps.iter().map(|d| format!("{{service: '{d}'}}")).collect();
+    format!(
+        "steps:\n- name: A\n  dependencies: [{}]\n  script: {{actions: {{onRun: {{command: run}}}}}}\n",
+        d.join(", ")
+    )
+}
+
+/// A `let` named `WrappedService` in an Environment with an
+/// `onWrapService*` hook is its name error; the hook's `WrappedService.*`
+/// scope replaces the binding.
+#[test]
+fn a_let_named_wrapped_service_is_a_name_error() {
+    let name_error = "let[0]:\n\tname 'WrappedService' must start with lowercase letter or \
+                      underscore.";
+    let env = "  name: W\n  script:\n    let: ['WrappedService = 1']\n    actions:\n      \
+               onWrapServiceHealthCheck: {command: '{{WrappedService.Name}}'}\n";
+    let err = job_err(&format!(
+        "{JT}jobEnvironments:\n-{}services:\n{}{}",
+        &env[1..],
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    assert!(
+        err.contains(&format!("jobEnvironments[0] -> script -> {name_error}")),
+        "{err}"
+    );
+    let err = env_err(&format!("{ET}environment:\n{env}"));
+    assert!(
+        err.contains(&format!("environment -> script -> {name_error}")),
+        "{err}"
+    );
+}
+
+/// Ports `p` and `p.port` of one Service: `Service.S.p.port` and
+/// `Service.S.p.port.port` nest, and only the name error is reported.
+#[test]
+fn ports_that_nest_are_a_name_error() {
+    let svc = service("S", &["p", "p.port"], &[]);
+    let error = "services[0] -> ports[1] -> name:\n\t'p.port' is not a valid identifier.";
+    assert_eq!(
+        job_err(&format!("{JT}services:\n{svc}{}", step(&["S"]))),
+        format!("Model validation error: 1 validation error for JobTemplate\n{error}")
+    );
+    assert_eq!(
+        env_err(&format!("{ET}services:\n{svc}")),
+        format!("Model validation error: 1 validation error for EnvironmentTemplate\n{error}")
+    );
+}
+
+/// Services `X` and `X.p`, both listed by one entity: `Service.X.p.*` and
+/// `Service.X.p.port.*` nest. A Step lists them in a Job Template, and a
+/// Service in an Environment Template, which has no Steps.
+#[test]
+fn services_that_nest_are_a_name_error() {
+    let error = "services[1] -> name:\n\t'X.p' is not a valid identifier.";
+    let err = job_err(&format!(
+        "{JT}services:\n{}{}{}",
+        service("X", &["p"], &[]),
+        service("X.p", &["port"], &[]),
+        step(&["X", "X.p"])
+    ));
+    assert_eq!(
+        err,
+        format!("Model validation error: 1 validation error for JobTemplate\n{error}")
+    );
+    // The declaring Service `X` lists `X.p`, so its own and `X.p`'s nest.
+    let err = env_err(&format!(
+        "{ET}services:\n{}{}",
+        service("X", &["p"], &["X.p"]),
+        service("X.p", &["port"], &[])
+    ));
+    assert_eq!(
+        err,
+        format!("Model validation error: 1 validation error for EnvironmentTemplate\n{error}")
+    );
+}
+
+/// An `externalServices` entry `X.p` beside a Service `X`, both listed by a
+/// Step and by a Service. Only a Job Template has `externalServices`; the
+/// Environment Template case of a declared name nesting under another is
+/// [`services_that_nest_are_a_name_error`].
+#[test]
+fn a_requirement_that_nests_under_a_service_is_a_name_error() {
+    let error = "externalServices[0] -> name:\n\t'X.p' is not a valid identifier.";
+    for lister in ["step", "service"] {
+        let (services, steps) = if lister == "step" {
+            (service("X", &["p"], &[]), step(&["X", "X.p"]))
+        } else {
+            (
+                format!(
+                    "{}{}",
+                    service("X", &["p"], &[]),
+                    service("Y", &["q"], &["X", "X.p"])
+                ),
+                step(&["X", "Y"]),
+            )
+        };
+        let err = job_err(&format!(
+            "{JT}externalServices:\n- name: X.p\n  ports: [{{name: port}}]\nservices:\n{services}{steps}"
+        ));
+        assert_eq!(
+            err,
+            format!("Model validation error: 1 validation error for JobTemplate\n{error}"),
+            "{lister}"
+        );
+    }
+}
+
+/// A Service named `File` whose own embedded file is named like its port:
+/// it is the declaring Service, so its `Service.File.main.*` would nest
+/// under `Service.File.main`, the file.
+#[test]
+fn a_declaring_service_named_file_is_a_name_error() {
+    let svc =
+        "- name: File\n  ports: [{name: main}]\n  healthCheck: {type: STDOUT}\n  script:\n    \
+               embeddedFiles: [{name: main, type: TEXT, data: a}]\n    \
+               actions: {onRun: {command: run}}\n";
+    let error = "services[0] -> name:\n\tmust not be 'File'; it is reserved for Service.File.* \
+                 references.";
+    assert_eq!(
+        job_err(&format!("{JT}services:\n{svc}{}", step(&["File"]))),
+        format!("Model validation error: 1 validation error for JobTemplate\n{error}")
+    );
+    assert_eq!(
+        env_err(&format!("{ET}services:\n{svc}")),
+        format!("Model validation error: 1 validation error for EnvironmentTemplate\n{error}")
+    );
+}
+
+/// The names that pass are seeded first, whatever the written order, so a
+/// reference to the passing name resolves and only the name error is
+/// reported: Services `X.p` then `X`, and ports `p.port` then `p`.
+#[test]
+fn passing_names_win_whatever_the_order() {
+    let reference = |svc: &str| {
+        format!(
+            "steps:\n- name: A\n  dependencies: [{{service: '{svc}'}}]\n  script: {{actions: \
+             {{onRun: {{command: '{{{{Service.{svc}.p.port + 1}}}}'}}}}}}\n"
+        )
+    };
+    let services = format!(
+        "{}{}",
+        service("X.p", &["port"], &[]),
+        service("X", &["p"], &[])
+    );
+    let steps = reference("X").replace(
+        "dependencies: [{service: 'X'}]",
+        "dependencies: [{service: 'X.p'}, {service: 'X'}]",
+    );
+    assert_eq!(
+        job_err(&format!("{JT}services:\n{services}{steps}")),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0] -> name:\n\t'X.p' is not a valid identifier."
+    );
+    assert_eq!(
+        job_err(&format!(
+            "{JT}services:\n{}{}",
+            service("S", &["p.port", "p"], &[]),
+            reference("S")
+        )),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0] -> ports[0] -> name:\n\t'p.port' is not a valid identifier."
+    );
+}
+
+/// A lone Service named `File` that nothing else nests with is seeded like
+/// any other bad name, so a reference to its endpoint draws no error beside
+/// its name error.
+#[test]
+fn a_lone_service_named_file_is_only_its_name_error() {
+    let steps = "steps:\n- name: A\n  dependencies: [{service: File}]\n  script: {actions: \
+                 {onRun: {command: '{{Service.File.p.port + 1}}'}}}\n";
+    assert_eq!(
+        job_err(&format!(
+            "{JT}services:\n{}{steps}",
+            service("File", &["p"], &[])
+        )),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0] -> name:\n\tmust not be 'File'; it is reserved for Service.File.* \
+         references."
+    );
+}
+
+/// Fuzz-style: every combination of a few nesting and reserved name shapes
+/// for two Services, their ports, an `externalServices` entry, an embedded
+/// file and a `let`, listed by each other and by a Step, in a Job Template
+/// and an Environment Template. Validation may accept or reject each, but
+/// never panics. Bounded: 6 names in each of 4 slots and 3 in the fifth,
+/// 3,888 templates of each kind, decoded in order.
+#[test]
+fn nested_name_shapes_never_panic_validation() {
+    // Chosen so keys nest: Service `a` with port `a` sets `Service.a.a.port`,
+    // under which Service `a.a`'s port `port` and port `a.port` both fall.
+    const NAMES: [&str; 6] = ["a", "a.a", "a.port", "port", "File", "WrappedService"];
+    // The embedded file's and the `let`'s name.
+    const OTHER: [&str; 3] = ["a", "File", "WrappedService"];
+    let mut panics = Vec::new();
+    let mut decoded = 0;
+    for (i, s1) in NAMES.iter().enumerate() {
+        for s2 in NAMES {
+            for port in NAMES {
+                for req in NAMES {
+                    for other in OTHER {
+                        // `other` is the embedded file's name and the `let`'s.
+                        let svc = |name: &str, ports: &[&str], deps: &[&str]| {
+                            service(name, ports, deps).replace(
+                                "  script: {actions: {onRun: {command: run}}}\n",
+                                &format!(
+                                    "  let: ['{other} = 1']\n  script:\n    embeddedFiles: \
+                                     [{{name: '{other}', type: TEXT, data: x}}]\n    actions: \
+                                     {{onRun: {{command: run}}}}\n"
+                                ),
+                            )
+                        };
+                        let services = format!(
+                            "{}{}",
+                            svc(s1, &["a", port], &[s2, req]),
+                            svc(s2, &["a", port], &[s1])
+                        );
+                        let wrap_env = format!(
+                            "- name: W\n  dependencies: [{{service: '{s1}'}}]\n  script:\n    \
+                             let: ['{other} = 1']\n    actions:\n      onWrapServiceRun: \
+                             {{command: '{{{{WrappedService.Name}}}}'}}\n"
+                        );
+                        let job = format!(
+                            "{JT}externalServices:\n- name: '{req}'\n  ports: [{{name: '{port}'}}]\n\
+                             jobEnvironments:\n{wrap_env}services:\n{services}{}",
+                            step(&[s1, s2, req])
+                        );
+                        let env = format!(
+                            "{ET}environment:\n{}services:\n{services}",
+                            wrap_env.replacen("- name: W", "  name: W", 1)
+                        );
+                        for (kind, text) in [("job", &job), ("env", &env)] {
+                            let value: serde_json::Value = match serde_saphyr::from_str(text) {
+                                Ok(v) => v,
+                                Err(e) => panic!("{kind}: {e}\n{text}"),
+                            };
+                            decoded += 1;
+                            let r = catch_unwind(AssertUnwindSafe(|| {
+                                if kind == "job" {
+                                    let _ = decode_job_template(
+                                        value,
+                                        Some(EXTS),
+                                        &CallerLimits::default(),
+                                    );
+                                } else {
+                                    let _ = decode_environment_template(
+                                        value,
+                                        Some(EXTS),
+                                        &CallerLimits::default(),
+                                    );
+                                }
+                            }));
+                            if r.is_err() && panics.len() < 5 {
+                                panics.push(format!("{kind} #{i}: {text}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        decoded,
+        2 * NAMES.len().pow(4) * OTHER.len(),
+        "every template is decoded"
+    );
+    assert!(
+        panics.is_empty(),
+        "validation panicked:\n{}",
+        panics.join("\n---\n")
+    );
+}
+
+/// Template validation's SERVICE scope builders seed with the forms that
+/// cannot fail (`seed_unresolved_service_symbols`); the `?` forms are job
+/// creation's, whose template passed validation. A new strict call in the
+/// pass-8 scopes would bring the panic back.
+#[test]
+fn pass_8_scopes_use_only_the_seeding_that_cannot_fail() {
+    let scope = include_str!("../../src/template/validate_v2023_09/format_strings/scope.rs");
+    for strict in [
+        "add_unresolved_service_symbols(",
+        "add_unresolved_requirement_symbols(",
+        "add_unresolved_wrapped_service_symbols(symtab",
+    ] {
+        assert!(!scope.contains(strict), "scope.rs calls {strict}");
+    }
+}

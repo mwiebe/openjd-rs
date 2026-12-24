@@ -282,7 +282,8 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   `supersededBy` only when set), and `optionalEntriesNotFound` lists the `required: false`
   `environment:` entries that named no Environment as
   `{stepTemplateDependencyIndex, environment}`, where `stepTemplateDependencyIndex` indexes the
-  Step template's `dependencies`, left out when there are none. The statuses are the only record
+  Step template's `dependencies` (in a Service's `environmentStatuses`, despite the name, the
+  Service template's), left out when there are none. The statuses are the only record
   of the Job Environments a Step enters:
   `Job.enteredJobEnvironments(stepIndex)` lists them as `{document, environment}` objects, in the
   Job's Environment order, every Job Environment for a Step without `environmentStatuses`, and
@@ -546,6 +547,10 @@ All errors extend ECMAScript's `Error` class with a `.message` property.
 | `ActionStatus` / `SessionStatus` | Runtime-only concept |
 
 Sessions are excluded because they manage OS processes and filesystem I/O, which are not available in the browser WASM sandbox. The sessions crate could be exposed in a future Node.js (non-browser) target via wasi or napi.
+
+### `SERVICE` extension (RFC 0009)
+
+`getSupportedExtensions()` includes `SERVICE`, so `decodeJobTemplate` and `decodeEnvironmentTemplate` accept templates that declare it by default, with every validation rule of Template Schemas §9. `Job.toJSON()` then carries `services` and `externalServices`, each Service with the ENV_PARAMS fields a Step has (`environmentParameters`, `environmentStatuses`, `discardedHostRequirements`, see [above](#jobtojson-with-env_params)); there is no Service form of `Job.enteredJobEnvironments`, so a caller reads the Job Environments a Service enters from its `environmentStatuses` (the `ENTERED` rows of a scope other than `STEP`). `createJob` takes no Environment Templates, so no attached Service can satisfy an `externalServices` entry, and job creation fails for a template that has one (Template Schemas §1.2.2 item 2). `FunctionLibrary.default()` is built from `ExprProfile::current()`, which has no expression-level extensions, so the `SERVICE` additions to the library — the four string functions (`join_host_port`, `split_host_port`, `is_ipv4`, `is_ipv6`) and the `repr_sh(int)` / `repr_sh(list[int])` signatures — are not in it; a caller evaluating a `SERVICE` template's expressions standalone does not have them.
 
 ## Size Budget
 

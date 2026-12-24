@@ -1,0 +1,1351 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! The Services of a submission (RFC 0009 `SERVICE`, Template Schemas
+//! §1.2.2): the checks that relate documents only the scheduler sees
+//! together.
+//!
+//! An attached Environment Template may define `services` as well as, or
+//! instead of, an `environment`. They become the **external Services** of
+//! the Job ([`AttachedServices`]), listed before the Job Template's own,
+//! each stamped with its [`job::Document`], since Service names are per
+//! document (§1.2.2 item 3). Each selects Environments among those of its
+//! own document and of the Environment Templates attached before it, as a
+//! Step does among the Job's ([`AttachedServiceChoices`], §1.2 item 6
+//! constraint 5). The requirement matching of §1.2.2 item 2 is
+//! [`check_services`]; the Service scopes and the dependency graph's cycles
+//! over the combined Job are in `composition.rs` and, before the Job is
+//! created, [`known_used`] and [`certain_cycle`]; §4.3 WRAP_ACTIONS
+//! constraint 6 for the wrapping Environments a Session enters (§1.2.2
+//! item 4) is [`check_wrap_hooks`].
+
+use std::collections::HashMap;
+
+use crate::error::{
+    path_field, path_index, path_to_string, ModelError, PathElement, ValidationErrors,
+};
+use crate::job;
+use crate::template::validate_v2023_09::env_params::RequesterKind;
+use crate::template::validate_v2023_09::helpers::capped_name_list;
+use crate::template::EnvironmentActivation;
+use crate::types::ModelExtension;
+
+use super::env_params::{DeclaringEnvironment, EntityState, EnvironmentChoices, Requester};
+use super::environment_templates::{
+    attached_path, AttachedEnvironmentTemplate, Attachments, EntryTarget, SubmissionWarning,
+};
+use super::instantiate;
+use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
+
+/// What the entity of `states[t]` is in the Job: a Step, by index into
+/// `job.steps`, or a Service, by index into `job.services`, where the
+/// attached Services come before the Job Template's own. `states` holds the
+/// `n_steps` Steps, then the Job Template's Services, then the attached
+/// ones.
+pub(super) enum JobObject {
+    /// `job.steps[i]`.
+    Step(usize),
+    /// `job.services[k]`.
+    Service(usize),
+}
+
+/// How many of `states[n_steps..]` are the Job Template's own Services.
+/// They come before the attached ones ([`JobObject`]), so this is a binary
+/// search: [`job_object`] and [`service_state`] are called per entity and
+/// per Environment, so a linear count here would make job creation grow
+/// with the fourth power of the number of attachments.
+fn own_service_count(n_steps: usize, states: &[EntityState<'_>]) -> usize {
+    let services = states.get(n_steps..).unwrap_or_default();
+    services.partition_point(|s| s.requester.attachment().is_none())
+}
+
+/// See [`JobObject`].
+pub(super) fn job_object(n_steps: usize, states: &[EntityState<'_>], t: usize) -> JobObject {
+    if t < n_steps {
+        return JobObject::Step(t);
+    }
+    let own = own_service_count(n_steps, states);
+    let k = t - n_steps;
+    if k < own {
+        JobObject::Service(states.len() - n_steps - own + k)
+    } else {
+        JobObject::Service(k - own)
+    }
+}
+
+/// The indices of `states` in the Job's order: the Steps, then the
+/// Services in `job.services` order (the attached ones first).
+pub(super) fn job_order(n_steps: usize, states: &[EntityState<'_>]) -> Vec<usize> {
+    let own = own_service_count(n_steps, states);
+    debug_assert!(
+        states[n_steps + own..]
+            .iter()
+            .all(|s| s.requester.attachment().is_some()),
+        "the Job Template's Services come before the attached ones"
+    );
+    (0..n_steps)
+        .chain(n_steps + own..states.len())
+        .chain(n_steps..n_steps + own)
+        .collect()
+}
+
+/// The index into `states` of `job.services[k]` ([`JobObject`]), the
+/// inverse of [`job_object`]; [`NO_SINGLE_INDEX`] when there is none.
+pub(super) fn service_state(n_steps: usize, states: &[EntityState<'_>], k: usize) -> usize {
+    let own = own_service_count(n_steps, states);
+    let external = states.len().saturating_sub(n_steps + own);
+    if k < external {
+        n_steps + own + k
+    } else if k < external + own {
+        n_steps + (k - external)
+    } else {
+        NO_SINGLE_INDEX
+    }
+}
+
+/// How to refer to document `doc` of `attached` in prose: `the Job
+/// Template`, or the attachment's label or `EnvironmentTemplate[i]`.
+pub(super) fn document_name(
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    doc: Option<usize>,
+) -> String {
+    match doc {
+        None => "the Job Template".to_string(),
+        Some(d) => path_to_string(&attached_path(d, &attached[d])),
+    }
+}
+
+/// Why no enabled `environment:` entry of an Environment Template's
+/// Service can reach an Environment of an Environment Template attached
+/// before its own (Template Schemas §3.2.1 items 3 and 4, §1.2 item 6
+/// constraint 5).
+enum Unreachable {
+    /// Its own document's `environment` has its name, and an entry's name
+    /// resolves to that first.
+    Hidden,
+    /// Two or more earlier attached Environments have its name, these
+    /// (item 3). Only a disabled entry refers to them, to decline each
+    /// `BY_DEFAULT` one.
+    Ambiguous(Vec<usize>),
+}
+
+/// The names the `environment:` entries of a Service of one Environment
+/// Template resolve against (RFC 0009, §1.2 item 6 constraint 5): its own
+/// document's `environment`, in the place of the `jobEnvironments` entries,
+/// and the Environments of the Environment Templates attached before it,
+/// in the place of the attached ones. Indices are into
+/// [`Submission::candidates`](super::Submission::candidates).
+struct ServiceEntryNames<'a> {
+    /// The document's own `environment`, by name and index, if it has one.
+    own: Option<(&'a str, usize)>,
+    /// The earlier attachments' Environments of each name, in attachment
+    /// order.
+    earlier: HashMap<&'a str, Vec<usize>>,
+    /// Each earlier attachment's Environment's name, with its index, in
+    /// attachment order.
+    earlier_list: Vec<(&'a str, usize)>,
+}
+
+impl<'a> ServiceEntryNames<'a> {
+    /// The names for the Services of attachment `doc` of `sub`.
+    fn of(sub: &super::Submission<'a>, doc: usize) -> Self {
+        let mut own = None;
+        let mut earlier: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        let mut earlier_list = Vec::new();
+        for (c, cand) in sub.candidates[..sub.attached_envs].iter().enumerate() {
+            let name = cand.environment.name.as_str();
+            match cand.attachment {
+                Some(d) if d < doc => {
+                    earlier.entry(name).or_default().push(c);
+                    earlier_list.push((name, c));
+                }
+                Some(d) if d == doc => own = Some((name, c)),
+                _ => {}
+            }
+        }
+        Self {
+            own,
+            earlier,
+            earlier_list,
+        }
+    }
+
+    /// What an entry naming `name` refers to: the document's own
+    /// `environment` first, then the earlier attachments of that name.
+    fn resolve(&self, name: &str) -> EntryTarget {
+        if let Some((own, c)) = self.own {
+            if own == name {
+                return EntryTarget::JobEnvironment(c);
+            }
+        }
+        match self.earlier.get(name).map_or(&[][..], Vec::as_slice) {
+            [] => EntryTarget::Absent,
+            [c] => EntryTarget::Attached(*c),
+            many => EntryTarget::Ambiguous(many.to_vec()),
+        }
+    }
+
+    /// Why no enabled entry reaches the earlier attached Environment named
+    /// `name`; `None` when one does.
+    /// Decided by the rule the Job Template's entries follow
+    /// ([`unreachable_kind`](super::environment_templates::unreachable_kind)),
+    /// with the document's own `environment` in the place of the
+    /// `jobEnvironments` entries.
+    fn unreachable(&self, name: &str) -> Option<Unreachable> {
+        let earlier = self.earlier.get(name).map_or(&[][..], Vec::as_slice);
+        let named_like_own = self.own.is_some_and(|(own, _)| own == name);
+        match super::environment_templates::unreachable_kind(named_like_own, earlier.len())? {
+            super::environment_templates::UnreachableKind::Hidden => Some(Unreachable::Hidden),
+            super::environment_templates::UnreachableKind::Ambiguous => {
+                Some(Unreachable::Ambiguous(earlier.to_vec()))
+            }
+        }
+    }
+}
+
+/// Template Schemas §3.2.1 item 4's warnings for the Services of each
+/// attached Environment Template that has some, whose entries resolve with
+/// its own `environment` in the place of the `jobEnvironments` entries
+/// (§1.2 item 6 constraint 5): an earlier attachment's Environment of that
+/// name is hidden from them. A document with `services` lists `SERVICE`,
+/// so `ENV_PARAMS` too (`service::check_prerequisites`), and its Services'
+/// entries can name an Environment.
+pub(super) fn hidden_environment_warnings(sub: &super::Submission<'_>) -> Vec<SubmissionWarning> {
+    let mut warnings = Vec::new();
+    for (d, att) in sub.attached.iter().enumerate() {
+        if att.template.services().is_empty() {
+            continue;
+        }
+        let names = ServiceEntryNames::of(sub, d);
+        let document = document_name(sub.attached, Some(d));
+        for &(name, c) in &names.earlier_list {
+            if matches!(names.unreachable(name), Some(Unreachable::Hidden)) {
+                warnings.push(SubmissionWarning {
+                    path: path_field(&sub.candidates[c].path, "name"),
+                    message: format!(
+                        "Environment '{name}' has the same name as the environment of \
+                         {document}, so no 'environment:' dependency of a Service of {document} \
+                         can reach it (Template Schemas §3.2.1 item 4, §1.2 item 6 constraint 5)."
+                    ),
+                });
+            }
+        }
+    }
+    warnings
+}
+
+/// The error for the earlier attached Environment `env`, which no enabled
+/// entry of the Environment Template's Service `label`, of the document
+/// named `document`, can reach (`why`), so that its parameters without a
+/// `default`, `required`, cannot be supplied, though it applies to the
+/// Service by its `activation` whatever its `enableIf` or `exclusiveGroup`
+/// (§3.2 constraint 7). `env_doc_names` names the document of each
+/// attached Environment.
+fn unreachable_message(
+    env: &crate::template::Environment,
+    why: &Unreachable,
+    label: &str,
+    document: &str,
+    required: &[&str],
+    env_doc_names: &[String],
+) -> String {
+    let (hidden, enabled, item) = match why {
+        Unreachable::Hidden => (
+            format!("has the same name as the environment of {document}"),
+            "",
+            "item 4",
+        ),
+        Unreachable::Ambiguous(many) => (
+            format!(
+                "is defined by {} attached Environment Templates ({})",
+                many.len(),
+                capped_name_list(many.iter().map(|d| env_doc_names[*d].as_str()), many.len())
+            ),
+            "enabled ",
+            "item 3",
+        ),
+    };
+    let grouped = env.enable_if.is_some() || env.effective_exclusive_group().is_some();
+    // A disabled entry can decline an ambiguous `BY_DEFAULT` one, and this
+    // error is reported only where the Service does not.
+    let applies = match env.activation() {
+        EnvironmentActivation::ByDefault => {
+            let declined = if matches!(why, Unreachable::Ambiguous(_)) {
+                " and the Service does not decline it with a disabled entry"
+            } else {
+                ""
+            };
+            if grouped {
+                format!(
+                    "Its activation is BY_DEFAULT{declined}, so it applies to the Service \
+                     whatever its enableIf and exclusiveGroup (§3.2 constraint 7)"
+                )
+            } else {
+                format!(
+                    "Its activation is BY_DEFAULT{declined}, so the Service's Sessions enter it"
+                )
+            }
+        }
+        // An `ON_REQUEST` one has no such error, since no entry can
+        // request it.
+        EnvironmentActivation::Always | EnvironmentActivation::OnRequest => {
+            "Its activation is ALWAYS, so the Service's Sessions enter it".to_string()
+        }
+    };
+    format!(
+        "Environment '{}' {hidden}, so no {enabled}'environment:' dependency of {label} can reach \
+         it (Template Schemas §3.2.1 {item}, §1.2 item 6 constraint 5), and it has parameters \
+         without a default that the Service cannot supply: {}. {applies}, and the submission is \
+         rejected (§3.2.1).",
+        env.name,
+        capped_name_list(required.iter().copied(), required.len()),
+    )
+}
+
+/// The constraint 7 reason for an Environment Template's Service (RFC
+/// 0009), which completes
+/// [`missing_parameters_message`](crate::template::validate_v2023_09::env_params::missing_parameters_message).
+const EVERY_ENVIRONMENT_OF_EXTERNAL_SERVICE: &str =
+    "every Environment of its own document and of the Environment Templates attached before it \
+     with activation ALWAYS, each one with activation BY_DEFAULT that the Service does not \
+     decline, and each one with activation ON_REQUEST that the Service requests; Template \
+     Schemas §3.2 constraint 7, §1.2 item 6 constraint 5";
+
+/// The Environments an Environment Template's Service chooses among (RFC
+/// 0009, Template Schemas §4 item 8, §1.2 item 6 constraint 5): those of
+/// its own document and of the Environment Templates attached before it,
+/// whatever their names, with no exception for one that lists it. Its
+/// entries follow a Step's rules ([`EnvironmentChoices`]), with its own
+/// document's `environment` in the place of the `jobEnvironments` entries:
+/// an entry's name resolves to that one if it has the name, and otherwise
+/// among the earlier attachments' Environments, where one whose name two or
+/// more define refers to each of them and none has no effect. An enabled
+/// entry that does not name its own document's `environment` must give
+/// `required: false`
+/// ([`other_document_request_message`](crate::template::validate_v2023_09::service::other_document_request_message)).
+/// An earlier attachment's Environment that no enabled entry reaches, one
+/// its own document's `environment` hides or one of an ambiguous name, gets
+/// an error at the attachment ([`unreachable_message`]) where it applies to
+/// the Service and has parameters without a `default`.
+///
+/// Each Service decides with Environments of its own
+/// ([`DeclaringEnvironment`]s set up for it), so that an `enableIf` or
+/// `default` failure is reported only with the Service it belongs to
+/// ([`report_enable_if_errors`](Self::report_enable_if_errors)).
+pub(crate) struct AttachedServiceChoices<'e, 'a> {
+    /// The Job's attachments, which name the documents in messages.
+    job: &'e Attachments,
+    /// How many Environments the Job has.
+    len: usize,
+    /// How many of them are attached.
+    attached: usize,
+    /// The names of the Environment Templates attached before the
+    /// Service's own.
+    earlier: Vec<String>,
+    names: ServiceEntryNames<'a>,
+    /// Per Environment of the Job, the Service's own set-up of it, for
+    /// those it chooses among.
+    declaring: Vec<Option<DeclaringEnvironment<'a>>>,
+    /// How messages name the Service: `Service 'S' (<document>)`.
+    label: String,
+    /// The name of the Service's own document.
+    document: String,
+    /// Per Environment of the Job, why no enabled entry of the Service
+    /// reaches it, with its path, for an earlier attachment's that the
+    /// Service's own document's `environment` hides or whose name two or
+    /// more earlier attachments define (§3.2.1 items 4 and 3, §1.2 item 6
+    /// constraint 5).
+    unreachable: Vec<Option<(Unreachable, Vec<PathElement>)>>,
+}
+
+impl<'e, 'a> AttachedServiceChoices<'e, 'a> {
+    /// The Environments the Service `label` of attachment `doc` of `sub`
+    /// chooses among; `job` holds the Job's attachments.
+    pub(crate) fn new(
+        sub: &super::Submission<'a>,
+        job: &'e Attachments,
+        doc: usize,
+        label: &str,
+    ) -> Self {
+        let mut declaring: Vec<Option<DeclaringEnvironment<'a>>> =
+            (0..sub.candidates.len()).map(|_| None).collect();
+        for (c, cand) in sub.candidates[..sub.attached_envs].iter().enumerate() {
+            if cand.attachment.is_none_or(|d| d > doc) {
+                continue;
+            }
+            let de = DeclaringEnvironment::new(
+                cand.document.clone(),
+                cand.environment,
+                &cand.path,
+                cand.lists_env_params,
+            );
+            // The definitions were checked for the Job's own Environments
+            // (§4.5 item 2); checking them into a scratch list marks each
+            // failed literal `default` reported, so it is not reported again
+            // for this Service.
+            de.check_definitions(
+                &sub.default_symtab,
+                sub.budgets,
+                &mut ValidationErrors::default(),
+            );
+            declaring[c] = Some(de);
+        }
+        let names = ServiceEntryNames::of(sub, doc);
+        let mut unreachable: Vec<Option<(Unreachable, Vec<PathElement>)>> =
+            (0..sub.candidates.len()).map(|_| None).collect();
+        for &(name, c) in &names.earlier_list {
+            unreachable[c] = names
+                .unreachable(name)
+                .map(|why| (why, sub.candidates[c].path.clone()));
+        }
+        Self {
+            job,
+            len: sub.candidates.len(),
+            attached: sub.attached_envs,
+            earlier: (0..doc)
+                .map(|d| document_name(sub.attached, Some(d)))
+                .collect(),
+            names,
+            declaring,
+            label: label.to_string(),
+            document: document_name(sub.attached, Some(doc)),
+            unreachable,
+        }
+    }
+
+    /// Report each failed `enableIf` of the Environments the Service
+    /// chose among, into `add` with the index of the first entity it names
+    /// and the Environment (§7.4.1 step 6).
+    pub(crate) fn report_enable_if_errors(
+        &self,
+        mut add: impl FnMut(usize, usize, Vec<PathElement>, String),
+    ) {
+        for (c, de) in self.declaring.iter().enumerate() {
+            if let Some(de) = de {
+                de.report_enable_if_errors(|first, path, message| add(first, c, path, message));
+            }
+        }
+    }
+
+    /// Per Environment of the Job, whether the Service
+    /// [evaluated](DeclaringEnvironment::evaluated) its own `enableIf`.
+    pub(crate) fn evaluated(&self) -> Vec<bool> {
+        self.declaring
+            .iter()
+            .map(|de| de.as_ref().is_some_and(DeclaringEnvironment::evaluated))
+            .collect()
+    }
+}
+
+impl<'a> EnvironmentChoices<'a> for AttachedServiceChoices<'_, 'a> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_attached(&self, c: usize) -> bool {
+        c < self.attached
+    }
+
+    fn offers(&self, c: usize) -> bool {
+        self.declaring.get(c).is_some_and(Option::is_some)
+    }
+
+    fn get(&self, c: usize) -> &DeclaringEnvironment<'a> {
+        self.declaring[c]
+            .as_ref()
+            .expect("the steps take only an Environment the Service chooses among")
+    }
+
+    fn reached_environment(&self, c: usize) -> usize {
+        // The document's own `environment` is its only one, and an
+        // attachment of an earlier document is never reached in its place.
+        c
+    }
+
+    fn resolve(&self, name: &str) -> EntryTarget {
+        self.names.resolve(name)
+    }
+
+    fn report_entry(
+        &self,
+        _kind: RequesterKind,
+        name: &str,
+        dep: &crate::template::StepDependency,
+        entry_path: &[PathElement],
+        target: &EntryTarget,
+        errors: &mut ValidationErrors,
+    ) -> bool {
+        // Constraint 5's own rule is checked beside the rules it takes from
+        // a Step's entry, not in place of them, so an entry that breaks it
+        // and names an ambiguous name gets the item 3 error a Step's entry
+        // gets too.
+        let must_be_optional =
+            crate::template::validate_v2023_09::service::other_document_request_message(
+                dep,
+                name,
+                self.names.own.map(|(own, _)| own),
+            );
+        let required_error = must_be_optional.is_some();
+        if let Some(msg) = must_be_optional {
+            errors.add(entry_path, msg);
+        }
+        let env_path = path_field(entry_path, "environment");
+        match target {
+            // An entry naming nothing is not the document's own
+            // `environment`, so a required one has the error above, which
+            // stands in for item 2's: a Step's entry gets the one error
+            // telling it to give `required: false`, and so does this one.
+            EntryTarget::Absent => !required_error,
+            EntryTarget::Ambiguous(many) => {
+                self.job.report_ambiguous(name, many, &env_path, errors);
+                false
+            }
+            EntryTarget::JobEnvironment(_) | EntryTarget::Attached(_) => false,
+        }
+    }
+
+    fn optional_entry_warning(&self, name: &str, env_path: Vec<PathElement>) -> SubmissionWarning {
+        let earlier = if self.earlier.is_empty() {
+            "no Environment Template is attached before this one".to_string()
+        } else {
+            format!(
+                "none of the Environment Templates attached before this one ({}) defines it",
+                capped_name_list(self.earlier.iter().map(String::as_str), self.earlier.len())
+            )
+        };
+        SubmissionWarning {
+            path: env_path,
+            message: format!(
+                "names Environment '{name}', which is not this document's environment, and \
+                 {earlier}. The entry has 'required: false', so it has no effect (Template \
+                 Schemas §3.2.1 item 2)."
+            ),
+        }
+    }
+
+    fn reported_apart(&self, c: usize, names: &[&str], errors: &mut ValidationErrors) -> bool {
+        // A Service has no `stepEnvironments`. An earlier attachment's
+        // Environment that no enabled entry of it reaches still applies by
+        // its `activation`, and no entry can supply its parameters, so it
+        // gets an error at the attachment in place of constraint 7's
+        // advice.
+        let Some((why, path)) = &self.unreachable[c] else {
+            return false;
+        };
+        errors.add(
+            &path_field(path, "envParameterDefinitions"),
+            unreachable_message(
+                self.get(c).env,
+                why,
+                &self.label,
+                &self.document,
+                names,
+                &self.job.doc_names,
+            ),
+        );
+        true
+    }
+
+    fn missing_reasons(&self, _kind: RequesterKind) -> [&'static str; 2] {
+        [EVERY_ENVIRONMENT_OF_EXTERNAL_SERVICE; 2]
+    }
+}
+
+/// One attached Service ([`AttachedServices`]): the instantiated Service,
+/// stamped with its document; its state, filed after the Job Template's
+/// Services, after §7.4.1 steps 2–4; and the Environments it chooses
+/// among. Steps 5–7 are taken for it only once its scope is known not to be
+/// empty ([`finish_attached_service`], Template Schemas §1.2.2), and their
+/// errors go to `buffer`.
+pub(crate) struct AttachedService<'e, 'a> {
+    pub(crate) service: job::Service,
+    pub(crate) state: EntityState<'a>,
+    pub(crate) choices: AttachedServiceChoices<'e, 'a>,
+    pub(crate) buffer: StagedErrors,
+}
+
+/// The external (attached) Services of a submission (RFC 0009, Template
+/// Schemas §1.2.2): every attached Environment Template's `services`, in
+/// attachment order and then `services` order, instantiated, with what job
+/// creation decided about each one's Environments.
+pub(crate) struct AttachedServices<'e, 'a> {
+    pub(crate) services: Vec<AttachedService<'e, 'a>>,
+}
+
+impl<'e, 'a> AttachedServices<'e, 'a> {
+    /// Instantiate the attached Services of `sub` and take §7.4.1 steps
+    /// 2–4 for each, among the Environments `envs` attaches to the Job.
+    ///
+    /// Each attachment is evaluated under its own profile, with the merged
+    /// Job Parameters and `Job.Name`, and `Job.EnvNames` when it lists
+    /// `EXPR`. Its Services are instantiated as a `services` entry is
+    /// ([`instantiate::instantiate_service`]), each depending only on the
+    /// Services of its own document it lists, whose endpoints it may read.
+    /// Every check failure is filed with the template-validation-style
+    /// errors, after every other, under the attachment's own position
+    /// (`1 + doc`), at paths that start with the document's; a resolution
+    /// failure aborts alone, naming its document ([`in_document`]).
+    pub(crate) fn new(
+        sub: &'a super::Submission<'a>,
+        envs: &'e super::env_params::Environments<'a>,
+        staged: &mut StagedErrors,
+    ) -> Result<Self, ModelError> {
+        let n_own = sub.job_template.services().len();
+        let first = sub.job_template.steps.len() + n_own;
+        let mut built_services: Vec<(job::Service, EntityState<'a>)> = Vec::new();
+        for (doc, att) in sub.attached.iter().enumerate() {
+            let doc_path = attached_path(doc, att);
+            let document = sub.attachment_document(doc);
+            let att_ctx = super::attachment_context(att, sub.ctx);
+            let has_expr = att_ctx.profile.has_extension(ModelExtension::Expr);
+            let symtab = if has_expr {
+                &sub.attached_symtab
+            } else {
+                &sub.default_symtab
+            };
+            let own = att.template.services();
+            let icx = instantiate::InstantiateCtx {
+                has_expr,
+                ctx: &att_ctx,
+                budgets: super::EvalBudgets::from_ctx(&att_ctx),
+                requirements: &[],
+                error_root: ("Submission", &[]),
+            };
+            // This document's check failures, re-rooted under its path.
+            let mut doc_errors = ValidationErrors::default();
+            for (k, svc) in own.iter().enumerate() {
+                let built = instantiate::instantiate_service(
+                    svc,
+                    symtab,
+                    icx,
+                    &path_index(&path_field(&[], "services"), k),
+                    crate::template::listed_services(svc.dependencies.as_deref(), own),
+                    job::ServiceScope::steps::<[&str; 0], &str>([]),
+                    &mut doc_errors,
+                )
+                .map_err(|e| in_document(e, &doc_path))?;
+                // One that declined to build has filed its failure; the
+                // submission fails on it.
+                let Some((mut service, symtab, discarded)) = built else {
+                    continue;
+                };
+                // §1.2.2 item 3: the Service is known by (document, name).
+                service.document = document.clone();
+                let state = EntityState::new(
+                    sub,
+                    first + built_services.len(),
+                    Requester::Service {
+                        template: svc,
+                        k,
+                        attachment: Some(doc),
+                    },
+                    path_index(&path_field(&doc_path, "services"), k),
+                    symtab,
+                    discarded,
+                );
+                built_services.push((service, state));
+            }
+            staged
+                .at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc)
+                .extend_remapped(doc_errors, |p| doc_path.iter().chain(p).cloned().collect());
+        }
+        let services = built_services
+            .into_iter()
+            .map(|(service, mut state)| {
+                let choices = begin_attached_service(sub, &envs.attachments, &mut state, staged);
+                AttachedService {
+                    service,
+                    state,
+                    choices,
+                    buffer: StagedErrors::default(),
+                }
+            })
+            .collect();
+        Ok(Self { services })
+    }
+}
+
+/// The Environments of an Environment Template's Service, `state` (Template
+/// Schemas §4 item 8, §1.2 item 6 constraint 5): §7.4.1 steps 2–7, as for a
+/// Step, among the Environments [`AttachedServiceChoices`] offers it, those
+/// of its own document and of the Environment Templates attached before it:
+/// [`begin_attached_service`], then [`finish_attached_service`]. Returns
+/// the Environments it chose among.
+pub(super) fn decide_attached_service<'e, 'a>(
+    sub: &super::Submission<'a>,
+    job: &'e Attachments,
+    state: &mut EntityState<'a>,
+    staged: &mut StagedErrors,
+    buffer: &mut StagedErrors,
+) -> AttachedServiceChoices<'e, 'a> {
+    let choices = begin_attached_service(sub, job, state, staged);
+    finish_attached_service(sub, &choices, state, buffer);
+    choices
+}
+
+/// §7.4.1 steps 2–4 for the Environment Template's Service `state`, whose
+/// errors (an entry's `enableIf`, its resolution, and a decline of an
+/// `ALWAYS` Environment) go to `staged` and are reported whatever its scope
+/// (Template Schemas §1.2.2). Returns the Environments it chooses among.
+pub(super) fn begin_attached_service<'e, 'a>(
+    sub: &super::Submission<'a>,
+    job: &'e Attachments,
+    state: &mut EntityState<'a>,
+    staged: &mut StagedErrors,
+) -> AttachedServiceChoices<'e, 'a> {
+    let doc = state.requester.attachment().unwrap_or_default();
+    let choices = AttachedServiceChoices::new(sub, job, doc, &state.label);
+    super::take_job_creation_steps_2_to_4(sub, &choices, state, staged);
+    choices
+}
+
+/// §7.4.1 steps 5–7 for the Environment Template's Service `state`, after
+/// [`begin_attached_service`] returned `choices`: its effective values, the
+/// `enableIf`s and `exclusiveGroup`s of the Environments it chooses among,
+/// and its value checks. Their errors, and each failed `enableIf` of those
+/// Environments, go to `buffer`, which job creation reports only when the
+/// Service's scope is not empty; job creation takes these steps only for
+/// such a Service (Template Schemas §1.2.2). Afterwards
+/// [`evaluated`](AttachedServiceChoices::evaluated) says which own
+/// `enableIf`s it evaluated, entered or superseded, which then are not
+/// evaluated again for the Job.
+pub(super) fn finish_attached_service<'a>(
+    sub: &super::Submission<'a>,
+    choices: &AttachedServiceChoices<'_, 'a>,
+    state: &mut EntityState<'a>,
+    buffer: &mut StagedErrors,
+) {
+    super::take_job_creation_steps_5_to_7(sub, choices, state, buffer);
+    choices.report_enable_if_errors(|first, c, path, message| {
+        buffer.at(Stage::Step6, first, c).add(&path, message);
+    });
+}
+
+/// Template Schemas §4.3 WRAP_ACTIONS constraint 6 over the combined Job,
+/// once every entity's Environments are known (Template Schemas §1.2.2 item
+/// 4). A wrapping Environment of the Job that a Task Session enters must
+/// define `onWrapEnvEnter`, `onWrapTaskRun`, and `onWrapEnvExit`, and one
+/// that the Sessions of a used Service (`used`, index for index with
+/// `states`) enter must define `onWrapEnvEnter`, `onWrapEnvExit`, and the
+/// four `onWrapService*` hooks. The Task-Session case is checked here only
+/// for an Environment from a document that declares `SERVICE`: without it,
+/// RFC 0008's rule that a wrapper defines all three of its hooks was
+/// checked at template validation. The Service-Session case covers every
+/// document: one that does not declare `SERVICE` cannot define the hooks. A
+/// wrapping Step Environment is entered only by its Step's Task Sessions;
+/// template validation checked the ones whose `enableIf` is known to be
+/// `true` (§7.6 rule 5), and the others are checked here. A stopped entity
+/// enters no Environment of the Job, and a stopped Step's Step Environments
+/// are skipped. Each error names the first Step and the first Service (in
+/// the Job's order) whose Sessions enter the Environment, and is filed
+/// under §7.4.1 step 7, after every entity's errors.
+pub(super) fn check_wrap_hooks(
+    sub: &super::Submission<'_>,
+    states: &[EntityState<'_>],
+    used: &[bool],
+    staged: &mut StagedErrors,
+) {
+    use crate::template::validate_v2023_09::wrap_actions::defined_wrap_hooks;
+    let n_steps = sub.job_template.steps.len();
+    let order = job_order(n_steps, states);
+    let errors = staged.at(Stage::Step7, NO_SINGLE_INDEX, 1);
+    for (c, cand) in sub.candidates.iter().enumerate() {
+        let declares_service = cand.ctx.profile.has_extension(ModelExtension::Service);
+        // Without SERVICE, RFC 0008's rule that a wrapper defines all three
+        // of its hooks was checked at template validation.
+        let task = declares_service
+            .then(|| {
+                order
+                    .iter()
+                    .find(|t| **t < n_steps && states[**t].enters_job_environment(c))
+                    .map(|t| states[*t].label.as_str())
+            })
+            .flatten();
+        let service = order
+            .iter()
+            .find(|t| **t >= n_steps && used[**t] && states[**t].enters_job_environment(c))
+            .map(|t| states[*t].label.as_str());
+        report_wrap_hooks(
+            &cand.environment.name,
+            cand.environment
+                .script
+                .as_ref()
+                .map(|s| defined_wrap_hooks(&s.actions.wrap_hooks())),
+            &document_name(sub.attached, cand.attachment),
+            &cand.path,
+            declares_service,
+            cand.ctx.profile.has_extension(ModelExtension::EnvParams),
+            task,
+            service,
+            errors,
+        );
+    }
+    if !sub
+        .job_template
+        .profile()
+        .has_extension(ModelExtension::Service)
+    {
+        return;
+    }
+    let job_ctx = sub
+        .job_template
+        .default_validation_context()
+        .with_caller_limits(sub.ctx.caller_limits.clone());
+    let known = crate::template::validate_v2023_09::format_strings::known_enable_ifs(
+        sub.job_template,
+        &job_ctx,
+        None,
+    );
+    for state in states[..n_steps].iter().filter(|s| !s.stopped) {
+        let envs = state.requester.step_environments();
+        for (j, (env, enabled)) in envs
+            .iter()
+            .zip(&state.step_environments_enabled)
+            .enumerate()
+        {
+            if *enabled != Some(true) || known.step_environment(state.index, j) == Some(true) {
+                continue;
+            }
+            report_wrap_hooks(
+                &env.name,
+                env.script
+                    .as_ref()
+                    .map(|s| defined_wrap_hooks(&s.actions.wrap_hooks())),
+                &document_name(sub.attached, None),
+                &path_index(&path_field(&state.path, "stepEnvironments"), j),
+                true,
+                true,
+                Some(&state.label),
+                None,
+                errors,
+            );
+        }
+    }
+}
+
+/// Template Schemas §4.3 WRAP_ACTIONS constraint 6 for one wrapping
+/// Environment `name`, with the hooks `defined` (`None` without a script),
+/// defined by `document` (named in prose) at `env_path`: when the Sessions
+/// of `task` (`Step 'X'`) enter it, it must define the three Task-Session
+/// hooks, and when those of `service` (`Service 'X'`, with its document
+/// when attached) do, the six Service-Session hooks (Template Schemas
+/// §1.2.2 item 4). A document that does not declare `SERVICE`
+/// (`declares_service`) cannot define the latter, and the message says so,
+/// with the remedies §1.2.2 item 4 gives, which depend on whether it lists
+/// `ENV_PARAMS` (`declares_env_params`).
+#[allow(clippy::too_many_arguments)]
+fn report_wrap_hooks(
+    name: &str,
+    defined: Option<Vec<(&'static str, bool)>>,
+    document: &str,
+    env_path: &[PathElement],
+    declares_service: bool,
+    declares_env_params: bool,
+    task: Option<&str>,
+    service: Option<&str>,
+    errors: &mut ValidationErrors,
+) {
+    use crate::template::validate_v2023_09::wrap_actions::{join_hook_names, missing_wrap_hooks};
+    let Some(defined) = defined else {
+        return;
+    };
+    let actions_path = path_field(&path_field(env_path, "script"), "actions");
+    if let (Some(task), Some((required, missing))) = (task, missing_wrap_hooks(&defined, true)) {
+        errors.add(
+            &actions_path,
+            format!(
+                "the Sessions of {task} enter wrapping Environment '{name}', defined by \
+                 {document}, which therefore must define {}; missing: {} \
+                 (Template Schemas §4.3 WRAP_ACTIONS constraint 6).",
+                join_hook_names(&required),
+                missing.join(", ")
+            ),
+        );
+    }
+    if let (Some(who), Some((required, missing))) = (service, missing_wrap_hooks(&defined, false)) {
+        let note = if declares_service {
+            String::new()
+        } else if declares_env_params {
+            format!(
+                " Its document, {document}, does not declare the SERVICE extension, so it \
+                 cannot define the onWrapService* hooks: declare SERVICE and define them, or \
+                 keep the Service's Sessions out of the Environment, either by making it \
+                 ON_REQUEST, so that only the Steps that request it enter it, or by leaving or \
+                 making it BY_DEFAULT and having the Service decline it with a disabled \
+                 'environment:' dependency."
+            )
+        } else {
+            format!(
+                " Its document, {document}, does not declare the SERVICE extension, so it \
+                 cannot define the onWrapService* hooks: declare SERVICE and define them, or \
+                 declare ENV_PARAMS and EXPR and either make the Environment ON_REQUEST, so that \
+                 only the Steps that request it enter it, or leave it BY_DEFAULT, so that the \
+                 Service can decline it with a disabled 'environment:' dependency."
+            )
+        };
+        errors.add(
+            &actions_path,
+            format!(
+                "the Sessions of {who} enter wrapping Environment '{name}', defined by \
+                 {document}, which therefore must define {}; missing: {} \
+                 (Template Schemas §4.3 WRAP_ACTIONS constraint 6, §1.2.2 item 4).{note}",
+                join_hook_names(&required),
+                missing.join(", ")
+            ),
+        );
+    }
+}
+
+/// Attribute an error raised while evaluating one attached document to that
+/// document: validation errors get `doc` prefixed to every path and report
+/// for `Submission`; a `DecodeValidation` error, which here is a
+/// host-requirement rule broken once its values resolve, in the form
+/// `<path>: <message>` with the path relative to the document
+/// (`host_requirements::Site::err`), gets `doc` prefixed to that path; and
+/// format-string and expression errors get the document name prefixed to
+/// their message.
+pub(super) fn in_document(err: ModelError, doc: &[PathElement]) -> ModelError {
+    match err {
+        ModelError::ModelValidation(mut ve) => {
+            for e in &mut ve.errors {
+                let mut path = doc.to_vec();
+                path.append(&mut e.path);
+                e.path = path;
+            }
+            ModelError::ModelValidation(ve.with_model_name("Submission"))
+        }
+        ModelError::FormatStringError {
+            message,
+            input,
+            start,
+            end,
+            source,
+        } => ModelError::FormatStringError {
+            message: format!("{}: {message}", path_to_string(doc)),
+            input,
+            start,
+            end,
+            source,
+        },
+        ModelError::Expression(e) => ModelError::Expression(openjd_expr::ExpressionError::new(
+            format!("{}: {e}", path_to_string(doc)),
+        )),
+        ModelError::DecodeValidation(message) => {
+            ModelError::DecodeValidation(format!("{} -> {message}", path_to_string(doc)))
+        }
+        other => other,
+    }
+}
+
+/// Template Schemas §1.1 item 8 constraint 3 and §1.2 item 6 constraint 3: no two
+/// Services of one document's `services` share a name. Template validation
+/// rejects a repeat; a template edited after it was decoded can still have
+/// one, and job creation and [`check_environment_templates`] then report
+/// it, at the repeat's path and with template validation's message
+/// ([`duplicate_service_name`](crate::template::validate_v2023_09::service::duplicate_service_name)),
+/// whatever the repeat declares. Like a repeated `jobEnvironments` name
+/// (`env_params::environments`), the Job Template's are filed with the
+/// Environments' definitions (`Validation`, position 0) and an
+/// attachment's with its other check failures (`Validation`, `1 + doc`). A
+/// Service named like another document's is not a repeat: it is known by
+/// (document, name) (§1.2.2 item 3).
+///
+/// [`check_environment_templates`]: super::check_environment_templates
+pub(super) fn report_duplicate_service_names(
+    sub: &super::Submission<'_>,
+    staged: &mut StagedErrors,
+) {
+    let report = |services: &[crate::template::Service],
+                  list_path: Vec<PathElement>,
+                  errors: &mut ValidationErrors| {
+        for (k, repeat) in
+            crate::template::validate_v2023_09::service::repeated_service_names(services)
+                .into_iter()
+                .enumerate()
+        {
+            if repeat {
+                errors.add(
+                    &path_index(&list_path, k),
+                    crate::template::validate_v2023_09::service::duplicate_service_name(
+                        &services[k].name,
+                    ),
+                );
+            }
+        }
+    };
+    report(
+        sub.job_template.services(),
+        path_field(&sub.job_path, "services"),
+        staged.at(Stage::Validation, 0, 0),
+    );
+    for (doc, att) in sub.attached.iter().enumerate() {
+        report(
+            att.template.services(),
+            path_field(&attached_path(doc, att), "services"),
+            staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc),
+        );
+    }
+}
+
+/// The RFC 0009 requirement matching against the combined Job (Template
+/// Schemas §1.2.2 item 2): each entry of the Job Template's
+/// `externalServices` matches exactly one attached Service with the same
+/// `name` (none or two or more is an error naming the documents), and that
+/// Service declares every listed port with the same `protocol`, reported
+/// at `JobTemplate -> externalServices[i]`. `requirements` are the Job
+/// Template's `externalServices`. A submission with no attachment has no
+/// Service to match, so each entry is then an error. (Item 4, the wrapping
+/// Environments a Service Session enters, needs every entity's Environments
+/// and is checked by [`check_wrap_hooks`].)
+///
+/// Returns the requirement bindings, or one `ModelValidation` error holding
+/// every violation, shaped as job creation's (for `Submission` with paths
+/// starting `JobTemplate` when Environment Templates are attached, for
+/// `JobTemplate` at its own paths, `job_path` empty, when none is). Service
+/// names are otherwise not compared across documents (§1.2.2 item 3).
+pub(crate) fn check_services(
+    requirements: &[crate::template::ServiceRequirement],
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    job_path: &[PathElement],
+) -> Result<Vec<job::RequirementBinding>, ModelError> {
+    let mut errors = ValidationErrors::default();
+    let mut requirement_bindings = Vec::new();
+    let requirements_path = path_field(job_path, "externalServices");
+    for (i, req) in requirements.iter().enumerate() {
+        let req_path = path_index(&requirements_path, i);
+        // At most one per document, the first: a repeated name within one
+        // document, which only an edited template has, is not a second
+        // provider. It is reported as such ([`report_duplicate_service_names`])
+        // unless this check fails, whose failure is reported alone.
+        let candidates: Vec<(usize, &crate::template::Service)> = attached
+            .iter()
+            .enumerate()
+            .filter_map(|(doc, att)| {
+                att.template
+                    .services()
+                    .iter()
+                    .find(|s| s.name == req.name)
+                    .map(|s| (doc, s))
+            })
+            .collect();
+        match candidates.as_slice() {
+            [] => {
+                let where_ = if attached.is_empty() {
+                    "no Environment Template is attached".to_string()
+                } else {
+                    format!(
+                        "none of the attached Environment Templates ({}) defines a Service named \
+                         '{}'",
+                        (0..attached.len())
+                            .map(|d| document_name(attached, Some(d)))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        req.name
+                    )
+                };
+                errors.add(
+                    &req_path,
+                    format!(
+                        "required Service '{}' is not provided: {where_} (Template Schemas \
+                         §1.2.2 item 2).",
+                        req.name
+                    ),
+                );
+            }
+            [(doc, svc)] => {
+                for port in &req.ports {
+                    match svc.ports.iter().find(|p| p.name == port.name) {
+                        None => errors.add(
+                            &req_path,
+                            format!(
+                                "required Service '{}' is provided by {}, which is missing port \
+                                 '{}'; its ports: {} (Template Schemas §1.2.2 item 2).",
+                                req.name,
+                                document_name(attached, Some(*doc)),
+                                port.name,
+                                svc.port_names().collect::<Vec<_>>().join(", ")
+                            ),
+                        ),
+                        Some(p) if p.protocol != port.protocol => errors.add(
+                            &req_path,
+                            format!(
+                                "required Service '{}' is provided by {}, whose port '{}' has \
+                                 protocol {} but the requirement declares {} (Template Schemas \
+                                 §1.2.2 item 2).",
+                                req.name,
+                                document_name(attached, Some(*doc)),
+                                port.name,
+                                p.protocol,
+                                port.protocol
+                            ),
+                        ),
+                        Some(_) => {}
+                    }
+                }
+                requirement_bindings.push(job::RequirementBinding {
+                    requirement: req.name.clone(),
+                    document: super::environment_templates::attached_document(
+                        *doc,
+                        &attached[*doc],
+                    ),
+                    service: svc.name.clone(),
+                });
+            }
+            many => {
+                let providers: Vec<String> = many
+                    .iter()
+                    .map(|(doc, _)| document_name(attached, Some(*doc)))
+                    .collect();
+                errors.add(
+                    &req_path,
+                    format!(
+                        "required Service '{}' is ambiguous: {} attached Environment Templates \
+                         define a Service with that name ({}); a requirement must match exactly \
+                         one (Template Schemas §1.2.2 item 2).",
+                        req.name,
+                        many.len(),
+                        providers.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+    errors.into_result(if attached.is_empty() {
+        "JobTemplate"
+    } else {
+        "Submission"
+    })?;
+    Ok(requirement_bindings)
+}
+
+/// Whether each entity of `states` is known to be used before the Job is
+/// created (Template Schemas §9 item 5): every Step; a Job Template
+/// Service whose scope is known not to be empty; and every Service that a
+/// used entity reaches in the graph of the edges that are certain without
+/// Job Parameter values ([`certain_graph`]), through its own `dependencies`
+/// (a Job Template `service:` entry naming a requirement reaches the
+/// attached Service the requirement is bound to) or through a Job
+/// Environment its Sessions certainly enter (§9.1 rules 1–3). An attached
+/// Service's Sessions are followed only once it is used (§1.2.2), as
+/// `composition::analyze` does at job creation. While some Step or Service
+/// is stopped, no attached Service is, as at job creation.
+pub(super) fn known_used(
+    sub: &super::Submission<'_>,
+    states: &[EntityState<'_>],
+    certain: &CertainGraph,
+) -> Vec<bool> {
+    let jt = sub.job_template;
+    let all_known = crate::template::validate_v2023_09::format_strings::KnownEnableIfs::default();
+    let known = sub.known.as_ref().map_or(&all_known, |k| &k.enable_ifs);
+    let scopes = crate::template::service_scope::compute_service_scopes_with(
+        jt,
+        &crate::template::Entrances::from_known_enable_ifs(jt, known),
+    )
+    .ok();
+    let non_empty = |scope: &job::ServiceScope| !matches!(scope, job::ServiceScope::Steps { steps } if steps.is_empty());
+    let mut used: Vec<bool> = states
+        .iter()
+        .map(|s| match s.requester {
+            Requester::Step(_) => true,
+            Requester::Service {
+                attachment: None,
+                template,
+                ..
+            } => scopes
+                .as_ref()
+                .is_some_and(|sc| non_empty(&sc.scope_of(&template.name))),
+            Requester::Service { .. } => false,
+        })
+        .collect();
+    // Job creation computes no scopes when a Step or Service is stopped,
+    // and then uses no attached Service (`created_job`), so none is known
+    // to be used here either.
+    if states.iter().any(|s| s.stopped) {
+        return used;
+    }
+    // §9.1 rules 2 and 3 from every used entity, following an entity's
+    // edges only once it is used.
+    let mut work: std::collections::VecDeque<usize> =
+        (0..states.len()).filter(|t| used[*t]).collect();
+    while let Some(t) = work.pop_front() {
+        for edge in &certain.graph.edges[certain.node[t]] {
+            let to = certain.order[edge.to];
+            if !used[to] {
+                used[to] = true;
+                work.push_back(to);
+            }
+        }
+    }
+    used
+}
+
+/// The dependency graph of Template Schemas §3.2 constraint 12 over the
+/// edges that are certain without Job Parameter values, for
+/// `check_environment_templates`. The nodes are the Steps, then the
+/// Services in the Job's order (the attached ones, then the Job
+/// Template's), labeled and connected as `composition::analyze` does: each
+/// entity's `step:` and `service:` entries, then, for each entity, an edge
+/// to each Service listed by each Environment of the Job its Sessions
+/// certainly enter. A `service:` entry of the Job Template that names no
+/// Service of its own names the attached Service its requirement is bound
+/// to (`bindings`). The same rules at job creation are
+/// `composition::analyze`, and for one Job Template at template validation
+/// [`compute_service_scopes_with`](crate::template::service_scope::compute_service_scopes_with);
+/// `tests/integration/test_service_scope_agreement.rs` pins them together.
+pub(super) struct CertainGraph {
+    graph: crate::template::service_scope::DependencyGraph,
+    /// The state of each node.
+    order: Vec<usize>,
+    /// The node of each state.
+    node: Vec<usize>,
+}
+
+pub(super) fn certain_graph(
+    sub: &super::Submission<'_>,
+    states: &[EntityState<'_>],
+    bindings: &[job::RequirementBinding],
+) -> CertainGraph {
+    use crate::template::service_scope::DependencyGraph;
+    let n_steps = sub.job_template.steps.len();
+    let order = job_order(n_steps, states);
+    let mut node = vec![0; states.len()];
+    for (i, t) in order.iter().enumerate() {
+        node[*t] = i;
+    }
+    // The state with each (document, name), `None` for the Job Template.
+    let mut by_name: HashMap<(Option<usize>, &str), usize> = HashMap::new();
+    for (t, state) in states.iter().enumerate().skip(n_steps) {
+        by_name
+            .entry((state.requester.attachment(), state.requester.name()))
+            .or_insert(t);
+    }
+    // The node a `service: <name>` written in document `doc` (`None` for
+    // the Job Template) names.
+    let resolve = |doc: Option<usize>, name: &str| -> Option<usize> {
+        by_name
+            .get(&(doc, name))
+            .copied()
+            .or_else(|| {
+                let b = bindings.iter().find(|b| b.requirement == name)?;
+                (doc.is_none()).then_some(())?;
+                let d =
+                    (0..sub.attached.len()).find(|d| sub.attachment_document(*d) == b.document)?;
+                by_name.get(&(Some(d), b.service.as_str())).copied()
+            })
+            .map(|t| node[t])
+    };
+    let mut graph = DependencyGraph::default();
+    let mut step_index: HashMap<&str, usize> = HashMap::new();
+    for &t in &order {
+        let state = &states[t];
+        let i = graph.node(match state.requester {
+            Requester::Step(st) => format!("Step {}", st.name),
+            Requester::Service {
+                template,
+                attachment: None,
+                ..
+            } => format!("Service {}", template.name),
+            Requester::Service {
+                template,
+                attachment: Some(d),
+                ..
+            } => format!("Service {} ({})", template.name, sub.attachment_document(d)),
+        });
+        if let Requester::Step(st) = state.requester {
+            step_index.entry(st.name.as_str()).or_insert(i);
+        }
+    }
+    let certain = |d: &&crate::template::StepDependency| d.literal_enabled() == Some(true);
+    for &t in &order {
+        let state = &states[t];
+        let doc = state.requester.attachment();
+        let i = node[t];
+        for dep in state.requester.dependencies().iter().filter(certain) {
+            let to = match (dep.step(), dep.service()) {
+                (Some(name), _) if doc.is_none() => step_index.get(name).copied(),
+                (_, Some(name)) => resolve(doc, name),
+                _ => None,
+            };
+            if let Some(to) = to.filter(|to| *to != i) {
+                graph.edge(i, to, None);
+            }
+        }
+    }
+    let env_lists: Vec<Vec<usize>> = sub
+        .candidates
+        .iter()
+        .map(|c| {
+            let mut out = Vec::new();
+            for name in c.environment.listed_services() {
+                if let Some(k) = resolve(c.attachment, name) {
+                    if !out.contains(&k) {
+                        out.push(k);
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    let env_labels: Vec<String> = sub
+        .candidates
+        .iter()
+        .map(|c| match c.attachment {
+            Some(_) => format!("Job Environment '{}' ({})", c.environment.name, c.document),
+            None => format!("Job Environment '{}'", c.environment.name),
+        })
+        .collect();
+    for &t in &order {
+        for (c, listed) in env_lists.iter().enumerate() {
+            if !states[t].enters_job_environment(c) {
+                continue;
+            }
+            for &k in listed {
+                graph.edge(node[t], k, Some(env_labels[c].clone()));
+            }
+        }
+    }
+    CertainGraph { graph, order, node }
+}
+
+/// The first cycle of the combined dependency graph (Template Schemas §3.2
+/// constraint 12) over the edges that are certain without Job Parameter
+/// values (`certain`, [`certain_graph`]), for `check_environment_templates`.
+/// The Sessions of an attached Service that is not known to be used (`used`,
+/// [`known_used`]) add no edge: one whose scope is empty has no Sessions
+/// (§1.2.2), so job creation does not count them either
+/// (`composition::analyze`); its own `dependencies` edges stay. Returns the
+/// cycle with the attachment every node of it is a Service of, when there
+/// is one.
+pub(super) fn certain_cycle(
+    states: &[EntityState<'_>],
+    mut certain: CertainGraph,
+    used: &[bool],
+) -> Option<(crate::template::ServiceDependencyCycle, Option<usize>)> {
+    for (t, state) in states.iter().enumerate() {
+        if state.requester.attachment().is_some() && !used[t] {
+            certain.graph.edges[certain.node[t]].retain(|e| e.via_environment.is_none());
+        }
+    }
+    let graph = &certain.graph;
+    let cycle = graph.find_cycle()?;
+    // The attachment every node of the cycle is a Service of, when there is
+    // one: as in `composition::analyze`, the cycle is then that document's.
+    let node_doc = |label: &String| -> Option<usize> {
+        let i = graph.labels.iter().position(|l| l == label)?;
+        states[certain.order[i]].requester.attachment()
+    };
+    let first = cycle.path.first().and_then(node_doc);
+    let doc = first.filter(|d| cycle.path.iter().all(|l| node_doc(l) == Some(*d)));
+    Some((cycle, doc))
+}
+
+/// The Services in a Job made of `sub`'s documents: whether the Job
+/// Template or an attachment defines any.
+pub(super) fn any_services(sub: &super::Submission<'_>) -> bool {
+    !sub.job_template.services().is_empty()
+        || sub
+            .attached
+            .iter()
+            .any(|a| !a.template.services().is_empty())
+}

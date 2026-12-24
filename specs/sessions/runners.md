@@ -264,7 +264,30 @@ and expose identical builder methods:
 | `with_helper(CrossUserHelper)` | Transfer the cross-user helper process to this runner |
 | `take_helper() -> Option<CrossUserHelper>` | Take the helper back after the action completes |
 | `with_helper_run_gate(Arc<HelperRunGate>)` | The action's run gate, which orders a session-side cancel against the Run command ([Cancel before Run](embedded-cross-user-helper.md#cancel-before-run); crate-private) |
+| `with_shared_redactions(Option<SharedRedactions>)` | The Session's one redaction set, when it has one (a Service Session), given to the filter of every action the runner runs ([action-filter.md](action-filter.md#redaction); crate-private) |
 
 The `with_helper` / `take_helper` pair transfers ownership of the persistent cross-user
 helper process between the session and the runner for each action, avoiding the need to
 spawn a new sudo process per action.
+
+`ScriptRunnerBase` also carries `action_tag: Option<String>` (crate-internal). When set,
+`run_action` copies it into the `ActionFilter`, and every record the subprocess layer
+emits about the action is attributed to that name (`[<tag>] ` prefix plus the
+`openjd_action` structured field — see [logging.md](logging.md)); the `Phase: Running
+action` subsection banner becomes one tagged line. It is set only by the Service
+Session for the action that runs concurrently with `onRun` (Template Schemas §9.7.1 rule
+3).
+
+Alongside it, `session_tag: Option<String>` carries the Session's `SessionConfig::log_tag`
+— copied onto every runner the Session builds (the `with_session_tag` builder on
+`EnvironmentScriptRunner` / `StepScriptRunner`; set directly by `new_runner_base` /
+`new_detached_runner_base`) and into `ActionFilter::session_tag` at `run_action`. The two
+combine as a `LogTag { session, action }` (`ScriptRunnerBase::log_tag()`), whose message
+prefix is `[<session>] [<action>] `; the `Phase: Running action` banner becomes one tagged
+line when either is set.
+
+A Service Session's concurrent action cannot share the Session's helper (the helper
+protocol runs one command at a time), so `Session::spawn_detached_helper` spawns a
+second helper process from the same helper binary and `Session::new_detached_runner_base`
+builds a `ScriptRunnerBase` around it without taking the Session's own helper; dropping
+that runner shuts the second helper down.

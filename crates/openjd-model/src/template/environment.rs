@@ -9,6 +9,7 @@ use super::constrained_strings::Description;
 use super::env_parameters::EnvironmentParameterDefinition;
 use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
+use super::step::{listed_service_names, StepDependency};
 use crate::format_string::FormatString;
 use crate::job::EnvironmentStatus;
 use crate::types::{EndOfLine, FileType};
@@ -85,11 +86,43 @@ pub struct Environment {
     /// §7.4.1 step 6 (`Superseded`).
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
+    /// §4 item 8 (RFC 0009) — the Services this Environment depends on,
+    /// each a [`StepDependency`] with the `service` key. Requires the
+    /// `SERVICE` extension. Permitted only on a `jobEnvironments` entry and
+    /// on an Environment Template's `environment`; a `stepEnvironments`
+    /// entry follows its Step's `dependencies` and may not give a list of
+    /// its own. Listing a Service is what makes `Service.<name>.<port>.port`
+    /// / `.connectAddress` available to the Environment's format strings; a
+    /// Job Environment that lists an inline Service puts every Step in that
+    /// Service's scope (§9.1 rule 3). Held as written: validation reports a
+    /// `dependsOn` entry, an unknown Service, or a duplicate with a field
+    /// path. See [`listed_services`](Self::listed_services).
+    pub dependencies: Option<Vec<StepDependency>>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
 }
 
 impl Environment {
+    /// The Service names this Environment lists in `dependencies` with the
+    /// `service` key (§4 item 8), in list order. Empty when the list is
+    /// absent; a `dependsOn` entry (a validation error) yields nothing here.
+    pub fn listed_services(&self) -> impl Iterator<Item = &str> + '_ {
+        listed_service_names(self.dependencies.as_deref())
+    }
+
+    /// True when this Environment lists any Service in `dependencies` (§4
+    /// item 8).
+    pub fn depends_on_service(&self) -> bool {
+        self.listed_services().next().is_some()
+    }
+
+    /// True when any format string of this Environment (`variables`,
+    /// actions, embedded files, script `let`) references a `Service.*`
+    /// value.
+    pub fn references_service(&self) -> bool {
+        super::service_scope::environment_references_service(self)
+    }
+
     /// `activation` with its default applied (§4 item 4: absent means
     /// `BY_DEFAULT`), as it applies in a document that lists `ENV_PARAMS`.
     ///
@@ -315,9 +348,9 @@ pub(crate) fn decide_job_environments<'e>(
 }
 
 /// What is known before the Job is created about whether an Environment
-/// applies to a Step (§4, after item 10; §7.6 rule 5): decided from its
-/// `activation` and the Step's entry, before its own `enableIf` and its
-/// `exclusiveGroup`.
+/// applies to a Step or Service (§4, after item 11; §7.6 rule 5): decided
+/// from its `activation` and the entity's entry, before its own `enableIf`
+/// and its `exclusiveGroup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KnownApplicability {
     /// Known to apply.
@@ -563,6 +596,11 @@ pub struct EmbeddedFile {
 
 #[cfg(test)]
 mod tests {
+    //! The decode + validate surface is covered by
+    //! `tests/integration/test_service_environments.rs` and the
+    //! `test_env_params_*` suites; these pin the accessor semantics on bare
+    //! structs.
+
     use super::*;
     use EnvironmentActivation::{Always, ByDefault, OnRequest};
     use KnownEntry::{Absent, Disabled, Enabled, NotKnown};
@@ -571,6 +609,7 @@ mod tests {
         Environment {
             name: "E".into(),
             description: None,
+            dependencies: None,
             env_parameter_definitions: None,
             activation: Some(activation),
             host_requirements: None,
@@ -861,5 +900,38 @@ mod tests {
         assert!(got
             .iter()
             .all(|d| d.status == Known(Entered) && d.superseded_by.is_none()));
+    }
+
+    #[test]
+    fn listed_services_follow_the_dependencies_list() {
+        let mut e = env(ByDefault);
+        assert!(!e.references_service());
+        assert!(!e.depends_on_service());
+        assert_eq!(e.listed_services().count(), 0);
+        e.dependencies = Some(vec![
+            StepDependency::on_service("Cache"),
+            // A `dependsOn` entry (rejected by validation) is not a Service.
+            StepDependency::on_step("Prepare"),
+        ]);
+        assert_eq!(e.listed_services().collect::<Vec<_>>(), vec!["Cache"]);
+        assert!(e.depends_on_service());
+        assert!(!e.references_service());
+    }
+
+    #[test]
+    fn a_reference_is_not_a_listing() {
+        // A Job Environment that references a Service without listing it is
+        // a validation error; the accessors report the two separately.
+        let mut e = env(ByDefault);
+        e.variables = Some(
+            [(
+                "ADDR".to_string(),
+                FormatString::new("{{ Service.Cache.main.connectAddress }}").unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert!(e.references_service());
+        assert!(!e.depends_on_service());
     }
 }

@@ -1,0 +1,141 @@
+# How Jobs Are Run lifecycle constraint 6 for a stop under "Service failure
+# and restart" step 8: a dependent whose instance is still running is not
+# stopped while a Session is still inside an Environment that lists it, so
+# the scheduler ends that Session first and the Environment's onExit still
+# reaches the dependent. Back's second instance exits before READY, so its
+# third starts in a new Service Session; Front, which lists Back, is then
+# stopped and started again. Client, an ON_REQUEST Job Environment that only
+# the Step requests, lists Front, and its onExit connects to Front's port and
+# records whether it got an answer. Front's onExit records that it ran.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "NewSessionDependentClientExitsFirst"
+parameterDefinitions:
+  - name: TraceFile
+    type: STRING
+  - name: CounterFile
+    type: STRING
+services:
+  - name: Back
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 2
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.TraceFile }}", "{{ Param.CounterFile }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            trace, counter = sys.argv[1], sys.argv[2]
+            n = int(open(counter).read() or "0") + 1 if os.path.exists(counter) else 1
+            open(counter, "w").write(str(n))
+            with open(trace, "a") as f:
+                f.write(f"back launch {n}\n")
+            if n == 2:
+                # Exit before READY: the runner begins a new Service Session.
+                sys.exit(7)
+            print("openjd_service_ready: back up", flush=True)
+            while True:
+                time.sleep(0.1)
+                if n == 1 and "task 1 start" in open(trace).read():
+                    time.sleep(0.3)
+                    sys.exit(1)
+  - name: Front
+    dependencies:
+      - service: Back
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Service.Front.main.bindAddress }}", "{{ Service.Front.main.port }}", "{{ Param.TraceFile }}"]
+          cancelation:
+            mode: TERMINATE
+        onExit:
+          command: python
+          args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('front exit\\n')"]
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import socket, sys
+            host, port, trace = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+            with open(trace, "a") as f:
+                f.write("front launch\n")
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((host, port))
+            s.listen(16)
+            print("openjd_service_ready: front up", flush=True)
+            while True:
+                c, _ = s.accept()
+                c.sendall(b"front")
+                c.close()
+jobEnvironments:
+  - name: Client
+    activation: ON_REQUEST
+    dependencies:
+      - service: Front
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "open(r'{{ Param.TraceFile }}', 'a').write('client enter\\n')"]
+        onExit:
+          command: python
+          args: ["{{ Env.File.Exit }}", "{{ Service.Front.main.connectAddress }}", "{{ Service.Front.main.port }}", "{{ Param.TraceFile }}"]
+      embeddedFiles:
+        - name: Exit
+          type: TEXT
+          data: |
+            import socket, sys
+            host, port, trace = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+            try:
+                c = socket.create_connection((host, port), timeout=5)
+                reached = c.recv(64) == b"front"
+                c.close()
+            except OSError:
+                reached = False
+            with open(trace, "a") as f:
+                f.write(f"client exit reached front {reached}\n")
+steps:
+  - name: Work
+    dependencies:
+      - environment: Client
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: N
+          type: INT
+          range: "1-2"
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Task.File.Run }}", "{{ Task.Param.N }}", "{{ Param.TraceFile }}"]
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import sys, time
+            n, trace = sys.argv[1], sys.argv[2]
+            with open(trace, "a") as f:
+                f.write(f"task {n} start\n")
+            time.sleep(1.0)
+            with open(trace, "a") as f:
+                f.write(f"task {n} done\n")

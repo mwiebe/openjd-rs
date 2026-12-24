@@ -108,7 +108,22 @@ pub(crate) struct ScriptRunnerBase {
     pub user: Option<Arc<dyn SessionUser>>,
     pub redactions_enabled: bool,
     pub initial_redacted_values: Vec<String>,
+    /// The redaction set this runner's actions share with every other action
+    /// of the Session ([`SharedRedactions`](crate::action_filter::SharedRedactions)):
+    /// set on every runner of a Session that shares one (a Service Session,
+    /// whose `onRun` and `onHealthCheck` run at the same time), `None` for a
+    /// Task Session's.
+    pub shared_redactions: Option<crate::action_filter::SharedRedactions>,
     pub debug_collect_stdout: bool,
+    /// See `SubprocessConfig::pid_slot`; `None` except for a Service's
+    /// `onRun`, whose driver sets it for the run.
+    pub pid_slot: Option<crate::subprocess::PidSlot>,
+    /// See `SubprocessConfig::timeout_disarm`; `None` except for a
+    /// Service's `onRun`, whose driver sets it for the run.
+    pub timeout_disarm: Option<CancellationToken>,
+    /// See `SubprocessConfig::end_at_exit`; `false` except for a Service's
+    /// `onRun` and `onHealthCheck`, whose runners set it.
+    pub end_at_exit: bool,
     /// Whether to echo `openjd_*` directive lines to the log. See
     /// [`crate::session::SessionConfig::echo_openjd_directives`]. Defaults
     /// to `true` to match the Python reference implementation.
@@ -124,6 +139,18 @@ pub(crate) struct ScriptRunnerBase {
     /// `helper`, so a cancel that arrives before the helper's Run command is
     /// written right after it.
     pub helper_run_gate: Option<Arc<crate::cross_user_helper::HelperRunGate>>,
+    /// When set, every log record of the actions this runner runs is
+    /// attributed to this action name (`[<name>] ` prefix and an
+    /// `openjd_action` field). Set by the Service Session for the action it
+    /// runs concurrently with `onRun` (Template Schemas §9.7.1 rule 3);
+    /// `None` for every other action.
+    pub action_tag: Option<String>,
+    /// When set, every log record of the actions this runner runs is
+    /// prefixed with `[<tag>] ` and carries an `openjd_session_tag` field —
+    /// the Session's [`SessionConfig::log_tag`](crate::session::SessionConfig::log_tag),
+    /// copied onto every runner the Session builds. Precedes the action
+    /// tag: `[Service Files] [onHealthCheck] …`.
+    pub session_tag: Option<String>,
 }
 
 impl ScriptRunnerBase {
@@ -144,11 +171,25 @@ impl ScriptRunnerBase {
             user,
             redactions_enabled: false,
             initial_redacted_values: Vec::new(),
+            shared_redactions: None,
             debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
             echo_openjd_directives: true,
             limits: crate::limits::SessionLimits::default(),
             helper: None,
             helper_run_gate: None,
+            action_tag: None,
+            session_tag: None,
+        }
+    }
+
+    /// Both tags as one [`LogTag`](crate::logging::LogTag).
+    pub fn log_tag(&self) -> crate::logging::LogTag<'_> {
+        crate::logging::LogTag {
+            session: self.session_tag.as_deref(),
+            action: self.action_tag.as_deref(),
         }
     }
 
@@ -165,7 +206,22 @@ impl ScriptRunnerBase {
         default_cancel_period: Duration,
     ) -> Result<SubprocessResult, SessionError> {
         self.state = ScriptRunnerState::Running;
-        log_subsection_banner(&self.session_id, "Phase: Running action");
+        let log_tag = self.log_tag();
+        if log_tag.is_empty() {
+            log_subsection_banner(&self.session_id, "Phase: Running action");
+        } else {
+            // A tagged action's records are tagged line by line instead of
+            // delimited by banners, which would interleave with another
+            // action's — or another Session's — output (Template Schemas
+            // §9.7.1 rule 3).
+            crate::session_tagged_log!(
+                info,
+                &self.session_id,
+                log_tag,
+                crate::logging::LogContent::PROCESS_CONTROL,
+                "Phase: Running action"
+            );
+        }
         let args = resolve_action_args(action, symtab, library, &self.limits)?;
         let timeout =
             resolve_action_timeout(action, symtab, library, &self.limits, default_timeout)?;
@@ -185,6 +241,9 @@ impl ScriptRunnerBase {
             cancel_method,
             cancel_request_rx: self.cancel_request_rx.clone(),
             debug_collect_stdout: self.debug_collect_stdout,
+            pid_slot: self.pid_slot.clone(),
+            timeout_disarm: self.timeout_disarm.clone(),
+            end_at_exit: self.end_at_exit,
         };
         let mut filter = ActionFilter::new(
             &self.session_id,
@@ -192,6 +251,11 @@ impl ScriptRunnerBase {
             self.redactions_enabled,
         );
         filter.add_redacted_values(&self.initial_redacted_values);
+        if let Some(set) = &self.shared_redactions {
+            filter.set_shared_redactions(set.clone());
+        }
+        filter.set_action_tag(self.action_tag.clone());
+        filter.set_session_tag(self.session_tag.clone());
 
         if let Some(ref mut helper) = self.helper {
             let result = crate::cross_user_helper::run_via_helper(

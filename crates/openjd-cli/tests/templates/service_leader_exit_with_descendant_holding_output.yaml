@@ -1,0 +1,55 @@
+# A Service's onRun exits once its process exits, whoever still holds its
+# output (How Jobs Are Run lifecycle constraint 10). A (scope T, KEEP, one
+# relaunch) is READY, then, once T's Task has started, starts a child that
+# keeps onRun's stdout open for 30 s and exits 1. The exit is an instance
+# failure: A is UNREADY and relaunched while T's Task runs, and T's Task,
+# which waits up to 20 s for the relaunch, succeeds. A run that takes the
+# exit only once the output closes never relaunches A in that time, and T
+# fails.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "LeaderExitWithDescendantHoldingOutput"
+parameterDefinitions: [{ name: Dir, type: STRING }]
+services:
+  - name: A
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: sh
+          args:
+            - "-c"
+            - |
+              d='{{ Param.Dir }}'
+              n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$d/count"
+              echo "A_LAUNCH $n"
+              echo "openjd_service_ready: up"
+              if [ "$n" = 1 ]; then
+                while [ ! -e "$d/go" ]; do sleep 0.05; done
+                sleep 30 &
+                echo "A_LEADER_EXITS"
+                exit 1
+              fi
+              exec sleep 60
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: T
+    dependencies: [{ service: A }]
+    script:
+      actions:
+        onRun:
+          command: sh
+          args:
+            - "-c"
+            - |
+              d='{{ Param.Dir }}'
+              touch "$d/go"
+              i=0
+              while [ "$(cat "$d/count")" != 2 ]; do
+                i=$((i + 1))
+                if [ $i -gt 400 ]; then echo "T_NO_RELAUNCH"; exit 1; fi
+                sleep 0.05
+              done
+              echo "T_SAW_RELAUNCH"

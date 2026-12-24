@@ -8,7 +8,26 @@
 
 use regex::Regex;
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
+
+/// The values and lines to redact from the output of the actions that share
+/// one [`SharedRedactions`].
+#[derive(Debug, Default)]
+pub(crate) struct RedactionSet {
+    /// Substrings replaced with `********` wherever they appear.
+    pub(crate) values: HashSet<String>,
+    /// Whole lines replaced with `********` (the inner lines of a multi-line
+    /// value).
+    pub(crate) lines: HashSet<String>,
+}
+
+/// One redaction set shared by the filters of every action of a Session
+/// whose actions can run at the same time: a Service Session, whose `onRun`
+/// and `onHealthCheck` invocations do (service-session.md). A value one
+/// filter registers is redacted, in every form that filter holds it, from
+/// the next line every one of them processes, including the filters of the
+/// actions that run later.
+pub(crate) type SharedRedactions = Arc<Mutex<RedactionSet>>;
 
 /// The kind of an openjd directive message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +46,8 @@ pub enum ActionMessageKind {
     UnsetEnv,
     /// `openjd_session_runtime_loglevel`: change the session's log level.
     SessionRuntimeLoglevel,
+    /// `openjd_service_ready: <message>` (RFC 0009).
+    ServiceReady,
 }
 
 /// The value associated with a directive callback.
@@ -78,6 +99,7 @@ fn parse_directive(line: &str) -> Option<(ActionMessageKind, &str)> {
         "redacted_env" => ActionMessageKind::RedactedEnv,
         "unset_env" => ActionMessageKind::UnsetEnv,
         "session_runtime_loglevel" => ActionMessageKind::SessionRuntimeLoglevel,
+        "service_ready" => ActionMessageKind::ServiceReady,
         _ => return None,
     };
     Some((kind, payload))
@@ -114,7 +136,19 @@ pub struct ActionFilter {
     redactions_enabled: bool,
     redacted_values: HashSet<String>,
     redacted_lines: HashSet<String>,
+    /// The set this filter shares with the filters of the Session's other
+    /// actions, when it has one: every value it registers is added there
+    /// too, and everything in it is redacted.
+    shared_redactions: Option<SharedRedactions>,
     log_level: u32,
+    /// The action name every output line (and process-control line) of this
+    /// action is attributed to in the log, when the action runs concurrently
+    /// with another action of the Session. See `session_action_log!`.
+    action_tag: Option<String>,
+    /// The Session-wide tag every record of this action carries, when the
+    /// Session's log is merged with others' (see
+    /// [`LogTag::session`](crate::logging::LogTag::session)).
+    session_tag: Option<String>,
 }
 
 impl ActionFilter {
@@ -129,7 +163,42 @@ impl ActionFilter {
             redactions_enabled,
             redacted_values: HashSet::new(),
             redacted_lines: HashSet::new(),
+            shared_redactions: None,
             log_level: 20, // INFO
+            action_tag: None,
+            session_tag: None,
+        }
+    }
+
+    /// Attribute this action's log records to `tag` (Template Schemas
+    /// §9.7.1 rule 3). `None` (the default) leaves them untagged.
+    pub fn set_action_tag(&mut self, tag: Option<String>) {
+        self.action_tag = tag;
+    }
+
+    /// The action tag set with [`set_action_tag`](Self::set_action_tag).
+    pub fn action_tag(&self) -> Option<&str> {
+        self.action_tag.as_deref()
+    }
+
+    /// Prefix every record of this action with the Session-wide `tag` (see
+    /// [`SessionConfig::log_tag`](crate::session::SessionConfig::log_tag)).
+    /// `None` (the default) adds no session tag.
+    pub fn set_session_tag(&mut self, tag: Option<String>) {
+        self.session_tag = tag;
+    }
+
+    /// The session tag set with [`set_session_tag`](Self::set_session_tag).
+    pub fn session_tag(&self) -> Option<&str> {
+        self.session_tag.as_deref()
+    }
+
+    /// The attribution of this action's records: its session and action
+    /// tags together, as the subprocess loop applies them to every line.
+    pub fn log_tag(&self) -> crate::logging::LogTag<'_> {
+        crate::logging::LogTag {
+            session: self.session_tag(),
+            action: self.action_tag(),
         }
     }
 
@@ -142,9 +211,35 @@ impl ActionFilter {
     pub fn add_redacted_values(&mut self, values: &[String]) {
         for v in values {
             if !v.is_empty() {
-                self.redacted_values.insert(v.clone());
+                self.insert_redacted_value(v.clone());
             }
         }
+    }
+
+    /// Share `set` with the filters of the Session's other actions
+    /// ([`SharedRedactions`]). The values this filter already holds are
+    /// added to it.
+    pub(crate) fn set_shared_redactions(&mut self, set: SharedRedactions) {
+        {
+            let mut shared = lock_redactions(&set);
+            shared.values.extend(self.redacted_values.iter().cloned());
+            shared.lines.extend(self.redacted_lines.iter().cloned());
+        }
+        self.shared_redactions = Some(set);
+    }
+
+    fn insert_redacted_value(&mut self, value: String) {
+        if let Some(set) = &self.shared_redactions {
+            lock_redactions(set).values.insert(value.clone());
+        }
+        self.redacted_values.insert(value);
+    }
+
+    fn insert_redacted_line(&mut self, line: String) {
+        if let Some(set) = &self.shared_redactions {
+            lock_redactions(set).lines.insert(line.clone());
+        }
+        self.redacted_lines.insert(line);
     }
 
     /// Process a log line. Returns (callbacks, pass_through, modified_message).
@@ -173,17 +268,21 @@ impl ActionFilter {
                         return (callbacks, true, self.apply_redaction(&msg));
                     }
                 },
+                // The status and failure texts travel beyond the log — into
+                // `ActionStatus`, a Service failure's reason, the Results —
+                // so a redacted value is removed from them here, as from the
+                // echoed line.
                 ActionMessageKind::Status => {
                     callbacks.push(FilterCallback {
                         kind: ActionMessageKind::Status,
-                        value: ActionMessageValue::String(payload.to_string()),
+                        value: ActionMessageValue::String(self.apply_redaction(payload)),
                         cancel: false,
                     });
                 }
                 ActionMessageKind::Fail => {
                     callbacks.push(FilterCallback {
                         kind: ActionMessageKind::Fail,
-                        value: ActionMessageValue::String(payload.to_string()),
+                        value: ActionMessageValue::String(self.apply_redaction(payload)),
                         cancel: false,
                     });
                 }
@@ -231,6 +330,18 @@ impl ActionFilter {
                         callbacks.push(cb);
                     }
                 }
+                ActionMessageKind::ServiceReady => {
+                    // RFC 0009: the message is informational; whether it is
+                    // honored (the STDOUT health check of a Service's onRun) is the
+                    // consumer's decision, like `Status` — and, like `Status`, it
+                    // travels into the health state and the `is READY: …` log
+                    // line, so it is redacted here.
+                    callbacks.push(FilterCallback {
+                        kind: ActionMessageKind::ServiceReady,
+                        value: ActionMessageValue::String(self.apply_redaction(payload)),
+                        cancel: false,
+                    });
+                }
             }
             pass_through = self.echo_openjd_directives;
         } else {
@@ -253,58 +364,19 @@ impl ActionFilter {
         (callbacks, pass_through, msg)
     }
 
-    /// Apply redaction to a message string.
+    /// Apply redaction to a message string: this filter's values and lines,
+    /// and those of its [`SharedRedactions`], if it has one.
     pub fn apply_redaction(&self, message: &str) -> String {
-        if self.redacted_values.is_empty() && self.redacted_lines.is_empty() {
-            return message.to_string();
-        }
-
-        // Check line-level redaction
-        if self.redacted_lines.contains(message) {
-            return "********".to_string();
-        }
-
-        // Find all byte-offset segments to redact
-        let mut segments: Vec<(usize, usize)> = Vec::new();
-        for value in &self.redacted_values {
-            if value.is_empty() {
-                continue;
-            }
-            // Step past the match's first char, not one byte: a value that
-            // starts with a multibyte char would put `start` mid-char and
-            // panic the slice. Stepping one char still finds overlapping
-            // matches.
-            let first_len = value.chars().next().map_or(1, char::len_utf8);
-            let mut start = 0;
-            while let Some(pos) = message[start..].find(value.as_str()) {
-                let abs_pos = start + pos;
-                segments.push((abs_pos, abs_pos + value.len()));
-                start = abs_pos + first_len;
+        match &self.shared_redactions {
+            None => redact(message, &self.redacted_values, &self.redacted_lines),
+            Some(set) => {
+                let shared = lock_redactions(set);
+                // Every value this filter registers is in the shared set
+                // too (`insert_redacted_value`), and so is every value it
+                // held when the set was shared (`set_shared_redactions`).
+                redact(message, &shared.values, &shared.lines)
             }
         }
-
-        if segments.is_empty() {
-            return message.to_string();
-        }
-
-        // Sort and merge overlapping segments
-        segments.sort();
-        let mut merged = vec![segments[0]];
-        for &(s, e) in &segments[1..] {
-            let last = merged.last_mut().unwrap();
-            if s <= last.1 {
-                last.1 = last.1.max(e);
-            } else {
-                merged.push((s, e));
-            }
-        }
-
-        // Apply redactions from end to start using byte offsets
-        let mut result = message.to_string();
-        for &(s, e) in merged.iter().rev() {
-            result.replace_range(s..e, "********");
-        }
-        result
     }
 
     /// Get the set of redacted values collected during filtering.
@@ -430,21 +502,42 @@ impl ActionFilter {
             Ok((name, value)) => {
                 // Add value to redaction set
                 if !value.is_empty() {
-                    self.redacted_values.insert(value.clone());
+                    self.insert_redacted_value(value.clone());
                     // Handle multiline values
                     let parts: Vec<&str> = value.split('\n').collect();
                     for (i, part) in parts.iter().enumerate() {
                         if !part.is_empty() {
                             if i == 0 || i == parts.len() - 1 {
-                                self.redacted_values.insert(part.to_string());
+                                self.insert_redacted_value(part.to_string());
                             } else {
-                                self.redacted_lines.insert(part.to_string());
+                                self.insert_redacted_line(part.to_string());
                             }
                         }
                     }
                 }
 
                 if !self.redactions_enabled {
+                    // The directive is dropped (the Session sets no variable
+                    // under this document's profile), but the line is still
+                    // redacted below, so without a notice the author sees
+                    // `NAME=********` and believes the variable was set. Say
+                    // so in the action's own output stream — a WARN
+                    // `COMMAND_OUTPUT` record, as Python's `_action_filter.py`
+                    // does — naming the variable only, never its value. It
+                    // carries the action's tags like every other line of the
+                    // action, and honors `openjd_session_runtime_loglevel`
+                    // like the command output it accompanies.
+                    if self.log_level <= 30 {
+                        crate::session_tagged_log!(
+                            warn,
+                            &self.session_id,
+                            self.log_tag(),
+                            crate::logging::LogContent::COMMAND_OUTPUT,
+                            "Received openjd_redacted_env for '{}' but the REDACTED_ENV_VARS \
+                             extension is not declared; the variable is not set.",
+                            name
+                        );
+                    }
                     // Still notify session about the redacted value for log redaction,
                     // but don't set the env var (handled by session based on extension flag)
                     callbacks.push(FilterCallback {
@@ -476,10 +569,10 @@ impl ActionFilter {
                 if let Some(eq_pos) = trimmed.find('=') {
                     let val = &trimmed[eq_pos + 1..];
                     if !val.is_empty() {
-                        self.redacted_values.insert(val.to_string());
+                        self.insert_redacted_value(val.to_string());
                     }
                 } else if !trimmed.is_empty() {
-                    self.redacted_values.insert(trimmed.to_string());
+                    self.insert_redacted_value(trimmed.to_string());
                 }
 
                 let msg = self.redact_env_message(original_message, trimmed);
@@ -523,6 +616,65 @@ impl ActionFilter {
     }
 }
 
+fn lock_redactions(set: &SharedRedactions) -> std::sync::MutexGuard<'_, RedactionSet> {
+    set.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Replace every occurrence of each of `values`, and each whole line of
+/// `lines`, in `message` with `********`.
+fn redact(message: &str, values: &HashSet<String>, lines: &HashSet<String>) -> String {
+    if values.is_empty() && lines.is_empty() {
+        return message.to_string();
+    }
+
+    // Check line-level redaction
+    if lines.contains(message) {
+        return "********".to_string();
+    }
+
+    // Find all byte-offset segments to redact
+    let mut segments: Vec<(usize, usize)> = Vec::new();
+    for value in values {
+        if value.is_empty() {
+            continue;
+        }
+        // Step past the match's first char, not one byte: a value that
+        // starts with a multibyte char would put `start` mid-char and
+        // panic the slice. Stepping one char still finds overlapping
+        // matches.
+        let first_len = value.chars().next().map_or(1, char::len_utf8);
+        let mut start = 0;
+        while let Some(pos) = message[start..].find(value.as_str()) {
+            let abs_pos = start + pos;
+            segments.push((abs_pos, abs_pos + value.len()));
+            start = abs_pos + first_len;
+        }
+    }
+
+    if segments.is_empty() {
+        return message.to_string();
+    }
+
+    // Sort and merge overlapping segments
+    segments.sort();
+    let mut merged = vec![segments[0]];
+    for &(s, e) in &segments[1..] {
+        let last = merged.last_mut().unwrap();
+        if s <= last.1 {
+            last.1 = last.1.max(e);
+        } else {
+            merged.push((s, e));
+        }
+    }
+
+    // Apply redactions from end to start using byte offsets
+    let mut result = message.to_string();
+    for &(s, e) in merged.iter().rev() {
+        result.replace_range(s..e, "********");
+    }
+    result
+}
+
 /// Redact sensitive information in command strings before execution.
 ///
 /// Mirrors Python `redact_openjd_redacted_env_requests`.
@@ -537,6 +689,16 @@ pub fn redact_openjd_redacted_env_requests(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_tag_defaults_to_none_and_round_trips() {
+        let mut f = ActionFilter::new("sid", true, false);
+        assert_eq!(f.action_tag(), None);
+        f.set_action_tag(Some("onHealthCheck".into()));
+        assert_eq!(f.action_tag(), Some("onHealthCheck"));
+        f.set_action_tag(None);
+        assert_eq!(f.action_tag(), None);
+    }
 
     fn make_filter(echo: bool, redactions_enabled: bool) -> ActionFilter {
         ActionFilter::new("foo", echo, redactions_enabled)
@@ -742,6 +904,45 @@ mod tests {
         assert_eq!(cbs.len(), 1);
         assert!(pass);
         assert_eq!(msg, "openjd_env: foo=bar");
+    }
+
+    // === openjd_service_ready (RFC 0009) ===
+
+    #[test]
+    fn test_service_ready_parsed() {
+        let mut f = make_filter(true, false);
+        let (cbs, pass, msg) = f.filter_message("openjd_service_ready: listening on 8080", "foo");
+        assert_eq!(
+            cbs,
+            vec![FilterCallback {
+                kind: ActionMessageKind::ServiceReady,
+                value: ActionMessageValue::String("listening on 8080".into()),
+                cancel: false,
+            }]
+        );
+        assert!(pass);
+        assert_eq!(msg, "openjd_service_ready: listening on 8080");
+    }
+
+    #[test]
+    fn test_service_ready_suppressed_when_echo_false() {
+        let mut f = make_filter(false, false);
+        let (cbs, pass, _) = f.filter_message("openjd_service_ready: up", "foo");
+        assert_eq!(cbs.len(), 1);
+        assert!(!pass);
+    }
+
+    #[test]
+    fn test_service_ready_requires_space_and_payload() {
+        // Same syntax as every other `openjd_*` message: `: ` then a
+        // non-empty payload. Near misses are ordinary output.
+        let mut f = make_filter(true, false);
+        let (cbs, pass, _) = f.filter_message("openjd_service_ready:up", "foo");
+        assert!(cbs.is_empty());
+        assert!(pass);
+        let (cbs, pass, _) = f.filter_message("openjd_service_ready: ", "foo");
+        assert!(cbs.is_empty());
+        assert!(pass);
     }
 
     // === test_malformed_does_not_match_no_callback ===
@@ -953,14 +1154,92 @@ mod tests {
 
     #[test]
     fn test_redacted_env_with_warning_no_extension() {
+        testing_logger::setup();
         let mut f = make_filter(true, false);
         let (cbs, _, msg) = f.filter_message("openjd_redacted_env: SECRET_VAR=secret_value", "foo");
         // RedactedEnv callback returned so session can track value for redaction
         assert_eq!(cbs.len(), 1);
         assert_eq!(cbs[0].kind, ActionMessageKind::RedactedEnv);
+        assert_eq!(
+            cbs[0].value,
+            ActionMessageValue::EnvVar {
+                name: "SECRET_VAR".into(),
+                value: "secret_value".into(),
+            }
+        );
+        assert!(!cbs[0].cancel);
         // Message should still be redacted
         assert!(msg.contains("SECRET_VAR=********"));
         assert!(!msg.contains("secret_value"));
+        // The dropped directive is announced in the action's output stream
+        // (a WARN COMMAND_OUTPUT record, like Python), naming the variable
+        // but never its value.
+        testing_logger::validate(|logs| {
+            let warns: Vec<_> = logs
+                .iter()
+                .filter(|l| l.level == log::Level::Warn)
+                .collect();
+            assert_eq!(warns.len(), 1);
+            assert_eq!(
+                warns[0].body,
+                "Received openjd_redacted_env for 'SECRET_VAR' but the REDACTED_ENV_VARS \
+                 extension is not declared; the variable is not set."
+            );
+            assert_eq!(warns[0].target, "openjd.sessions");
+            assert!(!warns[0].body.contains("secret_value"));
+        });
+    }
+
+    #[test]
+    fn test_redacted_env_without_extension_warning_carries_the_actions_tags() {
+        testing_logger::setup();
+        let mut f = make_filter(true, false);
+        f.set_session_tag(Some("Service Vault".into()));
+        f.set_action_tag(Some("onHealthCheck".into()));
+        f.filter_message("openjd_redacted_env: TOKEN=hunter2", "foo");
+        testing_logger::validate(|logs| {
+            let warns: Vec<_> = logs
+                .iter()
+                .filter(|l| l.level == log::Level::Warn)
+                .collect();
+            assert_eq!(warns.len(), 1);
+            assert_eq!(
+                warns[0].body,
+                "[Service Vault] [onHealthCheck] Received openjd_redacted_env for 'TOKEN' but \
+                 the REDACTED_ENV_VARS extension is not declared; the variable is not set."
+            );
+            assert!(!warns[0].body.contains("hunter2"));
+        });
+    }
+
+    #[test]
+    fn test_redacted_env_without_extension_warning_honors_runtime_loglevel() {
+        testing_logger::setup();
+        let mut f = make_filter(true, false);
+        f.filter_message("openjd_session_runtime_loglevel: ERROR", "foo");
+        f.filter_message("openjd_redacted_env: TOKEN=hunter2", "foo");
+        testing_logger::validate(|logs| {
+            assert!(
+                !logs.iter().any(|l| l.level == log::Level::Warn),
+                "no warning at ERROR level"
+            );
+        });
+    }
+
+    #[test]
+    fn test_redacted_env_with_extension_does_not_warn() {
+        testing_logger::setup();
+        let mut f = make_filter(true, true);
+        let (cbs, _, msg) = f.filter_message("openjd_redacted_env: TOKEN=hunter2", "foo");
+        assert_eq!(cbs.len(), 1);
+        assert_eq!(cbs[0].kind, ActionMessageKind::RedactedEnv);
+        assert_eq!(msg, "openjd_redacted_env: TOKEN=********");
+        testing_logger::validate(|logs| {
+            assert!(
+                !logs.iter().any(|l| l.level == log::Level::Warn),
+                "no warning when the extension is declared"
+            );
+        });
     }
 
     // === test_redacted_env_uses_fixed_length_redaction ===
@@ -1097,6 +1376,37 @@ mod tests {
         assert!(f.redacted_values().is_empty());
         f.filter_message("openjd_redacted_env: SECRET=hunter2", "foo");
         assert!(f.redacted_values().contains("hunter2"));
+    }
+
+    /// A malformed `openjd_redacted_env` with no `=` still registers its
+    /// whole payload for redaction.
+    #[test]
+    fn a_malformed_redacted_env_without_equals_redacts_its_payload() {
+        let mut f = make_filter(true, true);
+        f.filter_message("openjd_redacted_env: lonetoken", "foo");
+        assert_eq!(f.apply_redaction("a lonetoken b"), "a ******** b");
+    }
+
+    /// Filters that share a [`SharedRedactions`] redact what any of them
+    /// registers, values and the inner lines of a multi-line value alike,
+    /// and a filter's own earlier values join the set when it is shared.
+    #[test]
+    fn shared_redactions_reach_every_filter_that_shares_them() {
+        let set = SharedRedactions::default();
+        let mut a = make_filter(true, true);
+        a.add_redacted_values(&["seeded".to_string()]);
+        a.set_shared_redactions(set.clone());
+        let mut b = make_filter(true, true);
+        b.set_shared_redactions(set.clone());
+        let unshared = make_filter(true, true);
+
+        a.filter_message("openjd_redacted_env: A=alpha", "foo");
+        b.filter_message(r#"openjd_redacted_env: "B=first\nmiddle\nlast""#, "foo");
+
+        assert_eq!(b.apply_redaction("alpha seeded"), "******** ********");
+        assert_eq!(a.apply_redaction("middle"), "********");
+        assert_eq!(a.apply_redaction("first and last"), "******** and ********");
+        assert_eq!(unshared.apply_redaction("alpha seeded"), "alpha seeded");
     }
 
     // === test_redacted_env_edge_cases ===

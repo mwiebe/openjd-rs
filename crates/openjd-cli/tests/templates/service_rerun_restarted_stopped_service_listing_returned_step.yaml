@@ -1,0 +1,65 @@
+# Service B (completedTasks: RERUN) lists Step S0 and is scoped to Step S2,
+# so it is stopped when S2 completes. Service A1 (RERUN, scope: Steps S2 and
+# S3) fails during the first run of Step S3 (its first launch exits once S3
+# has created '<Dir>/s3_started'): the RERUN returns S2 and S3, and B, whose
+# scope includes the returned S2, is started again in a new Service Session
+# when S2 next runs (How Jobs Are Run "Service failure and restart" step 7);
+# it lists no returned Step, so nothing else applies to it. Service A2
+# (RERUN, scope: Steps S0 and S2) is stopped with B when S2 first completes
+# and started again with it; its second launch exits once the second run of
+# S2 has started ('<Dir>/s2_started_2'), so the RERUN cancels that run and
+# returns S0 and S2 while B is READY. B lists the returned S0, so it is
+# stopped and started again once S0 has completed again. The second run of
+# S2 finishes only once A2 has been launched three times, and the first run
+# of S3 once A1 has been launched twice, so each failure is observed while
+# the Step runs whatever the host's load. Each launch of B prints how many
+# times S0 has run. Each wait gives up after 60 s, so a run that never gets
+# there ends rather than hangs.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RerunRestartedStoppedListedStep
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: A1
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'a1')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('A1_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    end = time.time() + 60\n    while not os.path.exists(os.path.join(d, 's3_started')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+  - name: A2
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'a2')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('A2_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 2:\n    end = time.time() + 60\n    while not os.path.exists(os.path.join(d, 's2_started_2')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+  - name: B
+    dependencies: [{ step: S0 }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 0, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'b')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\ns = os.path.join(d, 's0')\nruns = open(s).read() if os.path.exists(s) else '0'\nprint('B_LAUNCH ' + str(n) + ' s0runs=' + runs, flush=True)\nprint('openjd_service_ready: up', flush=True)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: S0
+    dependencies: [{ service: A2 }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nc = os.path.join(r'{{ Param.Dir }}', 's0')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('S0_RAN ' + str(n))"] } } }
+  - name: S2
+    dependencies: [{ service: A1 }, { service: A2 }, { service: B }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 's2')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 's2_started_' + str(n)), 'w').close()\na = os.path.join(d, 'a2')\nend = time.time() + 60\nwhile n == 2 and int((open(a).read() if os.path.exists(a) else '') or 0) < 3 and time.time() < end: time.sleep(0.05)\nprint('S2_RAN ' + str(n))"] } } }
+  - name: S3
+    dependencies: [{ service: A1 }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 's3_started'), 'w').close()\na = os.path.join(d, 'a1')\nend = time.time() + 60\nwhile int((open(a).read() if os.path.exists(a) else '') or 0) < 2 and time.time() < end: time.sleep(0.05)\nprint('S3_RAN')"] } } }

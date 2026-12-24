@@ -1,0 +1,158 @@
+# How Jobs Are Run "Service failure and restart" step 7, for the two kinds of
+# Service a RERUN restarts besides its own scope's Steps:
+#
+# - X, scope Step A (A lists it; XClient is A's Step Environment), whose scope
+#   has completed: it is stopped once the Task Session has exited XClient, and
+#   when a RERUN returns A it is started again, in a new Service Session,
+#   when A runs again.
+# - Y, which lists Step A and whose scope is Step B (B lists it; YClient is
+#   B's Step Environment): when a RERUN returns A, Y is stopped, and only once the
+#   Task Session has exited YClient, since its instance has not failed; it is
+#   started again, in a new Service Session, once A has completed again.
+#
+# R (completedTasks: RERUN, scope Steps A and B) exits once B's first Task
+# has started ('<Dir>/b_started'); that Task runs until the in-Task watcher
+# cancels it. Each launch of X and Y prints its launch number and port, and
+# each client Environment's onExit prints whether the launch it entered with
+# is still running (its process is neither gone nor a zombie). Each wait gives
+# up after 60 s, so a run that never gets there ends rather than hangs.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RerunRestartsScopeCompletedAndListingServices
+parameterDefinitions:
+  - { name: Dir, type: STRING }
+services:
+  - name: R
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'r')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile n == 1 and not os.path.exists(os.path.join(d, 'b_started')) and time.time() < end:\n    time.sleep(0.05)\nif n == 1:\n    raise SystemExit(1)\ntime.sleep(60)"]
+          cancelation: { mode: TERMINATE }
+  - name: X
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Run }}", "x", "{{ Service.X.main.port }}"]
+          cancelation: { mode: TERMINATE }
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, sys, time
+            d, name, port = r'{{ Param.Dir }}', sys.argv[1], sys.argv[2]
+            c = os.path.join(d, name)
+            n = int(open(c).read()) + 1 if os.path.exists(c) else 1
+            open(c, 'w').write(str(n))
+            open(os.path.join(d, name + '_pid'), 'w').write(str(os.getpid()))
+            print(name.upper() + '_LAUNCH ' + str(n) + ' port=' + port, flush=True)
+            print('openjd_service_ready: up', flush=True)
+            time.sleep(60)
+  - name: Y
+    dependencies: [{ step: A }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Run }}", "y", "{{ Service.Y.main.port }}"]
+          cancelation: { mode: TERMINATE }
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, sys, time
+            d, name, port = r'{{ Param.Dir }}', sys.argv[1], sys.argv[2]
+            c = os.path.join(d, name)
+            n = int(open(c).read()) + 1 if os.path.exists(c) else 1
+            open(c, 'w').write(str(n))
+            open(os.path.join(d, name + '_pid'), 'w').write(str(os.getpid()))
+            print(name.upper() + '_LAUNCH ' + str(n) + ' port=' + port, flush=True)
+            print('openjd_service_ready: up', flush=True)
+            time.sleep(60)
+steps:
+  - name: A
+    dependencies: [{ service: R }, { service: X }]
+    stepEnvironments:
+      - name: XClient
+        script:
+          actions:
+            onExit:
+              command: python
+              args: ["{{ Env.File.Exit }}", "x"]
+          embeddedFiles:
+            - name: Exit
+              type: TEXT
+              data: |
+                import os, sys
+                d, name = r'{{ Param.Dir }}', sys.argv[1]
+                n = open(os.path.join(d, name)).read()
+                pid = int(open(os.path.join(d, name + '_pid')).read())
+                if os.name == 'nt':
+                    # os.kill would terminate the process on Windows.
+                    import ctypes
+                    k32 = ctypes.windll.kernel32
+                    handle = k32.OpenProcess(0x1000, False, pid)
+                    code = ctypes.c_ulong()
+                    alive = bool(handle) and bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+                    if handle:
+                        k32.CloseHandle(handle)
+                else:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except OSError:
+                        alive = False
+                    stat = f'/proc/{pid}/stat'
+                    if alive and os.path.exists(stat):
+                        alive = open(stat).read().rsplit(')', 1)[1].split()[0] != 'Z'
+                print(name.upper() + '_AT_CLIENT_EXIT launch=' + n + ' alive=' + str(alive), flush=True)
+    script: { actions: { onRun: { command: python, args: ["-c", "print('A_RAN')"] } } }
+  - name: B
+    dependencies: [{ service: R }, { service: Y }]
+    stepEnvironments:
+      - name: YClient
+        script:
+          actions:
+            onExit:
+              command: python
+              args: ["{{ Env.File.Exit }}", "y"]
+          embeddedFiles:
+            - name: Exit
+              type: TEXT
+              data: |
+                import os, sys
+                d, name = r'{{ Param.Dir }}', sys.argv[1]
+                n = open(os.path.join(d, name)).read()
+                pid = int(open(os.path.join(d, name + '_pid')).read())
+                if os.name == 'nt':
+                    # os.kill would terminate the process on Windows.
+                    import ctypes
+                    k32 = ctypes.windll.kernel32
+                    handle = k32.OpenProcess(0x1000, False, pid)
+                    code = ctypes.c_ulong()
+                    alive = bool(handle) and bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+                    if handle:
+                        k32.CloseHandle(handle)
+                else:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except OSError:
+                        alive = False
+                    stat = f'/proc/{pid}/stat'
+                    if alive and os.path.exists(stat):
+                        alive = open(stat).read().rsplit(')', 1)[1].split()[0] != 'Z'
+                print(name.upper() + '_AT_CLIENT_EXIT launch=' + n + ' alive=' + str(alive), flush=True)
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nfirst = not os.path.exists(os.path.join(d, 'b_started'))\nopen(os.path.join(d, 'b_started'), 'w').close()\nend = time.time() + 60\nwhile first and time.time() < end:\n    time.sleep(0.05)\nprint('B_RAN')"]
