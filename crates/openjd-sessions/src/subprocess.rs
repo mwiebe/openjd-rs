@@ -285,8 +285,11 @@ pub struct SubprocessConfig {
     /// Schemas §9.4 `COMMAND`), which ends at its process's exit with two
     /// rules beyond the base's (every action ends at its command's exit,
     /// with a drain of at most [`STDOUT_GRACE_TIME`]): the drain also ends
-    /// once no line has come for [`EXIT_DRAIN_IDLE`], and a cancel or a
-    /// timeout due at or after the exit is not acted on. When the process
+    /// once no line has come for [`EXIT_DRAIN_IDLE`], a cancel or a timeout
+    /// due in the poll that sees the exit is not acted on, and a cancel that
+    /// comes after the exit is not either. A timeout that comes due during
+    /// the drain is acted on, as without `end_at_exit` (Template Schemas
+    /// §5), and the action is a Timeout. When the process
     /// exited on its own, the rest of its process group (on Windows, its
     /// process tree) is then terminated; when it exited after a cancel, the
     /// cancelation method's own terminate of the group applies. `false`
@@ -1006,8 +1009,12 @@ pub async fn run_subprocess(
     let mut saw_fail = false;
     let mut command_exit_status = None;
     // With `end_at_exit`, whether the read loop has seen the command exit:
-    // from then on a cancel or a timeout is not acted on.
+    // from then on a cancel is not acted on.
     let mut exited_at_end = false;
+    // With `end_at_exit`, whether the timeout came due in the poll that
+    // also saw the command exit, before the exit was collected: the exit
+    // won, and the timeout, already due, is not acted on.
+    let mut timeout_due_at_exit = false;
 
     if let Some(stdout) = stdout_for_reading {
         let mut reader = BufReader::new(stdout);
@@ -1130,11 +1137,22 @@ pub async fn run_subprocess(
                     }
                 }
 
-                _ = &mut timeout_fut, if !cancel_requested && !timed_out && !exited_at_end => {
+                _ = &mut timeout_fut, if !cancel_requested && !timed_out && !timeout_due_at_exit => {
                     // As for the cancel: with `end_at_exit`, an exit due with
-                    // the timeout is the action's end.
-                    if config.end_at_exit && process_surely_exited(pid) {
+                    // the timeout, and not yet collected, is the action's
+                    // end. A timeout that comes due once the exit has been
+                    // collected, during the drain, is acted on as before the
+                    // exit (Template Schemas §5: the Action's timeout
+                    // continues to apply during the drain): the group is
+                    // terminated, and the drain deadline it arms ends the
+                    // read. The collected exit is checked first, because on
+                    // Windows `process_surely_exited` still reads it then.
+                    if config.end_at_exit
+                        && command_exit_status.is_none()
+                        && process_surely_exited(pid)
+                    {
                         exited_at_end = true;
+                        timeout_due_at_exit = true;
                         continue;
                     }
                     timed_out = true;
@@ -1150,8 +1168,8 @@ pub async fn run_subprocess(
                         Ok(status) => {
                             command_exit_status = Some(status);
                             pid_guard.exited();
-                            // With `end_at_exit`, from the exit on a cancel or
-                            // a timeout is not acted on.
+                            // With `end_at_exit`, from the exit on a cancel is
+                            // not acted on; the timeout still is.
                             if config.end_at_exit {
                                 exited_at_end = true;
                             }
@@ -2741,46 +2759,27 @@ mod tests {
         );
     }
 
-    /// With `end_at_exit`, a timeout that comes due once the process has
-    /// exited is not acted on: the process exits 0 at once while a
-    /// descendant floods the output, so the drain runs to its bound, past
-    /// the 1 s timeout. The action is a success, not a timeout.
+    /// With `end_at_exit`, a timeout that comes due during the drain after
+    /// the exit is acted on (Template Schemas §5, openjd-specifications
+    /// #244: the Action's timeout continues to apply during the drain): the
+    /// process exits 0 at once while a descendant floods the output, the
+    /// 1 s timeout comes due while the drain reads it, and the drain ends
+    /// then, well before its 5 s bound, as a Timeout with the exit's code.
     #[cfg(unix)]
     #[test]
-    fn a_timeout_after_the_exit_is_not_acted_on() {
-        let r = run_with_config(SubprocessConfig {
-            args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
-            env_vars: HashMap::new(),
-            working_dir: None,
-            timeout: Some(Duration::from_secs(1)),
-            user: None,
-            cancel_method: CancelMethod::Terminate,
-            cancel_request_rx: None,
-            debug_collect_stdout: false,
-            pid_slot: None,
-            timeout_disarm: None,
-            end_at_exit: true,
-        })
-        .0;
-        assert_eq!((r.state, r.exit_code), (ActionState::Success, Some(0)));
-    }
-
-    /// Template Schemas §5 (Action completion, openjd-specifications #244)
-    /// says an Action's timeout "continues to apply" during the drain after
-    /// its command exits, while `end_at_exit` (Invariant X) takes the exit
-    /// as the outcome and acts on no timeout due after it, as
-    /// [`a_timeout_after_the_exit_is_not_acted_on`] pins. Which one holds
-    /// for a Service's `onRun` and `onHealthCheck` is open (Q15 in
-    /// `specs/service-extension-status.md`). This is the outcome the planned
-    /// fix gives, the strict reading of §5: the drain ends at the timeout,
-    /// and the action is a Timeout.
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "open spec question Q15 in specs/service-extension-status.md: a timeout during the post-exit drain under end_at_exit"]
     fn a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pid_file = dir.path().join("pid");
         let started = std::time::Instant::now();
         let r = run_with_config(SubprocessConfig {
-            args: vec!["sh".into(), "-c".into(), "yes & sleep 0.2; exit 0".into()],
+            args: vec![
+                "sh".into(),
+                "-c".into(),
+                format!(
+                    "yes & echo $! > '{}'; sleep 0.2; exit 0",
+                    pid_file.display()
+                ),
+            ],
             env_vars: HashMap::new(),
             working_dir: None,
             timeout: Some(Duration::from_secs(1)),
@@ -2794,7 +2793,15 @@ mod tests {
         })
         .0;
         let elapsed = started.elapsed();
-        assert_eq!(r.state, ActionState::Timeout);
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The group is terminated, as on any timeout.
+        assert!(gone_or_killed(pid), "descendant {pid}");
+        assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
+        assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
         assert!(elapsed < STDOUT_GRACE_TIME, "took {elapsed:?}");
     }
 

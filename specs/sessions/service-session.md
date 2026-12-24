@@ -440,7 +440,9 @@ places.
 "Ending at the process's exit"). `run_subprocess` waits for the process as well as reading its
 output, as it does for every action (an action completes when its command exits); once the process has exited it reads what is left of the output until EOF, for at
 most 5 s (`STDOUT_GRACE_TIME`, the base's drain), and, with `end_at_exit`, until no line has come
-for 50 ms (`EXIT_DRAIN_IDLE`), and then returns the exit. The idle end is short because output a
+for 50 ms (`EXIT_DRAIN_IDLE`), and then returns the exit. The action's own `timeout` continues to
+apply during the drain (Template Schemas §5): one that comes due then ends the drain, and the run
+returns a Timeout, with the exit's code, rather than the exit's own state. The idle end is short because output a
 process leaves in its pipe is readable at once, so a 50 ms pause means what is left is open to a
 descendant and idle. Output after the bound is not read.
 
@@ -468,8 +470,12 @@ What is left running is handled by the rule that applies to how the leader exite
    `a_canceled_on_run_s_descendant_gets_the_cancelation_grace` pins it: a descendant that traps
    the notify, takes 1 s and writes a marker, still writes it.
 
-A cancel or a timeout that comes after the process has exited is not acted on: the action has
-already exited, and the drain returns within its bound.
+A cancel that comes after the process has exited is not acted on: the action has already exited,
+and the drain returns within its bound. A timeout that comes due during the drain is acted on
+(above): for `onRun`, the instance fails either way, since its process has exited, and only the
+failure's reason (`timed out` rather than the exit code) differs; for a `COMMAND` invocation, the
+probe fails (`onHealthCheck exceeded its timeout`) though the process exited 0
+(`a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe`).
 
 **The driver.** `drive_run` records `onRun`'s process id (`SubprocessConfig::pid_slot`), and
 `recorded_process_exited` reports the exit without waiting for the run: a non-reaping
@@ -487,7 +493,9 @@ reaped it and is reading what is left. Once the process has exited:
   message) without canceling anything, as a line drained after the exit is (constraint 10: "an
   `openjd_fail` line read then, or read earlier and not yet acted on, may give its reason").
 
-Invariant H: **once `onRun`'s process has exited, nothing decides the instance but the exit.** A
+Invariant H: **once `onRun`'s process has exited, nothing decides the instance but the exit.** The
+exit here is the run's result: the exit's own state, or a Timeout when `onRun`'s own `timeout` came
+due during the drain ([subprocess.md](subprocess.md) invariant X). A
 verdict that comes due while the process still runs applies as it comes due, whether or not the
 run has spent its budget: a flood from a running process does not hold anything. Because the run
 returns within the drain's bound once the process has exited, a held verdict waits at most that
@@ -793,7 +801,7 @@ The stretches of `openjd run` where W must hold, and the code that holds it (lin
 | A Service Session's Action 5: `onExit` | exempt: it is the Session's teardown, which lifecycle constraint 7 runs once any Action has run, whatever its dependencies' state; a client `onExit` still reaching a Service is constraint 6's | (none) | (none) |
 | The Task Session's end at a gate (step 8) | its exits are watched (above); the new Session enters again through `reenter_environments`, which stops before an Environment `gate_before_enter` says waits for a gate, and the gate runs again | `mod.rs:673` `gate_services_for` | `test_unwatched_gate_session_end_does_not_reenter_a_dead_service`, `test_an_environment_after_a_reentering_gate_is_not_entered_with_a_dead_service` |
 | A relaunch (in the background) | the relaunch itself is decided in its task, and its `onRun` launch is Action 3; the other Services are watched by the stretch the run is in (a Task, an exit or enter, `await_busy`); its own exit is the drain's (next row) | `services.rs:3463` `start_or_recover` | `test_job_wide_service_stays_up_when_a_relaunch_fails_during_an_environment_exit` |
-| The post-exit drain | invariant H: the exit decides, once the drain (at most 5 s) and the stop of a `COMMAND` invocation in flight have ended; the rest of the process group is terminated when the leader exited on its own | `subprocess.rs:792` `run_subprocess`; `service_session.rs:2521` `drive_run` (`hold_for_exit`) | the tables under H |
+| The post-exit drain | invariant H: the exit decides, once the drain (at most 5 s, or ended by the action's timeout as a Timeout) and the stop of a `COMMAND` invocation in flight have ended; the rest of the process group is terminated when the leader exited on its own | `subprocess.rs:792` `run_subprocess`; `service_session.rs:2521` `drive_run` (`hold_for_exit`) | the tables under H |
 | The post-exit drain of a Service others depend on | from the process's exit the Service is not READY: `run_process_exit_watch` is `true` (`PidSlot::exited_watch`, set where `run_subprocess` collects the exit), so `action_check` refuses an Action of a dependent's Session (Regate), `listed_readiness` returns `Failed` and `start_pending` starts nothing (`exit_draining`), and the gate first waits for the exit to be published (`await_exit_drains`: the drain, then the stop of a `COMMAND` invocation in flight), then decides on it (`poll_failures`); a driver lost before it publishes an exit is an instance failure (`exit_lost`), as for the in-Task watcher, so the wait and the gate end | `subprocess.rs:390` `PidGuard::exited`; `service_session.rs:863` `run_process_exit_watch`; `services.rs:3022` `action_check`; `services.rs:3117` `exit_draining`; `services.rs:2478` `await_exit_drains` | `test_a_dependent_action_waits_while_its_dependency_s_exit_drains` (a dependent's Action), `test_a_task_waits_while_its_service_s_exit_drains` (the gate before a Task), `test_an_environment_waits_while_its_service_s_exit_drains` (an enter by the Task Session); `the_process_exit_is_known_before_the_drain_ends`, `subprocess::tests::the_exit_is_on_the_slot_before_the_drain_ends`, `..._after_a_wait_at_eof`; `start_pending`'s early return has no test of its own: without it a dependent's start is refused by `action_check` instead (Regate) |
 | A dependent's relaunch in its own Service Session after a Service it depends on began a new one | `action_check` refuses the relaunch's `onRun` launch, and any later Action of the Session, because the Service is READY in another Service Session than the one recorded for it (`dependency_sessions`); the Service goes back to the gate (Regate), which starts it again in a new Service Session with the current endpoints (step 8) | `services.rs:3022` `action_check`; `services.rs:2830` `start_pending` | `test_a_dependent_relaunch_after_its_dependency_s_new_session_starts_a_new_session` |
 | Ctrl-C | every Service's stop token is a child of the run's cancel token, so the interruption decides every Session at once (E), and nothing observed after is a failure | `services.rs:1052` `register` | the route table's Ctrl-C row |

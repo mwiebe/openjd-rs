@@ -366,17 +366,18 @@ these. The implementation's choice and where it is recorded:
   only such a Service would evaluate (`1 / 0`, say) is evaluated once for the Job and its error
   reported there.
 - **Q15 — A timeout during the drain after `onRun` or `onHealthCheck` exits (Template Schemas §5,
-  openjd-specifications #244).** §5 says an Action's timeout continues to apply during the
-  drain after its command exits. With `end_at_exit` (`specs/sessions/subprocess.md`,
-  Invariant X), openjd-rs takes the exit as the outcome and acts on no timeout due after it,
-  so an invocation that exits 0 just before its timeout while a descendant floods the output
-  returns Success up to 5 s past the timeout. For `onRun` both outcomes are instance failures
-  (an instance fails at most once), so only the failure's reason changes. For a `COMMAND`
-  probe, the strict reading makes an invocation whose drain runs past its timeout a failed
-  probe. The planned fix takes that reading: `end_at_exit` ends the drain at the timeout and
-  reports Timeout. RFC 0009 should say so. The ignored test
+  openjd-specifications #244). Resolved in openjd-rs** — §5 says an Action's timeout continues
+  to apply during the drain after its command exits, and openjd-rs takes that reading for every
+  action, with `end_at_exit` too (`specs/sessions/subprocess.md`, Invariant X): a timeout that
+  comes due after the exit and before the drain ends terminates the process group and ends the
+  drain, and the action is a Timeout. For `onRun` both outcomes are instance failures (an
+  instance fails at most once), so only the failure's reason changes. For a `COMMAND` probe, an
+  invocation whose drain runs past its timeout is a failed probe though it exited 0. The exit
+  still wins a timeout due in the poll that sees it, and a cancel after the exit is still not
+  acted on (§5 says nothing of a cancel during the drain). Tests
   `subprocess::tests::a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`
-  pins the planned outcome.
+  and `a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe`. RFC 0009,
+  How Jobs Are Run lifecycle constraint 10 and Template Schemas §9.4 and §9.7 do not say it yet.
 - **Q9 — `repr_sh` / `repr_py` of `WrappedService.Ports`. Resolved**
   — `repr_sh` gains `int` and `list[int]` signatures under SERVICE (Expression Language
   §2.2.6); implemented (E6).

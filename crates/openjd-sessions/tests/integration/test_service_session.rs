@@ -2944,6 +2944,61 @@ async fn command_readiness_invocation_timeout_counts_as_not_ready() {
     });
 }
 
+/// Template Schemas §5 and §9.4 `COMMAND`: an invocation's timeout
+/// continues to apply during the drain after its process exits. The first
+/// invocation exits 0 at once while a descendant floods its output, so the
+/// drain is still reading when its 1 s timeout comes due: a failed probe, and
+/// the second invocation, which exits 0 with nothing holding its output,
+/// makes the Service READY. Were the timeout not applied during the drain,
+/// the first invocation's exit 0 would be a successful probe once the drain
+/// ended, and the second would never run.
+#[tokio::test]
+async fn a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe() {
+    testing_logger::setup();
+    let root = TempDir::new().unwrap();
+    let counter = root.path().join("counter.txt");
+    let c = counter.display().to_string();
+    let service = ServiceBuilder::new("svc", &["main"], sh("sleep 60"))
+        .health(command_check(1, 300))
+        .on_health_check(sh_timeout(
+            &format!(
+                "n=$(cat {c} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {c}; \
+                 if [ $n -eq 1 ]; then yes & fi; exit 0"
+            ),
+            1,
+        ))
+        .build();
+    let mut ss = service_session(
+        &root,
+        service,
+        vec![],
+        endpoints("svc", &[("main", 5)]),
+        vec![],
+    );
+    assert!(ss.start().await.unwrap().is_ready());
+    assert_eq!(read_counter(&counter), 2);
+    ss.cancel_run(Some(Duration::ZERO));
+    ss.wait_exit().await.unwrap();
+    ss.end().await.unwrap();
+    testing_logger::validate(|logs| {
+        let bodies: Vec<&str> = logs
+            .iter()
+            .map(|l| l.body.as_str())
+            .filter(|b| b.contains("Health check invocation"))
+            .collect();
+        assert!(
+            bodies.contains(
+                &"[onHealthCheck] Health check invocation 1: failed (onHealthCheck exceeded its timeout)"
+            ),
+            "{bodies:?}"
+        );
+        assert!(
+            bodies.contains(&"[onHealthCheck] Health check invocation 2: succeeded (exit code: 0)"),
+            "{bodies:?}"
+        );
+    });
+}
+
 #[tokio::test]
 async fn command_readiness_timeout_is_not_a_service_failure_and_stops_the_check() {
     testing_logger::setup();

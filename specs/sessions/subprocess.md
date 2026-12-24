@@ -357,19 +357,30 @@ With `end_at_exit` (set only for a Service's `onRun` and each `onHealthCheck` in
 ends at its process's exit as every action does, above, with these rules beyond it (How Jobs Are
 Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
 
-1. the exit wins a poll in which a cancel or the timeout is also due: before acting on either,
-   the branch checks whether the process is known to have exited (`process_surely_exited`, which
-   does not reap it and, on Windows, reads a process it cannot open or query as running),
-   and if it has, it is not acted on and the `command_wait` branch collects the exit. Without
+1. the exit wins a poll in which a cancel or the timeout is also due: before acting on either
+   while the exit is not yet collected, the branch checks whether the process is known to have
+   exited (`process_surely_exited`, which does not reap it and, on Windows, reads a process it
+   cannot open or query as running), and if it has, it is not acted on (the timeout branch then
+   stays off, `timeout_due_at_exit`) and the `command_wait` branch collects the exit. Without
    `end_at_exit` the base's order stands: the cancel and timeout branches come before
    `command_wait`, so a timeout due in the poll that also sees the exit after EOF is acted on
    (`without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins`);
 2. the drain also ends once no line has come for `EXIT_DRAIN_IDLE` (50 ms), since output a
    process leaves in its pipe is readable at once, so a pause that long means what is left is
    open to a descendant and idle; it still ends at EOF or after `STDOUT_GRACE_TIME` (5 s);
-3. from the exit on, the cancel and timeout branches are off: the action has already exited,
-   and a cancel or timeout that comes now does not change its state, which is its exit's
-   (`a_timeout_after_the_exit_is_not_acted_on`, `a_cancel_after_the_exit_is_not_acted_on`);
+3. from the exit on, the cancel branch is off: the action has already exited, and a cancel that
+   comes now does not change its state, which is its exit's
+   (`a_cancel_after_the_exit_is_not_acted_on`). The timeout branch stays on during the drain, as
+   without `end_at_exit` (Template Schemas §5, openjd-specifications #244: "The Action's timeout
+   continues to apply during this drain"): a timeout that comes due after the exit and before the
+   drain ends is acted on as any timeout is, the process group SIGKILLed (on Windows, the tree
+   killed with the root identity pinned at spawn) and the drain deadline armed, so the drain ends
+   at EOF, after `EXIT_DRAIN_IDLE` or at `STDOUT_DRAIN_AFTER_KILL` (1 s), whichever is first, and
+   the action is a Timeout with the exit's code
+   (`a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`). The branch checks
+   the collected exit before `process_surely_exited`, because on Windows that still reads the
+   collected process as exited. In the biased order the timeout is polled before the drain's two
+   ends, so a timeout due in the poll in which the drain would end is acted on;
 4. when the process exited on its own (no cancel was requested before it exited), what is left
    of its process group (on Windows, its process tree) is terminated once the drain ends:
    `killpg(SIGKILL)` on POSIX, the tree kill on Windows with the root identity pinned at spawn.
@@ -407,19 +418,19 @@ the report does not lead to a kill either: the group keeps the timeout's notify 
 that cancel came after the report too, keeps running. An idle helper ignores a cancel. On Windows a cross-user action's descendants are not
 ended at its exit.
 
-**Invariant X: with `end_at_exit`, once the command has exited, `run_subprocess` returns its
-exit's own state within `STDOUT_GRACE_TIME` of the exit (plus the group terminate), and the exit is
-on the `pid_slot` before it returns.** A cross-user action returns its exit's own state only in
-cases 1 and 2 above. A cancel or timeout first due at or after the exit changes
-nothing; one acted on before it decides the state as it does for any action. Without
-`end_at_exit` the base's rule holds unchanged: the run ends within `STDOUT_GRACE_TIME` of the
-exit, a cancel or timeout during the drain is acted on, and a descendant is left running.
-
-A timeout first due during the drain is the one place X departs from Template Schemas §5
-(openjd-specifications #244), which says the timeout continues to apply then. This is open
-spec question Q15 in [service-extension-status.md](../service-extension-status.md); its
-planned outcome is pinned by the ignored test
-`a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`.
+**Invariant X: with `end_at_exit`, once the command has exited, `run_subprocess` returns within
+`STDOUT_GRACE_TIME` of the exit (plus the group terminate), and the exit is on the `pid_slot`
+before it returns. It returns its exit's own state, unless the timeout comes due after the exit and
+before the drain ends: then it returns Timeout, with the exit's code, within
+`STDOUT_DRAIN_AFTER_KILL` of the timeout, and the group is terminated as on any timeout.** A
+cancel or timeout due in the poll that sees the exit, before the exit is collected, and a cancel
+first due after the exit, change nothing; one acted on before the exit decides the state as it does
+for any action. A cross-user action returns its exit's own state only in cases 1 and 2 above, and
+there `run_via_helper` learns of the exit only from the helper's report, which the helper sends
+once its own drain has ended: a timeout before the report is acted on (Timeout), and one behind a
+queued report (case 2) comes after the Action completed. Without `end_at_exit` the base's rule
+holds unchanged: the run ends within `STDOUT_GRACE_TIME` of the exit, a cancel or timeout during
+the drain is acted on, and a descendant is left running.
 
 The paths X must hold on, and the test of each:
 
@@ -429,14 +440,17 @@ The paths X must hold on, and the test of each:
 | The exit, then EOF | the drain reads to EOF; group terminated | `an_action_that_ends_at_exit_is_not_held_by_a_descendant` (the leader's own lines) |
 | The exit, a descendant holds the output idle | `exit_idle` after 50 ms; group terminated | `an_action_that_ends_at_exit_is_not_held_by_a_descendant` |
 | The exit, a descendant floods | `command_exit_drain_deadline`, ahead of the read in the biased order, after 5 s; `consume_budget` lets the timer fire | `the_drain_after_the_exit_is_bounded`, `a_flooding_action_does_not_starve_the_runtime` |
-| The exit and a cancel or the timeout in one poll | the cancel or timeout branch sees the exit (`process_surely_exited`), sets `exited_at_end` and is not acted on; `command_wait` then collects the exit | `an_exit_with_a_cancel_in_the_same_poll_after_eof_is_the_exit`, `without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins` |
-| A cancel or the timeout after the exit | the branches are off (`exited_at_end`) | `a_cancel_after_the_exit_is_not_acted_on`, `a_timeout_after_the_exit_is_not_acted_on` |
+| The exit and a cancel or the timeout in one poll, the exit not yet collected | the cancel or timeout branch sees the exit (`process_surely_exited`), sets `exited_at_end` (the timeout also `timeout_due_at_exit`, which keeps its branch off) and is not acted on; `command_wait` then collects the exit | `an_exit_with_a_cancel_in_the_same_poll_after_eof_is_the_exit`, `without_end_at_exit_a_timeout_in_the_same_poll_as_the_exit_wins` |
+| A cancel after the exit | the branch is off (`exited_at_end`) | `a_cancel_after_the_exit_is_not_acted_on` |
+| The timeout during the drain, a descendant floods | acted on: SIGKILL of the group, the cancel drain deadline (1 s) armed; the drain ends at EOF, `exit_idle` or that deadline; state Timeout, the exit's code | `a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`; for a `COMMAND` probe, `a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe` (service-session) |
+| The timeout and the drain's end (`exit_idle` or the 5 s bound) in one poll | the timeout, polled first in the biased order, is acted on | (none) |
 | A cancel before the exit | the cancel branch; the exit, if it comes in the loop, does not terminate the group; state Canceled | `a_canceled_on_run_s_descendant_gets_the_cancelation_grace` (service-session) |
 | The timeout before the exit | SIGKILL of the group; the cancel drain deadline (1 s) ends the loop; state Timeout | `test_run_subprocess_*` timeout tests (base) |
 | `Child::wait` fails | the loop ends; the final wait collects or terminates | (base) |
 | No `end_at_exit`, a descendant holds the output | the base drain: EOF or 5 s, no idle end, descendant kept | `an_action_that_does_not_end_at_exit_drains_until_eof`, `test_run_subprocess_ends_when_command_exits_with_stdout_still_open` |
 | The exit on the slot | `PidGuard::exited` at the `command_wait` branch, for every action; `waited` after the final wait | `the_exit_is_on_the_slot_before_the_drain_ends`, `the_exit_is_on_the_slot_without_end_at_exit` |
 | Cross-user (POSIX), the exit on its own | `end_rest_of_group` through the helper | `an_end_at_exit_command_s_group_is_killed_after_its_own_exit`, `real_helper_group_kill_tests::*` |
+| Cross-user, the timeout before the helper reports the exit (the helper still drains, or the command still runs) | the timeout's cancel is written; state Timeout | `timeout_fires_while_output_floods` (with and without `end_at_exit`) |
 | Cross-user, a cancel or the timeout behind a queued exit (case 2) | `exited_before_the_stop` | `a_cancel_behind_a_queued_exit_is_not_acted_on_with_end_at_exit`, `a_timeout_behind_a_queued_exit_is_not_acted_on_with_end_at_exit` |
 | Cross-user, a cancel written as `TERMINATE` (case 3) | `terminate_is_sent`, then `end_rest_of_group` | `an_end_at_exit_command_s_group_is_killed_after_its_own_exit` (the cancel rows) |
 

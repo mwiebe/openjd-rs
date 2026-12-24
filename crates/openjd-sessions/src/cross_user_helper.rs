@@ -2094,23 +2094,33 @@ mod run_via_helper_gate_tests {
 
     /// A timeout fires while the helper's responses never stop arriving:
     /// one cancel command, and the action is Timeout.
+    ///
+    /// With `end_at_exit` too: `run_via_helper` learns of the exit only from
+    /// the helper's report, which the helper sends once its own drain has
+    /// ended, so a timeout while the output still floods is one before the
+    /// Action completed, whether or not the command has exited (Template
+    /// Schemas §5: the timeout continues to apply during the drain).
     #[tokio::test]
     async fn timeout_fires_while_output_floods() {
-        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(200)));
-        s.helper.reader.mode = ReaderMode::Flood;
-        s.helper.reader.exit_after_cancel = Some(137);
-        let token = tokio_util::sync::CancellationToken::new();
-        let r = tokio::time::timeout(
-            FLOOD_TEST_LIMIT,
-            run(&mut s, Some(&HelperRunGate::new()), &token),
-        )
-        .await
-        .expect("the 200 ms timeout must fire while the output floods");
-        assert_eq!(
-            pipe(&s),
-            [run_line(), cancel(&CancelMethod::Terminate, None)]
-        );
-        assert_eq!(r.state, ActionState::Timeout);
+        for end_at_exit in [false, true] {
+            let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(200)));
+            s.config.end_at_exit = end_at_exit;
+            s.helper.reader.mode = ReaderMode::Flood;
+            s.helper.reader.exit_after_cancel = Some(137);
+            let token = tokio_util::sync::CancellationToken::new();
+            let r = tokio::time::timeout(
+                FLOOD_TEST_LIMIT,
+                run(&mut s, Some(&HelperRunGate::new()), &token),
+            )
+            .await
+            .expect("the 200 ms timeout must fire while the output floods");
+            assert_eq!(
+                pipe(&s),
+                [run_line(), cancel(&CancelMethod::Terminate, None)],
+                "end_at_exit {end_at_exit}"
+            );
+            assert_eq!(r.state, ActionState::Timeout, "end_at_exit {end_at_exit}");
+        }
     }
 
     /// A bare token cancel fires while the helper's responses never stop
