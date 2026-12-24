@@ -3353,7 +3353,7 @@ impl Session {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new(
             &self.session_id,
@@ -3439,7 +3439,7 @@ impl Session {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         let helper = self
