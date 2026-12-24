@@ -723,6 +723,8 @@ mod tests {
                 sticky_bit_policy: Default::default(),
                 debug_collect_stdout: false,
                 echo_openjd_directives: true,
+                control_flow: false,
+                output_callback: None,
                 limits: Default::default(),
             })
             .unwrap();
@@ -734,7 +736,10 @@ mod tests {
                 started_at: Instant::now(),
                 tasks_run: 0,
                 session_failed: false,
+                failed_environment: None,
+                failures: SessionFailures::default(),
                 preserved_dir: None,
+                control_flow: false,
             };
 
             ctx.end_session(preserve);
