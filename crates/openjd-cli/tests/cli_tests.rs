@@ -14870,15 +14870,13 @@ steps:
         );
     }
 
-    /// Template Schemas §4.6 item 4 keeps `onDaemonRun`'s `timeout` in force
-    /// only until the read of the instance's own output at its exit is
-    /// over. A daemon with ports and a 30 s `timeout` whose first instance
-    /// exits at once before READY is re-entered: the timeout still pending
-    /// when that read ends changes nothing, and onEnter runs twice. One whose
-    /// first instance runs past a 1 s `timeout` before READY is relaunched in
-    /// place, for the timeout: onEnter runs once. A timeout that comes due
-    /// during the read itself is pinned by the owner's unit tests
-    /// (`daemon::tests::a_timeout_during_the_read_at_the_exit_is_a_relaunch_in_place`):
+    /// Template Schemas §4.6 item 4: a daemon with ports whose first
+    /// instance exits at once before READY is re-entered, its 30 s `timeout`
+    /// still pending: onEnter runs twice. One whose first instance runs past
+    /// a 1 s `timeout` before READY is relaunched in place, for the timeout:
+    /// onEnter runs once. A timeout that comes due during the read at the
+    /// exit, which only gives the reason, is pinned by the daemon owner's
+    /// unit tests (`daemon::tests::owner::a_timeout_at_the_exit_applies_by_when_it_came_due`):
     /// on POSIX that read completes within one poll of the runtime, so no
     /// run of the CLI can place a timeout inside it.
     #[test]

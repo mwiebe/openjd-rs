@@ -313,9 +313,9 @@ pub(crate) enum Act {
     StopProbing,
     /// Cancel `onDaemonRun` with its cancelation method.
     CancelInstance,
-    /// End the read of the instance's own output at its exit
-    /// (`subprocess::ExitRead::end`): `onDaemonRun`'s timeout came due
-    /// during it.
+    /// End the reading past case 2's minimum of the instance's own output at
+    /// its exit (`subprocess::ExitRead::end`): `onDaemonRun`'s timeout came
+    /// due during the read.
     EndExitRead,
     /// Record the Session's first daemon failure and cancel the running
     /// Task or `onEnter` (item 5), with this reason.
@@ -384,9 +384,10 @@ pub(crate) struct Core {
     /// `onDaemonRun`'s own `timeout` came due during the read of the
     /// current instance's own output at its exit (Template Schemas §4.6
     /// item 4): the owner passes `Event::RunTimeout` after the exit is taken
-    /// only for such a timeout (`DaemonOwner::run_timeout_applies`). When the
-    /// exit was an unasked-for failure, the failure is then a timeout's: the
-    /// relaunch is in place, never a re-entry.
+    /// only for such a timeout (`DaemonOwner::run_timeout_applies`). It is
+    /// no second failure and decides nothing (lifecycle constraint 10): when
+    /// the exit was an unasked-for failure it is the reason unless an
+    /// `openjd_fail` gives one, and the re-entry is decided as for any exit.
     pub(crate) timed_out_at_exit: bool,
     pub(crate) reader_ended: bool,
     pub(crate) check_ended: bool,
@@ -700,13 +701,13 @@ impl Core {
                 if running {
                     self.fail_running(format!("{} exceeded its timeout", self.action_name), acts);
                 } else if self.exit_taken && !self.reader_ended {
-                    // Item 4: the timeout stays in force while the instance's
-                    // own output is read at its exit, and one that comes due
-                    // then ends the read. When the exit was the failure, the
-                    // timeout is not a second one, but makes it a timeout's:
-                    // relaunched in place (`settle`), and the reason unless
-                    // an `openjd_fail` gives one. After an exit that is not a
-                    // failure, it only ends the read.
+                    // Item 4, as lifecycle constraint 10 has it for `onRun`:
+                    // the timeout stays in force while the instance's own
+                    // output is read at its exit, and one that comes due then
+                    // ends the reading past case 2's minimum. It is no second
+                    // failure and changes no decision; when the exit was the
+                    // failure, it is the reason unless an `openjd_fail` gives
+                    // one.
                     if !self.timed_out_at_exit {
                         self.timed_out_at_exit = true;
                         acts.push(Act::EndExitRead);
@@ -803,10 +804,7 @@ impl Core {
             // (read with the exit or before it) and with no READY.
             match self.reenter_pending.take() {
                 Some(_)
-                    if !self.was_ready
-                        && !self.ready_since_entry
-                        && self.fail_line.is_none()
-                        && !self.timed_out_at_exit =>
+                    if !self.was_ready && !self.ready_since_entry && self.fail_line.is_none() =>
                 {
                     let reason = self.exit_reason();
                     self.reenter_reason = Some(reason.clone());
@@ -2085,7 +2083,7 @@ impl DaemonOwner {
                     &self.ctx.session_id,
                     self.log_tag(),
                     LogContent::PROCESS_CONTROL,
-                    "{} {} timed out while its output was read after it exited; the rest is not its own output",
+                    "{} {} timed out while its output was read after it exited; nothing past the minimum is its own output",
                     self.subject,
                     self.spec.run.name
                 );
@@ -2578,40 +2576,53 @@ mod tests {
     }
 
     /// Item 4, as lifecycle constraint 10 has it for `onRun`: a timeout
-    /// that comes due after the owner took an exit before READY, and
-    /// before the reader ended (the read of the instance's own output at
-    /// its exit), ends that read and makes the failure a timeout's, so the
-    /// relaunch is in place; without it the same exit is re-entered. The
-    /// steps carry no timing: the order of the events is the whole input.
+    /// that comes due after the owner took an exit before READY, and before
+    /// the reader ended (the read of the instance's own output at its exit),
+    /// ends the reading past the minimum and becomes the reason, but is no
+    /// second failure and changes no decision: the exit is re-entered with
+    /// or without it, and with a ready line read with the exit it is
+    /// relaunched in place with or without it. The steps carry no timing.
     #[test]
-    fn a_timeout_during_the_read_at_the_exit_is_a_relaunch_in_place() {
-        for timeout in [false, true] {
-            let mut c = launched(1, true);
-            c.step(Event::Spawned, None);
-            c.step(Event::Nothing, Some(Some(2)));
-            assert_eq!(c.phase, Phase::Draining);
-            if timeout {
-                let acts = c.step(Event::RunTimeout, None);
-                assert_eq!(acts, vec![Act::EndExitRead]);
-                // A second one, if the timer fired again, changes nothing.
-                assert!(c.step(Event::RunTimeout, None).is_empty());
-            }
-            let acts = end_reader(&mut c, Some(2));
-            if timeout {
-                assert_eq!(c.phase, Phase::Paused);
-                assert!(acts.contains(&Act::LogRelaunch(
+    fn a_timeout_during_the_read_at_the_exit_gives_the_reason_and_decides_nothing() {
+        for ready_line in [false, true] {
+            for timeout in [false, true] {
+                let mut c = launched(1, true);
+                c.step(Event::Spawned, None);
+                c.step(Event::Nothing, Some(Some(2)));
+                assert_eq!(c.phase, Phase::Draining);
+                if ready_line {
+                    c.step(Event::ReadySignal, None);
+                }
+                if timeout {
+                    assert_eq!(c.step(Event::RunTimeout, None), vec![Act::EndExitRead]);
+                    // A second one, if the timer fired again, changes nothing.
+                    assert!(c.step(Event::RunTimeout, None).is_empty());
+                }
+                let reason = if timeout {
                     "onDaemonRun exceeded its timeout while its output was read after it \
                      exited (exit code: 2)"
-                        .into()
-                )));
-                assert_eq!(c.restarts_used, 1);
-            } else {
+                } else if ready_line {
+                    "onDaemonRun exited (exit code: 2)"
+                } else {
+                    "onDaemonRun exited before it was READY (exit code: 2)"
+                };
+                end_reader(&mut c, Some(2));
+                if ready_line {
+                    assert_eq!(c.phase, Phase::Paused, "timeout {timeout}");
+                } else {
+                    assert_eq!(
+                        c.state(),
+                        Supervision::Reenter {
+                            restarts_used: 1,
+                            reason: reason.into()
+                        },
+                        "timeout {timeout}"
+                    );
+                }
                 assert_eq!(
-                    c.state(),
-                    Supervision::Reenter {
-                        restarts_used: 1,
-                        reason: "onDaemonRun exited before it was READY (exit code: 2)".into()
-                    }
+                    c.exit_reason(),
+                    reason,
+                    "ready {ready_line} timeout {timeout}"
                 );
             }
         }
@@ -2644,7 +2655,8 @@ mod tests {
     /// timeout during the read at the exit ends the read and becomes the
     /// reason. An `openjd_fail` read before it stays the reason (as
     /// constraint 10 lets a timeout give the reason only when no
-    /// `openjd_fail` line gives one), and the relaunch is in place either way.
+    /// `openjd_fail` line gives one), and the relaunch is in place, for the
+    /// `openjd_fail`.
     #[test]
     fn a_timeout_during_the_read_at_the_exit_gives_the_reason_unless_an_openjd_fail_does() {
         let mut c = launched(0, true);
@@ -3244,11 +3256,11 @@ mod tests {
         /// Item 4 through the owner's steps, by the instants the owner has: a
         /// `timeout` that came due before the runtime learned of the exit (the
         /// first of the owner's taking it and the reader's collecting it), or
-        /// after the read at the exit was over, does not apply, and the exit
-        /// before READY is re-entered; one that came due between them ends the
-        /// read (`ExitRead::end`) and the relaunch is in place. The order in
-        /// which the owner takes the timer and the exit does not decide: in the
-        /// first row the timer is taken after the step that took the exit.
+        /// after the read at the exit was over, does not apply; one that came
+        /// due between them ends the reading past the minimum
+        /// (`ExitRead::end`) and is the reason. The order in which the owner
+        /// takes the timer and the exit does not decide: in the first row the
+        /// timer is taken after the step that took the exit.
         #[tokio::test(start_paused = true)]
         async fn a_timeout_at_the_exit_applies_by_when_it_came_due() {
             let ms = Duration::from_millis;
@@ -3306,20 +3318,39 @@ mod tests {
                 assert_eq!(owner.core.phase, Phase::Draining, "{case}");
                 owner.step(&tx, Raw::RunTimeout(t0 + ms(due)));
                 assert_eq!(owner.exit_read.end.is_cancelled(), applies, "{case}");
-                let expected = if applies {
-                    Phase::Paused
-                } else {
-                    Phase::Reenter
-                };
-                assert_eq!(exit(&mut owner, &tx, 2), expected, "{case}");
+                // The timeout decides nothing: the exit before READY is
+                // re-entered either way, with the timeout as its reason when
+                // it applied.
+                assert_eq!(exit(&mut owner, &tx, 2), Phase::Reenter, "{case}");
+                assert_eq!(owner.core.timed_out_at_exit, applies, "{case}");
             }
+        }
+
+        /// The instant the owner learned of the exit is that of the step that
+        /// took it, not of an earlier step while the instance ran: a timer due
+        /// between the two came due before the exit was learned.
+        #[tokio::test(start_paused = true)]
+        async fn the_exit_is_learned_at_the_step_that_takes_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            owner.core.has_pid = true;
+            let t0 = tokio::time::Instant::now();
+            owner.step(&tx, Raw::Event(Event::Nothing));
+            assert_eq!(owner.exit_learned_at, None);
+            owner.run_pid = Some(PidSlot::exited_for_test(Some(2)));
+            tokio::time::advance(Duration::from_millis(10)).await;
+            owner.step(&tx, Raw::Event(Event::Nothing));
+            assert_eq!(owner.exit_learned_at, Some(t0 + Duration::from_millis(10)));
+            owner.step(&tx, Raw::RunTimeout(t0 + Duration::from_millis(5)));
+            assert!(!owner.core.timed_out_at_exit);
         }
 
         /// The owner's wait hands it the timer after a reader message whose
         /// step takes the exit, though the timer came due first: the
         /// `RunTimeout` it builds carries the timer's deadline, which comes
-        /// before the exit was learned, so the timeout does not apply and the
-        /// exit before READY is re-entered.
+        /// before the exit was learned, so the timeout does not apply: the
+        /// read is not ended and the reason is the exit's.
         #[tokio::test(start_paused = true)]
         async fn a_timer_taken_after_the_exit_s_step_keeps_its_deadline() {
             let dir = tempfile::tempdir().unwrap();
@@ -3342,7 +3373,7 @@ mod tests {
             let second = owner.next_raw().await;
             assert!(matches!(second, Raw::RunTimeout(_)));
             owner.step(&tx, second);
-            assert!(!owner.exit_read.end.is_cancelled());
+            assert!(!owner.exit_read.end.is_cancelled() && !owner.core.timed_out_at_exit);
             drop(events_tx);
             owner.events = None;
             assert_eq!(exit(&mut owner, &tx, 2), Phase::Reenter);

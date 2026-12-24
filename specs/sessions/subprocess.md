@@ -618,8 +618,9 @@ The run shares the read with the daemon's owner through `SubprocessConfig::exit_
 (`ExitRead`): it stamps when it collected the exit (`collected_at`) and when `read_at_exit`
 returned (`over_at`), which the owner uses to tell whether `onDaemonRun`'s own timeout, which
 it enforces, came due during the read ([daemons.md](daemons.md#the-state-machine) rule 2).
-When it did, the owner cancels `ExitRead::end`: `read_at_exit` then reads no further line on
-either path, the minimum included, and what is left goes to the drain below. The group was
+When it did, the owner cancels `ExitRead::end`: `read_at_exit` then reads no line past the
+minimum (the uncounted read stops at the minimum anyway), and what is left goes to the drain
+below. The group was
 already ended at the exit, so nothing is killed.
 
 A line ends only at a newline: a part EOF ends is logged and redacted but not honored

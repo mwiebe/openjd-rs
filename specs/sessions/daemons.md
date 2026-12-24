@@ -120,8 +120,9 @@ redirect its output (`exec > daemon.log`) and go on running, and one that exits 
 holds its output open has exited; when one exits, the rest of its process group (on Windows,
 its process tree) is killed first (Template Schemas §4.6 item 4 case 5). The run returns at the
 exit: what the pipe gives at once is then read as the instance's own output (case 2;
-`read_at_exit`: the reader's buffer and at least the first 65,536 bytes of the pipe's, unless
-`onDaemonRun`'s timeout ends the read (rule 2 below), lines ending only at a newline, see [subprocess.md](subprocess.md#daemon-processes-daemon_process)),
+`read_at_exit`: the reader's buffer and at least the first 65,536 bytes of the pipe's, no
+more once `onDaemonRun`'s timeout has come due during the read (rule 2 below), lines ending
+only at a newline, see [subprocess.md](subprocess.md#daemon-processes-daemon_process)),
 and what a child writes later goes to a drain task
 (`SubprocessConfig::after_exit_drain`) that, for at most 1 s, logs and redacts each line and
 honors nothing but `openjd_redacted_env`. The reader sends its owner, on one ordered channel,
@@ -191,37 +192,37 @@ The rules:
    with its exit: `Event::ReadySignal`), so the decision does not depend on when the runtime
    read the line (Template Schemas §4.6 item 4). `onDaemonRun`'s own timeout stays in force
    during the read of the instance's own output at its exit, and one that comes due then ends
-   the read (Template Schemas §4.6 item 4). The owner decides by instants, not by the order in
-   which its wait hands it events: the timer's `Raw::RunTimeout` carries its deadline, and
-   `run_timeout_applies` passes `Event::RunTimeout` to the core only while the instance runs,
-   or when the deadline came after the runtime learned of the exit (the first of the step that
-   took it, `exit_learned_at`, and the reader's collecting it, `ExitRead::collected_at`) and no
-   later than the end of `read_at_exit` (`ExitRead::over_at`); a timer that came due before or
-   after is `Event::Nothing`. The core takes such a timeout, after the exit and before the
-   reader ended, by setting `timed_out_at_exit` and asking for `Act::EndExitRead`, which
-   cancels `ExitRead::end`, so `read_at_exit` reads no further line and the rest goes to the
-   drain. When the exit was an unasked-for failure, that failure is then a timeout's:
-   relaunched in place, never re-entered, with the timeout as the reason unless an
-   `openjd_fail` gives one. After an exit that is not a failure, or that ends a failure already
-   decided, the timeout only ends the read. On the cross-user path, which records no process
-   id, the exit is learned at the reader's end, after the helper's own read, so the timeout
-   never applies there once the instance has exited. A probe's success counts too when its
-   result is waiting at the step that stops probing, such as the exit or an `openjd_fail` taken
-   in the same poll (the owner polls the reader's channel before the probe): `Act::StopProbing`
-   polls the probe once before it drops it, outside the task's cooperative budget
-   (`take_ready_probe`, which the look at the probe before a deadline uses too), and the owner
-   takes a result that is ready in a step of its own right after, through the same translation
-   as any probe result, so a success is a ready signal. Polling a probe the owner holds only
-   reads a result (`owner_probe`): a `TCP_CONNECT` probe runs on a task of its own, aborted
-   when the probe is dropped, and a `COMMAND` probe's invocation runs on the check driver, so
-   the look neither starts a probe that was never polled nor moves one on to its next port. A
-   probe whose result has not reached the owner by then is dropped, including one whose
-   `onDaemonHealthCheck` process has exited but whose driver has not yet sent the result.
-   Probing stops when the owner decides a failure (rule F), takes the exit, or begins to stop
-   the daemon. Template Schemas §4.6 item 4 also counts a probe's success while the runtime
-   cancels an instance; the owner stops probing when it cancels an instance for a failure, so
-   it never has such a success, a difference from item 4 that RFC 0014's Prototype section
-   states.
+   the reading past case 2's minimum and may give the failure its reason, as lifecycle
+   constraint 10 has it for `onRun` (Template Schemas §4.6 item 4). The owner decides by
+   instants, not by the order in which its wait hands it events: the timer's `Raw::RunTimeout`
+   carries its deadline, and `run_timeout_applies` passes `Event::RunTimeout` to the core only
+   while the instance runs, or when the deadline came after the runtime learned of the exit
+   (the first of the step that took it, `exit_learned_at`, and the reader's collecting it,
+   `ExitRead::collected_at`) and no later than the end of `read_at_exit` (`ExitRead::over_at`);
+   a timer that came due before or after is `Event::Nothing`. The core takes such a timeout,
+   after the exit and before the reader ended, by setting `timed_out_at_exit` and asking for
+   `Act::EndExitRead`, which cancels `ExitRead::end`, so `read_at_exit` reads no line past the
+   minimum and the rest goes to the drain. The timeout is no second failure and decides
+   nothing: when the exit was an unasked-for failure it is the reason unless an `openjd_fail`
+   gives one, and the re-entry is decided as for any exit. On the cross-user path, which
+   records no process id, the exit is learned at the reader's end, after the helper's own read,
+   so the timeout never applies there once the instance has exited. A probe's success counts
+   too when its result is waiting at the step that stops probing, such as the exit or an
+   `openjd_fail` taken in the same poll (the owner polls the reader's channel before the
+   probe): `Act::StopProbing` polls the probe once before it drops it, outside the task's
+   cooperative budget (`take_ready_probe`, which the look at the probe before a deadline uses
+   too), and the owner takes a result that is ready in a step of its own right after, through
+   the same translation as any probe result, so a success is a ready signal. Polling a probe
+   the owner holds only reads a result (`owner_probe`): a `TCP_CONNECT` probe runs on a task of
+   its own, aborted when the probe is dropped, and a `COMMAND` probe's invocation runs on the
+   check driver, so the look neither starts a probe that was never polled nor moves one on to
+   its next port. A probe whose result has not reached the owner by then is dropped, including
+   one whose `onDaemonHealthCheck` process has exited but whose driver has not yet sent the
+   result. Probing stops when the owner decides a failure (rule F), takes the exit, or begins
+   to stop the daemon. Template Schemas §4.6 item 4 also counts a probe's success while the
+   runtime cancels an instance; the owner stops probing when it cancels an instance for a
+   failure, so it never has such a success, a difference from item 4 that RFC 0014's Prototype
+   section states.
 3. **Failure rule F**, for a failure decided while the instance runs (`openjd_fail`, the
    readiness timeout, `onDaemonRun`'s own timeout, UNHEALTHY): record the cause, cancel the
    instance with its cancelation method, stop probing; with no restarts left `Failed`, else a
