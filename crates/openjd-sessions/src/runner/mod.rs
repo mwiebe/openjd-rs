@@ -163,9 +163,9 @@ pub(crate) struct ScriptRunnerBase {
     /// See `SubprocessConfig::after_exit_drain`; `None` except for a
     /// daemon's actions (RFC 0014).
     pub after_exit_drain: Option<crate::subprocess::DrainSlot>,
-    /// See `SubprocessConfig::exit_read_end`; `None` except for a daemon's
+    /// See `SubprocessConfig::exit_read`; `None` except for a daemon's
     /// `onDaemonRun` (RFC 0014).
-    pub exit_read_end: Option<CancellationToken>,
+    pub exit_read: Option<Arc<crate::subprocess::ExitRead>>,
 }
 
 impl ScriptRunnerBase {
@@ -200,7 +200,7 @@ impl ScriptRunnerBase {
             pid_slot: None,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         }
     }
 
@@ -266,7 +266,7 @@ impl ScriptRunnerBase {
             end_at_exit: self.end_at_exit,
             daemon_process: self.daemon_process,
             after_exit_drain: self.after_exit_drain.clone(),
-            exit_read_end: self.exit_read_end.clone(),
+            exit_read: self.exit_read.clone(),
         };
         let mut filter = ActionFilter::new(
             &self.session_id,

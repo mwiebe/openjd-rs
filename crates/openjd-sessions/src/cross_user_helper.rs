@@ -1796,7 +1796,7 @@ mod run_via_helper_gate_tests {
                 end_at_exit: false,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             },
             path,
             _tmp: tmp,
@@ -2968,7 +2968,7 @@ mod torn_line_after_cancel_tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3135,7 +3135,7 @@ mod torn_line_after_cancel_tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
         let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3520,7 +3520,7 @@ mod real_helper_group_kill_tests {
                 write_cancel_info: true,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

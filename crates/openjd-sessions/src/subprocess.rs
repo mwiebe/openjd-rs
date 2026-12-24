@@ -243,7 +243,7 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
 /// a flood of short lines costs before the run returns without stopping
 /// short of the minimum. A part left after the last newline at EOF stays in
 /// `line` and is not handed to `emit`: it is not the instance's own output
-/// (case 2). Once `end` is canceled ([`SubprocessConfig::exit_read_end`]:
+/// (case 2). Once `end` is canceled ([`ExitRead::end`]:
 /// `onDaemonRun`'s timeout came due during the read) it reads no further
 /// line, the minimum included, and the rest is left to the drain, as after
 /// a pause. Returns whether the output closed (EOF or a read error).
@@ -532,16 +532,29 @@ pub struct SubprocessConfig {
     /// it before it runs the action again, so the runs' lines do not
     /// interleave.
     pub after_exit_drain: Option<DrainSlot>,
-    /// With `daemon_process`, for a daemon's `onDaemonRun`: canceled by the
-    /// daemon's owner when `onDaemonRun`'s own `timeout`, which the owner
-    /// enforces, comes due after the owner has learned of the exit and
-    /// before this run has returned. It ends the read of the instance's own
-    /// output at the exit (Template Schemas §4.6 item 4: the timeout stays
-    /// in force during that read, and one that comes due then ends it):
+    /// With `daemon_process`, for a daemon's `onDaemonRun`: the read of the
+    /// instance's own output at its exit, which the run and the daemon's
+    /// owner share (see [`ExitRead`]).
+    pub exit_read: Option<std::sync::Arc<ExitRead>>,
+}
+
+/// The read of a daemon's own output at its exit (Template Schemas §4.6
+/// item 4 cases 1 and 2), as [`run_subprocess`] and the daemon's owner see
+/// it. `onDaemonRun`'s `timeout`, which the owner enforces, stays in force
+/// during that read, and one that comes due then ends it; the owner tells
+/// whether its timer came due during the read by these instants, not by the
+/// order in which it takes events.
+#[derive(Debug, Default)]
+pub(crate) struct ExitRead {
+    /// Canceled by the owner when the timeout came due during the read:
     /// `read_at_exit` reads no further line, and what is left goes to the
     /// drain task, which honors nothing. The group was already ended at the
     /// exit (case 5), so nothing is killed.
-    pub exit_read_end: Option<CancellationToken>,
+    pub(crate) end: CancellationToken,
+    /// When the run collected the process's exit, which begins the read.
+    pub(crate) collected_at: std::sync::OnceLock<tokio::time::Instant>,
+    /// When `read_at_exit` returned: the read is over.
+    pub(crate) over_at: std::sync::OnceLock<tokio::time::Instant>,
 }
 
 /// With [`SubprocessConfig::end_at_exit`], the read after the process has
@@ -1675,7 +1688,14 @@ pub async fn run_subprocess(
                                 let mut emit = |line: &mut BoundedLine| {
                                     emit_line(line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                                 };
-                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, config.exit_read_end.as_ref(), &mut emit).await;
+                                let exit_read = config.exit_read.as_deref();
+                                if let Some(r) = exit_read {
+                                    let _ = r.collected_at.set(tokio::time::Instant::now());
+                                }
+                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, exit_read.map(|r| &r.end), &mut emit).await;
+                                if let Some(r) = exit_read {
+                                    let _ = r.over_at.set(tokio::time::Instant::now());
+                                }
                                 if stdout_done && pending_line.is_started() {
                                     // A part after the last newline at EOF is not the
                                     // instance's own output (case 2): logged, and
@@ -2616,7 +2636,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         let t = token.clone();
@@ -2683,7 +2703,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         let t = token.clone();
@@ -2744,7 +2764,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         let t = token.clone();
@@ -2798,7 +2818,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         let t = token.clone();
@@ -3057,7 +3077,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         })
     }
 
@@ -3191,7 +3211,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
         let cancel_task = cancel_at.map(|cancel_at| {
             let t = token.clone();
@@ -3728,7 +3748,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         })
         .0
     }
@@ -3830,7 +3850,7 @@ mod tests {
                     write_cancel_info: true,
                     daemon_process: false,
                     after_exit_drain: None,
-                    exit_read_end: None,
+                    exit_read: None,
                 };
                 run_subprocess(config, &mut filter, "test", msg_tx, token)
                     .await
@@ -3986,7 +4006,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         })
         .0;
         let elapsed = started.elapsed();
@@ -4039,7 +4059,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         })
         .0;
         let elapsed = started.elapsed();
@@ -4111,11 +4131,92 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         })
         .0;
         READ_COLLECTED_AS_EXITED.with(|c| c.set(false));
         assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
+    }
+
+    /// A daemon's exit read through `run_subprocess`, with an `openjd_fail`
+    /// line waiting at the exit (the runtime blocked across the exit): with
+    /// the read's end already canceled ([`ExitRead::end`], as the owner does
+    /// when `onDaemonRun`'s timeout came due during the read), no line is
+    /// the instance's own output, so the line is not honored and the run
+    /// keeps the exit's state; without it the line is honored. Either way
+    /// the run stamps when it collected the exit and when the read ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemons_exit_read_reads_no_line_once_its_end_is_canceled() {
+        for canceled in [false, true] {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let exit_read = std::sync::Arc::new(ExitRead::default());
+            if canceled {
+                exit_read.end.cancel();
+            }
+            let r = rt.block_on(async {
+                let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+                let mut filter = ActionFilter::new("test", true, false);
+                let drain = DrainSlot::default();
+                let blocker = tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    // The process writes its line and exits while the
+                    // runtime is blocked, so the exit branch reads it.
+                    std::thread::sleep(Duration::from_millis(1000));
+                });
+                let config = SubprocessConfig {
+                    args: vec![
+                        "sh".into(),
+                        "-c".into(),
+                        "sleep 0.3; echo 'openjd_fail: at the exit'; exit 0".into(),
+                    ],
+                    env_vars: HashMap::new(),
+                    working_dir: None,
+                    timeout: None,
+                    user: None,
+                    cancel_method: CancelMethod::Terminate,
+                    cancel_request_rx: None,
+                    debug_collect_stdout: true,
+                    write_cancel_info: false,
+                    pid_slot: None,
+                    timeout_disarm: None,
+                    end_at_exit: false,
+                    daemon_process: true,
+                    after_exit_drain: Some(drain.clone()),
+                    exit_read: Some(exit_read.clone()),
+                };
+                let r = run_subprocess(
+                    config,
+                    &mut filter,
+                    "test",
+                    msg_tx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+                blocker.await.unwrap();
+                let handle = drain.lock().unwrap().take();
+                if let Some(handle) = handle {
+                    handle.await.unwrap();
+                }
+                r
+            });
+            let expected = if canceled {
+                ActionState::Success
+            } else {
+                ActionState::Failed
+            };
+            assert_eq!(r.state, expected, "canceled {canceled}");
+            assert_eq!(r.stdout.is_empty(), canceled, "{:?}", r.stdout);
+            let (collected, over) = (exit_read.collected_at.get(), exit_read.over_at.get());
+            assert!(
+                collected.is_some_and(|c| over.is_some_and(|o| c <= o)),
+                "{collected:?} {over:?}"
+            );
+        }
     }
 
     /// A daemon's part after its last newline, with the exit and the EOF
@@ -4162,7 +4263,7 @@ mod tests {
                 end_at_exit: false,
                 daemon_process: true,
                 after_exit_drain: Some(drain.clone()),
-                exit_read_end: None,
+                exit_read: None,
             };
             let r = run_subprocess(
                 config,
@@ -4226,7 +4327,7 @@ mod tests {
                 write_cancel_info: true,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -4269,7 +4370,7 @@ mod tests {
                 write_cancel_info: true,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             let started = std::time::Instant::now();
             let run = run_subprocess(config, &mut filter, "test", msg_tx, CancellationToken::new());
@@ -4308,7 +4409,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         })
         .0;
         assert_eq!(r.exit_code, Some(3));
@@ -4372,7 +4473,7 @@ mod tests {
                 end_at_exit: false,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token).await
         });
@@ -4407,7 +4508,7 @@ mod tests {
                 end_at_exit: false,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token).await
         });
@@ -4453,7 +4554,7 @@ mod tests {
                     write_cancel_info: true,
                     daemon_process: false,
                     after_exit_drain: None,
-                    exit_read_end: None,
+                    exit_read: None,
                 };
                 run_subprocess(
                     config,
@@ -4499,7 +4600,7 @@ mod tests {
                 end_at_exit: false,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -4543,7 +4644,7 @@ mod tests {
                 end_at_exit: false,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             let r = run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -4582,7 +4683,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         });
         assert_eq!(r.state, ActionState::Success);
         assert!(r.stdout.contains("test_value_42"), "stdout: {}", r.stdout);
@@ -4614,7 +4715,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         });
         assert_eq!(r.state, ActionState::Success);
         assert!(r.stdout.contains("VAL=UNSET"), "stdout: {}", r.stdout);
@@ -4639,7 +4740,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         });
         assert_eq!(r.state, ActionState::Success);
         // Resolve symlinks for comparison (macOS /tmp -> /private/tmp)
@@ -4777,7 +4878,7 @@ mod tests {
                 end_at_exit: false,
                 daemon_process: false,
                 after_exit_drain: None,
-                exit_read_end: None,
+                exit_read: None,
             };
             run_subprocess(config, &mut filter, "test", msg_tx, token)
                 .await
@@ -5104,7 +5205,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         });
         assert_eq!(r.state, ActionState::Timeout);
         assert_eq!(r.stdout, "partial\n");
@@ -5456,7 +5557,7 @@ mod tests {
             end_at_exit: false,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         // Cancel from OS thread — simulates the pyo3 binding's cancel path
@@ -5511,7 +5612,7 @@ mod tests {
             write_cancel_info: true,
             daemon_process: false,
             after_exit_drain: None,
-            exit_read_end: None,
+            exit_read: None,
         };
 
         // A ticker that wakes every 10 ms for 2 s, records the longest gap
