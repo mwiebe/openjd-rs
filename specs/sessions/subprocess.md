@@ -614,6 +614,12 @@ takes at least its newline:
   (5 s), the bounds of a Service's `onRun` after its exit, which case 2 allows past the
   minimum; it stops at the first newline past the minimum.
 
+The daemon's owner may end the read early: once it cancels `SubprocessConfig::exit_read_end`,
+because `onDaemonRun`'s own timeout, which the owner enforces, came due during the read
+([daemons.md](daemons.md#the-state-machine) rule 2), `read_at_exit` reads no further line on
+either path, the minimum included, and what is left goes to the drain below. The group was
+already ended at the exit, so nothing is killed.
+
 A line ends only at a newline: a part EOF ends is logged and redacted but not honored
 (`log_line_unhonored`), whether EOF is read at the exit or before it is seen
 (`an_openjd_fail_without_a_newline_before_the_exit_is_not_honored`). If a child still holds

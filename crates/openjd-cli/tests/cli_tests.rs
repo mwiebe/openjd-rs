@@ -14870,6 +14870,60 @@ steps:
         );
     }
 
+    /// Template Schemas §4.6 item 4 keeps `onDaemonRun`'s `timeout` in force
+    /// only until the read of the instance's own output at its exit is
+    /// over. A daemon with ports and a 30 s `timeout` whose first instance
+    /// exits at once before READY is re-entered: the timeout still pending
+    /// when that read ends changes nothing, and onEnter runs twice. One whose
+    /// first instance runs past a 1 s `timeout` before READY is relaunched in
+    /// place, for the timeout: onEnter runs once. A timeout that comes due
+    /// during the read itself is pinned by the owner's unit tests
+    /// (`daemon::tests::a_timeout_during_the_read_at_the_exit_is_a_relaunch_in_place`):
+    /// on POSIX that read completes within one poll of the runtime, so no
+    /// run of the CLI can place a timeout inside it.
+    #[test]
+    fn a_daemon_timeout_is_a_relaunch_in_place_and_a_pending_one_leaves_an_exit_alone() {
+        for (timeout, first, enters) in
+            [("30", "raise SystemExit(3)", 2), ("1", "time.sleep(5)", 1)]
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let template = dir.path().join("daemon.yaml");
+            std::fs::write(
+                &template,
+                format!(
+                    r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+steps:
+- name: S
+  stepEnvironments:
+  - name: Server
+    ports:
+    - name: main
+    healthCheck: {{ type: STDOUT, readinessTimeoutSeconds: 60 }}
+    restartPolicy: {{ maxRestarts: 1 }}
+    script:
+      actions:
+        onEnter: {{ command: python, args: ["-c", "open('enters.txt', 'a').write('x\\n')"] }}
+        onDaemonRun:
+          command: python
+          args: ["-c", "import os,time\nopen('launches.txt', 'a').write('x\\n')\nif len(open('launches.txt').read().split()) == 1:\n    {first}\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"]
+          timeout: {timeout}
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "print('ENTERS', len(open('enters.txt').read().split()), 'LAUNCHES', len(open('launches.txt').read().split()))"] }} }} }}
+"#
+                ),
+            )
+            .unwrap();
+            let (code, stdout, stderr) = run_cli(&["run", template.to_str().unwrap()]);
+            let combined = format!("{stdout}\n{stderr}");
+            assert_eq!(code, 0, "{combined}");
+            assert!(
+                combined.contains(&format!("ENTERS {enters} LAUNCHES 2")),
+                "{combined}"
+            );
+        }
+    }
+
     /// The FAILED daemon is named even when the Task it canceled printed an
     /// `openjd_fail` of its own; and a Task's message that only looks like
     /// a daemon failure, with no daemon, is not reported as one.
