@@ -335,7 +335,8 @@ Service sets is ever propagated to the entities in its scope: the `Session`'s
 own `created_env_vars` are untouched by Service actions. The check's
 `openjd_fail` does not even affect the check's own result: its result is its
 exit status (rule 2), so an invocation that prints `openjd_fail` and exits 0
-is READY. Under wrapping, the action name in these lines is the hook's
+is READY, unless its `timeout` came due before the drain after its exit ended,
+which is a failed probe. Under wrapping, the action name in these lines is the hook's
 (`onWrapServiceRun`, …).
 
 ## `launch()` — the background `onRun` driver
@@ -1015,7 +1016,9 @@ not a failure, as for UNHEALTHY.
   process is terminated and the probe fails (`onHealthCheck exceeded its
   timeout`); any exit status other than 0 (`onHealthCheck exit code: 1`) or
   a command that cannot be run (`onHealthCheck failed to run: …`) fails the
-  probe; exit status 0 succeeds regardless of the output (rule 2). No single
+  probe; exit status 0 succeeds regardless of the output (rule 2), unless the
+  timeout comes due during the drain after the exit, which fails the probe
+  as a timeout (Template Schemas §5). No single
   failure is a Service failure. The ready deadline is the `onRun` driver's,
   not the check driver's.
 

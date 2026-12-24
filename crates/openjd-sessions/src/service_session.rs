@@ -3084,7 +3084,9 @@ async fn drive_health_check(
     let mut redacted_values = Vec::new();
     let mut invocation: u32 = 0;
     // Template Schemas §9.4 COMMAND: an invocation's result is its
-    // process's exit, whoever still holds its output.
+    // process's exit, whoever still holds its output, unless its timeout
+    // comes due before the drain after the exit ends (§5): then it timed
+    // out, a failed probe.
     runner.end_at_exit = true;
 
     loop {
@@ -3193,7 +3195,8 @@ async fn drive_health_check(
             Ok(r) if r.state != ActionState::Canceled && r.exit_code == Some(0) => {
                 // Its result is its exit status (rule 2): exit 0 is a
                 // successful probe even if the output carried an
-                // openjd_fail line.
+                // openjd_fail line. One that timed out during the drain
+                // after its exit is a Timeout, above.
                 ProbeResult::Ok
             }
             Ok(r) => {

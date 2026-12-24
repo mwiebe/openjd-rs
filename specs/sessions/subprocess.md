@@ -382,7 +382,9 @@ Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
    `a_timeout_during_the_drain_ends_it_after_the_kill_drain`). The same-poll check of rule 1 applies
    only while the exit is not yet collected (`exit_is_due_with`), because on Windows
    `process_surely_exited` still reads the collected process as exited
-   (`an_exit_is_due_with_a_cancel_or_timeout_only_before_it_is_collected`). In the biased order the
+   (`an_exit_is_due_with_a_cancel_or_timeout_only_before_it_is_collected`; on POSIX,
+   `a_timeout_during_the_drain_is_a_timeout_where_a_collected_process_reads_as_exited` makes the
+   loop read it so, through `surely_exited_in_poll`). In the biased order the
    timeout is polled before the drain's two ends, so a timeout due in the poll in which the drain
    would end is acted on;
 4. when the process exited on its own (no cancel was requested before it exited), what is left
@@ -390,7 +392,8 @@ Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
    `killpg(SIGKILL)` on POSIX, the tree kill on Windows with the root identity pinned at spawn.
    When it exited after a cancel, the cancelation method's own handling of the group applies
    (the scheduled terminate of `NotifyThenTerminate`, or the immediate one of `Terminate`), so a
-   descendant gets the grace the method gives.
+   descendant gets the grace the method gives. After a timeout during the drain, rule 3's kill of
+   the group at the timeout takes the place of this terminate.
 
 A cross-user action runs through the helper, which leaves the child's process group running
 after an exit it was not asked to stop, and whose exit `run_via_helper` learns only from the

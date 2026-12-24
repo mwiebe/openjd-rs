@@ -267,6 +267,19 @@ fn exit_is_due_with(end_at_exit: bool, exit_collected: bool, surely_exited: bool
     end_at_exit && !exit_collected && surely_exited
 }
 
+/// [`process_surely_exited`] as the read loop's cancel and timeout branches
+/// call it. In this crate's tests, `tests::READ_COLLECTED_AS_EXITED` makes it
+/// read a collected process as exited, as Windows does, so a POSIX test can
+/// reach the branch [`exit_is_due_with`] guards for Windows.
+fn surely_exited_in_poll(pid: i32, exit_collected: bool) -> bool {
+    #[cfg(test)]
+    if exit_collected && tests::READ_COLLECTED_AS_EXITED.with(std::cell::Cell::get) {
+        return true;
+    }
+    let _ = exit_collected;
+    process_surely_exited(pid)
+}
+
 /// Configuration for running a subprocess.
 pub struct SubprocessConfig {
     pub args: Vec<String>,
@@ -1110,7 +1123,7 @@ pub async fn run_subprocess(
                     if exit_is_due_with(
                         config.end_at_exit,
                         command_exit_status.is_some(),
-                        process_surely_exited(pid),
+                        surely_exited_in_poll(pid, command_exit_status.is_some()),
                     ) {
                         exited_at_end = true;
                         continue;
@@ -1165,7 +1178,7 @@ pub async fn run_subprocess(
                     if exit_is_due_with(
                         config.end_at_exit,
                         command_exit_status.is_some(),
-                        process_surely_exited(pid),
+                        surely_exited_in_poll(pid, command_exit_status.is_some()),
                     ) {
                         exited_at_end = true;
                         timeout_due_at_exit = true;
@@ -1416,6 +1429,14 @@ pub(crate) fn process_line(
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    thread_local! {
+        /// See [`surely_exited_in_poll`]: `true` makes the read loop's
+        /// cancel and timeout branches read a collected process as exited,
+        /// as `process_surely_exited` does on Windows.
+        pub(super) static READ_COLLECTED_AS_EXITED: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
 
     /// A malformed `openjd_unset_env` cancels the action; its parse error
     /// must not reach the session as an `UnsetEnv` of a variable named after
@@ -2778,8 +2799,8 @@ mod tests {
     /// With `end_at_exit`, a timeout that comes due during the drain after
     /// the exit is acted on (Template Schemas §5, openjd-specifications
     /// #244: the Action's timeout continues to apply during the drain): the
-    /// process exits 0 at once while a descendant floods the output, the
-    /// 1 s timeout comes due while the drain reads it, and the drain ends
+    /// process exits 0 0.3 s in while three descendants flood the output, the
+    /// 2 s timeout comes due while the drain reads it, and the drain ends
     /// then, well before its 5 s bound, as a Timeout with the exit's code.
     #[cfg(unix)]
     #[test]
@@ -2791,17 +2812,19 @@ mod tests {
             args: vec![
                 "sh".into(),
                 "-c".into(),
-                // `yes` floods the output; `sleep`, silent, is in the group
-                // too, so only the group kill ends it (`yes` would also end
-                // on SIGPIPE once the read stops).
+                // The three `yes` flood the output (the pause lets them fill
+                // the pipe, so the drain does not go idle under load);
+                // `sleep`, silent, is in the group too, so only the group
+                // kill ends it (`yes` would also end on SIGPIPE once the
+                // read stops).
                 format!(
-                    "yes & sleep 30 & echo $! > '{}'; sleep 0.2; exit 0",
+                    "yes & yes & yes & sleep 30 & echo $! > '{}'; sleep 0.3; exit 0",
                     pid_file.display()
                 ),
             ],
             env_vars: HashMap::new(),
             working_dir: None,
-            timeout: Some(Duration::from_secs(1)),
+            timeout: Some(Duration::from_secs(2)),
             user: None,
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
@@ -2820,16 +2843,17 @@ mod tests {
         // The group is terminated, as on any timeout.
         assert!(gone_or_killed(pid), "silent descendant {pid}");
         assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
-        assert!(elapsed >= Duration::from_secs(1), "took {elapsed:?}");
+        assert!(elapsed >= Duration::from_secs(2), "took {elapsed:?}");
         assert!(elapsed < STDOUT_GRACE_TIME, "took {elapsed:?}");
     }
 
     /// With `end_at_exit`, a timeout during the drain after the exit ends
     /// the drain within `STDOUT_DRAIN_AFTER_KILL` of the timeout, even when
     /// the descendant that floods the output is outside the process group,
-    /// so the group kill does not stop the flood: here the 1 s timeout comes
-    /// due during the drain, and the run returns about 2 s in, not at the
-    /// drain's 5 s bound.
+    /// so the group kill does not stop the flood: here the 2 s timeout comes
+    /// due during the drain (the exit is 0.3 s in; the margin keeps it
+    /// first on a loaded host), and the run returns about 3 s in, not at the
+    /// drain's 5 s bound, about 5.3 s in.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_timeout_during_the_drain_ends_it_after_the_kill_drain() {
@@ -2840,14 +2864,16 @@ mod tests {
             args: vec![
                 "sh".into(),
                 "-c".into(),
+                // Two floods, and a pause for them to fill the pipe before
+                // the exit, so the drain does not go idle under load.
                 format!(
-                    "setsid yes & echo $! > '{}'; sleep 0.2; exit 0",
-                    pid_file.display()
+                    "setsid yes & echo $! > '{p}'; setsid yes & echo $! >> '{p}'; setsid yes & echo $! >> '{p}'; sleep 0.3; exit 0",
+                    p = pid_file.display()
                 ),
             ],
             env_vars: HashMap::new(),
             working_dir: None,
-            timeout: Some(Duration::from_secs(1)),
+            timeout: Some(Duration::from_secs(2)),
             user: None,
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
@@ -2858,16 +2884,14 @@ mod tests {
         })
         .0;
         let elapsed = started.elapsed();
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        // Outside the group, it ends on SIGPIPE once the read stops.
-        gone_or_killed(pid);
+        // Outside the group, they end on SIGPIPE once the read stops.
+        for pid in std::fs::read_to_string(&pid_file).unwrap().lines() {
+            gone_or_killed(pid.trim().parse().unwrap());
+        }
         assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
         assert!(
-            elapsed < Duration::from_secs(1) + STDOUT_DRAIN_AFTER_KILL + Duration::from_secs(2),
+            elapsed
+                < Duration::from_secs(2) + STDOUT_DRAIN_AFTER_KILL + Duration::from_millis(1500),
             "took {elapsed:?}"
         );
     }
@@ -2896,6 +2920,37 @@ mod tests {
                 "{end_at_exit} {exit_collected} {surely_exited}"
             );
         }
+    }
+
+    /// A timeout during the drain is still a Timeout when the read loop reads
+    /// the collected process as exited, as `process_surely_exited` does on
+    /// Windows (`READ_COLLECTED_AS_EXITED`): the branch takes the exit as
+    /// collected and does not let it win the poll. This runs the Windows
+    /// case of [`exit_is_due_with`]'s call sites on every POSIX host.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_during_the_drain_is_a_timeout_where_a_collected_process_reads_as_exited() {
+        READ_COLLECTED_AS_EXITED.with(|c| c.set(true));
+        let r = run_with_config(SubprocessConfig {
+            args: vec![
+                "sh".into(),
+                "-c".into(),
+                "yes & yes & yes & sleep 0.3; exit 0".into(),
+            ],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: Some(Duration::from_secs(2)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: true,
+        })
+        .0;
+        READ_COLLECTED_AS_EXITED.with(|c| c.set(false));
+        assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
     }
 
     /// With `end_at_exit`, a cancel that comes once the process has exited

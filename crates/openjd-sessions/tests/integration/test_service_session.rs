@@ -2946,8 +2946,9 @@ async fn command_readiness_invocation_timeout_counts_as_not_ready() {
 
 /// Template Schemas §5 and §9.4 `COMMAND`: an invocation's timeout
 /// continues to apply during the drain after its process exits. The first
-/// invocation exits 0 at once while a descendant floods its output, so the
-/// drain is still reading when its 1 s timeout comes due: a failed probe, and
+/// invocation exits 0 0.3 s in while three descendants flood its output (the
+/// pause lets them fill the pipe, so the drain does not go idle), so the
+/// drain is still reading when its 2 s timeout comes due: a failed probe, and
 /// the second invocation, which exits 0 with nothing holding its output,
 /// makes the Service READY. Were the timeout not applied during the drain,
 /// the first invocation's exit 0 would be a successful probe once the drain
@@ -2963,9 +2964,9 @@ async fn a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe(
         .on_health_check(sh_timeout(
             &format!(
                 "n=$(cat {c} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {c}; \
-                 if [ $n -eq 1 ]; then yes & fi; exit 0"
+                 if [ $n -eq 1 ]; then yes & yes & yes & sleep 0.3; fi; exit 0"
             ),
-            1,
+            2,
         ))
         .build();
     let mut ss = service_session(
