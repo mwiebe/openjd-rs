@@ -473,8 +473,10 @@ What is left running is handled by the rule that applies to how the leader exite
 
 A cancel that comes after the process has exited is not acted on: the action has already exited,
 and the drain returns within its bound. A timeout that comes due during the drain is acted on
-(above): for `onRun`, the instance fails either way, since its process has exited, and only the
-failure's reason (`timed out` rather than the exit code) differs; for a `COMMAND` invocation, the
+(above): for `onRun`, the instance fails either way, since its process has exited: the run's state
+is Timeout rather than the exit's own, it keeps the exit code, and `openjd run` still reports the
+failure with that code (`describe_exit`; How Jobs Are Run lifecycle constraint 10 allows the timeout
+to be the recorded reason, and does not require it); for a `COMMAND` invocation, the
 probe fails (`onHealthCheck exceeded its timeout`) though the process exited 0
 (`a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe`).
 

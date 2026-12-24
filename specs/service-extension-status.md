@@ -371,13 +371,16 @@ these. The implementation's choice and where it is recorded:
   action, with `end_at_exit` too (`specs/sessions/subprocess.md`, Invariant X): a timeout that
   comes due after the exit and before the drain ends terminates the process group and ends the
   drain, and the action is a Timeout. For `onRun` both outcomes are instance failures (an
-  instance fails at most once), so only the failure's reason changes. For a `COMMAND` probe, an
+  instance fails at most once): the run's state is Timeout and keeps the exit code, which
+  `openjd run` still gives as the failure's reason. For a `COMMAND` probe, an
   invocation whose drain runs past its timeout is a failed probe though it exited 0. The exit
   still wins a timeout due in the poll that sees it, and a cancel after the exit is still not
   acted on (§5 says nothing of a cancel during the drain). Tests
   `subprocess::tests::a_timeout_during_the_drain_after_the_exit_is_a_timeout_under_section_5`
   and `a_command_invocation_whose_drain_runs_past_its_timeout_fails_the_probe`. RFC 0009,
-  How Jobs Are Run lifecycle constraint 10 and Template Schemas §9.4 and §9.7 do not say it yet.
+  How Jobs Are Run lifecycle constraint 10 and Template Schemas §9.4 and §9.7.1 say the same: the
+  exit deciding a timeout or cancel due before the exit is learned is the one place a Service
+  departs from §5.
 - **Q9 — `repr_sh` / `repr_py` of `WrappedService.Ports`. Resolved**
   — `repr_sh` gains `int` and `list[int]` signatures under SERVICE (Expression Language
   §2.2.6); implemented (E6).

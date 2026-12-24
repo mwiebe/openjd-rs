@@ -259,18 +259,24 @@ fn terminate_rest_of_group(pid: i32, root_identity: RootIdentity) -> bool {
 /// on because the command's exit is due in the same poll: with
 /// [`SubprocessConfig::end_at_exit`], before the read loop has collected the
 /// exit (`exit_collected`), when the process is known to have exited
-/// (`surely_exited`, [`process_surely_exited`]). Once the exit is collected
-/// the answer is `false` whatever `surely_exited` says, which on Windows still
-/// reads the collected process as exited: a timeout then comes due during the
-/// drain and is acted on (Template Schemas §5).
-fn exit_is_due_with(end_at_exit: bool, exit_collected: bool, surely_exited: bool) -> bool {
-    end_at_exit && !exit_collected && surely_exited
+/// (`surely_exited`, which is called only then: [`surely_exited_in_poll`]).
+/// Once the exit is collected the answer is `false` whatever
+/// `surely_exited` would say, which on Windows still reads the collected
+/// process as exited: a timeout then comes due during the drain and is acted
+/// on (Template Schemas §5).
+fn exit_is_due_with(
+    end_at_exit: bool,
+    exit_collected: bool,
+    surely_exited: impl FnOnce() -> bool,
+) -> bool {
+    end_at_exit && !exit_collected && surely_exited()
 }
 
 /// [`process_surely_exited`] as the read loop's cancel and timeout branches
 /// call it. In this crate's tests, `tests::READ_COLLECTED_AS_EXITED` makes it
 /// read a collected process as exited, as Windows does, so a POSIX test can
-/// reach the branch [`exit_is_due_with`] guards for Windows.
+/// reach the case [`exit_is_due_with`] guards for Windows. Test-only, the
+/// hook has no effect on a build without `cfg(test)`.
 fn surely_exited_in_poll(pid: i32, exit_collected: bool) -> bool {
     #[cfg(test)]
     if exit_collected && tests::READ_COLLECTED_AS_EXITED.with(std::cell::Cell::get) {
@@ -1123,7 +1129,7 @@ pub async fn run_subprocess(
                     if exit_is_due_with(
                         config.end_at_exit,
                         command_exit_status.is_some(),
-                        surely_exited_in_poll(pid, command_exit_status.is_some()),
+                        || surely_exited_in_poll(pid, command_exit_status.is_some()),
                     ) {
                         exited_at_end = true;
                         continue;
@@ -1178,7 +1184,7 @@ pub async fn run_subprocess(
                     if exit_is_due_with(
                         config.end_at_exit,
                         command_exit_status.is_some(),
-                        surely_exited_in_poll(pid, command_exit_status.is_some()),
+                        || surely_exited_in_poll(pid, command_exit_status.is_some()),
                     ) {
                         exited_at_end = true;
                         timeout_due_at_exit = true;
@@ -2849,7 +2855,7 @@ mod tests {
 
     /// With `end_at_exit`, a timeout during the drain after the exit ends
     /// the drain within `STDOUT_DRAIN_AFTER_KILL` of the timeout, even when
-    /// the descendant that floods the output is outside the process group,
+    /// the descendants that flood the output are outside the process group,
     /// so the group kill does not stop the flood: here the 2 s timeout comes
     /// due during the drain (the exit is 0.3 s in; the margin keeps it
     /// first on a loaded host), and the run returns about 3 s in, not at the
@@ -2864,7 +2870,7 @@ mod tests {
             args: vec![
                 "sh".into(),
                 "-c".into(),
-                // Two floods, and a pause for them to fill the pipe before
+                // Three floods, and a pause for them to fill the pipe before
                 // the exit, so the drain does not go idle under load.
                 format!(
                     "setsid yes & echo $! > '{p}'; setsid yes & echo $! >> '{p}'; setsid yes & echo $! >> '{p}'; sleep 0.3; exit 0",
@@ -2915,7 +2921,7 @@ mod tests {
             (false, true, false, false),
         ] {
             assert_eq!(
-                exit_is_due_with(end_at_exit, exit_collected, surely_exited),
+                exit_is_due_with(end_at_exit, exit_collected, || surely_exited),
                 expected,
                 "{end_at_exit} {exit_collected} {surely_exited}"
             );
@@ -2926,7 +2932,9 @@ mod tests {
     /// the collected process as exited, as `process_surely_exited` does on
     /// Windows (`READ_COLLECTED_AS_EXITED`): the branch takes the exit as
     /// collected and does not let it win the poll. This runs the Windows
-    /// case of [`exit_is_due_with`]'s call sites on every POSIX host.
+    /// case of [`exit_is_due_with`]'s timeout call site on every POSIX host.
+    /// The cancel call site never sees a collected exit: its branch is off
+    /// once the exit is collected (`exited_at_end`).
     #[cfg(unix)]
     #[test]
     fn a_timeout_during_the_drain_is_a_timeout_where_a_collected_process_reads_as_exited() {
