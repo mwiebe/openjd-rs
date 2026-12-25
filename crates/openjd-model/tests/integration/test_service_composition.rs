@@ -6559,6 +6559,88 @@ services:
     assert_eq!(create(&t, &three).map(|_| ()), Ok(()));
 }
 
+/// A Job Template whose Service `X`'s action `timeout` fails with the
+/// combined Job's `Job.EnvNames` when one Environment is attached, and the
+/// attachments: Environment `A`, then a Service `Idle` whose `timeout`
+/// fails likewise. `step_deps` is added to Step `A`'s
+/// `dependencies`, after `{service: X}`.
+fn failing_timeouts(step_deps: &str) -> (String, [String; 2]) {
+    let t = service_job(
+        "",
+        "    script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 3 }}\"}}}\n",
+        step_deps,
+    )
+    .replace("    script: {actions: {onRun: {command: run}}}\nsteps:", "steps:")
+    .replace(
+        "extensions: [SERVICE, ENV_PARAMS, EXPR]",
+        "extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
+    );
+    let idle = "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+services:
+  - name: Idle
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT}
+    script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 2 }}\"}}}
+";
+    (t, [plain_env("A"), idle.to_string()])
+}
+
+/// The path of `Idle`'s failing `timeout` in [`failing_timeouts`].
+const IDLE_TIMEOUT: &str =
+    "EnvironmentTemplate[1] -> services[0] -> script -> actions -> onRun -> timeout";
+
+/// A Job Template Service and an attached Service whose action `timeout`s
+/// both fail: job creation reports both, the attached Service's though the
+/// Job Template's Service is not instantiated, and
+/// `check_environment_templates` reports the same errors.
+#[test]
+fn job_and_attached_service_timeouts_that_fail_are_reported_alike() {
+    let (t, [a, idle]) = failing_timeouts("");
+    let created = create(&t, &[&a, &idle]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a, &idle]).unwrap_err(), created);
+    assert!(
+        created.contains(IDLE_TIMEOUT)
+            && created
+                .contains("JobTemplate -> services[0] -> script -> actions -> onRun -> timeout"),
+        "{created}"
+    );
+}
+
+/// A Step whose `let` binding fails is not instantiated: job creation still
+/// reports an attached Service's failing `timeout`, as
+/// `check_environment_templates` does.
+#[test]
+fn a_failing_step_let_and_an_attached_service_timeout_are_reported_alike() {
+    let (_, [a, idle]) = failing_timeouts("");
+    let t = one_step("", "    let: [\"x = 1 // (len(Job.EnvNames) - 1)\"]\n");
+    let created = create(&t, &[&a, &idle]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a, &idle]).unwrap_err(), created);
+    assert!(
+        created.contains(IDLE_TIMEOUT) && created.contains("JobTemplate -> steps[0] -> let"),
+        "{created}"
+    );
+}
+
+/// An `externalServices` entry that no attachment matches is reported alone
+/// (Template Schemas §1.2.2 item 2) by both job creation and
+/// `check_environment_templates`, also when a Job Template Service is not
+/// instantiated.
+#[test]
+fn an_unmatched_external_service_is_reported_alone_beside_a_failing_service() {
+    let (t, [a, idle]) = failing_timeouts(", {service: R}");
+    let t = t.replace(
+        "services:\n  - name: X\n",
+        "externalServices:\n  - name: R\n    ports: [{name: main}]\nservices:\n  - name: X\n",
+    );
+    let created = create(&t, &[&a, &idle]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a, &idle]).unwrap_err(), created);
+    assert!(
+        created.contains("'R'") && !created.contains("timeout"),
+        "{created}"
+    );
+}
+
 /// The re-run checks each Step in a template of that Step alone, which
 /// keeps the Job Template's `services` and `externalServices`, so a Step's
 /// reference to an inline or a required Service it lists stays in scope:

@@ -560,8 +560,9 @@ Template's path), in pass 8's order:
    symbols those fields and `<ServiceScript>.let` reference, with the
    `RawParam.*` fallback). A Service that recorded any check failure in
    steps 1, 3, or 4 is returned as `None` instead — its resolved values are
-   incomplete — and, as for a Step whose `let` binding failed, the attachments are not
-   applied and the errors so far are reported. Its template scope (the symbols an
+   incomplete — and, as for a Step whose `let` binding failed, the other entities get only
+   §7.4.1 step 2 and the errors so far are reported, after the `externalServices` are matched
+   and the attached Services instantiated ([Error order](#error-order)). Its template scope (the symbols an
    `environment:` entry's format strings and `enableIf` read) is returned beside it.
 
 `externalServices` is converted field for field into `Job::external_services`.
@@ -1307,8 +1308,13 @@ single-layer rule for one list of layers) is filed under the first of them.
 A stopped Step's (or Service's) errors under steps 5–8 are dropped, so its value, constraint 7, single-layer
 and host-requirement errors appear once its step 1–4 errors are fixed; the other Steps are checked in
 full. A Step-level `let`
-binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
-only the Validation errors and step 2's are reported for them.
+binding that fails leaves its Step uninstantiable, and so does a Job Template Service's check
+failure (`instantiate_service` returns `None`). The other Steps are still instantiated, but
+only the Validation errors and step 2's are reported for them. Before those errors are reported,
+the `externalServices` are matched to the attached Services (§1.2.2 item 2), a failure being
+reported alone, and the attached Services are instantiated (`AttachedServices::new`), so their
+check failures (Validation, under their attachment) and step 2 errors are reported too, as
+`check_environment_templates` reports them.
 
 The errors outside these keys are aborts: each stops job creation at once and is returned alone,
 and the errors filed so far are dropped. The contract the doc comments and
@@ -1877,8 +1883,8 @@ steps 5–7 only once its scope is known not to be empty. Its entries resolve un
 context, and before the Job is created each `enableIf` is what that document's validation knows
 (`KnownInputs::attached_services`).
 
-**Requirement matching** (`services::check_services`, §1.2.2 item 2). After every Step and Job
-Template Service is instantiated, each `externalServices` entry must match exactly one attached
+**Requirement matching** (`services::check_services`, §1.2.2 item 2). After the Steps and Job
+Template Services are instantiated, whether or not each could be, each `externalServices` entry must match exactly one attached
 Service of its name that declares every listed port with the same `protocol`; a failure is
 reported alone, at `JobTemplate -> externalServices[i]`:
 

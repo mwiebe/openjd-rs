@@ -207,9 +207,17 @@ pub fn create_job(
         own_services.push(service);
         states.push(state);
     }
-    // A Step or Service whose `let` binding failed cannot be instantiated,
-    // so the others get only §7.4.1 step 2, and the errors so far are
-    // reported.
+    // Template Schemas §1.2.2 item 2, against the attached Services: a
+    // failure is reported alone.
+    let bindings =
+        services::check_services(job_template.external_services(), attached, &sub.job_path)?;
+    // The attached Services are instantiated whether or not every Step and
+    // Service of the Job Template was, so their check failures are reported
+    // in either case, as `check_environment_templates` reports them.
+    let external = services::AttachedServices::new(&sub, &envs, &mut staged)?;
+    // A Step or Service whose `let` binding or resolved value failed cannot
+    // be instantiated, so the others get only §7.4.1 step 2, and the errors
+    // so far are reported.
     if steps.len() < job_template.steps.len() || own_services.len() < service_count {
         staged.discard_after(Stage::Step2);
         staged.finish(sub.model_name())?;
@@ -217,11 +225,6 @@ pub fn create_job(
             "internal error: a step or Service was skipped without a recorded error".to_string(),
         ));
     }
-    // Template Schemas §1.2.2 item 2, against the attached Services: a
-    // failure is reported alone.
-    let bindings =
-        services::check_services(job_template.external_services(), attached, &sub.job_path)?;
-    let external = services::AttachedServices::new(&sub, &envs, &mut staged)?;
     env_params::report_enable_if_errors(&envs, &mut staged);
     env_params::report_unreachable_attachments(&envs, &states, &mut staged);
     let job = sub.job(steps, own_services);
