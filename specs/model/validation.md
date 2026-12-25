@@ -1787,7 +1787,8 @@ Job Environment, Step Environment and Environment Template `environment`:
   `healthCheck` is required (`must be provided on an Environment whose script defines
   onDaemonRun; a daemon's health check has no default …` at `healthCheck`).
 - **Constraint 3.** `ports` has 1 to 10 elements with distinct names, each an identifier
-  (`'1x' is not a valid port name: …`, `helpers::validate_identifier`). A list over 10 gets only the
+  (`'1x' is not a valid port name: …`, `env_daemon::validate_daemon_port_name`, which job creation
+  also calls for a template edited after decoding). A list over 10 gets only the
   count error, and its elements are not checked one by one, so the errors stay bounded. A `port` key, or a
   `protocol` other than `TCP` or `UDP`, is a decode error.
 - **Constraint 4.** A `TCP_CONNECT` check needs a TCP port (`a TCP_CONNECT health check has no

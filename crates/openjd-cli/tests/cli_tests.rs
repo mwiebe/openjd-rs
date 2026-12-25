@@ -14996,66 +14996,100 @@ steps:
     /// Service's (`is_probe_result` in `main.rs`), and does not print the
     /// daemon runtime's own UNHEALTHY and FAILED records, which the CLI's
     /// failure lines already carry. Without `--verbose` no probe result is
-    /// printed.
+    /// printed. The same holds when a wrapping Environment's hook runs the
+    /// daemon, whose records carry the `onWrapDaemonRun` action tag.
     #[test]
     fn verbose_prints_a_service_session_daemons_probe_results_once() {
-        let job = r#"specificationVersion: jobtemplate-2023-09
-extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+        const PASS: &str = r#"{ command: python, args: ["-c", "import subprocess,sys; sys.exit(subprocess.call([{{ repr_py(WrappedAction.Command) }}] + {{ repr_py(WrappedAction.Args) }}))"] }"#;
+        let wrapper = [
+            "onWrapEnvEnter",
+            "onWrapEnvExit",
+            "onWrapTaskRun",
+            "onWrapDaemonRun",
+            "onWrapDaemonHealthCheck",
+            "onWrapServiceEnter",
+            "onWrapServiceExit",
+            "onWrapServiceRun",
+            "onWrapServiceHealthCheck",
+        ]
+        .iter()
+        .map(|hook| format!("      {hook}: {PASS}\n"))
+        .collect::<String>();
+        for (wrapped, hook, check) in [
+            (false, "onDaemonRun", "onDaemonHealthCheck"),
+            (true, "onWrapDaemonRun", "onWrapDaemonHealthCheck"),
+        ] {
+            let (exts, wrapper_env, wrapper_dep) = if wrapped {
+                (
+                    ", WRAP_ACTIONS",
+                    format!(
+                        "- name: Wrapper\n  activation: ON_REQUEST\n  script:\n    actions:\n{wrapper}"
+                    ),
+                    "{ environment: Wrapper }, ",
+                )
+            } else {
+                ("", String::new(), "")
+            };
+            let job = format!(
+                r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR{exts}]
 name: J
 jobEnvironments:
-- name: Helper
+{wrapper_env}- name: Helper
   activation: ON_REQUEST
-  healthCheck: { type: COMMAND, readinessIntervalSeconds: 1, healthIntervalSeconds: 1, failureThreshold: 2 }
+  healthCheck: {{ type: COMMAND, readinessIntervalSeconds: 1, healthIntervalSeconds: 1, failureThreshold: 2 }}
   script:
     actions:
-      onDaemonRun: { command: python, args: ["-c", "import os,sys,time\nup = os.path.join(sys.argv[1], 'up')\nopen(up, 'w').close()\ntime.sleep(2.5)\nos.remove(up)\ntime.sleep(600)", "{{ Session.WorkingDirectory }}"] }
-      onDaemonHealthCheck: { command: python, args: ["-c", "import os,sys; sys.exit(0 if os.path.exists(os.path.join(sys.argv[1], 'up')) else 1)", "{{ Session.WorkingDirectory }}"] }
+      onDaemonRun: {{ command: python, args: ["-c", "import os,sys,time\nup = os.path.join(sys.argv[1], 'up')\nopen(up, 'w').close()\ntime.sleep(2.5)\nos.remove(up)\ntime.sleep(600)", "{{{{ Session.WorkingDirectory }}}}"] }}
+      onDaemonHealthCheck: {{ command: python, args: ["-c", "import os,sys; sys.exit(0 if os.path.exists(os.path.join(sys.argv[1], 'up')) else 1)", "{{{{ Session.WorkingDirectory }}}}"] }}
 services:
 - name: Store
-  dependencies: [{ environment: Helper }]
-  healthCheck: { type: STDOUT }
-  ports: [{ name: main }]
-  script: { actions: { onRun: { command: python, args: ["-c", "import time\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+  dependencies: [{wrapper_dep}{{ environment: Helper }}]
+  healthCheck: {{ type: STDOUT }}
+  ports: [{{ name: main }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"], cancelation: {{ mode: TERMINATE }} }} }} }}
 steps:
 - name: Use
-  dependencies: [{ service: Store }]
-  script: { actions: { onRun: { command: python, args: ["-c", "import time; time.sleep(30); print('Task Ran')"] } } }
-"#;
-        let (code, out) = run_in_dir(
-            &[("job.yaml", job)],
-            &["run", "{dir}/job.yaml", "--verbose"],
-        );
-        assert_ne!(code, 0, "{out}");
-        let tagged = "[Service Store] [Helper onDaemonRun] Environment 'Helper' daemon ";
-        assert!(
-            out.contains(&format!("{tagged}health probe ok"))
-                && out.contains(&format!(
-                    "{tagged}health probe failed (1 of 2): onDaemonHealthCheck exit code: 1"
-                )),
-            "{out}"
-        );
-        // The verdicts are the CLI's own lines, not the runtime's records.
-        assert!(
-            out.contains(
-                "Service 'Store' (scope: Step Use) is FAILED: the daemon of Environment 'Helper' \
-                 is FAILED: it became UNHEALTHY: 2 consecutive health probes failed"
-            ),
-            "{out}"
-        );
-        for record in [
-            format!("{tagged}is UNHEALTHY"),
-            format!("{tagged}is FAILED"),
-            "] Canceling the running action".to_string(),
-        ] {
-            assert!(!out.contains(&record), "{record:?} printed:\n{out}");
-        }
+  dependencies: [{{ service: Store }}]
+  script: {{ actions: {{ onRun: {{ command: python, args: ["-c", "import time; time.sleep(30); print('Task Ran')"] }} }} }}
+"#
+            );
+            let (code, out) = run_in_dir(
+                &[("job.yaml", &job)],
+                &["run", "{dir}/job.yaml", "--verbose"],
+            );
+            assert_ne!(code, 0, "{out}");
+            let tagged = format!("[Service Store] [Helper {hook}] Environment 'Helper' daemon ");
+            assert!(
+                out.contains(&format!("{tagged}health probe ok"))
+                    && out.contains(&format!(
+                        "{tagged}health probe failed (1 of 2): {check} exit code: 1"
+                    )),
+                "{out}"
+            );
+            // The verdicts are the CLI's own lines, not the runtime's records.
+            assert!(
+                out.contains(
+                    "Service 'Store' (scope: Step Use) is FAILED: the daemon of Environment 'Helper' \
+                     is FAILED: it became UNHEALTHY: 2 consecutive health probes failed"
+                ),
+                "{out}"
+            );
+            for record in [
+                format!("{tagged}is UNHEALTHY"),
+                format!("{tagged}is FAILED"),
+                "] Canceling the running action".to_string(),
+            ] {
+                assert!(!out.contains(&record), "{record:?} printed:\n{out}");
+            }
 
-        let (code, out) = run_in_dir(&[("job.yaml", job)], &["run", "{dir}/job.yaml"]);
-        assert_ne!(code, 0, "{out}");
-        assert!(
-            !out.contains("health probe ok") && !out.contains("health probe failed ("),
-            "{out}"
-        );
+            let (code, out) = run_in_dir(&[("job.yaml", &job)], &["run", "{dir}/job.yaml"]);
+            assert_ne!(code, 0, "{out}");
+            assert!(
+                !out.contains("health probe ok") && !out.contains("health probe failed ("),
+                "{out}"
+            );
+        }
     }
 
     /// A daemon Environment that only a Service's Sessions enter runs in the

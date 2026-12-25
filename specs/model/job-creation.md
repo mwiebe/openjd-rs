@@ -1878,7 +1878,8 @@ Service's port is (`services::report_invalid_daemon_port_names`, through
 `template::validate_v2023_09::env_daemon::validate_daemon_port_name`). It covers the Job
 Template's `jobEnvironments` and each Step's `stepEnvironments`, filed with the Job Template's
 definitions, and each attached Environment Template's Environment, filed with that attachment's
-check failures. Only a template edited after it was decoded has one. The check tables add
+check failures. As in template validation, a `ports` list over 10 is not checked name by name,
+so the errors stay bounded. Only a template edited after it was decoded has one. The check tables add
 `Env.Port.<name>` only for a name that is an identifier (`add_unresolved_daemon_ports`), so
 this error is the one the name causes. `check_environment_templates` reports it the same way.
 

@@ -110,7 +110,8 @@ fn shows_tagged_record(
 /// ([`LogTag::prefix`], from its `openjd_session_tag` and `openjd_action`
 /// fields) is removed, `Service '<name>' `, or for a daemon (RFC 0014)
 /// `Environment '<Environment>' daemon ` where the record's action tag is
-/// `<Environment> onDaemonRun`, followed by one of
+/// `<Environment> onDaemonRun` (`<Environment> onWrapDaemonRun` when a
+/// wrapping Environment's hook runs the daemon), followed by one of
 ///
 /// - `health probe ok`, alone or with `; failure count reset from <n>`;
 /// - `health probe failed (<n> of <m>): …`;
@@ -135,10 +136,14 @@ fn is_probe_result(text: &str, tag: LogTag<'_>) -> bool {
         .and_then(|(_name, rest)| rest.strip_prefix(' '));
     // A daemon's subject (`daemon_subject` in openjd-sessions' daemon.rs)
     // names its Environment, which the record's action tag also names
-    // (`daemon_action_tag`), so the subject is matched whole rather than
+    // (`daemon_action_tag`, with `onDaemonRun`, or `onWrapDaemonRun` when a
+    // wrapper's hook runs it), so the subject is matched whole rather than
     // split at a `'` the name may hold.
     let after_daemon = || {
-        let environment = tag.action?.strip_suffix(" onDaemonRun")?;
+        let action = tag.action?;
+        let environment = action
+            .strip_suffix(" onDaemonRun")
+            .or_else(|| action.strip_suffix(" onWrapDaemonRun"))?;
         message.strip_prefix(format!("Environment '{environment}' daemon ").as_str())
     };
     let Some(after_name) = after_service.or_else(after_daemon) else {
@@ -474,7 +479,7 @@ mod tests {
 
     /// A daemon (RFC 0014) in a Service Session: its probe results carry
     /// the Session's tag and the daemon's `[<Environment> onDaemonRun]`
-    /// tag, and the subject `Environment '<Environment>' daemon ` names the
+    /// tag (`onWrapDaemonRun` when a wrapper's hook runs it), and the subject `Environment '<Environment>' daemon ` names the
     /// Environment the action tag names, even when that name holds `'` or
     /// a probe phrase. The daemon's READY and UNHEALTHY records, a subject
     /// naming another Environment, another action's tag, and no action tag
@@ -492,8 +497,13 @@ mod tests {
             (text.clone(), shown(&text, &kvs, verbose))
         };
         for tag in TAGS {
-            for env in ["Helper", "it's ] [x] y", "E' daemon health probe ok"] {
-                let action = format!("{env} onDaemonRun");
+            for (env, hook) in [
+                ("Helper", "onDaemonRun"),
+                ("Helper", "onWrapDaemonRun"),
+                ("it's ] [x] y", "onDaemonRun"),
+                ("E' daemon health probe ok", "onWrapDaemonRun"),
+            ] {
+                let action = format!("{env} {hook}");
                 let subject = format!("Environment '{env}' daemon");
                 for probe in [
                     "health probe ok",

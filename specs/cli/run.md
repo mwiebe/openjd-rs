@@ -1634,8 +1634,9 @@ A daemon (RFC 0014) of an Environment a Service Session enters is probed the sam
 its records carry the Service Session's tag and the daemon's (`[Service <name>] [<Environment>
 onDaemonRun] Environment '<Environment>' daemon health probe ok`). After the prefix,
 `is_probe_result` also takes `Environment '<Environment>' daemon ` followed by the same
-phrases, where `<Environment>` is the action tag's name before ` onDaemonRun`, so an
-Environment name holding `'` changes nothing. `--verbose` prints a daemon's probe results and,
+phrases, where `<Environment>` is the action tag's name before ` onDaemonRun` (before
+` onWrapDaemonRun` when a wrapping Environment's hook runs the daemon, whose records carry that
+tag), so an Environment name holding `'` changes nothing. `--verbose` prints a daemon's probe results and,
 as for a Service, not the runtime's UNHEALTHY and FAILED records of it, whose reasons the CLI's
 failure lines carry (`verbose_prints_a_service_session_daemons_probe_results_once`). The Task
 Session has no tag, so the probe results of a daemon there are not printed.
