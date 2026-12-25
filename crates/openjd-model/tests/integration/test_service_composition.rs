@@ -6769,6 +6769,122 @@ fn a_failing_step_let_and_an_attached_service_timeout_are_reported_alike() {
     );
 }
 
+/// A Job Template that requires `R` and whose Step lists it, with a `let`
+/// binding that fails at job creation, and the attachments: an
+/// `ON_REQUEST` Environment `Other`, then a document with Environment `Own`
+/// and Service `R`, whose entry for `Other` is `entry`.
+fn failing_step_let_beside(entry: &str) -> (String, [String; 2]) {
+    let t = "specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: J
+externalServices:
+  - name: R
+    ports: [{name: main}]
+steps:
+  - name: A
+    let: [\"x = 1 // (len(Job.EnvNames) * 0)\"]
+    dependencies: [{service: R}]
+    script: {actions: {onRun: {command: run}}}
+"
+    .to_string();
+    let other = "specificationVersion: environment-2023-09
+extensions: [ENV_PARAMS, EXPR]
+environment: {name: Other, activation: ON_REQUEST, variables: {K: v}}
+"
+    .to_string();
+    let r = format!(
+        "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+environment: {{name: Own, variables: {{K: v}}}}
+services:
+  - name: R
+    dependencies: [{entry}]
+    ports: [{{name: main}}]
+    healthCheck: {{type: STDOUT}}
+    script: {{actions: {{onRun: {{command: run}}}}}}
+"
+    );
+    (t, [other, r])
+}
+
+/// Beside a Step whose `let` binding fails, an attached Service's §7.4.1
+/// step 2 error (its entry's `enableIf` divides by zero) is reported, by
+/// both functions.
+#[test]
+fn an_attached_services_step_2_error_is_reported_beside_a_failing_step_let() {
+    let (t, [other, r]) = failing_step_let_beside(
+        "{environment: Other, enableIf: \"1 // (len(Job.EnvNames) * 0) == 1\"}",
+    );
+    let created = create(&t, &[&other, &r]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&other, &r]).unwrap_err(), created);
+    assert!(
+        created.starts_with("Model validation error: 2 validation errors for Submission\n")
+            && created.contains("\nJobTemplate -> steps[0] -> let[0]:")
+            && created.contains(
+                "\nEnvironmentTemplate[1] -> services[0] -> dependencies[0] -> enableIf:"
+            ),
+        "{created}"
+    );
+}
+
+/// Beside a Step whose `let` binding fails, the other entities get only
+/// §7.4.1 step 2, an attached Service included: its step 3 error (an
+/// enabled entry for an `ON_REQUEST` Environment without `required: false`)
+/// is reported by neither function.
+#[test]
+fn an_attached_services_step_3_error_is_not_reported_beside_a_failing_step_let() {
+    let (t, [other, r]) =
+        failing_step_let_beside("{environment: Other, enableIf: \"len(Job.EnvNames) >= 0\"}");
+    let created = create(&t, &[&other, &r]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&other, &r]).unwrap_err(), created);
+    assert!(
+        created.starts_with(
+            "Model validation error: 1 validation error for Submission\n\
+             JobTemplate -> steps[0] -> let[0]:"
+        ),
+        "{created}"
+    );
+}
+
+/// A known gap of `check_environment_templates` (specs/model/job-creation.md,
+/// "check_environment_templates"): it takes §7.4.1's steps 5 to 7 for a
+/// used attached Service with a check failure, which job creation does not
+/// instantiate, so it also reports that Service's missing value for an
+/// earlier attachment's parameter.
+#[test]
+#[ignore = "known gap: check_environment_templates takes steps 5 to 7 for an attached Service \
+            that job creation does not instantiate"]
+fn an_attached_service_with_a_check_failure_stops_its_later_steps_alike() {
+    let t = "specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: J
+externalServices:
+  - name: R
+    ports: [{name: main}]
+steps:
+  - name: A
+    dependencies: [{service: R}]
+    script: {actions: {onRun: {command: run}}}
+";
+    let q = "specificationVersion: environment-2023-09
+extensions: [ENV_PARAMS, EXPR]
+environment:
+  name: Q
+  activation: ALWAYS
+  envParameterDefinitions: [{name: R2, type: STRING}]
+  variables: {K: v}
+";
+    let r = "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+services:
+  - name: R
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT}
+    script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 1 }}\"}}}
+";
+    assert_eq!(check(t, &[q, r]), create(t, &[q, r]).map(|_| ()));
+}
+
 /// An `externalServices` entry that no attachment matches is reported alone
 /// (Template Schemas §1.2.2 item 2) by both job creation and
 /// `check_environment_templates`, also when a Job Template Service is not

@@ -1380,11 +1380,13 @@ The remaining `Err` returns are internal invariants no input reaches: setting `J
 check symbol table (`Step.Name`, `Session.*`, `Task.*`, `Env.File.*`, whose names template
 validation makes identifiers); the standard capability names of a specification revision other than the one the context check has
 matched; a Step with neither a script nor a SimpleAction, which decoding rejects; and the
-`DecodeValidation` error "internal error: a step was skipped without a recorded error", for a Step
-left uninstantiable with nothing filed, which cannot happen: `instantiate_step` returns no Step
-only when `step_let_failed`, which it sets only when the Step's `let` bindings added an error to
-the `Stage::Validation` errors, and `discard_after(Stage::Step2)` keeps those, so
-`StagedErrors::finish` returns them first.
+`DecodeValidation` error "internal error: a step or Service was skipped without a recorded
+error", for a Step or Job Template Service left uninstantiable with nothing filed, which cannot
+happen: `instantiate_step` returns no Step only when `step_let_failed`, which it sets only when
+the Step's `let` bindings added an error to the `Stage::Validation` errors, and
+`instantiate_service` returns no Service only when it recorded a check failure, which is filed
+there too; `discard_after(Stage::Step2)` keeps those, so `StagedErrors::finish` returns them
+first.
 
 For example, take a Job Template `lic.yaml` that lists `ENV_PARAMS`, with a BOOL Job Parameter
 `UseLic`, the `jobEnvironments` entry `Lic`, with the INT parameter `Seats` without a `default`, and a
@@ -1709,6 +1711,10 @@ gaps:
    fails to evaluate is an abort at job creation, a `FormatStringError` whose path does not start
    with `JobTemplate` (`resolve_service_int`), and a located `ModelValidation` error at the check,
    from pass 8 (the ignored test `a_services_numeric_field_that_fails_to_evaluate_is_reported_alike`).
+4. It takes §7.4.1's steps 5 to 7 for a used attached Service with a check failure, which job
+   creation does not instantiate, and so reports their errors, such as that Service's missing
+   value for an earlier attachment's parameter (the ignored test
+   `an_attached_service_with_a_check_failure_stops_its_later_steps_alike`).
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
 `path: message`: the two conditions §3.2.1 says an implementation should warn of (item 4, and item
