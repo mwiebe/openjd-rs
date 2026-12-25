@@ -1,0 +1,35 @@
+# Text a Service writes reaches the runtime's READY record (`Service
+# 'S' is READY: <message>`) and its openjd_fail record (`Canceling Service
+# 'S' onRun: it reported openjd_fail: <reason>`). `openjd run --verbose`
+# prints each line once even when that text holds a health probe phrase
+# (`health probe ok`, ...). onRun reports READY with Param.Msg, waits for
+# the Task's marker, then reports openjd_fail with Param.Msg; with
+# maxRestarts 0 the Service is FAILED, its running Task is canceled, and the
+# run fails.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "ProbePhraseInServiceText"
+parameterDefinitions:
+  - name: Msg
+    type: STRING
+  - name: Marker
+    type: STRING
+services:
+  - name: S
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 20 }
+    restartPolicy: { maxRestarts: 0, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, sys, time\nmsg, m = sys.argv[1], sys.argv[2]\nprint('openjd_service_ready: ' + msg, flush=True)\nfor _ in range(400):\n    if os.path.exists(m):\n        break\n    time.sleep(0.05)\nprint('openjd_fail: ' + msg, flush=True)\nwhile True: time.sleep(0.2)", "{{ Param.Msg }}", "{{ Param.Marker }}"]
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: Work
+    dependencies: [{ service: "S" }]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import sys, time\nopen(sys.argv[1], 'w').close()\ntime.sleep(10)", "{{ Param.Marker }}"]

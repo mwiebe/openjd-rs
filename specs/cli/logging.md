@@ -64,7 +64,9 @@ through, except `Starting Service: …` and `Ending Service: …`, which the CLI
 (`DUPLICATE_SESSION_BANNERS`). With `--verbose` it also lets through a tagged Session's
 health-probe records (`health probe ok`, `health probe failed (n of m): …`, `is not yet
 READY: …`, with the `PROCESS_CONTROL` bit), so a `TCP_CONNECT` or `STDOUT` check's timeline,
-which has no command output of its own, is visible (`shows_tagged_record` in `main.rs`). The
+which has no command output of its own, is visible (`shows_tagged_record` in `main.rs`; how
+`is_probe_result` recognizes a probe result after removing the record's own tag prefix is in
+[run.md § Output](run.md#output)). The
 Task Session has no tag, so its four-line `BANNER` records stay filtered and the CLI's own
 banners are not duplicated. See [run.md § Output](run.md#output).
 
@@ -74,7 +76,11 @@ The `log::Log::log()` method receives a `&Record` whose key-value pairs must be 
 via the visitor pattern:
 
 ```rust
-struct Visitor { bits: Option<u64>, session_tagged: bool }
+struct Visitor {
+    bits: Option<u64>,
+    session_tag: Option<String>,
+    action_tag: Option<String>,
+}
 
 impl<'kvs> log::kv::VisitSource<'kvs> for Visitor {
     fn visit_pair(
@@ -84,7 +90,8 @@ impl<'kvs> log::kv::VisitSource<'kvs> for Visitor {
     ) -> Result<(), log::kv::Error> {
         match key.as_str() {
             "openjd_log_content" => self.bits = value.to_u64(),
-            "openjd_session_tag" => self.session_tagged = true,
+            "openjd_session_tag" => self.session_tag = Some(value.to_string()),
+            "openjd_action" => self.action_tag = Some(value.to_string()),
             _ => {}
         }
         Ok(())
@@ -93,7 +100,9 @@ impl<'kvs> log::kv::VisitSource<'kvs> for Visitor {
 ```
 
 This is verbose but necessary — `log`'s kv API doesn't provide direct key lookup. The
-visitor iterates all key-value pairs and captures the one we care about.
+visitor iterates all key-value pairs and captures the ones we care about. The two tags
+rebuild the record's `LogTag`, whose prefix `is_probe_result` removes (`displayed_text` in
+`main.rs`).
 
 ## Timestamp Formatting
 

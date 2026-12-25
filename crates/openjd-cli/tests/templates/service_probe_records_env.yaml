@@ -1,0 +1,42 @@
+# An attached Service whose COMMAND probes give every probe record
+# shape: the first readiness probe fails (`is not yet READY`), the second
+# passes (READY), the first health probe fails (`health probe failed (1 of
+# 3)`) and the later ones pass (`health probe ok; failure count reset from
+# 1`, then `health probe ok`). The consuming Job's Task waits for the fifth
+# probe. With `--environment` naming this file from a directory whose name
+# holds `] `, quotes and spaces, every record's tag holds them too.
+specificationVersion: "environment-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+parameterDefinitions:
+  - name: ProbeDir
+    type: STRING
+services:
+  - name: Probed
+    dependencies:
+      # ProbedClient waits for this Service, so its own Sessions decline it.
+      - environment: ProbedClient
+        enableIf: false
+    ports: [{ name: main }]
+    healthCheck:
+      type: COMMAND
+      readinessIntervalSeconds: 1
+      readinessTimeoutSeconds: 60
+      healthIntervalSeconds: 1
+      failureThreshold: 3
+    restartPolicy: { maxRestarts: 0, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time\nprint('PROBED_UP', flush=True)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+        onHealthCheck:
+          command: python
+          args: ["-c", "import os, sys\nc = os.path.join(sys.argv[1], 'probes')\nn = int(open(c).read()) if os.path.exists(c) else 0\nopen(c, 'w').write(str(n + 1))\nsys.exit(1 if n in (0, 2) else 0)", "{{ Param.ProbeDir }}"]
+          timeout: 10
+environment:
+  name: ProbedClient
+  dependencies:
+    - service: Probed
+  variables:
+    PROBED_PORT: "{{ Service.Probed.main.port }}"

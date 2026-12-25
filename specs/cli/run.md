@@ -1464,11 +1464,16 @@ probe ok; failure count reset from n` (info), `Service '<name>' health probe fai
 `TCP_CONNECT` or `STDOUT` check — which has no command output of its own — can be read off
 the log; the default log carries only the state changes (`is READY`, `is UNHEALTHY`). The
 probe that reaches `failureThreshold` has no record of its own: it is the `last probe` of the
-UNHEALTHY line, which the CLI prints once (`is_probe_result` in `main.rs` shows only records
-whose text contains `health probe ok`, `health probe failed (` or `is not yet READY`, so the
-runtime's own tagged UNHEALTHY record, whose reason reads `health probes failed`, is not
-printed a second time). A READY message or `openjd_fail` reason that a Service writes with one
-of those phrases in it is printed twice.
+UNHEALTHY line, which the CLI prints once. `is_probe_result` in `main.rs` recognizes a probe
+result by its shape: it removes the record's own tag prefix (`LogTag::prefix` of the record's
+`openjd_session_tag` and `openjd_action` fields, so a label holding `] ` or quotes changes
+nothing), and the rest must be `Service '<name>' ` followed by `health probe ok` (alone or with
+`; failure count reset from n`), `health probe failed (` or `is not yet READY: `. A
+`<ServiceName>` is an `<Identifier>`, so the name ends at its first `'`. The runtime's other
+tagged records are not probe results, so none is printed beside the CLI's own line: the
+UNHEALTHY record (`Service '<name>' is UNHEALTHY: …`), and the READY and `openjd_fail` records
+(`Service '<name>' is READY: <message>`, `Canceling Service '<name>' onRun: it reported
+openjd_fail: <reason>`), even when the text the Service wrote holds one of those phrases.
 
 A FAILED Service is reported **once in the log** (`… is FAILED: <reason>`) **and once in
 the Results** (`Failed Service: <name> (scope: <scope>): <reason>`; the result message

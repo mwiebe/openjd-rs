@@ -7000,6 +7000,117 @@ mod services {
         assert!(stdout.contains("Chunks run: 3"), "{stdout}");
     }
 
+    /// With `--verbose`, a READY message or an `openjd_fail` reason
+    /// that holds a health probe phrase prints exactly the lines a plain
+    /// one does: the runtime's tagged READY and `openjd_fail` records are
+    /// not probe results, so they are not printed beside the CLI's own
+    /// lines.
+    #[test]
+    fn test_verbose_prints_service_text_holding_a_probe_phrase_once() {
+        let dir = TempDir::new().unwrap();
+        let lines_with_mark = |msg: &str| {
+            let marker = dir.path().join(format!("go-{}", msg.len()));
+            let (code, stdout, stderr) = run_service_template(
+                "service_probe_phrase_in_service_text.yaml",
+                &[
+                    "--verbose",
+                    "-p",
+                    &format!("Msg={msg}"),
+                    "-p",
+                    &format!("Marker={}", marker.display()),
+                ],
+            );
+            assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+            assert_eq!(
+                stdout.matches(&format!("is READY: {msg}")).count(),
+                1,
+                "{stdout}"
+            );
+            assert!(
+                !stdout.contains("[Service S] Canceling Service 'S'"),
+                "{stdout}"
+            );
+            // Each line holding the message, without its timestamp and with
+            // the message replaced, so runs with different messages compare.
+            let mut lines: Vec<String> = stdout
+                .lines()
+                .filter(|l| l.contains("MARK"))
+                .map(|l| {
+                    l.split_once('\t')
+                        .map_or(l, |(_, t)| t)
+                        .replace(msg, "<MSG>")
+                })
+                .collect();
+            lines.sort();
+            lines
+        };
+        let plain = lines_with_mark("plain MARK");
+        assert!(
+            plain.iter().any(|l| l.contains("is READY: <MSG>"))
+                && plain.iter().any(|l| l.contains("openjd_fail: <MSG>")),
+            "{plain:?}"
+        );
+        for msg in [
+            "health probe ok MARK",
+            "health probe failed (1 of 2): MARK",
+            "is not yet READY: MARK",
+        ] {
+            assert_eq!(lines_with_mark(msg), plain, "{msg}");
+        }
+    }
+
+    /// `--verbose` shows every probe record of an attached Service
+    /// whose tag, from its `--environment` label, holds `] `, quotes and
+    /// spaces; the prefix the CLI removes to recognize a probe result is
+    /// the record's own.
+    #[test]
+    fn test_verbose_shows_probe_records_of_a_service_whose_label_holds_brackets() {
+        let probes = TempDir::new().unwrap();
+        let labels = TempDir::new().unwrap();
+        // Windows file names cannot hold `"`.
+        let odd = labels.path().join(if cfg!(windows) {
+            "a] [b it's"
+        } else {
+            "a] [b \"q\" it's"
+        });
+        std::fs::create_dir(&odd).unwrap();
+        let env_path = odd.join("env.yaml");
+        std::fs::copy(
+            templates_dir().join("service_probe_records_env.yaml"),
+            &env_path,
+        )
+        .unwrap();
+        let env_path = env_path.to_str().unwrap();
+        let (code, stdout, stderr) = run_service_template(
+            "service_probe_records_consumer.yaml",
+            &[
+                "--verbose",
+                "--environment",
+                env_path,
+                "-p",
+                &format!("ProbeDir={}", probes.path().display()),
+            ],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("TASK_SAW_PROBES"), "{stdout}");
+        let tag = format!("[Service Probed (from {env_path})] Service 'Probed' ");
+        for shape in [
+            "is not yet READY: onHealthCheck exit code: 1",
+            "health probe failed (1 of 3): onHealthCheck exit code: 1",
+            "health probe ok; failure count reset from 1",
+        ] {
+            assert_eq!(
+                stdout.matches(&format!("\t{tag}{shape}\n")).count(),
+                1,
+                "missing {shape}: {stdout}"
+            );
+        }
+        assert!(
+            stdout.contains(&format!("\t{tag}health probe ok\n")),
+            "{stdout}"
+        );
+    }
+
     /// TCP_CONNECT after READY: the service closes its listener and hangs.
     /// Two refused connections make the instance UNHEALTHY; `onRun` is
     /// canceled; with `maxRestarts` 0 the Service is FAILED and the Job
