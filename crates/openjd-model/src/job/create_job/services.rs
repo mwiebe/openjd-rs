@@ -1003,26 +1003,62 @@ pub(super) fn report_duplicate_service_names(
 /// [`report_duplicate_service_names`] files a repeat: the Job Template's
 /// with the Environments' definitions (`Validation`, position 0), each
 /// attachment's with its other check failures (`Validation`, `1 + doc`),
-/// in written order, under each document's own limits.
+/// in written order, under each document's own limits. Such a template
+/// has no cap on its lists, so the errors are bounded per list, as
+/// template validation bounds its errors of one kind in a `ports` list
+/// (Q14): the errors of the first ten entries of a list with an invalid
+/// name are reported, and the rest counted in one error at the list
+/// (`and 19990 more invalid port names.`, likewise for Service and
+/// requirement names).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`validate_service_identifier`]: crate::template::validate_v2023_09::service::validate_service_identifier
 pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: &mut StagedErrors) {
-    use crate::template::validate_v2023_09::service::validate_service_identifier;
+    use crate::template::validate_v2023_09::service::{validate_service_identifier, CappedReports};
     use crate::template::validate_v2023_09::EffectiveLimits;
+    /// The errors of `name`, of the entry at `entry_path`.
+    fn name_errors(
+        name: &str,
+        entry_path: &[PathElement],
+        limits: &EffectiveLimits,
+    ) -> ValidationErrors {
+        let mut found = ValidationErrors::default();
+        validate_service_identifier(name, &path_field(entry_path, "name"), limits, &mut found);
+        found
+    }
+    /// The port names `names` of the `ports` at `ports_path`, at most
+    /// ten of their entries reported and the rest counted at the list.
+    fn report_ports<'n>(
+        names: impl Iterator<Item = &'n str>,
+        ports_path: Vec<PathElement>,
+        limits: &EffectiveLimits,
+        errors: &mut ValidationErrors,
+    ) {
+        let mut invalid = CappedReports::default();
+        for (j, name) in names.enumerate() {
+            invalid.add_entry(
+                errors,
+                name_errors(name, &path_index(&ports_path, j), limits),
+            );
+        }
+        invalid.finish(errors, &ports_path, "invalid port names");
+    }
     let report = |services: &[crate::template::Service],
                   list_path: Vec<PathElement>,
                   limits: &EffectiveLimits,
                   errors: &mut ValidationErrors| {
+        let mut invalid = CappedReports::default();
         for (k, svc) in services.iter().enumerate() {
             let svc_path = path_index(&list_path, k);
-            validate_service_identifier(&svc.name, &path_field(&svc_path, "name"), limits, errors);
-            let ports_path = path_field(&svc_path, "ports");
-            for (j, port) in svc.ports.iter().enumerate() {
-                let name_path = path_field(&path_index(&ports_path, j), "name");
-                validate_service_identifier(&port.name, &name_path, limits, errors);
-            }
+            invalid.add_entry(errors, name_errors(&svc.name, &svc_path, limits));
+            report_ports(
+                svc.ports.iter().map(|p| p.name.as_str()),
+                path_field(&svc_path, "ports"),
+                limits,
+                errors,
+            );
         }
+        invalid.finish(errors, &list_path, "invalid Service names");
     };
     let errors = staged.at(Stage::Validation, 0, 0);
     report(
@@ -1032,20 +1068,18 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
         errors,
     );
     let list_path = path_field(&sub.job_path, "externalServices");
+    let mut invalid = CappedReports::default();
     for (i, req) in sub.job_template.external_services().iter().enumerate() {
         let req_path = path_index(&list_path, i);
-        validate_service_identifier(
-            &req.name,
-            &path_field(&req_path, "name"),
+        invalid.add_entry(errors, name_errors(&req.name, &req_path, &sub.limits));
+        report_ports(
+            req.ports.iter().map(|p| p.name.as_str()),
+            path_field(&req_path, "ports"),
             &sub.limits,
             errors,
         );
-        let ports_path = path_field(&req_path, "ports");
-        for (j, port) in req.ports.iter().enumerate() {
-            let name_path = path_field(&path_index(&ports_path, j), "name");
-            validate_service_identifier(&port.name, &name_path, &sub.limits, errors);
-        }
     }
+    invalid.finish(errors, &list_path, "invalid requirement names");
     for (doc, att) in sub.attached.iter().enumerate() {
         let limits = EffectiveLimits::from_context(&super::attachment_context(att, sub.ctx));
         report(

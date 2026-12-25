@@ -1488,7 +1488,7 @@ const MAX_REPORTED_LIST_ERRORS: usize = 10;
 /// [`finish`](Self::finish) counts the rest in one error at the list, so an
 /// oversized list cannot make the output grow with it (Q14).
 #[derive(Default)]
-struct CappedReports {
+pub(crate) struct CappedReports {
     reported: usize,
     unreported: usize,
 }
@@ -1510,8 +1510,27 @@ impl CappedReports {
         }
     }
 
+    /// Report `found`, the errors of one entry, or count the entry once
+    /// the cap is reached; an empty `found` is neither.
+    pub(crate) fn add_entry(&mut self, errors: &mut ValidationErrors, found: ValidationErrors) {
+        if found.is_empty() {
+            return;
+        }
+        if self.reported == MAX_REPORTED_LIST_ERRORS {
+            self.unreported += 1;
+        } else {
+            errors.errors.extend(found.errors);
+            self.reported += 1;
+        }
+    }
+
     /// `and N more <what>.` at `list_path`, when any were counted.
-    fn finish(self, errors: &mut ValidationErrors, list_path: &[PathElement], what: &str) {
+    pub(crate) fn finish(
+        self,
+        errors: &mut ValidationErrors,
+        list_path: &[PathElement],
+        what: &str,
+    ) {
         if self.unreported > 0 {
             errors.add(list_path, format!("and {} more {what}.", self.unreported));
         }

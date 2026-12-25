@@ -414,8 +414,8 @@ an evaluation with a value unresolved counts both branches of an
 `if`/`else`. Beyond that it is best effort: its errors are job
 creation's, with its messages and paths, where it can know them, and it
 may report fewer, name fewer Steps, or miss a check job creation makes.
-Its known gaps, where its errors differ from job creation's for values it
-knows or reports errors job creation does not, are listed in
+Its known gap, where it reports errors job creation does not for some Job
+Parameter values, is given in
 [job-creation.md](job-creation.md#check_environment_templates). Its error is
 of the form job creation's is: one `ModelValidation`, for `JobTemplate`
 without an attachment and `Submission` with one, or the label check's

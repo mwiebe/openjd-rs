@@ -742,10 +742,9 @@ pub(crate) fn every_attached_environment(kind: RequesterKind) -> &'static str {
 /// an evaluation with a value unresolved counts both branches of an
 /// `if`/`else`. Beyond that it is best effort: its errors are job
 /// creation's where it can know them, and it may report fewer, name fewer
-/// Steps, or miss a check job creation makes. Its known gaps, where its
-/// errors differ from job creation's for values it knows or it reports
-/// errors job creation does not, are listed in `specs/model/job-creation.md`
-/// ("check_environment_templates"). Each attachment's label must name its document unambiguously, as at job creation. `ctx` supplies the
+/// Steps, or miss a check job creation makes. Its known gap, where it
+/// reports errors job creation does not for some Job Parameter values, is
+/// given in `specs/model/job-creation.md` ("check_environment_templates"). Each attachment's label must name its document unambiguously, as at job creation. `ctx` supplies the
 /// caller limits; the Job Template is checked under its own profile and
 /// each attachment under its own. Returns the warnings
 /// ([`SubmissionWarning`]), in attachment order and then Step and entry
@@ -757,7 +756,8 @@ pub(crate) fn every_attached_environment(kind: RequesterKind) -> &'static str {
 /// still be rejected at job creation, for a value or an `enableIf` that is
 /// not known before then. With `SERVICE` (RFC 0009) it first matches the
 /// `externalServices` entries (§1.2.2 item 2), reporting a failure alone,
-/// as job creation does, and takes the steps for the Job Template's
+/// as job creation does (of that failure and the aborts, the one job
+/// creation reaches first), and takes the steps for the Job Template's
 /// Services as for its Steps, and for each attached Service among its own
 /// Environments, reporting the errors of its steps 5–7 only where it is
 /// known to be used, and none for one with a check failure, which job
@@ -949,7 +949,13 @@ fn known_steps(
     // each `let` binding that reads only those), in which every field
     // that reads only what it holds is resolved by job creation's own
     // resolver. A field that reads anything else is left to job creation.
+    // The aborts, kept apart so that the one job creation reaches first is
+    // returned: it instantiates the Job Template's Services, then the
+    // Steps, then matches the `externalServices`, then instantiates the
+    // attached Services.
     let mut aborted: Option<ModelError> = None;
+    let mut own_service_aborted: Option<ModelError> = None;
+    let mut attached_aborted: Option<ModelError> = None;
     let n_steps = job_template.steps.len();
     let mut let_failed = Vec::with_capacity(n_steps);
     let mut own_requirements = Vec::with_capacity(n_steps);
@@ -1008,7 +1014,7 @@ fn known_steps(
             match known_service_requirements(&sub, &state, sub.ctx) {
                 Ok(requirements) => own_requirements.push(requirements),
                 Err(e) => {
-                    aborted.get_or_insert(e);
+                    own_service_aborted.get_or_insert(e);
                     own_requirements.push(None);
                 }
             }
@@ -1080,7 +1086,7 @@ fn known_steps(
                     Ok(requirements) => own_requirements.push(requirements),
                     Err(e) => {
                         let doc_path = attached_path(doc, att);
-                        aborted.get_or_insert(super::services::in_document(e, &doc_path));
+                        attached_aborted.get_or_insert(super::services::in_document(e, &doc_path));
                         own_requirements.push(None);
                     }
                 }
@@ -1124,11 +1130,15 @@ fn known_steps(
             })
         };
         super::env_params::report_enable_if_errors(&envs, &mut staged);
+        // Whether the Job has a Service, as job creation decides it: an
+        // attached Service with a check failure is not in it.
+        let job_has_services =
+            n_own > 0 || attached_failed.iter().flatten().any(|(failed, _)| !failed);
         super::env_params::evaluate_enable_ifs_for_job(
             &sub,
             &envs,
             no_entity_evaluates,
-            super::services::any_services(&sub),
+            job_has_services,
             &mut staged,
         );
         super::env_params::report_unreachable_attachments(
@@ -1179,9 +1189,10 @@ fn known_steps(
     }
     // An abort stops job creation at once, with the errors filed so far
     // dropped; a failure to match the `externalServices` is reported alone.
-    let result = match (matched, aborted) {
-        (Err(e), _) | (Ok(_), Some(e)) => Err(e),
-        (Ok(_), None) => staged.finish(sub.model_name()),
+    // Each is the first job creation reaches.
+    let result = match (own_service_aborted.or(aborted), matched, attached_aborted) {
+        (Some(e), _, _) | (None, Err(e), _) | (None, Ok(_), Some(e)) => Err(e),
+        (None, Ok(_), None) => staged.finish(sub.model_name()),
     };
     let order = super::services::job_order(n_steps, &states);
     let mut by_state: Vec<Option<job::StepEnvironmentStatuses>> = states

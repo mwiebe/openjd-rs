@@ -746,8 +746,8 @@ no error at all was found, after every §7.4.1 step, so a cap is never
 reported together with a check failure. Resolving a step's host
 requirements or parameter space for real (a value that cannot coerce,
 a duplicate resolved capability name, an association length mismatch,
-…), or a Service's host requirements or a numeric Service field that does not resolve to
-`int?`, aborts immediately, discarding any check failures collected from
+…), or a Service's host requirements, aborts immediately, discarding any check failures
+collected from
 earlier scopes. These leave the job unconstructible
 rather than describing a defect in a carried-forward field;
 [Error order](#error-order) lists every one with its form.
@@ -1356,7 +1356,11 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
    character is a `DecodeValidation` error, "Job name exceeds maximum length of 128 characters
    (got 200)", "Job name must not resolve to an empty string", "Job name must not contain control
    characters".
-7. For each Step in turn, resolving its own `hostRequirements` (§3.3), whose failure makes it
+7. With `SERVICE`, for each Job Template Service in turn, before any Step, resolving its own
+   `hostRequirements`: as for a Step's (item 8), but a value that fails to resolve names its path
+   below the Service, "Format string error: services[0] -> hostRequirements -> amounts[0] -> min:
+   hostRequirements amount min: Division by zero ...".
+8. For each Step in turn, resolving its own `hostRequirements` (§3.3), whose failure makes it
    uninstantiable: a value that fails to resolve is a `FormatStringError`, "hostRequirements
    amount min: Cannot coerce string to float? ..."; a bound that resolves to text that is not a
    number is an `Expression` error, "hostRequirements amount min: 'atwo' is not a valid number";
@@ -1368,12 +1372,16 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
    JobTemplate\nsteps[0] -> hostRequirements -> amounts[0]:\n\tmin (3) > max (1).", and with an
    attachment "1 validation error for Submission\nJobTemplate -> steps[0] -> hostRequirements ->
    amounts[0]: ...".
-8. Then resolving the Step's `parameterSpace`: a range or chunk setting that fails to resolve, or
+9. Then resolving the Step's `parameterSpace`: a range or chunk setting that fails to resolve, or
    does not resolve to its type, is an `Expression` error, "Expected integer in 'two'";
    a resolved range that breaks a rule (too long, empty, an element too long or an empty PATH)
    and an association whose lengths differ are `DecodeValidation` errors, "Associative
    combination: all members must have the same number of values, got 3 and 2".
-9. A caller limit (task count, script and Environment sizes), checked only when no other error
+10. With `SERVICE`, after a failure to match the `externalServices` (reported alone, §1.2.2 item
+   2), for each attached Service in attachment order, resolving its own `hostRequirements`, as in
+   item 7, with its document's name before the message: "Format string error:
+   EnvironmentTemplate[1]: services[0] -> hostRequirements -> ...".
+11. A caller limit (task count, script and Environment sizes), checked only when no other error
    was found, so any other error is reported in its place: a `ModelValidation` for `Template`,
    with no path, "Total task count (3) exceeds caller limit of 2.".
 
@@ -1739,19 +1747,23 @@ counts both branches of an `if`/`else` (and the other operands a concrete value 
 against the operation or memory budget, which job creation, with the value concrete, does not.
 
 With `SERVICE` it first matches the `externalServices` (reported alone on failure, as at job
-creation). Each Job Template Service takes the same steps as a Step, after the Steps, with
+creation). Of its aborts and that failure it returns the one job creation reaches first: a Job
+Template Service's own `hostRequirements`, then a Step's own `hostRequirements` or
+`parameterSpace`, then the failure to match, then an attached Service's own `hostRequirements`
+([Error order](#error-order), items 7 to 10). Each Job Template Service takes the same steps as a Step, after the Steps, with
 its known `enableIf`s (`KnownEnableIfs::service_entry`); each attached Service takes them too,
 steps 2–7 for each (`decide_attached_service`; job creation takes steps 5–7 only for a used one), with the `enableIf`s its document's validation
 knows (`KnownInputs::attached_services`): its steps 2–4 errors are reported, and those of steps
 5–7, constraint 7 among them, when it is known to be used. Job creation instantiates no Service
-with a check failure, the re-run of pass 8's errors at its path and §9's rules below. As for a Job
+with a check failure: an error of the re-run of pass 8 at its path, or of §9's rules below. As for a Job
 Template Service with one (which leaves the others with only step 2), an attached Service with one
 takes its steps only for its statuses, reports none of their errors and none of its warnings, and
 is left out of the Job: it is not used, is no node of the graph of certain edges
 (`services::certain_graph` leaves it out, as `composition::analyze` has none for it), and
 evaluates no Environment's own `enableIf`. For a Service, the Job Template's or an attachment's,
 whose `let` has an error, job creation resolves nothing more, so neither are its own
-`hostRequirements` resolved here nor §9's rules made. Otherwise §9's rules over each Service's
+`hostRequirements` resolved here nor §9's rules made, and the re-run of pass 8's errors in its
+numeric fields are dropped. Otherwise §9's rules over each Service's
 resolved numbers (`check_service_number_rules`, [Services](#services-rfc-0009-template-schemas-9)
 step 3) are made over its numeric fields that read only its known scope (its TEMPLATE scope as far
 as it is known, without its `let` bindings), resolved by job creation's resolver; a field that
@@ -1838,7 +1850,12 @@ after it was decoded has one. The check tables are seeded as template validation
 (`job::service_symbols::seed_unresolved_service_symbols`), so a key such a name makes conflict
 (ports `p` and `p.port`, Services `X` and `X.p`, a Service `File` beside its own
 `Service.File.*` files) is dropped rather than failing job creation without a path, and this
-error is the one reported. `check_environment_templates` reports it the same way.
+error is the one reported. `check_environment_templates` reports it the same way. Such a template
+has no cap on its lists, so in each list (a document's `services`, the `externalServices`, and
+each one's `ports`) the errors of the first ten entries with an invalid name are reported and the
+rest counted in one error at the list, `and 19990 more invalid port names.` (likewise `invalid
+Service names`, `invalid requirement names`), with `CappedReports`, which template validation
+counts a `ports` list's errors of one kind with.
 
 **An Environment Template's Service** (`services::AttachedServices`). Each attachment's
 `services` are instantiated after every Step and Job Template Service has taken its steps,

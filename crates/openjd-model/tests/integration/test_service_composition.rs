@@ -7014,6 +7014,148 @@ fn a_services_number_rule_errors_come_before_a_later_services_errors_alike() {
     );
 }
 
+/// A Service's rule errors come before the errors of its `variables`,
+/// from job creation and `check_environment_templates` alike.
+#[test]
+fn a_services_number_rule_errors_come_before_its_variables_errors_alike() {
+    let t = fb1_service_job(
+        "    variables: {V: \"{{ 1 // (len(Job.EnvNames) - 1) }}\"}\n",
+        SAME_PORTS,
+    );
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    let (first, rest) = created
+        .split_once("\nJobTemplate -> services[0] -> variables -> V:")
+        .expect("the variable's error");
+    assert_eq!(
+        first,
+        format!("Model validation error: 2 validation errors for Submission\n{SAME_PORTS_ERR}")
+    );
+    assert!(rest.starts_with("\n\t"), "{created}");
+}
+
+/// Job creation resolves none of the numeric fields of a Service whose
+/// `let` fails, so neither function reports one that is out of its range,
+/// in `ports` or in `healthCheck`.
+#[test]
+fn a_service_whose_let_fails_has_no_numeric_field_error_alike() {
+    let t = fb1_service_job(
+        "    let: [\"x = 1 // (len(Job.EnvNames) - 1)\"]\n",
+        "[{name: a, port: \"{{ len(Job.EnvNames) * 70000 }}\"}]",
+    )
+    .replace(
+        "    healthCheck: {type: STDOUT}\n",
+        "    healthCheck: {type: STDOUT, readinessTimeoutSeconds: \"{{ len(Job.EnvNames) - 1 \
+         }}\"}\n",
+    );
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert!(
+        created.starts_with(&format!(
+            "{SUBMISSION_ERR}JobTemplate -> services[0] -> let[0]:\n\t"
+        )),
+        "{created}"
+    );
+}
+
+/// A numeric field that reads a Job Parameter is not known before the
+/// Job is created even where the value it reads decides nothing (`8001 if
+/// len(Job.EnvNames) == 1 else Param.Num` with one Environment), so
+/// `check_environment_templates` makes no rule over it, and job creation
+/// reports the duplicate port.
+#[test]
+fn a_services_number_field_reading_a_job_parameter_is_not_known_even_when_unread() {
+    let t = fb1_service_job(
+        "",
+        "[{name: a, port: \"{{ 8001 if len(Job.EnvNames) == 1 else Param.Num }}\"}, {name: b, \
+         port: 8001}]",
+    )
+    .replace(
+        "name: J\n",
+        "name: J\nparameterDefinitions: [{name: Num, type: INT, default: 9000}]\n",
+    );
+    let a = plain_env("A");
+    check(&t, &[&a]).unwrap();
+    assert_eq!(
+        create(&t, &[&a]).map(|_| ()).unwrap_err(),
+        format!(
+            "{SUBMISSION_ERR}JobTemplate -> services[0] -> ports[1] -> port:\n\tTCP port 8001 is \
+             also used by port 'a'; two ports with the same protocol must not have the same port \
+             number."
+        )
+    );
+}
+
+/// An Environment whose own `enableIf` only an attached Service with a
+/// check failure would evaluate is evaluated once for the Job, by job
+/// creation and `check_environment_templates` alike, with the note for a
+/// Job without Services: that Service is not in the Job.
+#[test]
+fn an_enable_if_only_a_failed_attached_service_would_evaluate_is_reported_alike() {
+    let t = one_step("", "");
+    let r = "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+environment:
+  name: Q
+  activation: ON_REQUEST
+  enableIf: \"1 // (len(Job.EnvNames) - 1) == 1\"
+  variables: {K: v}
+services:
+  - name: R
+    dependencies: [{environment: Q}]
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT}
+    script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 1 }}\"}}}
+";
+    let created = create(&t, &[r]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[r]).unwrap_err(), created);
+    assert!(created.contains("timeout must be > 0."), "{created}");
+    assert!(!created.contains("Step or Service"), "{created}");
+}
+
+/// Of a Job Template Service's and a Step's `hostRequirements` that both
+/// fail to evaluate, job creation reaches the Service's first, since it
+/// instantiates the Job Template's Services before the Steps, and
+/// `check_environment_templates` reports the same abort; and the abort
+/// comes before a failure to match the `externalServices`, which job
+/// creation makes after the Steps.
+#[test]
+fn of_a_service_and_a_step_host_requirement_abort_the_services_is_reported_alike() {
+    let hr = |n: u8| {
+        format!(
+            "    hostRequirements: {{amounts: [{{name: amount.worker.vcpu, min: \"{{{{ {n} // \
+             (len(Job.EnvNames) - 1) }}}}\"}}]}}\n"
+        )
+    };
+    let t = fb1_service_job(&hr(2), "[{name: main}]").replace(
+        "    dependencies: [{service: X}]\n",
+        &format!("    dependencies: [{{service: X}}]\n{}", hr(1)),
+    );
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert!(
+        created.starts_with(
+            "Format string error: services[0] -> hostRequirements -> amounts[0] -> min: \
+             hostRequirements amount min: Division by zero\n  2 //"
+        ),
+        "{created}"
+    );
+    let t = t.replace(
+        "services:\n  - name: X\n",
+        "externalServices:\n  - name: Missing\n    ports: [{name: main}]\nservices:\n  - name: X\n",
+    )
+    .replace("[{service: X}]", "[{service: X}, {service: Missing}]");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert!(
+        created.starts_with("Format string error: services[0] -> hostRequirements"),
+        "{created}"
+    );
+}
+
 /// A Service's numeric field that reads a Job Parameter is not known
 /// before the Job is created, so `check_environment_templates` makes none
 /// of §9's rules over it, and accepts what job creation, with the value,

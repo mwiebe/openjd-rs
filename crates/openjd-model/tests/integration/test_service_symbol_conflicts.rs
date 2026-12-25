@@ -561,3 +561,91 @@ fn an_attachments_name_error_is_filed_under_its_own_position() {
          EnvironmentTemplate[1] -> services[0] -> name:\n\t'p.q' is not a valid identifier."
     );
 }
+
+/// A template edited after decoding has no cap on its lists, so job
+/// creation and `check_environment_templates` bound their errors of
+/// invalid names per list: the first ten entries with one are reported,
+/// and the rest counted at the list. Here a Service with 20,000 ports
+/// named `1p<j>`, and 15 requirements and their providers named `R.<i>`.
+#[test]
+fn invalid_names_in_a_long_list_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    let template_port = jt.services.as_ref().unwrap()[0].ports[0].clone();
+    jt.services.as_mut().unwrap()[0].ports = (0..20_000)
+        .map(|j| {
+            let mut p = template_port.clone();
+            p.name = format!("1p{j}");
+            p
+        })
+        .collect();
+    let created = creation_err(&jt, &[]);
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for JobTemplate\n");
+    for j in 0..10 {
+        expected.push_str(&format!(
+            "services[0] -> ports[{j}] -> name:\n\t'1p{j}' is not a valid identifier.\n"
+        ));
+    }
+    expected.push_str("services[0] -> ports:\n\tand 19990 more invalid port names.");
+    assert_eq!(created, expected);
+
+    // Decoding caps `externalServices` at 10, so the lists are grown
+    // after it.
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: main}}]\n{}",
+        step(&["R"])
+    ));
+    let mut provider = env(&format!("{ET}services:\n{}", service("R", &["main"], &[])));
+    let req = jt.external_services.as_ref().unwrap()[0].clone();
+    let dep = jt.steps[0].dependencies.as_ref().unwrap()[0].clone();
+    let svc = provider.services.as_ref().unwrap()[0].clone();
+    let renamed = |i: usize| format!("R.{i}");
+    jt.external_services = Some(
+        (0..15)
+            .map(|i| {
+                let mut r = req.clone();
+                r.name = renamed(i);
+                r
+            })
+            .collect(),
+    );
+    jt.steps[0].dependencies = Some(
+        (0..15)
+            .map(|i| {
+                let mut d = dep.clone();
+                d.service = Some(renamed(i));
+                d
+            })
+            .collect(),
+    );
+    provider.services = Some(
+        (0..15)
+            .map(|i| {
+                let mut s = svc.clone();
+                s.name = renamed(i);
+                s
+            })
+            .collect(),
+    );
+    let created = creation_err(&jt, &[provider]);
+    let mut expected =
+        String::from("Model validation error: 22 validation errors for Submission\n");
+    for i in 0..10 {
+        expected.push_str(&format!(
+            "JobTemplate -> externalServices[{i}] -> name:\n\t'R.{i}' is not a valid identifier.\n"
+        ));
+    }
+    expected
+        .push_str("JobTemplate -> externalServices:\n\tand 5 more invalid requirement names.\n");
+    for i in 0..10 {
+        expected.push_str(&format!(
+            "EnvironmentTemplate[0] -> services[{i}] -> name:\n\t'R.{i}' is not a valid identifier.\n"
+        ));
+    }
+    expected.push_str("EnvironmentTemplate[0] -> services:\n\tand 5 more invalid Service names.");
+    assert_eq!(created, expected);
+}
