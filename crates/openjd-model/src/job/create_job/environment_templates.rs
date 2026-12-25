@@ -832,7 +832,9 @@ enum Wanted {
     /// The errors, and the warnings and statuses.
     Errors,
     /// Only the statuses, so these checks, which only file errors, are not
-    /// made: the re-run of pass 8 ([`check_fields_with_env_names`]),
+    /// made: the re-run of pass 8 ([`check_fields_with_env_names`]) with
+    /// §9's rules over the Services' numbers
+    /// ([`check_known_service_numbers`]),
     /// each Step's own `hostRequirements` and `parameterSpace`
     /// ([`known_step_fields`]), and the checks made once every Step is
     /// decided (the Environments' `enableIf` errors, the unreachable
