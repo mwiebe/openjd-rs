@@ -6987,6 +6987,33 @@ fn a_services_number_rules_are_reported_in_job_creations_order_alike() {
     );
 }
 
+/// The rule errors of a Job Template Service come before every error of a
+/// later Service, from job creation and `check_environment_templates`
+/// alike.
+#[test]
+fn a_services_number_rule_errors_come_before_a_later_services_errors_alike() {
+    let t = fb1_service_job("", SAME_PORTS).replace(
+        "steps:\n",
+        "  - name: Second\n    ports: [{name: main}]\n    healthCheck: {type: STDOUT}\n    script: \
+         {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 1 }}\"}}}\nsteps:\n",
+    );
+    let t = t.replace(
+        "    dependencies: [{service: X}]\n",
+        "    dependencies: [{service: X}, {service: Second}]\n",
+    );
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        format!(
+            "Model validation error: 2 validation errors for Submission\n{SAME_PORTS_ERR}\n\
+             JobTemplate -> services[1] -> script -> actions -> onRun -> timeout:\n\ttimeout must \
+             be > 0."
+        )
+    );
+}
+
 /// A Service's numeric field that reads a Job Parameter is not known
 /// before the Job is created, so `check_environment_templates` makes none
 /// of §9's rules over it, and accepts what job creation, with the value,

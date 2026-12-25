@@ -1801,17 +1801,15 @@ fn check_known_service_numbers(sub: &super::Submission<'_>, fields: &mut Checked
         // `variables`.
         let at = errors
             .iter()
-            .position(
-                |e| match e.path.get(services_path.len()..services_path.len() + 2) {
-                    Some([PathElement::Index(j), field]) if e.path.starts_with(&services_path) => {
-                        *j > k
-                            || (*j == k
-                                && matches!(field, PathElement::Field(f)
+            .position(|e| match e.path.strip_prefix(services_path.as_slice()) {
+                Some([PathElement::Index(j), field, ..]) => {
+                    *j > k
+                        || (*j == k
+                            && matches!(field, PathElement::Field(f)
                                 if f == "script" || f == "variables"))
-                    }
-                    _ => false,
-                },
-            )
+                }
+                _ => false,
+            })
             .unwrap_or(errors.len());
         errors.splice(at..at, found.errors);
     };
