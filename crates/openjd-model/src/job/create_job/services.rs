@@ -1173,6 +1173,71 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
     }
 }
 
+/// Template Schemas §4.6 constraint 3 (`ENV_DAEMON`): each name of a
+/// daemon's `ports` is an `<Identifier>` within the identifier length limit.
+/// Template validation rejects one that is not; a template edited after it
+/// was decoded can still have one, and job creation and
+/// [`check_environment_templates`] then report it, at the name's path and
+/// with template validation's message
+/// ([`validate_daemon_port_name`]), as [`report_invalid_service_names`]
+/// reports a Service's port. The check tables add `Env.Port.<name>` only
+/// for a name that is an identifier (`add_unresolved_daemon_ports`), so this
+/// error is the one the name causes. The Environments are the Job
+/// Template's `jobEnvironments`, then each Step's `stepEnvironments`, filed
+/// with the Job Template's other definitions (`Validation`, position 0),
+/// then each attached Environment Template's, filed with that attachment's
+/// check failures (`Validation`, `1 + doc`), in written order, under each
+/// document's own limits.
+///
+/// [`check_environment_templates`]: super::check_environment_templates
+/// [`validate_daemon_port_name`]: crate::template::validate_v2023_09::env_daemon::validate_daemon_port_name
+pub(super) fn report_invalid_daemon_port_names(
+    sub: &super::Submission<'_>,
+    staged: &mut StagedErrors,
+) {
+    use crate::template::validate_v2023_09::env_daemon::validate_daemon_port_name;
+    use crate::template::validate_v2023_09::EffectiveLimits;
+    let report = |env: &crate::template::Environment,
+                  env_path: &[PathElement],
+                  limits: &EffectiveLimits,
+                  errors: &mut ValidationErrors| {
+        let ports_path = path_field(env_path, "ports");
+        for (j, port) in env.ports.iter().flatten().enumerate() {
+            validate_daemon_port_name(&port.name, &path_index(&ports_path, j), limits, errors);
+        }
+    };
+    let errors = staged.at(Stage::Validation, 0, 0);
+    let job_envs_path = path_field(&sub.job_path, "jobEnvironments");
+    for (k, env) in sub
+        .job_template
+        .job_environments
+        .iter()
+        .flatten()
+        .enumerate()
+    {
+        report(env, &path_index(&job_envs_path, k), &sub.limits, errors);
+    }
+    let steps_path = path_field(&sub.job_path, "steps");
+    for (i, step) in sub.job_template.steps.iter().enumerate() {
+        let step_envs_path = path_field(&path_index(&steps_path, i), "stepEnvironments");
+        for (k, env) in step.step_environments.iter().flatten().enumerate() {
+            report(env, &path_index(&step_envs_path, k), &sub.limits, errors);
+        }
+    }
+    for (doc, att) in sub.attached.iter().enumerate() {
+        let Some(env) = att.template.environment() else {
+            continue;
+        };
+        let limits = EffectiveLimits::from_context(&super::attachment_context(att, sub.ctx));
+        report(
+            env,
+            &path_field(&attached_path(doc, att), "environment"),
+            &limits,
+            staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc),
+        );
+    }
+}
+
 /// The RFC 0009 requirement matching against the combined Job (Template
 /// Schemas §1.2.2 item 2): each entry of the Job Template's
 /// `externalServices` matches exactly one attached Service with the same

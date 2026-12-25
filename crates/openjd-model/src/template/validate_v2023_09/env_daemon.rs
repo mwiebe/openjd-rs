@@ -30,6 +30,27 @@ use crate::template::{
 use crate::types::{ModelExtension, ValidationContext};
 use std::collections::HashSet;
 
+/// §4.6 constraint 3: the name of the daemon port at `port_path` is an
+/// `<Identifier>` within the identifier length limit, reported at its
+/// `name`. Template validation checks it with the port's other rules
+/// ([`validate_environment`]); job creation checks it again, since a
+/// template edited after it was decoded can still have such a name
+/// (`report_invalid_daemon_port_names` in `job/create_job/services.rs`).
+pub(crate) fn validate_daemon_port_name(
+    name: &str,
+    port_path: &[PathElement],
+    limits: &super::EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    validate_identifier(
+        name,
+        "port name",
+        &path_field(port_path, "name"),
+        limits,
+        errors,
+    );
+}
+
 /// §4.6 constraint 1 (§1.1 item 3, §1.2 item 3): a document that lists
 /// `ENV_DAEMON` also lists `EXPR`. Reports the error and returns `false`
 /// when it does not; every `ENV_DAEMON` rule assumes `EXPR`, so the
@@ -138,13 +159,7 @@ fn validate_environment(
                 if !names.insert(port.name.as_str()) {
                     errors.add(&port_path, format!("duplicate port name '{}'.", port.name));
                 }
-                validate_identifier(
-                    &port.name,
-                    "port name",
-                    &path_field(&port_path, "name"),
-                    limits,
-                    errors,
-                );
+                validate_daemon_port_name(&port.name, &port_path, limits, errors);
             }
         }
     }

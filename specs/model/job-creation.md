@@ -1870,6 +1870,18 @@ that list (`and 5 more invalid Service names.`, `invalid requirement names`), an
 the ports of all of its entries together (`and 19990 more invalid port names.`, at the same list),
 with `CappedReports`, which template validation counts a `ports` list's errors of one kind with.
 
+**A daemon port name that breaks the `<Identifier>` rule (ENV_DAEMON).** A name of a daemon's
+`ports` that is not an `<Identifier>` within the identifier length limit (also a
+template-validation error, Template Schemas §4.6 constraint 3) is an error at its `name`, with
+template validation's message (`'p.port' is not a valid port name: it must match …`), as a
+Service's port is (`services::report_invalid_daemon_port_names`, through
+`template::validate_v2023_09::env_daemon::validate_daemon_port_name`). It covers the Job
+Template's `jobEnvironments` and each Step's `stepEnvironments`, filed with the Job Template's
+definitions, and each attached Environment Template's Environment, filed with that attachment's
+check failures. Only a template edited after it was decoded has one. The check tables add
+`Env.Port.<name>` only for a name that is an identifier (`add_unresolved_daemon_ports`), so
+this error is the one the name causes. `check_environment_templates` reports it the same way.
+
 **An Environment Template's Service** (`services::AttachedServices`). Each attachment's
 `services` are instantiated after every Step and Job Template Service has taken its steps,
 under the attachment's own profile, with the merged Job Parameters, `Job.Name`, and

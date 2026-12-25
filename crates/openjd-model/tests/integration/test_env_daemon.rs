@@ -21,7 +21,8 @@
 //!    check.
 //! 5. **Job creation**: the daemon's fields reach the job Environment, and a
 //!    format string `maxRestarts` or health check number is checked when it
-//!    is resolved.
+//!    is resolved, and a port name edited after decoding to break the
+//!    `<Identifier>` rule is reported at its path.
 //! 6. **Hostile inputs and the check's shape**: port names that are not
 //!    identifiers, the bounds on health-check port errors, an attached
 //!    daemon's numbers, the symbols a daemon's numbers keep, and a Session
@@ -2211,4 +2212,106 @@ environment:
         &CallerLimits::default(),
     )
     .unwrap();
+}
+
+/// The errors of job creation and of `check_environment_templates` for
+/// `jt` with `ets` attached, which must be the same.
+fn edited_creation_err(
+    jt: &openjd_model::template::JobTemplate,
+    ets: &[openjd_model::template::EnvironmentTemplate],
+) -> String {
+    let attached: Vec<openjd_model::AttachedEnvironmentTemplate<'_>> =
+        ets.iter().map(Into::into).collect();
+    let dir = std::env::temp_dir();
+    let dir = dir.to_str().unwrap();
+    let processed = preprocess_job_parameters(
+        jt,
+        &Default::default(),
+        &attached,
+        &PathParameterOptions::new(dir, dir),
+    )
+    .unwrap();
+    let created = create_job(jt, &attached, &processed, &jt.default_validation_context())
+        .map(|_| ())
+        .expect_err("expected a job creation error")
+        .to_string();
+    let checked =
+        openjd_model::check_environment_templates(jt, &attached, &jt.default_validation_context())
+            .map(|_| ())
+            .expect_err("expected a check error")
+            .to_string();
+    assert_eq!(checked, created);
+    created
+}
+
+/// A daemon port name that breaks the `<Identifier>` rule in a template
+/// edited after it was decoded (`main.port` nests under `main`, `1x` is no
+/// identifier) is reported by job creation and by
+/// `check_environment_templates` at its path, with template validation's
+/// message, as a Service's port is: in a `jobEnvironments` entry, a
+/// `stepEnvironments` entry and an attached Environment Template.
+#[test]
+fn job_creation_reports_an_edited_daemon_port_name_at_its_path() {
+    let daemon = format!("ports: [{{ name: main }}, {{ name: aux }}]\n{STDOUT_DAEMON}");
+    let msg = |path: &str, name: &str| {
+        format!(
+            "{path} -> ports[1] -> name:\n\t'{name}' is not a valid port name: it must match \
+             [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
+        )
+    };
+
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
+    jt.steps[0].step_environments.as_mut().unwrap()[0]
+        .ports
+        .as_mut()
+        .unwrap()[1]
+        .name = "main.port".to_string();
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n{}",
+            msg("steps[0] -> stepEnvironments[0]", "main.port")
+        )
+    );
+
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon).replacen(
+        "steps:\n",
+        &format!(
+            "jobEnvironments:\n- name: J\n{}\nsteps:\n",
+            daemon
+                .lines()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        1,
+    ));
+    jt.job_environments.as_mut().unwrap()[0]
+        .ports
+        .as_mut()
+        .unwrap()[1]
+        .name = "1x".to_string();
+    let mut et = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_DAEMON]\n\
+             environment:\n  name: A\n{}\n",
+            daemon
+                .lines()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+        Some(DAEMON_EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    et.environment.as_mut().unwrap().ports.as_mut().unwrap()[1].name = "main.port".to_string();
+    assert_eq!(
+        edited_creation_err(&jt, &[et]),
+        format!(
+            "Model validation error: 2 validation errors for Submission\n{}\n{}",
+            msg("JobTemplate -> jobEnvironments[0]", "1x"),
+            msg("EnvironmentTemplate[0] -> environment", "main.port")
+        )
+    );
 }

@@ -887,6 +887,7 @@ fn known_steps(
     let envs = super::env_params::environments(&sub, validation);
     super::services::report_duplicate_service_names(&sub, &mut staged);
     super::services::report_invalid_service_names(&sub, &mut staged);
+    super::services::report_invalid_daemon_port_names(&sub, &mut staged);
     // A Job Template Service with a check failure is not instantiated by
     // job creation (`instantiate_service` returns `None`), which then takes
     // none of §7.4.1's steps for it and, as for a Step whose `let` binding
