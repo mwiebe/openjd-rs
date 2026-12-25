@@ -124,7 +124,7 @@ use crate::types::{ModelExtension, ValidationContext};
 /// §1.1 items 8–9 / §1.2 / §9 item 6 / §9.8 item 2: maximum elements in a
 /// Service list, a requirement list, and a `ports` list.
 const MAX_SERVICES: usize = 10;
-pub(super) const MAX_PORTS: usize = 10;
+pub(crate) const MAX_PORTS: usize = 10;
 
 /// §9.2 / §9.3: the name reserved for `Service.File.*` references.
 pub(crate) const RESERVED_FILE_NAME: &str = "File";

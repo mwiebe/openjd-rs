@@ -2214,12 +2214,12 @@ environment:
     .unwrap();
 }
 
-/// The errors of job creation and of `check_environment_templates` for
+/// The results of job creation and of `check_environment_templates` for
 /// `jt` with `ets` attached, which must be the same.
-fn edited_creation_err(
+fn edited_creation_result(
     jt: &openjd_model::template::JobTemplate,
     ets: &[openjd_model::template::EnvironmentTemplate],
-) -> String {
+) -> Result<(), String> {
     let attached: Vec<openjd_model::AttachedEnvironmentTemplate<'_>> =
         ets.iter().map(Into::into).collect();
     let dir = std::env::temp_dir();
@@ -2233,15 +2233,125 @@ fn edited_creation_err(
     .unwrap();
     let created = create_job(jt, &attached, &processed, &jt.default_validation_context())
         .map(|_| ())
-        .expect_err("expected a job creation error")
-        .to_string();
+        .map_err(|e| e.to_string());
     let checked =
         openjd_model::check_environment_templates(jt, &attached, &jt.default_validation_context())
             .map(|_| ())
-            .expect_err("expected a check error")
-            .to_string();
+            .map_err(|e| e.to_string());
     assert_eq!(checked, created);
     created
+}
+
+/// The error of [`edited_creation_result`], which must fail.
+fn edited_creation_err(
+    jt: &openjd_model::template::JobTemplate,
+    ets: &[openjd_model::template::EnvironmentTemplate],
+) -> String {
+    edited_creation_result(jt, ets).expect_err("expected a job creation error")
+}
+
+/// An Environment Template whose Environment `name` defines a daemon with
+/// `ports`, in a document that lists `exts`.
+fn daemon_env_template(
+    exts: &str,
+    name: &str,
+    ports: &str,
+) -> openjd_model::template::EnvironmentTemplate {
+    decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\nextensions: [{exts}]\n\
+             environment:\n  name: {name}\n  ports: {ports}\n  healthCheck: {{ type: STDOUT }}\n  \
+             script: {{ actions: {{ onDaemonRun: {{ command: serve }} }} }}\n"
+        )),
+        Some(DAEMON_EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap()
+}
+
+/// Job creation checks each document's daemon port names under that
+/// document's own identifier length limit (512 with `FEATURE_BUNDLE_1`, 64
+/// without), and, as template validation does, does not check the names
+/// of a `ports` list over its cap of 10 one by one.
+#[test]
+fn job_creation_checks_edited_daemon_port_names_under_each_documents_limits() {
+    let long = "a".repeat(100);
+    let edit_step_port = |jt: &mut openjd_model::template::JobTemplate, name: &str| {
+        jt.steps[0].step_environments.as_mut().unwrap()[0]
+            .ports
+            .as_mut()
+            .unwrap()[0]
+            .name = name.to_string();
+    };
+    let edit_attached_port = |et: &mut openjd_model::template::EnvironmentTemplate| {
+        et.environment.as_mut().unwrap().ports.as_mut().unwrap()[0].name = "a".repeat(100);
+    };
+    let limit_err = |path: &str, max: usize| {
+        format!(
+            "{path} -> ports[0] -> name:\n\t'{long}' is not a valid port name: it must match \
+             [A-Za-z_][A-Za-z0-9_]* and be at most {max} characters (Template Schemas §7.1)."
+        )
+    };
+    let daemon = format!("ports: [{{ name: main }}]\n{STDOUT_DAEMON}");
+
+    // The Job Template allows 512, the attachment 64.
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON, FEATURE_BUNDLE_1", &daemon));
+    edit_step_port(&mut jt, &long);
+    let mut et = daemon_env_template("EXPR, ENV_DAEMON", "A", "[{ name: main }]");
+    edit_attached_port(&mut et);
+    assert_eq!(
+        edited_creation_err(&jt, &[et]),
+        format!(
+            "Model validation error: 1 validation error for Submission\n{}",
+            limit_err("EnvironmentTemplate[0] -> environment", 64)
+        )
+    );
+
+    // The reverse: the Job Template allows 64, the attachment 512.
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
+    edit_step_port(&mut jt, &long);
+    let mut et = daemon_env_template(
+        "EXPR, ENV_DAEMON, FEATURE_BUNDLE_1",
+        "A",
+        "[{ name: main }]",
+    );
+    edit_attached_port(&mut et);
+    assert_eq!(
+        edited_creation_err(&jt, &[et]),
+        format!(
+            "Model validation error: 1 validation error for Submission\n{}",
+            limit_err("JobTemplate -> steps[0] -> stepEnvironments[0]", 64)
+        )
+    );
+
+    // Eleven ports, each edited to a name that is no identifier: none is
+    // checked, as pass 13 checks only the count of such a list.
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
+    jt.steps[0].step_environments.as_mut().unwrap()[0].ports = Some(
+        (0..11)
+            .map(|i| {
+                let mut port = jt.steps[0].step_environments.as_ref().unwrap()[0]
+                    .ports
+                    .as_ref()
+                    .unwrap()[0]
+                    .clone();
+                port.name = format!("{i}x");
+                port
+            })
+            .collect(),
+    );
+    assert_eq!(edited_creation_result(&jt, &[]), Ok(()));
+    // Ten are each checked.
+    jt.steps[0].step_environments.as_mut().unwrap()[0]
+        .ports
+        .as_mut()
+        .unwrap()
+        .truncate(10);
+    let err = edited_creation_err(&jt, &[]);
+    assert!(
+        err.starts_with("Model validation error: 10 validation errors for JobTemplate\n"),
+        "{err}"
+    );
 }
 
 /// A daemon port name that breaks the `<Identifier>` rule in a template
