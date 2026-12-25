@@ -1151,7 +1151,8 @@ every relaunch path waits, and a stop during the wait leaves the attempt used, a
 once (`Outcome::Stopped`, as for a stop before the wait): a stop, a scope completion, `fail_run`
 and an interruption all cancel that token, so after `fail_run` no relaunch begins
 ([service-session.md](../sessions/service-session.md) invariant B). Tests:
-`test_relaunches_back_off`, `test_an_interruption_ends_the_relaunch_backoff`, and the unit test
+`test_relaunches_back_off`, `test_an_interruption_ends_the_relaunch_backoff`,
+`test_a_stop_during_the_relaunch_backoff_leaves_the_attempt_used`, and the unit test
 `relaunch_backoff_doubles_up_to_its_cap`.
 
 **Dependents of a relaunched Service** (How Jobs Are Run "Service failure and restart"). A

@@ -1,0 +1,90 @@
+# "Service failure and restart" with the relaunch backoff: a stop during the
+# wait before a relaunch leaves that relaunch's attempt used.
+#
+# X lists D and, under KEEP, relaunches in its own Service Session while Task
+# 1 runs: each of its first six launches exits after READY, so relaunch 6 of
+# 6 waits 4 s. D sees X's sixth launch, exits, exits again before READY and
+# starts again in a new Service Session; Task 1 then ends. The gate before
+# Task 2 collects D's new Session and waits for X. E then fails, which
+# interrupts that wait, and the gate stops X, which holds D's old endpoint,
+# during its 4 s wait. X starts again in a new Service Session once D is
+# READY, and its seventh launch exits before READY with all 6 relaunches
+# used, so X is FAILED: an eighth launch would mean the stop gave the
+# attempt back.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: StopDuringRelaunchBackoff
+parameterDefinitions:
+- name: Dir
+  type: STRING
+services:
+- name: D
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 2
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'd_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'D_LAUNCH_{n}', flush=True)\nif n == 2:\n    raise SystemExit(1)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    for _ in range(1200):\n        if os.path.exists(os.path.join(d, 'x6')):\n            break\n        time.sleep(0.05)\n    raise SystemExit(1)\ntime.sleep(0.1)\nopen(os.path.join(d, 'd3'), 'w').close()\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+- name: E
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 1
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'e_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'E_LAUNCH_{n}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    for _ in range(1200):\n        if os.path.exists(os.path.join(d, 'd3')):\n            break\n        time.sleep(0.05)\n    time.sleep(1)\n    raise SystemExit(1)\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+- name: X
+  dependencies:
+  - service: D
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 6
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'X_LAUNCH_{n}', flush=True)\nif n >= 7:\n    raise SystemExit(1)\nprint('openjd_service_ready: up', flush=True)\nfor _ in range(1200):\n    if n > 1 or os.path.exists(os.path.join(d, 't1')):\n        break\n    time.sleep(0.05)\ntime.sleep(0.1)\nif n == 6:\n    open(os.path.join(d, 'x6'), 'w').close()\nraise SystemExit(1)"
+        cancelation:
+          mode: TERMINATE
+steps:
+- name: A
+  dependencies:
+  - service: E
+  - service: X
+  parameterSpace:
+    taskParameterDefinitions:
+    - name: N
+      type: INT
+      range: "1-2"
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nif {{ Task.Param.N }} == 1:\n    open(os.path.join(d, 't1'), 'w').close()\n    for _ in range(600):\n        if os.path.exists(os.path.join(d, 'd3')):\n            break\n        time.sleep(0.05)\nprint('TASK_{{ Task.Param.N }}_DONE', flush=True)"

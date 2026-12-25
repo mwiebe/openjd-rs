@@ -14345,6 +14345,47 @@ steps:
             "{collected}"
         );
     }
+
+    /// A stop during the backoff leaves the relaunch's attempt used: X is
+    /// stopped during the 4 s wait before relaunch 6 of 6, because D, which
+    /// it lists, began a new Service Session. X starts again in a new
+    /// Service Session, and its first failure there finds every relaunch
+    /// used, so X is FAILED after seven launches; a stop that gave the
+    /// attempt back would allow an eighth.
+    #[test]
+    fn test_a_stop_during_the_relaunch_backoff_leaves_the_attempt_used() {
+        let dir = TempDir::new().unwrap();
+        let (code, stdout, stderr) = run_service_template(
+            "service_stop_during_relaunch_backoff_keeps_the_attempt.yaml",
+            &["-p", &format!("Dir={}", dir.path().display())],
+        );
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let wait = pos(
+            &stdout,
+            "Waiting 4.000 s before relaunching Service 'X' (relaunch 6 of 6)",
+        );
+        let stop = pos(
+            &stdout,
+            "Service 'X' (scope: Step A) is stopping: Service 'D' began a new Service Session",
+        );
+        let launch_7 = pos(&stdout, "X_LAUNCH_7");
+        assert!(wait < stop && stop < launch_7, "{stdout}");
+        // The wait was cut short: relaunch 6 did not begin in the old Session.
+        assert!(
+            !stdout
+                .contains("Relaunching Service 'X' onRun in its Service Session (relaunch 6 of 6)"),
+            "{stdout}"
+        );
+        assert!(
+            stdout[launch_7..].contains(
+                "Service 'X' (scope: Step A) is FAILED: onRun exited before becoming READY (exit \
+                 code: 1); 6 of 6 relaunch(es) used (restartPolicy.maxRestarts)"
+            ),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("X_LAUNCH_8"), "{stdout}");
+        assert!(!stdout.contains("TASK_2_DONE"), "{stdout}");
+    }
 }
 
 /// A Service's host-scope fields (RFC 0009) are resolved on the service
