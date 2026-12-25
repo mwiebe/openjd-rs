@@ -620,7 +620,10 @@ returned (`over_at`), which the owner uses to tell whether `onDaemonRun`'s own t
 it enforces, came due during the read ([daemons.md](daemons.md#the-state-machine) rule 2).
 When it did, the owner cancels `ExitRead::end`: `read_at_exit` then reads no line past the
 minimum (the uncounted read stops at the minimum anyway), and what is left goes to the drain
-below. The group was
+below. The counted read also stops past the minimum on its own once the timeout's deadline
+(`ExitRead::due`) has passed, since on a current-thread runtime the owner cannot cancel it
+while it runs. A daemon whose output had closed before its exit reads nothing and stamps both
+instants when the run returns. The group was
 already ended at the exit, so nothing is killed.
 
 A line ends only at a newline: a part EOF ends is logged and redacted but not honored

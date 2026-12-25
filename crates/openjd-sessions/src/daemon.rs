@@ -489,7 +489,8 @@ impl Core {
     }
 
     /// The reason of an exit taken now: the cause decided before it, else the
-    /// first `openjd_fail` read with it, else the exit itself.
+    /// first `openjd_fail` read with it, else `onDaemonRun`'s timeout when it
+    /// came due during the read at the exit, else the exit itself.
     fn exit_reason(&self) -> String {
         if let Some(cause) = self.cause.as_ref().or(self.fail_line.as_ref()) {
             return cause.clone();
@@ -1770,6 +1771,10 @@ impl DaemonOwner {
             self.core.killed = self.killed.load(Ordering::Acquire);
             let exit = self.run_pid.as_ref().and_then(recorded_exit);
             let now = tokio::time::Instant::now();
+            if !self.core.exit_taken {
+                // A new instance, or none yet: no exit learned.
+                self.exit_learned_at = None;
+            }
             // The exit first, whatever the event (rule 1).
             acts = self.core.step(Event::Nothing, exit);
             if self.core.exit_taken && self.exit_learned_at.is_none() {
@@ -2190,6 +2195,9 @@ impl DaemonOwner {
             self.spec.plan.readiness_timeout,
         )));
         self.run_timeout = timeout.map(|t| Box::pin(tokio::time::sleep(t)));
+        if let Some(timer) = &self.run_timeout {
+            let _ = self.exit_read.due.set(timer.deadline());
+        }
         let (tx, rx) = mpsc::channel(READER_CHANNEL);
         self.events = Some(rx);
         let mut action = self.spec.run.action.clone();
@@ -2306,6 +2314,12 @@ async fn read_instance(
         }
         result.expect("the run has returned")
     };
+    // Where the run did not stamp the read at the exit (the cross-user
+    // helper, which reads it itself, or a run that could not start), the
+    // read is over now, before the owner can take the end.
+    if let Some(exit_read) = &runner.exit_read {
+        exit_read.run_returned();
+    }
     while let Ok(msg) = msg_rx.try_recv() {
         let _ = tx.send(ReaderEvent::Message(msg)).await;
     }
@@ -2626,6 +2640,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Item 4: a timeout during one instance's read at its exit does not
+    /// carry to the next: the next instance's exit has its own reason, and a
+    /// timeout during its read ends that read too.
+    #[test]
+    fn a_timeout_at_one_exit_does_not_carry_to_the_next_instance() {
+        let mut c = launched(2, false);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(2)));
+        assert_eq!(c.step(Event::RunTimeout, None), vec![Act::EndExitRead]);
+        end_reader(&mut c, Some(2));
+        c.step(Event::PauseEnded, None);
+        c.step(
+            Event::Launch {
+                has_pid: true,
+                has_check: false,
+            },
+            None,
+        );
+        assert!(!c.timed_out_at_exit);
+        c.step(Event::Spawned, None);
+        c.step(Event::Nothing, Some(Some(3)));
+        assert_eq!(
+            c.exit_reason(),
+            "onDaemonRun exited before it was READY (exit code: 3)"
+        );
+        assert_eq!(c.step(Event::RunTimeout, None), vec![Act::EndExitRead]);
     }
 
     /// Item 4: a timeout the owner passes once the reader has ended, when the
@@ -3377,6 +3419,52 @@ mod tests {
             drop(events_tx);
             owner.events = None;
             assert_eq!(exit(&mut owner, &tx, 2), Phase::Reenter);
+        }
+
+        /// With no process id recorded (the cross-user path), the reader's end
+        /// is the exit, and the reader stamps the read's instants when the run
+        /// returns: a timer due after that, taken before the queued end, does
+        /// not fail the instance, and the exit before READY is re-entered.
+        #[tokio::test(start_paused = true)]
+        async fn without_a_pid_a_timeout_after_the_run_returned_does_not_apply() {
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 1);
+            assert!(!owner.core.has_pid);
+            let t0 = tokio::time::Instant::now();
+            owner.exit_read.run_returned();
+            tokio::time::advance(Duration::from_millis(10)).await;
+            owner.step(&tx, Raw::RunTimeout(t0 + Duration::from_millis(5)));
+            assert_eq!(owner.core.phase, Phase::Probing);
+            assert_eq!(exit(&mut owner, &tx, 2), Phase::Reenter);
+        }
+
+        /// The instant the owner learned of an exit is per instance: after a
+        /// relaunch, the next instance's exit is learned at the step that
+        /// takes it, so a timer due between the two exits does not apply.
+        #[tokio::test(start_paused = true)]
+        async fn the_exit_learned_is_reset_for_the_next_instance() {
+            let ms = Duration::from_millis;
+            let dir = tempfile::tempdir().unwrap();
+            let session = crate::Session::new_for_test(dir.path().to_path_buf());
+            let (mut owner, tx) = probing_owner(&session, 2);
+            owner.core.has_pid = true;
+            let t0 = tokio::time::Instant::now();
+            owner.run_pid = Some(PidSlot::exited_for_test(Some(2)));
+            owner.step(&tx, Raw::Event(Event::Nothing));
+            assert_eq!(owner.exit_learned_at, Some(t0));
+            assert_eq!(exit(&mut owner, &tx, 2), Phase::Reenter);
+            // A second instance of a daemon in place: back to Pending.
+            owner.core.phase = Phase::Pending;
+            owner.exit_read = Arc::default();
+            launch_by_hand(&mut owner);
+            owner.core.has_pid = true;
+            owner.run_pid = Some(PidSlot::exited_for_test(Some(2)));
+            tokio::time::advance(ms(10)).await;
+            owner.step(&tx, Raw::Event(Event::Nothing));
+            assert_eq!(owner.exit_learned_at, Some(t0 + ms(10)));
+            owner.step(&tx, Raw::RunTimeout(t0 + ms(5)));
+            assert!(!owner.core.timed_out_at_exit);
         }
 
         /// While the instance runs, a timer that fires is the timeout's

@@ -243,16 +243,15 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
 /// a flood of short lines costs before the run returns without stopping
 /// short of the minimum. A part left after the last newline at EOF stays in
 /// `line` and is not handed to `emit`: it is not the instance's own output
-/// (case 2). Once `end` is canceled ([`ExitRead::end`]:
-/// `onDaemonRun`'s timeout came due during the read) it reads no line past
-/// the minimum, and the rest is left to the drain, as after a pause (the
+/// (case 2). Once `end` says so ([`ExitRead::ended`]: `onDaemonRun`'s
+/// timeout came due during the read) it reads no line past the minimum, and the rest is left to the drain, as after a pause (the
 /// uncounted read stops at the minimum anyway). Returns whether the output
 /// closed (EOF or a read error).
 async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     line: &mut BoundedLine,
     in_pipe: Option<usize>,
-    end: Option<&CancellationToken>,
+    end: Option<&ExitRead>,
     emit: &mut impl FnMut(&mut BoundedLine),
 ) -> bool {
     let held = reader.buffer().len();
@@ -263,7 +262,7 @@ async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
             let mut budget = held.saturating_add(n);
             let mut read_bytes = 0usize;
             while budget > 0 && lines > 0 {
-                if read_bytes >= minimum && end.is_some_and(CancellationToken::is_cancelled) {
+                if read_bytes >= minimum && end.is_some_and(ExitRead::ended) {
                     return false;
                 }
                 // The bytes counted are already there, so each read
@@ -543,10 +542,39 @@ pub(crate) struct ExitRead {
     /// goes to the drain task, which honors nothing. The group was already
     /// ended at the exit (case 5), so nothing is killed.
     pub(crate) end: CancellationToken,
-    /// When the run collected the process's exit, which begins the read.
+    /// When `onDaemonRun`'s timeout comes due, if it has one: the same
+    /// deadline as the owner's timer. `read_at_exit` reads no line past the
+    /// minimum once it has passed, without waiting for the owner, so the
+    /// reading stops when the timeout comes due however late the owner acts
+    /// on [`ExitRead::end`].
+    pub(crate) due: std::sync::OnceLock<tokio::time::Instant>,
+    /// When the run collected the process's exit, which begins the read; on
+    /// a path that does not read at the exit (the output had closed, or the
+    /// cross-user helper ran it), when the run returned.
     pub(crate) collected_at: std::sync::OnceLock<tokio::time::Instant>,
-    /// When `read_at_exit` returned: the read is over.
+    /// When `read_at_exit` returned: the read is over; on a path that does
+    /// not read at the exit, when the run returned.
     pub(crate) over_at: std::sync::OnceLock<tokio::time::Instant>,
+}
+
+impl ExitRead {
+    /// Whether the reading past the minimum is to stop: the owner ended it,
+    /// or the timeout's deadline has passed.
+    pub(crate) fn ended(&self) -> bool {
+        self.end.is_cancelled()
+            || self
+                .due
+                .get()
+                .is_some_and(|due| tokio::time::Instant::now() >= *due)
+    }
+
+    /// Stamp both instants with now where they are not set: the run has
+    /// returned.
+    pub(crate) fn run_returned(&self) {
+        let now = tokio::time::Instant::now();
+        let _ = self.collected_at.set(now);
+        let _ = self.over_at.set(now);
+    }
 }
 
 /// With [`SubprocessConfig::end_at_exit`], the read after the process has
@@ -1660,6 +1688,11 @@ pub async fn run_subprocess(
                                     "Sent a terminate to what was left of process group {} after the process exited", pid);
                             }
                             if stdout_done {
+                                // A daemon whose output had closed reads
+                                // nothing at its exit: the read is over now.
+                                if let Some(r) = config.exit_read.as_deref().filter(|_| daemon_run) {
+                                    r.run_returned();
+                                }
                                 break;
                             }
                             if daemon_run {
@@ -1678,7 +1711,7 @@ pub async fn run_subprocess(
                                 if let Some(r) = exit_read {
                                     let _ = r.collected_at.set(tokio::time::Instant::now());
                                 }
-                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, exit_read.map(|r| &r.end), &mut emit).await;
+                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, exit_read, &mut emit).await;
                                 if let Some(r) = exit_read {
                                     let _ = r.over_at.set(tokio::time::Instant::now());
                                 }
@@ -2184,19 +2217,25 @@ mod tests {
         (lines, closed, line.bytes().to_vec())
     }
 
-    /// With the bytes counted, a canceled end stops the read once the
-    /// minimum has been read, never inside it: with the minimum in two-byte
+    /// With the bytes counted, an end canceled by the owner, or a timeout
+    /// deadline already passed, stops the read once the minimum has been
+    /// read, never inside it: with the minimum in two-byte
     /// lines and 100 more counted, a canceled end reads exactly the
     /// minimum's lines, and an end not canceled reads all of them.
     #[tokio::test]
     async fn read_at_exit_reads_nothing_past_the_minimum_once_its_end_is_canceled() {
         let input = b"x\n".repeat(READ_AT_EXIT_MIN_BYTES / 2 + 100);
-        for canceled in [false, true] {
+        // (canceled by the owner, or the timeout's deadline already passed)
+        for (canceled, due_passed) in [(false, false), (true, false), (false, true)] {
             let mut reader = BufReader::new(&input[..]);
-            let end = CancellationToken::new();
+            let end = ExitRead::default();
             if canceled {
-                end.cancel();
+                end.end.cancel();
             }
+            if due_passed {
+                end.due.set(tokio::time::Instant::now()).unwrap();
+            }
+            let canceled = canceled || due_passed;
             let mut line = BoundedLine::default();
             let mut lines = 0;
             let closed = read_at_exit(
@@ -4168,6 +4207,40 @@ mod tests {
                 "{collected:?} {over:?}"
             );
         }
+    }
+
+    /// A daemon that closed its output before its exit reads nothing at the
+    /// exit: the run still stamps the read's instants when it returns, so
+    /// the daemon's owner does not take a timeout due later as one due during
+    /// the read.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_whose_output_closed_stamps_the_read_at_its_exit() {
+        let exit_read = std::sync::Arc::new(ExitRead::default());
+        let r = run_with_config(SubprocessConfig {
+            args: vec![
+                "sh".into(),
+                "-c".into(),
+                "exec >/dev/null 2>&1; sleep 0.3; exit 3".into(),
+            ],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: None,
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: false,
+            write_cancel_info: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
+            daemon_process: true,
+            after_exit_drain: None,
+            exit_read: Some(exit_read.clone()),
+        })
+        .0;
+        assert_eq!(r.exit_code, Some(3));
+        assert!(exit_read.collected_at.get().is_some() && exit_read.over_at.get().is_some());
     }
 
     /// A daemon's part after its last newline, with the exit and the EOF

@@ -14877,8 +14877,8 @@ steps:
     /// onEnter runs once. A timeout that comes due during the read at the
     /// exit, which only gives the reason, is pinned by the daemon owner's
     /// unit tests (`daemon::tests::owner::a_timeout_at_the_exit_applies_by_when_it_came_due`):
-    /// on POSIX that read completes within one poll of the runtime, so no
-    /// run of the CLI can place a timeout inside it.
+    /// a CLI run cannot place a timeout inside that read reliably, since on
+    /// POSIX it takes well under a second.
     #[test]
     fn a_daemon_timeout_is_a_relaunch_in_place_and_a_pending_one_leaves_an_exit_alone() {
         for (timeout, first, enters) in

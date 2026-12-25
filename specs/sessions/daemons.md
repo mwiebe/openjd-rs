@@ -202,27 +202,31 @@ The rules:
    a timer that came due before or after is `Event::Nothing`. The core takes such a timeout,
    after the exit and before the reader ended, by setting `timed_out_at_exit` and asking for
    `Act::EndExitRead`, which cancels `ExitRead::end`, so `read_at_exit` reads no line past the
-   minimum and the rest goes to the drain. The timeout is no second failure and decides
+   minimum and the rest goes to the drain; the reader also stops reading past the minimum by
+   itself once the timer's deadline (`ExitRead::due`) has passed, so the reading ends when the
+   timeout comes due however late the owner acts. The timeout is no second failure and decides
    nothing: when the exit was an unasked-for failure it is the reason unless an `openjd_fail`
-   gives one, and the re-entry is decided as for any exit. On the cross-user path, which
-   records no process id, the exit is learned at the reader's end, after the helper's own read,
-   so the timeout never applies there once the instance has exited. A probe's success counts
-   too when its result is waiting at the step that stops probing, such as the exit or an
-   `openjd_fail` taken in the same poll (the owner polls the reader's channel before the
-   probe): `Act::StopProbing` polls the probe once before it drops it, outside the task's
-   cooperative budget (`take_ready_probe`, which the look at the probe before a deadline uses
-   too), and the owner takes a result that is ready in a step of its own right after, through
-   the same translation as any probe result, so a success is a ready signal. Polling a probe
-   the owner holds only reads a result (`owner_probe`): a `TCP_CONNECT` probe runs on a task of
-   its own, aborted when the probe is dropped, and a `COMMAND` probe's invocation runs on the
-   check driver, so the look neither starts a probe that was never polled nor moves one on to
-   its next port. A probe whose result has not reached the owner by then is dropped, including
-   one whose `onDaemonHealthCheck` process has exited but whose driver has not yet sent the
-   result. Probing stops when the owner decides a failure (rule F), takes the exit, or begins
-   to stop the daemon. Template Schemas §4.6 item 4 also counts a probe's success while the
-   runtime cancels an instance; the owner stops probing when it cancels an instance for a
-   failure, so it never has such a success, a difference from item 4 that RFC 0014's Prototype
-   section states.
+   gives one, and the re-entry is decided as for any exit. Where the run does not read at the
+   exit (a daemon whose output had closed, or the cross-user path, which records no process id
+   and whose helper reads the output itself), `read_instance` or the run stamps both instants
+   when the run returns, so a timer due after that never applies; on the cross-user path the
+   exit is then learned at the reader's end. A probe's success counts too when its result is
+   waiting at the step that stops probing, such as the exit or an `openjd_fail` taken in the
+   same poll (the owner polls the reader's channel before the probe): `Act::StopProbing` polls
+   the probe once before it drops it, outside the task's cooperative budget
+   (`take_ready_probe`, which the look at the probe before a deadline uses too), and the owner
+   takes a result that is ready in a step of its own right after, through the same translation
+   as any probe result, so a success is a ready signal. Polling a probe the owner holds only
+   reads a result (`owner_probe`): a `TCP_CONNECT` probe runs on a task of its own, aborted
+   when the probe is dropped, and a `COMMAND` probe's invocation runs on the check driver, so
+   the look neither starts a probe that was never polled nor moves one on to its next port. A
+   probe whose result has not reached the owner by then is dropped, including one whose
+   `onDaemonHealthCheck` process has exited but whose driver has not yet sent the result.
+   Probing stops when the owner decides a failure (rule F), takes the exit, or begins to stop
+   the daemon. Template Schemas §4.6 item 4 also counts a probe's success while the runtime
+   cancels an instance; the owner stops probing when it cancels an instance for a failure, so
+   it never has such a success, a difference from item 4 that RFC 0014's Prototype section
+   states.
 3. **Failure rule F**, for a failure decided while the instance runs (`openjd_fail`, the
    readiness timeout, `onDaemonRun`'s own timeout, UNHEALTHY): record the cause, cancel the
    instance with its cancelation method, stop probing; with no restarts left `Failed`, else a
@@ -254,11 +258,12 @@ The rules:
 
 ## State and reason
 
-The state is decided in the step that sees the exit; the reason of a FAILED daemon may still
-be refined until the reader has ended, from the exit status to an `openjd_fail` line read with
-the exit, or to `onDaemonRun`'s timeout when it came due during the read at the exit (rule 2). The Session's record of the first daemon failure (`daemon_failed`, which a Service
-Session's `onRun` driver watches) keeps the reason it had when it was recorded; `failed_daemon`
-reads the daemon's current reason while its owner runs.
+The state is decided in the step that sees the exit; the reason of a FAILED daemon may still be
+refined until the reader has ended, from the exit status to an `openjd_fail` line read with the
+exit, or to `onDaemonRun`'s timeout when it came due during the read at the exit (rule 2). The
+Session's record of the first daemon failure (`daemon_failed`, which a Service Session's
+`onRun` driver watches) keeps the reason it had when it was recorded; `failed_daemon` reads the
+daemon's current reason while its owner runs.
 
 ## Readers
 
