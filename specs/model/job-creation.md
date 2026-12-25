@@ -486,50 +486,53 @@ Template's path), in pass 8's order:
 2. **`hostRequirements`** — the Service's own: `resolve_host_requirements` against that table,
    with every check decode and pass 8 could not finish on a non-literal
    value (name pattern and uniqueness, bounds, attribute values) re-applied
-   on the resolved values, reported at the Service's path. §7.4.1 step 8 later combines them
+   on the resolved values, reported at the Service's path. A resolution failure aborts job
+   creation alone, as a Step's does, with a `FormatStringError` whose message, unlike a Step's,
+   names the field's path below the Service (`Site::owner`): `Format string error: services[0]
+   -> hostRequirements -> amounts[0] -> min: hostRequirements amount min: Division by zero`, with
+   an attachment's Service's document before it (`in_document`). §7.4.1 step 8 later combines them
    with those of every Environment its Sessions enter
    ([Step 8](#step-8-combined-host-requirements)).
-3. **Numeric `@fmtstring` fields** (§9.5.1) — `resolve_service_int`
-   resolves `port`, the four `healthCheck` numeric fields
+3. **Numeric `@fmtstring` fields** (§9.5.1) — `resolve_service_numbers` resolves, in the order
+   pass 8 checks them, each port's `port`, the four `healthCheck` numeric fields
    (`readinessIntervalSeconds`, `readinessTimeoutSeconds`, `healthIntervalSeconds`,
-   `failureThreshold`), and `restartPolicy.maxRestarts` with target type
-   `int?`, the same target pass 8 validated them with: a whole-field `null`
-   is "not provided" (`port: None`, or the §9 default — readiness interval 1
-   s for `TCP_CONNECT` and 5 s for `COMMAND`, 300 s ready timeout, 30 s
-   health interval, threshold 3, 0 restarts; a `STDOUT` check's
-   `healthIntervalSeconds` has no default and resolves to `None`, meaning no
-   heartbeat is expected); a multi-segment string concatenates and parses with
-   surrounding whitespace tolerated (`must be an integer.` otherwise), with
-   the function pass 12 reads a literal with (`service::int_in_range`, so an
-   integer too large for `i64` is out of range, as there); the
-   result must lie in the field's range (`must be between 1 and 65535.`,
-   `must be > 0.`, `must be >= 0.`), recorded as a check failure at the
-   field path with pass 12's wording — every violating field is reported,
-   and the Service's remaining checks still run. A resolution failure (a
-   whole-field value the `int?` target rejects) is a `FormatStringError`
-   whose message carries the field path and aborts alone, like a Step's
-   host requirements. The §9 defaults also fill the
-   `healthCheck` / `restartPolicy` objects when the template omits
-   them, and a `TCP_CONNECT` check without `ports` is expanded to every
-   declared **TCP** port (`template::Service::tcp_port_names`; §9 item 7 —
-   validation has rejected a Service with none), so `job::Service` never
-   needs the template defaults. Each `job::ServicePort` carries its
-   `protocol` (§9.3 item 3) unchanged from the template. Once every
-   `port` is resolved, `check_duplicate_port_numbers` applies §9 item 6.4
-   / §9 item 6.4 to the resolved numbers: two ports with the same
-   `protocol` and the same number fail at `ports[i] -> port` of the later
-   one with pass 12's wording (`<TCP|UDP> port <n> is also used by port
-   '<earlier>'; two ports with the same protocol must not have the same
-   port number.`), which catches the format-string forms the template
-   validator could not compare. The same number on a TCP and a UDP port
-   is accepted. Once `maxRestarts` is resolved, §9.5 item 2
-   is applied to the resolved value: a `maxRestarts` greater than 0 without
-   `completedTasks` fails at `restartPolicy` with pass 12's wording
-   (`completedTasks must be provided when maxRestarts is greater than 0
-   (maxRestarts is 2): …`), which catches the format-string form the
-   template validator deferred; `job::ServiceRestartPolicy::completed_tasks`
-   is carried as given (`None` only with `maxRestarts` 0 — see
-   [job-types.md](job-types.md)).
+   `failureThreshold`), and `restartPolicy.maxRestarts`, each with `resolve_service_int`, with
+   target type `int?`, the same target pass 8 validated them with: a whole-field `null` is "not
+   provided" (`port: None`, or the §9 default — readiness interval 1 s for `TCP_CONNECT` and 5 s
+   for `COMMAND`, 300 s ready timeout, 30 s health interval, threshold 3, 0 restarts; a `STDOUT`
+   check's `healthIntervalSeconds` has no default and resolves to `None`, meaning no heartbeat is
+   expected); a multi-segment string concatenates and parses with surrounding whitespace
+   tolerated (`must be an integer.` otherwise), with the function pass 12 reads a literal with
+   (`service::int_in_range`, so an integer too large for `i64` is out of range, as there); the
+   result must lie in the field's range (`must be between 1 and 65535.`, `must be > 0.`, `must be
+   >= 0.`), recorded as a check failure at the field path with pass 12's wording. A field that
+   fails to resolve (it fails to evaluate, exceeds a budget, or its whole-field value is rejected
+   by the `int?` target) is a check failure at the field path too, with pass 8's located error
+   (`format_strings::report_resolution_failure`, which evaluates the field again with pass 8's
+   evaluator to get it): `Failed to parse interpolation expression at [0, 16]. Cannot coerce
+   string to int?` and the caret. Every failing field is reported, and the Service's remaining
+   checks still run. The §9 defaults also fill the `healthCheck` / `restartPolicy` objects when
+   the template omits them, and a `TCP_CONNECT` check without `ports` is expanded to every
+   declared **TCP** port (`template::Service::tcp_port_names`; §9 item 7 — validation has
+   rejected a Service with none), so `job::Service` never needs the template defaults. Each
+   `job::ServicePort` carries its `protocol` (§9.3 item 3) unchanged from the template. Then
+   `check_service_number_rules` applies §9's rules over the resolved numbers, which template
+   validation applies only to the literal forms (pass 12), with pass 12's wording, in this order:
+   1. §9 item 6.4: two ports with the same `protocol` and the same number fail at `ports[i] ->
+      port` of the later one (`<TCP|UDP> port <n> is also used by port '<earlier>'; two ports
+      with the same protocol must not have the same port number.`). The same number on a TCP and
+      a UDP port is accepted.
+   2. §9.4 item 6 with §9.5.1: a `STDOUT` `failureThreshold` that resolves to a number beside a
+      `healthIntervalSeconds` that is not provided fails at `healthCheck -> failureThreshold`;
+      both not provided is accepted.
+   3. §9.5 item 2: a `maxRestarts` greater than 0 without `completedTasks` fails at
+      `restartPolicy` (`completedTasks must be provided when maxRestarts is greater than 0
+      (maxRestarts is 2): …`); `job::ServiceRestartPolicy::completed_tasks` is carried as given
+      (`None` only with `maxRestarts` 0 — see [job-types.md](job-types.md)).
+
+   A field that failed with its own error breaks none of them. `check_environment_templates`
+   applies the same function to the fields it knows
+   ([check_environment_templates](#check_environment_templates)).
 4. **Carried-forward re-checks** — `build_service_check_symtab` makes a
    `<Service>.let` value holding a path unresolved (`unresolve_template_paths`,
    as `build_task_check_symtab` does for a Step's bindings, since the Service
@@ -1691,31 +1694,12 @@ out the Environments the Step's values are not known for, so job creation's can 
 
 So `check_environment_templates` rejects only submissions job creation rejects for every Job
 Parameter value. Beyond that it is best effort: its errors are job creation's where it can know
-them, and it may report fewer, name fewer Steps, or miss a check job creation makes. Known
-gaps:
-
-1. A field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
-   binding or a Job Template Service field (each of which leaves its Step or Service
-   uninstantiable) or one whose failure aborts job creation (a `parameterSpace` range, a Step's
-   own `hostRequirements`), hides at job creation, for those values, the errors it reports later
-   or drops on the abort, which `check_environment_templates`, which cannot tell, still reports.
-2. It does not make the checks `instantiate_service` makes on a Service's resolved numeric
-   fields, the Job Template's or an attachment's: two ports of one protocol with one resolved
-   number, a `maxRestarts` above 0 without `completedTasks`, and a STDOUT `failureThreshold`
-   beside a `healthIntervalSeconds` that resolves to `null`. It does not report such a failure
-   even when the fields read only `Job.EnvNames`, which it knows, so for a Job Template Service it
-   also takes §7.4.1's steps and reports their errors, which job creation, which does not
-   instantiate the Service, does not report (the ignored test
-   `check_makes_job_creations_checks_on_a_services_resolved_fields`).
-3. A Service numeric field (`port`, the `healthCheck` intervals and timeouts, `maxRestarts`) that
-   fails to evaluate is an abort at job creation, a `FormatStringError` whose path does not start
-   with `JobTemplate` (`resolve_service_int`), and a located `ModelValidation` error at the check,
-   from pass 8 (the ignored test `a_services_numeric_field_that_fails_to_evaluate_is_reported_alike`).
-4. It takes §7.4.1's steps for an attached Service with a check failure, which job creation does
-   not instantiate: steps 2 to 4 for any such Service and steps 5 to 7 for a used one. So it
-   reports their errors, such as an entry's `enableIf` that fails or that Service's missing value
-   for an earlier attachment's parameter (the ignored test
-   `an_attached_service_with_a_check_failure_stops_its_later_steps_alike`).
+them, and it may report fewer, name fewer Steps, or miss a check job creation makes. One known
+gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
+binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
+or one whose failure aborts job creation (a `parameterSpace` range, a Step's own
+`hostRequirements`), hides at job creation, for those values, the errors it reports later or
+drops on the abort, which `check_environment_templates`, which cannot tell, still reports.
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
 `path: message`: the two conditions §3.2.1 says an implementation should warn of (item 4, and item
@@ -1749,7 +1733,7 @@ documents gives the Step that status. With no attachments it describes a Job wit
 submission that passes `check_environment_templates` can still be rejected at job creation, for a
 field that reads a value not known before then (a Job Parameter, `Job.Name`, or one that reads
 them), a `hostRequirements` or `parameterSpace` with such an item, a field evaluated once for the
-Job when a Step may evaluate it, a Service check of known gap 2 above, or a caller limit; one
+Job when a Step may evaluate it, or a caller limit; one
 whose Job is created passes it, unless `ctx`'s evaluation budgets are exceeded only because an evaluation with a value unresolved
 counts both branches of an `if`/`else` (and the other operands a concrete value would skip),
 against the operation or memory budget, which job creation, with the value concrete, does not.
@@ -1759,7 +1743,21 @@ creation). Each Job Template Service takes the same steps as a Step, after the S
 its known `enableIf`s (`KnownEnableIfs::service_entry`); each attached Service takes them too,
 steps 2–7 for each (`decide_attached_service`; job creation takes steps 5–7 only for a used one), with the `enableIf`s its document's validation
 knows (`KnownInputs::attached_services`): its steps 2–4 errors are reported, and those of steps
-5–7, constraint 7 among them, when it is known to be used. As at job creation, which computes no
+5–7, constraint 7 among them, when it is known to be used. Job creation instantiates no Service
+with a check failure, the re-run of pass 8's errors at its path and §9's rules below. As for a Job
+Template Service with one (which leaves the others with only step 2), an attached Service with one
+takes its steps only for its statuses, reports none of their errors and none of its warnings, and
+is left out of the Job: it is not used, is no node of the graph of certain edges
+(`services::certain_graph` leaves it out, as `composition::analyze` has none for it), and
+evaluates no Environment's own `enableIf`. For a Service, the Job Template's or an attachment's,
+whose `let` has an error, job creation resolves nothing more, so neither are its own
+`hostRequirements` resolved here nor §9's rules made. Otherwise §9's rules over each Service's
+resolved numbers (`check_service_number_rules`, [Services](#services-rfc-0009-template-schemas-9)
+step 3) are made over its numeric fields that read only its known scope (its TEMPLATE scope as far
+as it is known, without its `let` bindings), resolved by job creation's resolver; a field that
+reads anything else is not known and breaks no rule (`check_known_service_numbers`). Their errors
+are filed among the re-run of pass 8's where job creation files them, after the Service's numeric
+fields' errors and before those of its `script` and `variables`. As at job creation, which computes no
 scopes when a Step or Service is stopped, no attached Service is known to be used then
 (`known_used`). A Job Template Service whose scope job creation finds empty is not reported here when
 the scope `compute_service_scopes` gives it, from the Job Template alone, is not empty: for one
@@ -1792,9 +1790,10 @@ own requirements are. The re-run of pass 8 checks the Job Template's Services' f
 `jobEnvironments` entries' (`Fields::Services`), filed before the Steps', and each attachment's
 Services', filed after every other check of its kind, as job creation files them, whether or not
 the Service is known to be used, since job creation instantiates and checks every attached Service
-before it knows its scope; a Service's `ports`, `healthCheck`, `restartPolicy` and
-`hostRequirements`, and its entries' `enableIf` and `parameters`, are left to job creation, which
-resolves them with resolvers of its own. The one-Step templates of that re-run keep the Job
+before it knows its scope; a Service's `hostRequirements`, and its entries' `enableIf` and
+`parameters`, are left out of it and resolved as job creation resolves them, with resolvers of its
+own, while its numeric fields in `ports`, `healthCheck` and `restartPolicy` are checked in it, with
+the messages job creation gives them, and §9's rules over them as above. The one-Step templates of that re-run keep the Job
 Template's `services` and `externalServices`, so a Step's references to them stay in scope.
 `known_service_environment_statuses` returns the Services' statuses, in `job.services` order.
 

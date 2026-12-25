@@ -1258,7 +1258,10 @@ pub(super) fn known_used(
 /// to each Service listed by each Environment of the Job its Sessions
 /// certainly enter. A `service:` entry of the Job Template that names no
 /// Service of its own names the attached Service its requirement is bound
-/// to (`bindings`). The same rules at job creation are
+/// to (`bindings`). A state that `excluded` marks (an attached Service with a
+/// check failure, which job creation leaves out of the Job) is a node with
+/// no edge, and no entry names it, as `composition::analyze` has no node
+/// for it. The same rules at job creation are
 /// `composition::analyze`, and for one Job Template at template validation
 /// [`compute_service_scopes_with`](crate::template::service_scope::compute_service_scopes_with);
 /// `tests/integration/test_service_scope_agreement.rs` pins them together.
@@ -1274,6 +1277,7 @@ pub(super) fn certain_graph(
     sub: &super::Submission<'_>,
     states: &[EntityState<'_>],
     bindings: &[job::RequirementBinding],
+    excluded: &[bool],
 ) -> CertainGraph {
     use crate::template::service_scope::DependencyGraph;
     let n_steps = sub.job_template.steps.len();
@@ -1285,6 +1289,9 @@ pub(super) fn certain_graph(
     // The state with each (document, name), `None` for the Job Template.
     let mut by_name: HashMap<(Option<usize>, &str), usize> = HashMap::new();
     for (t, state) in states.iter().enumerate().skip(n_steps) {
+        if excluded[t] {
+            continue;
+        }
         by_name
             .entry((state.requester.attachment(), state.requester.name()))
             .or_insert(t);
@@ -1326,7 +1333,7 @@ pub(super) fn certain_graph(
         }
     }
     let certain = |d: &&crate::template::StepDependency| d.literal_enabled() == Some(true);
-    for &t in &order {
+    for &t in order.iter().filter(|t| !excluded[**t]) {
         let state = &states[t];
         let doc = state.requester.attachment();
         let i = node[t];
@@ -1364,7 +1371,7 @@ pub(super) fn certain_graph(
             None => format!("Job Environment '{}'", c.environment.name),
         })
         .collect();
-    for &t in &order {
+    for &t in order.iter().filter(|t| !excluded[**t]) {
         for (c, listed) in env_lists.iter().enumerate() {
             if !states[t].enters_job_environment(c) {
                 continue;

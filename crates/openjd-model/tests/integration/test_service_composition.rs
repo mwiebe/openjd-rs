@@ -6664,17 +6664,14 @@ fn a_failing_services_own_entries_are_not_evaluated_alike() {
     );
 }
 
-/// A known gap of `check_environment_templates` (specs/model/job-creation.md,
-/// "check_environment_templates"): it does not make the checks job
-/// creation makes on a Service's resolved numeric fields, the Job
-/// Template's or an attachment's (`instantiate_service`): two ports with one
-/// resolved number, a `maxRestarts` above 0 without `completedTasks`, and a
-/// STDOUT `failureThreshold` beside a `healthIntervalSeconds` that resolves
-/// to `null`. Each field here reads only `Job.EnvNames`, which the check
-/// knows, so it could report each as job creation does; it accepts them.
+/// `check_environment_templates` makes the checks job creation makes on a
+/// Service's resolved numeric fields, the Job Template's or an
+/// attachment's (`check_service_number_rules`): two ports with one resolved
+/// number, a `maxRestarts` above 0 without `completedTasks`, and a STDOUT
+/// `failureThreshold` beside a `healthIntervalSeconds` that resolves to
+/// `null`. Each field here reads only `Job.EnvNames`, which the check
+/// knows, so both functions report the same error.
 #[test]
-#[ignore = "known gap: check_environment_templates does not make job creation's checks on a \
-            Service's resolved numeric fields"]
 fn check_makes_job_creations_checks_on_a_services_resolved_fields() {
     let fb1 = |t: String| {
         t.replace(
@@ -6726,13 +6723,10 @@ services:
     assert!(differ.is_empty(), "{}", differ.join("\n---\n"));
 }
 
-/// A known gap of `check_environment_templates` (specs/model/job-creation.md,
-/// "check_environment_templates"): a Service's numeric field that fails to
-/// evaluate is an abort at job creation, a `FormatStringError` with no
-/// `JobTemplate` root, and a located validation error at the check.
+/// A Service's numeric field that fails to evaluate is a located
+/// validation error rooted at `JobTemplate`, pass 8's, from both job
+/// creation and `check_environment_templates`.
 #[test]
-#[ignore = "known gap: a Service numeric field that fails to evaluate is reported in a different \
-            form by job creation and check_environment_templates"]
 fn a_services_numeric_field_that_fails_to_evaluate_is_reported_alike() {
     let t = service_job("", "", "")
         .replace(
@@ -6744,7 +6738,16 @@ fn a_services_numeric_field_that_fails_to_evaluate_is_reported_alike() {
             "extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
         );
     let a = plain_env("A");
-    assert_eq!(check(&t, &[&a]), create(&t, &[&a]).map(|_| ()));
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        format!(
+            "{SUBMISSION_ERR}JobTemplate -> services[0] -> ports[0] -> port:\n\tFailed to parse \
+             interpolation expression at [0, 34]. Division by zero\n  1 // (len(Job.EnvNames) - \
+             1)\n  ~~^~~~~~~~~~~~~~~~~~~~~~~~~~"
+        )
+    );
 }
 
 /// A Step whose `let` binding fails is not instantiated: job creation still
@@ -6846,15 +6849,13 @@ fn an_attached_services_step_3_error_is_not_reported_beside_a_failing_step_let()
     );
 }
 
-/// A known gap of `check_environment_templates` (specs/model/job-creation.md,
-/// "check_environment_templates"): it takes §7.4.1's steps for an attached
-/// Service with a check failure, which job creation does not instantiate,
-/// so it also reports, for a used one, that Service's missing value for an
-/// earlier attachment's parameter (step 5), and, for any, an error of its
-/// entry's `enableIf` (step 2).
+/// Job creation does not instantiate an attached Service with a check
+/// failure, so it takes none of §7.4.1's steps for it, and neither does
+/// `check_environment_templates`: neither reports, for a used one, that
+/// Service's missing value for an earlier attachment's parameter (step 5),
+/// nor, for a used or an unused one, an error of its entry's `enableIf`
+/// (step 2).
 #[test]
-#[ignore = "known gap: check_environment_templates takes §7.4.1 steps for an attached Service \
-            that job creation does not instantiate"]
 fn an_attached_service_with_a_check_failure_stops_its_later_steps_alike() {
     let t = "specificationVersion: jobtemplate-2023-09
 extensions: [SERVICE, ENV_PARAMS, EXPR]
@@ -6888,8 +6889,14 @@ services:
         "    dependencies: [{environment: Q, required: false, enableIf: \"1 // (len(Job.EnvNames) * 0) == 1\"}]\n    ports: [{name: main}]\n",
     );
     let plain_q = plain_env("Q");
+    // A Service `U` no entity lists, so it is not used.
+    let unused = with_entry.replace("  - name: R\n", "  - name: U\n");
     let mut differ = Vec::new();
-    for atts in [[q, r], [plain_q.as_str(), with_entry.as_str()]] {
+    for atts in [
+        vec![q, r],
+        vec![plain_q.as_str(), with_entry.as_str()],
+        vec![plain_q.as_str(), r, unused.as_str()],
+    ] {
         let created = create(t, &atts).map(|_| ());
         assert!(created.is_err(), "{atts:?}");
         let checked = check(t, &atts);
@@ -6898,6 +6905,229 @@ services:
         }
     }
     assert!(differ.is_empty(), "{}", differ.join("\n---\n"));
+}
+
+/// `service_job` with `FEATURE_BUNDLE_1`, so an action `timeout` may be a
+/// format string, and `svc_extra` and `ports` for Service `X`.
+fn fb1_service_job(svc_extra: &str, ports: &str) -> String {
+    service_job("", svc_extra, "")
+        .replace(
+            "    ports: [{name: main}]\n",
+            &format!("    ports: {ports}\n"),
+        )
+        .replace(
+            "extensions: [SERVICE, ENV_PARAMS, EXPR]",
+            "extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
+        )
+}
+
+/// Two ports of `X` that resolve to one number, with one Environment
+/// attached.
+const SAME_PORTS: &str = "[{name: a, port: \"{{ len(Job.EnvNames) + 8000 }}\"}, {name: b, port: \
+                          \"{{ len(Job.EnvNames) + 8000 }}\"}]";
+
+/// The error of [`SAME_PORTS`] at the Job Template's Service.
+const SAME_PORTS_ERR: &str = "JobTemplate -> services[0] -> ports[1] -> port:\n\tTCP port 8001 is \
+                              also used by port 'a'; two ports with the same protocol must not \
+                              have the same port number.";
+
+/// Job creation reports §9's rules over a Service's resolved numbers after
+/// every numeric field's own error and before the errors of its `script`,
+/// and `check_environment_templates` files them in the same place among
+/// the errors it reports for the same fields, for a Job Template Service
+/// and an attached one.
+#[test]
+fn a_services_number_rules_are_reported_in_job_creations_order_alike() {
+    let extra =
+        "    healthCheck: {type: STDOUT, readinessTimeoutSeconds: \"{{ len(Job.EnvNames) - \
+                 1 }}\"}\n    script: {actions: {onRun: {command: run, timeout: \"{{ \
+                 len(Job.EnvNames) - 1 }}\"}}}\n";
+    let t = fb1_service_job(extra, SAME_PORTS).replace(
+        "    healthCheck: {type: STDOUT}\n    script: {actions: {onRun: {command: run}}}\n",
+        "",
+    );
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        format!(
+            "Model validation error: 3 validation errors for Submission\n\
+             JobTemplate -> services[0] -> healthCheck -> readinessTimeoutSeconds:\n\tmust be > \
+             0.\n{SAME_PORTS_ERR}\nJobTemplate -> services[0] -> script -> actions -> onRun -> \
+             timeout:\n\ttimeout must be > 0."
+        )
+    );
+    let attached = t
+        .split_once("services:\n")
+        .map(|(_, rest)| rest.split_once("steps:\n").expect("steps").0)
+        .map(|svc| {
+            format!(
+                "specificationVersion: environment-2023-09\nextensions: [SERVICE, ENV_PARAMS, \
+                 EXPR, FEATURE_BUNDLE_1]\nservices:\n{}",
+                svc.replace("  - name: X\n", "  - name: R\n")
+            )
+        })
+        .expect("services");
+    let created = create(&one_step("", ""), &[&a, &attached])
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        check(&one_step("", ""), &[&a, &attached]).unwrap_err(),
+        created
+    );
+    assert_eq!(
+        created,
+        "Model validation error: 3 validation errors for Submission\n\
+         EnvironmentTemplate[1] -> services[0] -> healthCheck -> readinessTimeoutSeconds:\n\tmust \
+         be > 0.\nEnvironmentTemplate[1] -> services[0] -> ports[1] -> port:\n\tTCP port 8001 is \
+         also used by port 'a'; two ports with the same protocol must not have the same port \
+         number.\nEnvironmentTemplate[1] -> services[0] -> script -> actions -> onRun -> \
+         timeout:\n\ttimeout must be > 0."
+    );
+}
+
+/// A Service's numeric field that reads a Job Parameter is not known
+/// before the Job is created, so `check_environment_templates` makes none
+/// of §9's rules over it, and accepts what job creation, with the value,
+/// rejects.
+#[test]
+fn a_services_number_rule_over_a_job_parameter_is_left_to_job_creation() {
+    let t = fb1_service_job(
+        "",
+        "[{name: a, port: 8001}, {name: b, port: \"{{ Param.Num }}\"}]",
+    )
+    .replace(
+        "name: J\n",
+        "name: J\nparameterDefinitions: [{name: Num, type: INT, default: 8001}]\n",
+    );
+    let a = plain_env("A");
+    check(&t, &[&a]).unwrap();
+    assert_eq!(
+        create(&t, &[&a]).map(|_| ()).unwrap_err(),
+        format!("{SUBMISSION_ERR}{SAME_PORTS_ERR}")
+    );
+}
+
+/// Job creation resolves nothing more of a Service whose `let` binding
+/// fails: not its numeric fields, so neither one out of its range nor §9's
+/// rules over them is an error, and not its own `hostRequirements`, so
+/// their failure aborts nothing. `check_environment_templates` stops at the
+/// same point, for a Job Template Service and an attached one.
+#[test]
+fn a_service_whose_let_fails_has_no_number_rule_or_host_requirement_error_alike() {
+    let extra = "    let: [\"x = 1 // (len(Job.EnvNames) - 1)\"]\n    hostRequirements: {amounts: \
+                 [{name: amount.worker.vcpu, min: \"{{ 1 // (len(Job.EnvNames) - 1) }}\"}]}\n    \
+                 restartPolicy: {maxRestarts: \"{{ len(Job.EnvNames) - 3 }}\"}\n";
+    let t = fb1_service_job(extra, SAME_PORTS);
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert!(
+        created.starts_with(&format!(
+            "{SUBMISSION_ERR}JobTemplate -> services[0] -> let[0]:\n\t"
+        )),
+        "{created}"
+    );
+    let attached = format!(
+        "specificationVersion: environment-2023-09\nextensions: [SERVICE, ENV_PARAMS, EXPR, \
+         FEATURE_BUNDLE_1]\nservices:\n  - name: R\n{extra}    ports: {SAME_PORTS}\n    \
+         healthCheck: {{type: STDOUT}}\n    script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    );
+    let created = create(&one_step("", ""), &[&a, &attached])
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        check(&one_step("", ""), &[&a, &attached]).unwrap_err(),
+        created
+    );
+    assert!(
+        created.starts_with(&format!(
+            "{SUBMISSION_ERR}EnvironmentTemplate[1] -> services[0] -> let[0]:\n\t"
+        )),
+        "{created}"
+    );
+}
+
+/// A Service `hostRequirements` amount that fails to evaluate aborts job
+/// creation and `check_environment_templates` alike, with an error naming
+/// the amount's path below the Service and, for an attached Service, its
+/// document.
+#[test]
+fn a_services_host_requirement_that_fails_to_evaluate_names_its_path_alike() {
+    let extra = "    hostRequirements: {amounts: [{name: amount.worker.vcpu, min: \"{{ 1 // \
+                 (len(Job.EnvNames) - 1) }}\"}]}\n";
+    let t = fb1_service_job(extra, "[{name: main}]");
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        "Format string error: services[0] -> hostRequirements -> amounts[0] -> min: \
+         hostRequirements amount min: Division by zero\n  1 // (len(Job.EnvNames) - 1)\n  \
+         ~~^~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+    let attached = format!(
+        "specificationVersion: environment-2023-09\nextensions: [SERVICE, ENV_PARAMS, EXPR, \
+         FEATURE_BUNDLE_1]\nservices:\n  - name: R\n{extra}    ports: [{{name: main}}]\n    \
+         healthCheck: {{type: STDOUT}}\n    script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    );
+    let created = create(&one_step("", ""), &[&a, &attached])
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        check(&one_step("", ""), &[&a, &attached]).unwrap_err(),
+        created
+    );
+    assert_eq!(
+        created,
+        "Format string error: EnvironmentTemplate[1]: services[0] -> hostRequirements -> \
+         amounts[0] -> min: hostRequirements amount min: Division by zero\n  1 // \
+         (len(Job.EnvNames) - 1)\n  ~~^~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// An attached Service with a check failure is not in the Job, so it is
+/// not used and takes no part in the checks over the used Services:
+/// neither job creation nor `check_environment_templates` reports that its
+/// Sessions would enter an attached wrapper that lacks the Service-Session
+/// hooks (§4.3 WRAP_ACTIONS constraint 6).
+#[test]
+fn an_attached_service_with_a_check_failure_is_not_checked_as_used_alike() {
+    let wrapper = attached_wrapper("QWrap", "", THREE_HOOK_WRAPPER);
+    let t = "specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: J
+externalServices:
+  - name: R
+    ports: [{name: main}]
+steps:
+  - name: A
+    dependencies: [{service: R}]
+    script: {actions: {onRun: {command: run}}}
+";
+    let r = "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+services:
+  - name: R
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT}
+    script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 1 }}\"}}}
+";
+    let created = create(t, &[&wrapper, r]).map(|_| ()).unwrap_err();
+    assert_eq!(check(t, &[&wrapper, r]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        format!(
+            "{SUBMISSION_ERR}EnvironmentTemplate[1] -> services[0] -> script -> actions -> onRun \
+             -> timeout:\n\ttimeout must be > 0."
+        )
+    );
+    // Without the failure, it is used, and both report the wrapper.
+    let ok = r.replace(", timeout: \"{{ len(Job.EnvNames) - 1 }}\"", "");
+    let created = create(t, &[&wrapper, &ok]).map(|_| ()).unwrap_err();
+    assert_eq!(check(t, &[&wrapper, &ok]).unwrap_err(), created);
+    assert!(created.contains("the Sessions of Service 'R'"), "{created}");
 }
 
 /// An `externalServices` entry that no attachment matches is reported alone

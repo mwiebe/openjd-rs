@@ -8,9 +8,7 @@ use openjd_expr::format_string::copy_symbol_value;
 use openjd_expr::path_mapping::PathFormat;
 use openjd_expr::symbol_table::SymbolTable;
 
-use crate::error::{
-    path_field, path_index, path_to_string, ModelError, PathElement, ValidationErrors,
-};
+use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
 use crate::job;
 use crate::template;
 use openjd_expr::ExpressionError;
@@ -439,14 +437,14 @@ pub(super) fn instantiate_job_services<'a>(
 /// Like [`instantiate_step`], the Service's checks report into
 /// `check_errors`, which the caller files with job creation's
 /// template-validation-style errors, in pass 8's order: `let`,
-/// `hostRequirements`, the numeric fields, then the script's `let`,
-/// `variables`, actions, embedded files. A numeric field that resolves out
-/// of range, a `maxRestarts` without `completedTasks`, and a failed `let`
-/// binding are recorded there, and the Service is returned as `Ok(None)`
-/// (the remaining checks still run, with the failed names bound
-/// `Unresolved`); only a resolution failure — `hostRequirements`, a numeric
-/// field that does not resolve to `int?` — is returned as `Err` and aborts
-/// job creation alone.
+/// `hostRequirements`, the numeric fields and then §9's rules over their
+/// resolved values ([`check_service_number_rules`]), then the script's
+/// `let`, `variables`, actions, embedded files. A numeric field that
+/// fails to resolve or resolves out of range, a broken rule, and a failed
+/// `let` binding are recorded there, and the Service is returned as
+/// `Ok(None)` (the remaining checks still run, with the failed names bound
+/// `Unresolved`); only a `hostRequirements` failure is returned as `Err`
+/// and aborts job creation alone.
 ///
 /// Returns the Service; for a Job Template's Service (`requester`), what
 /// job creation decided about its Environments, as for a Step; and its own
@@ -551,201 +549,102 @@ pub(super) fn instantiate_service<'s>(
         }
     };
 
-    // §9.5.1 numeric `@fmtstring` fields: target type `int?`,
-    // a `null` resolution meaning "not provided" (the default applies), and
-    // a non-null value satisfying the field's range — a violation is
-    // recorded in `check_errors` at the field, as pass 8 reports it.
-    let ports_path = path_field(path, "ports");
+    // §9.5.1 numeric `@fmtstring` fields, then §9's rules over their
+    // resolved values (`check_service_number_rules`, which
+    // `check_environment_templates` applies too).
+    let numbers = resolve_service_numbers(
+        svc,
+        &service_symtab,
+        ctx,
+        budgets,
+        path,
+        &|_| true,
+        check_errors,
+    );
+    check_service_number_rules(svc, &numbers, path, check_errors);
+    // Every field is known here, so none is `NotKnown`; a field that is
+    // not provided or failed (its error is recorded) takes its default.
+    let value = |n: ServiceNumber| match n {
+        ServiceNumber::Value(v) => Some(v),
+        ServiceNumber::NotProvided | ServiceNumber::Failed | ServiceNumber::NotKnown => None,
+    };
+    // A range starting at 1 or 0 makes every value non-negative.
+    let value_or = |n: ServiceNumber, default: u64| value(n).map_or(default, i64::unsigned_abs);
     let ports = svc
         .ports
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let port = p
-                .port
-                .as_ref()
-                .map(|fs| {
-                    resolve_service_int(
-                        fs,
-                        &service_symtab,
-                        budgets,
-                        &path_field(&path_index(&ports_path, i), "port"),
-                        1..=65535,
-                        "must be between 1 and 65535.",
-                        check_errors,
-                    )
-                })
-                .transpose()?
-                .flatten()
-                // Range-checked above (1..=65535), so the narrowing cannot
-                // fail; were the range ever widened by mistake, failing loudly
-                // beats silently clamping to 65535.
-                .map(|v| u16::try_from(v).expect("port range-checked to 1..=65535"));
-            Ok(job::ServicePort {
-                name: p.name.clone(),
-                port,
-                protocol: p.protocol,
-            })
+        .zip(&numbers.ports)
+        .map(|(p, n)| job::ServicePort {
+            name: p.name.clone(),
+            // Range-checked to 1..=65535, so the narrowing cannot fail;
+            // were the range ever widened by mistake, failing loudly beats
+            // silently clamping to 65535.
+            port: value(*n).map(|v| u16::try_from(v).expect("port range-checked to 1..=65535")),
+            protocol: p.protocol,
         })
-        .collect::<Result<Vec<_>, ModelError>>()?;
-    check_duplicate_port_numbers(&ports, &ports_path, check_errors);
+        .collect::<Vec<_>>();
 
-    // §9.4 <ServiceHealthCheck>: the four numeric fields resolve alike;
-    // the defaults differ by type (readinessIntervalSeconds 1 for
-    // TCP_CONNECT and 5 for COMMAND; healthIntervalSeconds 30, or no
-    // heartbeat for STDOUT).
-    let hc_path = path_field(path, "healthCheck");
+    // §9.4 <ServiceHealthCheck>: the defaults differ by type
+    // (readinessIntervalSeconds 1 for TCP_CONNECT and 5 for COMMAND;
+    // healthIntervalSeconds 30, or no heartbeat for STDOUT).
     let declared = svc.health_check();
-    // `None` when the field is absent, resolves to `null`, or fails its
-    // range check (which reports its error).
-    let resolve_opt = |name: &'static str,
-                       value: Option<&openjd_expr::FormatString>,
-                       errors: &mut ValidationErrors|
-     -> Result<Option<u64>, ModelError> {
-        Ok(value
-            .map(|fs| {
-                resolve_service_int(
-                    fs,
-                    &service_symtab,
-                    budgets,
-                    &path_field(&hc_path, name),
-                    1..=i64::MAX,
-                    "must be > 0.",
-                    errors,
-                )
-            })
-            .transpose()?
-            .flatten()
-            // The range starts at 1, so the value is positive.
-            .map(i64::unsigned_abs))
-    };
-    let resolve_field = |name: &'static str,
-                         value: Option<&openjd_expr::FormatString>,
-                         default: u64,
-                         errors: &mut ValidationErrors|
-     -> Result<u64, ModelError> {
-        Ok(resolve_opt(name, value, errors)?.unwrap_or(default))
-    };
-    let readiness_timeout_seconds = resolve_field(
-        "readinessTimeoutSeconds",
-        declared.readiness_timeout_seconds(),
+    let [readiness_interval, readiness_timeout, health_interval, threshold] = numbers.health_check;
+    let readiness_timeout_seconds = value_or(
+        readiness_timeout,
         template::ServiceHealthCheck::DEFAULT_READY_TIMEOUT_SECONDS,
-        check_errors,
-    )?;
-    let resolved_failure_threshold = resolve_opt(
-        "failureThreshold",
-        declared.failure_threshold(),
-        check_errors,
-    )?;
-    let failure_threshold = resolved_failure_threshold
-        .unwrap_or(template::ServiceHealthCheck::DEFAULT_FAILURE_THRESHOLD);
+    );
+    let failure_threshold = value_or(
+        threshold,
+        template::ServiceHealthCheck::DEFAULT_FAILURE_THRESHOLD,
+    );
     let health_check = match &declared {
-        template::ServiceHealthCheck::TcpConnect {
-            ports: probed,
-            readiness_interval_seconds,
-            health_interval_seconds,
-            ..
-        } => job::ServiceHealthCheck::TcpConnect {
-            // §9 item 7 / §9.4 item 2: the default port set is every TCP
-            // port; validation has rejected a Service with none.
-            ports: probed
-                .clone()
-                .unwrap_or_else(|| svc.tcp_port_names().map(str::to_string).collect()),
-            readiness_interval_seconds: resolve_field(
-                "readinessIntervalSeconds",
-                readiness_interval_seconds.as_ref(),
-                template::ServiceHealthCheck::DEFAULT_TCP_CONNECT_READINESS_INTERVAL_SECONDS,
-                check_errors,
-            )?,
-            readiness_timeout_seconds,
-            health_interval_seconds: resolve_field(
-                "healthIntervalSeconds",
-                health_interval_seconds.as_ref(),
-                template::ServiceHealthCheck::DEFAULT_HEALTH_INTERVAL_SECONDS,
-                check_errors,
-            )?,
-            failure_threshold,
-        },
-        template::ServiceHealthCheck::Command {
-            readiness_interval_seconds,
-            health_interval_seconds,
-            ..
-        } => job::ServiceHealthCheck::Command {
-            readiness_interval_seconds: resolve_field(
-                "readinessIntervalSeconds",
-                readiness_interval_seconds.as_ref(),
-                template::ServiceHealthCheck::DEFAULT_COMMAND_READINESS_INTERVAL_SECONDS,
-                check_errors,
-            )?,
-            readiness_timeout_seconds,
-            health_interval_seconds: resolve_field(
-                "healthIntervalSeconds",
-                health_interval_seconds.as_ref(),
-                template::ServiceHealthCheck::DEFAULT_HEALTH_INTERVAL_SECONDS,
-                check_errors,
-            )?,
-            failure_threshold,
-        },
-        template::ServiceHealthCheck::Stdout {
-            health_interval_seconds,
-            ..
-        } => {
-            // No default: a `null` resolution, like an absent field, means
-            // no heartbeat is expected (§9.4 item 5).
-            let errors_before_interval = check_errors.len();
-            let health_interval_seconds = resolve_opt(
-                "healthIntervalSeconds",
-                health_interval_seconds.as_ref(),
-                check_errors,
-            )?;
-            // §9.4 item 6 with §9.5.1: a field that resolves to `null` is
-            // not provided, so a `failureThreshold` that resolves to a
-            // number beside an interval that resolves to `null` is
-            // rejected, as template validation rejects one given beside an
-            // absent interval (it can check only the fields as written).
-            // An interval that failed its range check has its own error.
-            if health_interval_seconds.is_none()
-                && resolved_failure_threshold.is_some()
-                && check_errors.len() == errors_before_interval
-            {
-                check_errors.add(
-                    &path_field(&hc_path, "failureThreshold"),
-                    crate::template::validate_v2023_09::service::STDOUT_FAILURE_THRESHOLD_WITHOUT_INTERVAL,
-                );
-            }
-            job::ServiceHealthCheck::Stdout {
+        template::ServiceHealthCheck::TcpConnect { ports: probed, .. } => {
+            job::ServiceHealthCheck::TcpConnect {
+                // §9 item 7 / §9.4 item 2: the default port set is every
+                // TCP port; validation has rejected a Service with none.
+                ports: probed
+                    .clone()
+                    .unwrap_or_else(|| svc.tcp_port_names().map(str::to_string).collect()),
+                readiness_interval_seconds: value_or(
+                    readiness_interval,
+                    template::ServiceHealthCheck::DEFAULT_TCP_CONNECT_READINESS_INTERVAL_SECONDS,
+                ),
                 readiness_timeout_seconds,
-                health_interval_seconds,
+                health_interval_seconds: value_or(
+                    health_interval,
+                    template::ServiceHealthCheck::DEFAULT_HEALTH_INTERVAL_SECONDS,
+                ),
                 failure_threshold,
             }
         }
+        template::ServiceHealthCheck::Command { .. } => job::ServiceHealthCheck::Command {
+            readiness_interval_seconds: value_or(
+                readiness_interval,
+                template::ServiceHealthCheck::DEFAULT_COMMAND_READINESS_INTERVAL_SECONDS,
+            ),
+            readiness_timeout_seconds,
+            health_interval_seconds: value_or(
+                health_interval,
+                template::ServiceHealthCheck::DEFAULT_HEALTH_INTERVAL_SECONDS,
+            ),
+            failure_threshold,
+        },
+        // No default: a `null` resolution, like an absent field, means no
+        // heartbeat is expected (§9.4 item 5).
+        template::ServiceHealthCheck::Stdout { .. } => job::ServiceHealthCheck::Stdout {
+            readiness_timeout_seconds,
+            health_interval_seconds: value(health_interval).map(i64::unsigned_abs),
+            failure_threshold,
+        },
     };
 
     let policy = svc.restart_policy();
-    let policy_path = path_field(path, "restartPolicy");
-    let max_restarts = resolve_service_u64(
-        policy.max_restarts.as_ref(),
-        &service_symtab,
-        budgets,
-        &path_field(&policy_path, "maxRestarts"),
-        0..=i64::MAX,
-        "must be >= 0.",
-        // DEFAULT_MAX_RESTARTS is 0, which fits every unsigned width.
-        template::ServiceRestartPolicy::DEFAULT_MAX_RESTARTS.unsigned_abs(),
-        check_errors,
-    )?;
-    // §9.5 item 2: a resolved maxRestarts > 0 needs
-    // completedTasks (a literal one was checked at template validation).
-    if max_restarts > 0 && policy.completed_tasks.is_none() {
-        check_errors.add(
-            &policy_path,
-            crate::template::validate_v2023_09::service::completed_tasks_required_message(
-                i64::try_from(max_restarts).unwrap_or(i64::MAX),
-            ),
-        );
-    }
     let restart_policy = job::ServiceRestartPolicy {
-        max_restarts,
+        max_restarts: value_or(
+            numbers.max_restarts,
+            // DEFAULT_MAX_RESTARTS is 0, which fits every unsigned width.
+            template::ServiceRestartPolicy::DEFAULT_MAX_RESTARTS.unsigned_abs(),
+        ),
         completed_tasks: policy.completed_tasks,
     };
 
@@ -828,77 +727,228 @@ pub(super) type InstantiatedService = (
     Vec<crate::job::DiscardedHostRequirement>,
 );
 
-/// §9 item 6.4: no two ports of the same `protocol` share a
-/// resolved `port` number. Template validation applies the same rule to
-/// literal numbers; this catches the format-string forms once resolved,
-/// reporting the later port with the same message, at `ports[i] -> port`,
-/// with the earlier name shortened as there. Template validation has
-/// rejected a list of more than 10 ports, so the search over the earlier
-/// ports and the number of errors are bounded here without a cap.
-fn check_duplicate_port_numbers(
-    ports: &[job::ServicePort],
-    ports_path: &[PathElement],
+/// What is known of one of a Service's numeric `@fmtstring` fields
+/// (Template Schemas §9.5.1) once it is resolved
+/// ([`resolve_service_numbers`]), for the rules that read more than one
+/// of them ([`check_service_number_rules`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ServiceNumber {
+    /// The field is absent, or resolves to `null`: it is not provided.
+    NotProvided,
+    /// The field resolves to this integer, which is in its range.
+    Value(i64),
+    /// The field fails to resolve or is out of its range; its error is
+    /// recorded at the field.
+    Failed,
+    /// The field reads a value that is not known, so it was not resolved:
+    /// only for `check_environment_templates`, before the Job Parameter
+    /// values are known.
+    NotKnown,
+}
+
+/// A Service's numeric `@fmtstring` fields, resolved
+/// ([`resolve_service_numbers`]).
+pub(super) struct ServiceNumbers {
+    /// Each port's `port`, index for index with the Service's `ports`.
+    pub(super) ports: Vec<ServiceNumber>,
+    /// The `healthCheck`'s numeric fields, in
+    /// [`numeric_fields`](template::ServiceHealthCheck::numeric_fields)
+    /// order: `readinessIntervalSeconds`, `readinessTimeoutSeconds`,
+    /// `healthIntervalSeconds`, `failureThreshold`.
+    pub(super) health_check: [ServiceNumber; 4],
+    /// The `restartPolicy`'s `maxRestarts`.
+    pub(super) max_restarts: ServiceNumber,
+}
+
+/// Resolve the numeric `@fmtstring` fields of Service `svc`, at `path`,
+/// with `symtab`, in the order pass 8 checks them: each port's `port`,
+/// the `healthCheck`'s four, then `restartPolicy.maxRestarts`
+/// ([`resolve_service_int`], whose errors go to `errors`). A field for
+/// which `known` is `false` is not resolved and is
+/// [`NotKnown`](ServiceNumber::NotKnown): job creation passes a `known`
+/// that is always `true`, and `check_environment_templates` one that says
+/// whether the field reads only what is known before the Job is created.
+pub(super) fn resolve_service_numbers(
+    svc: &template::Service,
+    symtab: &SymbolTable,
+    ctx: &crate::types::ValidationContext,
+    budgets: super::EvalBudgets,
+    path: &[PathElement],
+    known: &dyn Fn(&openjd_expr::FormatString) -> bool,
+    errors: &mut ValidationErrors,
+) -> ServiceNumbers {
+    let mut resolve = |fs: Option<&openjd_expr::FormatString>,
+                       field_path: Vec<PathElement>,
+                       range: std::ops::RangeInclusive<i64>,
+                       range_msg: &str| match fs {
+        None => ServiceNumber::NotProvided,
+        Some(fs) if !known(fs) => ServiceNumber::NotKnown,
+        Some(fs) => resolve_service_int(
+            fs,
+            symtab,
+            ctx,
+            budgets,
+            &field_path,
+            range,
+            range_msg,
+            errors,
+        ),
+    };
+    let ports_path = path_field(path, "ports");
+    let ports = svc
+        .ports
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            resolve(
+                p.port.as_ref(),
+                path_field(&path_index(&ports_path, i), "port"),
+                1..=65535,
+                "must be between 1 and 65535.",
+            )
+        })
+        .collect();
+    let hc_path = path_field(path, "healthCheck");
+    let health_check = svc.health_check().numeric_fields().map(|(name, value)| {
+        resolve(
+            value,
+            path_field(&hc_path, name),
+            1..=i64::MAX,
+            "must be > 0.",
+        )
+    });
+    let max_restarts = resolve(
+        svc.restart_policy().max_restarts.as_ref(),
+        path_field(&path_field(path, "restartPolicy"), "maxRestarts"),
+        0..=i64::MAX,
+        "must be >= 0.",
+    );
+    ServiceNumbers {
+        ports,
+        health_check,
+        max_restarts,
+    }
+}
+
+/// Template Schemas §9's rules over the resolved numeric fields `numbers`
+/// of Service `svc`, at `path`, which template validation applies only to
+/// the literal forms (pass 12), reported into `errors` with pass 12's
+/// messages, in this order. A field that is not known, or failed with
+/// its own error, breaks none of them.
+///
+/// 1. §9 item 6.4: no two ports of the same `protocol` share a resolved
+///    number. The later port is reported at `ports[i] -> port`, with the
+///    earlier one's name shortened as pass 12 shortens it. Template
+///    validation has rejected a list of more than 10 ports, so the search
+///    over the earlier ports and the number of errors are bounded without
+///    a cap.
+/// 2. §9.4 item 6 with §9.5.1: a STDOUT `failureThreshold` that resolves
+///    to a number beside a `healthIntervalSeconds` that is not provided
+///    (absent or `null`) is reported at `healthCheck -> failureThreshold`.
+///    Both not provided is accepted.
+/// 3. §9.5 item 2: a `maxRestarts` that resolves above 0 without
+///    `completedTasks` is reported at `restartPolicy`.
+///
+/// Job creation applies them in `instantiate_service`, and
+/// `check_environment_templates` to the fields it knows.
+pub(super) fn check_service_number_rules(
+    svc: &template::Service,
+    numbers: &ServiceNumbers,
+    path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    for (i, later) in ports.iter().enumerate() {
-        let Some(number) = later.port else {
+    use crate::template::validate_v2023_09::service;
+    let ports_path = path_field(path, "ports");
+    let resolved = |i: usize| match numbers.ports.get(i) {
+        Some(ServiceNumber::Value(number)) => Some(*number),
+        _ => None,
+    };
+    for (i, later) in svc.ports.iter().enumerate() {
+        let Some(number) = resolved(i) else {
             continue;
         };
-        if let Some(earlier) = ports[..i]
+        if let Some(earlier) = svc.ports[..i]
             .iter()
-            .find(|p| p.protocol == later.protocol && p.port == Some(number))
+            .enumerate()
+            .find(|(j, p)| p.protocol == later.protocol && resolved(*j) == Some(number))
+            .map(|(_, p)| p)
         {
             errors.add(
-                &path_field(&path_index(ports_path, i), "port"),
+                &path_field(&path_index(&ports_path, i), "port"),
                 format!(
                     "{} port {number} is also used by port '{}'; two ports with the same \
                      protocol must not have the same port number.",
                     later.protocol,
-                    crate::template::validate_v2023_09::service::shortened_name(&earlier.name)
+                    service::shortened_name(&earlier.name)
                 ),
+            );
+        }
+    }
+    let [_, _, health_interval, failure_threshold] = numbers.health_check;
+    if matches!(
+        svc.health_check(),
+        template::ServiceHealthCheck::Stdout { .. }
+    ) && health_interval == ServiceNumber::NotProvided
+        && matches!(failure_threshold, ServiceNumber::Value(_))
+    {
+        errors.add(
+            &path_field(&path_field(path, "healthCheck"), "failureThreshold"),
+            service::STDOUT_FAILURE_THRESHOLD_WITHOUT_INTERVAL,
+        );
+    }
+    if let ServiceNumber::Value(n @ 1..) = numbers.max_restarts {
+        if svc.restart_policy().completed_tasks.is_none() {
+            errors.add(
+                &path_field(path, "restartPolicy"),
+                service::completed_tasks_required_message(n),
             );
         }
     }
 }
 
-/// Resolve one of a Service's numeric `@fmtstring` fields (`port`,
-/// `timeoutSeconds`, `intervalSeconds`, `maxRestarts`) with target type
-/// `int?` (Template Schemas §9.5.1): `Ok(None)` when a whole-field
-/// expression resolves to `null` — the field is treated as not provided —
-/// otherwise the integer, which must lie in `range`. A value outside it
-/// (`range_msg`) or a multi-segment string that is not an integer in it is
-/// recorded in `errors` at `path`, with the message the raw-text check
-/// gives the literal form of the same field
-/// ([`int_in_range`](crate::template::validate_v2023_09::service::int_in_range)),
-/// and returned as `Ok(None)`, so the caller keeps checking and discards
-/// the Service afterwards. A multi-segment string concatenates and parses
-/// with surrounding whitespace tolerated, as `<Action>.timeout` does. `Err` only when the format string
-/// does not resolve to `int?` at all.
+/// Resolve one of a Service's numeric `@fmtstring` fields (`port`, the
+/// `healthCheck` seconds and threshold, `maxRestarts`) with target type
+/// `int?` (Template Schemas §9.5.1), in TEMPLATE scope under `ctx`:
+/// [`NotProvided`](ServiceNumber::NotProvided) when a whole-field
+/// expression resolves to `null` (the field is treated as not provided),
+/// otherwise the integer, which must lie in `range`. A multi-segment
+/// string concatenates and parses with surrounding whitespace tolerated,
+/// as `<Action>.timeout` does. A value outside the range (`range_msg`), a
+/// multi-segment string that is not an integer in it, and a format string
+/// that fails to resolve are recorded in `errors` at `path`, as pass 8
+/// reports the same field (the first two with the message the raw-text
+/// check gives its literal form,
+/// [`int_in_range`](crate::template::validate_v2023_09::service::int_in_range);
+/// a resolution failure with pass 8's located error,
+/// [`report_resolution_failure`](crate::template::validate_v2023_09::format_strings::report_resolution_failure)),
+/// and returned as [`Failed`](ServiceNumber::Failed), so the caller keeps
+/// checking and discards the Service afterwards.
 #[allow(clippy::too_many_arguments)]
 fn resolve_service_int(
     fs: &openjd_expr::FormatString,
     symtab: &SymbolTable,
+    ctx: &crate::types::ValidationContext,
     budgets: super::EvalBudgets,
     path: &[PathElement],
     range: std::ops::RangeInclusive<i64>,
     range_msg: &str,
     errors: &mut ValidationErrors,
-) -> Result<Option<i64>, ModelError> {
+) -> ServiceNumber {
     let target = crate::types::fixed_type(openjd_expr::ExprType::union(vec![
         openjd_expr::ExprType::INT,
         openjd_expr::ExprType::NULLTYPE,
     ]));
-    let resolved = fs
-        .resolve_with(symtab, &budgets.fs_options().with_target_type(&target))
-        .map_err(|e| ModelError::FormatStringError {
-            message: format!("{}: {e}", path_to_string(path)),
-            input: Some(fs.raw().to_string()),
-            start: None,
-            end: None,
-            source: Some(e),
-        })?;
+    let resolved = match fs.resolve_with(symtab, &budgets.fs_options().with_target_type(&target)) {
+        Ok(resolved) => resolved,
+        Err(e) => {
+            crate::template::validate_v2023_09::format_strings::report_resolution_failure(
+                fs, symtab, ctx, &target, path, &e, errors,
+            );
+            return ServiceNumber::Failed;
+        }
+    };
     let checked = match resolved {
-        openjd_expr::ExprValue::Null => return Ok(None),
+        openjd_expr::ExprValue::Null => return ServiceNumber::NotProvided,
         openjd_expr::ExprValue::Int(v) if range.contains(&v) => Ok(v),
         openjd_expr::ExprValue::Int(_) => Err(range_msg),
         other => crate::template::validate_v2023_09::service::int_in_range(
@@ -908,36 +958,12 @@ fn resolve_service_int(
         ),
     };
     match checked {
-        Ok(value) => Ok(Some(value)),
+        Ok(value) => ServiceNumber::Value(value),
         Err(message) => {
             errors.add(path, message);
-            Ok(None)
+            ServiceNumber::Failed
         }
     }
-}
-
-/// [`resolve_service_int`] for an optional field with a non-negative range
-/// and a spec default: the resolved value, or `default` when the field is
-/// absent or resolves to `null`.
-#[allow(clippy::too_many_arguments)]
-fn resolve_service_u64(
-    fs: Option<&openjd_expr::FormatString>,
-    symtab: &SymbolTable,
-    budgets: super::EvalBudgets,
-    path: &[PathElement],
-    range: std::ops::RangeInclusive<i64>,
-    range_msg: &str,
-    default: u64,
-    errors: &mut ValidationErrors,
-) -> Result<u64, ModelError> {
-    let Some(fs) = fs else {
-        return Ok(default);
-    };
-    Ok(
-        resolve_service_int(fs, symtab, budgets, path, range, range_msg, errors)?
-            // The range starts at 0 or above, so the value is non-negative.
-            .map_or(default, |v| v.unsigned_abs()),
-    )
 }
 
 /// Build the check symbol table for a Service's carried-forward

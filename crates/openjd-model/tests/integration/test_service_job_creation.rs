@@ -865,7 +865,8 @@ fn numeric_field_that_does_not_resolve_to_an_integer_fails() {
         err,
         "Model validation error: 1 validation error for JobTemplate\nservices[0] -> healthCheck -> readinessIntervalSeconds:\n\tmust be an integer."
     );
-    // Whole-field non-int against the `int?` target is a resolution error.
+    // Whole-field non-int against the `int?` target is a resolution
+    // failure, reported at the field with pass 8's error.
     let tmpl = NUMERIC.replace(
         "readinessIntervalSeconds: \"{{ 2 * 3 }}\"",
         "readinessIntervalSeconds: \"{{ Param.Text }}\"",
@@ -873,8 +874,10 @@ fn numeric_field_that_does_not_resolve_to_an_integer_fails() {
     let err = create_err(&tmpl, &[("Text", "soon")]);
     assert_eq!(
         err,
-        "Format string error: services[0] -> healthCheck -> readinessIntervalSeconds: Cannot \
-         coerce string to int?\n  Param.Text\n  ~~~~~~^~~~"
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0] -> healthCheck -> readinessIntervalSeconds:\n\tFailed to parse \
+         interpolation expression at [0, 16]. Cannot coerce string to int?\n  Param.Text\n  \
+         ~~~~~~^~~~"
     );
 }
 

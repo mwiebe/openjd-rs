@@ -60,6 +60,10 @@ pub(super) struct Site {
     /// the messages of the other errors stay relative to the Job Template.
     /// Not read for an Environment's, whose errors join the submission's.
     step_model: (&'static str, Vec<PathElement>),
+    /// Whether a resolution failure names its path ([`Site::err`]): for
+    /// an owner other than a Step (a Service), whose failure would
+    /// otherwise name neither it nor its field's path.
+    names_path: bool,
 }
 
 impl Site {
@@ -81,6 +85,7 @@ impl Site {
             owner: format!("Step '{step_name}'"),
             resolved_for: None,
             step_model: (model, job_path.to_vec()),
+            names_path: false,
         }
     }
 
@@ -88,7 +93,8 @@ impl Site {
     /// under RFC 0009, `services[k]`, relative to its document), named
     /// `owner` in messages (`Service 'C'`), with the error forms of
     /// [`step`](Self::step): a rule broken once they resolve is for `model`,
-    /// with its paths starting with `prefix`.
+    /// with its paths starting with `prefix`; but a resolution failure
+    /// names its path, as an `anyOf` or `allOf` expression's does.
     pub(super) fn owner(
         owner_path: &[PathElement],
         owner: &str,
@@ -100,6 +106,7 @@ impl Site {
             owner: owner.to_string(),
             resolved_for: None,
             step_model: (model, prefix.to_vec()),
+            names_path: true,
         }
     }
 
@@ -113,6 +120,7 @@ impl Site {
             owner: format!("Environment '{env_name}'"),
             resolved_for: Some(resolved_for),
             step_model: ("Submission", Vec::new()),
+            names_path: false,
         }
     }
 
@@ -140,7 +148,8 @@ impl Site {
     /// a violation is a `DecodeValidation` error naming the path, and a
     /// resolution failure is returned as it is, with the path added to the
     /// message of an `anyOf` or `allOf` expression's failure, which does not
-    /// name its field. An Environment's is an error of the submission at `path`.
+    /// name its field, and to every one of a Service's ([`Site::owner`]).
+    /// An Environment's is an error of the submission at `path`.
     fn err(&self, path: &[PathElement], failure: Failure) -> ModelError {
         if self.resolved_for.is_none() {
             return match failure {
@@ -153,7 +162,14 @@ impl Site {
                     }
                     e
                 }
-                Failure::Resolution(e) => e,
+                Failure::Resolution(mut e) => {
+                    if let (true, ModelError::FormatStringError { message, .. }) =
+                        (self.names_path, &mut e)
+                    {
+                        *message = format!("{}: {message}", path_to_string(path));
+                    }
+                    e
+                }
             };
         }
         let message = match failure {

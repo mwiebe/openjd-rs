@@ -760,7 +760,10 @@ pub(crate) fn every_attached_environment(kind: RequesterKind) -> &'static str {
 /// as job creation does, and takes the steps for the Job Template's
 /// Services as for its Steps, and for each attached Service among its own
 /// Environments, reporting the errors of its steps 5–7 only where it is
-/// known to be used; then the cycles whose edges are certain, §4.3
+/// known to be used, and none for one with a check failure, which job
+/// creation does not instantiate; it makes §9's rules over each Service's
+/// resolved numeric fields where they are known; then the cycles whose
+/// edges are certain, §4.3
 /// WRAP_ACTIONS constraint 6, and the used Services' single-layer rule and
 /// combined host requirements. See `specs/model/job-creation.md`,
 /// "check_environment_templates".
@@ -871,7 +874,9 @@ fn known_steps(
     // their definitions, then the Job Template's Services' and the Steps'
     // (Error order, Validation), then each attachment's Services'.
     let fields = if wanted == Wanted::Errors {
-        check_fields_with_env_names(&sub)
+        let mut fields = check_fields_with_env_names(&sub);
+        check_known_service_numbers(&sub, &mut fields);
+        fields
     } else {
         CheckedFields::default()
     };
@@ -894,6 +899,38 @@ fn known_steps(
                         PathElement::Index(k),
                     ])
             })
+        })
+        .collect();
+    // Likewise each attached Service, though the others still take every
+    // step; and job creation resolves nothing more of a Service whose `let`
+    // fails, its own `hostRequirements` included.
+    let has_error_at = |errors: &[crate::error::ValidationError], path: &[PathElement]| {
+        errors.iter().any(|e| e.path.starts_with(path))
+    };
+    let own_let_failed: Vec<bool> = (0..n_own)
+        .map(|k| {
+            let path = crate::error::path_index(&path_field(&sub.job_path, "services"), k);
+            has_error_at(&fields.services.errors, &path_field(&path, "let"))
+        })
+        .collect();
+    let attached_failed: Vec<Vec<(bool, bool)>> = attached
+        .iter()
+        .enumerate()
+        .map(|(d, att)| {
+            let errors = fields
+                .attached_services
+                .get(&d)
+                .map_or(&[][..], |e| e.errors.as_slice());
+            let services = path_field(&attached_path(d, att), "services");
+            (0..att.template.services().len())
+                .map(|k| {
+                    let path = crate::error::path_index(&services, k);
+                    (
+                        has_error_at(errors, &path),
+                        has_error_at(errors, &path_field(&path, "let")),
+                    )
+                })
+                .collect()
         })
         .collect();
     let validation = staged.at(Stage::Validation, 0, 0);
@@ -965,7 +1002,7 @@ fn known_steps(
         } else {
             super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
         }
-        if wanted == Wanted::Errors {
+        if wanted == Wanted::Errors && !own_let_failed[k] {
             match known_service_requirements(&sub, &state, sub.ctx) {
                 Ok(requirements) => own_requirements.push(requirements),
                 Err(e) => {
@@ -978,6 +1015,9 @@ fn known_steps(
         }
         states.push(state);
     }
+    // Per state, whether job creation leaves it out of the Job: an attached
+    // Service with a check failure, which it does not instantiate.
+    let mut excluded = vec![false; states.len()];
     let mut warnings = attachment_warnings(&sub, &envs.attachments);
     for state in &states {
         warnings.extend(optional_entry_warnings(state, &envs));
@@ -1007,17 +1047,32 @@ fn known_steps(
                 },
                 Vec::new(),
             );
+            let (failed, let_failed) = attached_failed[doc][k];
             let mut buffer = StagedErrors::default();
-            let choices = super::services::decide_attached_service(
-                &sub,
-                &envs.attachments,
-                &mut state,
-                &mut staged,
-                &mut buffer,
-            );
-            warnings.extend(optional_entry_warnings(&state, &choices));
+            if failed {
+                // Job creation does not instantiate it, so it takes none of
+                // §7.4.1's steps for it and reports none of their errors;
+                // they are taken only for its statuses.
+                super::services::decide_attached_service(
+                    &sub,
+                    &envs.attachments,
+                    &mut state,
+                    &mut StagedErrors::default(),
+                    &mut StagedErrors::default(),
+                );
+            } else {
+                let choices = super::services::decide_attached_service(
+                    &sub,
+                    &envs.attachments,
+                    &mut state,
+                    &mut staged,
+                    &mut buffer,
+                );
+                warnings.extend(optional_entry_warnings(&state, &choices));
+            }
             buffers.push((states.len(), buffer));
-            if wanted == Wanted::Errors {
+            excluded.push(failed);
+            if wanted == Wanted::Errors && !let_failed {
                 let att_ctx = super::attachment_context(att, &job_ctx);
                 match known_service_requirements(&sub, &state, &att_ctx) {
                     Ok(requirements) => own_requirements.push(requirements),
@@ -1038,7 +1093,7 @@ fn known_steps(
         // step 2.
         staged.discard_after(Stage::Step2);
     } else if wanted == Wanted::Errors {
-        let certain = super::services::certain_graph(&sub, &states, bindings);
+        let certain = super::services::certain_graph(&sub, &states, bindings, &excluded);
         let used = super::services::known_used(&sub, &states, &certain);
         // A stopped entity has no edge through an Environment, so the cycles
         // found are certain whether or not some entity is stopped.
@@ -1057,8 +1112,9 @@ fn known_steps(
         // own `enableIf` at job creation: each that is not stopped (whose
         // stop is certain) certainly does not consider it, or declines it.
         let no_entity_evaluates = |c: usize| {
-            states.iter().all(|state| {
-                state.stopped
+            states.iter().zip(&excluded).all(|(state, excluded)| {
+                *excluded
+                    || state.stopped
                     || matches!(
                         state.envs[c].status,
                         None | Some(job::EnvironmentStatus::Declined)
@@ -1686,6 +1742,100 @@ fn check_fields_with_env_names(sub: &super::Submission<'_>) -> CheckedFields {
         }
     }
     checked
+}
+
+/// §9's rules over each Service's resolved numeric fields
+/// ([`check_service_number_rules`](super::instantiate::check_service_number_rules)),
+/// which job creation applies in `instantiate_service`, applied to the
+/// fields of each Service, the Job Template's and each attachment's, that
+/// read only its known scope (the TEMPLATE scope as far as it is known,
+/// without its `let` bindings), resolved by job creation's resolver. A
+/// field that reads anything else is left to job creation. Each error is
+/// filed among `fields`' errors where job creation files it: after the
+/// Service's errors in its numeric fields, which `fields` already holds
+/// (pass 8 checks them), and before those of its `script` and
+/// `variables`. Job creation resolves none of the numeric fields of a
+/// Service with an error in its `let`, so none of §9's rules is made for
+/// one, and pass 8's errors in its numeric fields are removed. The
+/// resolver's own errors are pass 8's, and are dropped.
+fn check_known_service_numbers(sub: &super::Submission<'_>, fields: &mut CheckedFields) {
+    use super::instantiate::{check_service_number_rules, resolve_service_numbers};
+    let check = |svc: &template::Service,
+                 k: usize,
+                 prefix: &[PathElement],
+                 symtab: &openjd_expr::SymbolTable,
+                 ctx: &ValidationContext,
+                 errors: &mut Vec<crate::error::ValidationError>| {
+        let services_path = path_field(prefix, "services");
+        let path = crate::error::path_index(&services_path, k);
+        if errors
+            .iter()
+            .any(|e| e.path.starts_with(&path_field(&path, "let")))
+        {
+            errors.retain(|e| {
+                !["ports", "healthCheck", "restartPolicy"]
+                    .iter()
+                    .any(|field| e.path.starts_with(&path_field(&path, field)))
+            });
+            return;
+        }
+        let known =
+            |fs: &crate::format_string::FormatString| super::env_params::reads_only(fs, symtab);
+        let numbers = resolve_service_numbers(
+            svc,
+            symtab,
+            ctx,
+            super::EvalBudgets::from_ctx(ctx),
+            &path,
+            &known,
+            &mut ValidationErrors::default(),
+        );
+        let mut found = ValidationErrors::default();
+        check_service_number_rules(svc, &numbers, &path, &mut found);
+        if found.is_empty() {
+            return;
+        }
+        // The first error of a later Service, or of this one's `script` or
+        // `variables`.
+        let at = errors
+            .iter()
+            .position(
+                |e| match e.path.get(services_path.len()..services_path.len() + 2) {
+                    Some([PathElement::Index(j), field]) if e.path.starts_with(&services_path) => {
+                        *j > k
+                            || (*j == k
+                                && matches!(field, PathElement::Field(f)
+                                if f == "script" || f == "variables"))
+                    }
+                    _ => false,
+                },
+            )
+            .unwrap_or(errors.len());
+        errors.splice(at..at, found.errors);
+    };
+    for (k, svc) in sub.job_template.services().iter().enumerate() {
+        check(
+            svc,
+            k,
+            &sub.job_path,
+            &sub.symtab,
+            sub.ctx,
+            &mut fields.services.errors,
+        );
+    }
+    let empty = openjd_expr::SymbolTable::new();
+    for (d, att) in sub.attached.iter().enumerate() {
+        let ctx = super::attachment_context(att, sub.ctx);
+        let symtab = if ctx.profile.has_extension(ModelExtension::Expr) {
+            &sub.attached_symtab
+        } else {
+            &empty
+        };
+        let errors = &mut fields.attached_services.entry(d).or_default().errors;
+        for (k, svc) in att.template.services().iter().enumerate() {
+            check(svc, k, &attached_path(d, att), symtab, &ctx, errors);
+        }
+    }
 }
 
 /// What [`check_fields_with_env_names`] finds, in job creation's order.
