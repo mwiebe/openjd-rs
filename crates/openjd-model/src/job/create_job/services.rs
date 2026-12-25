@@ -1188,15 +1188,19 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
 /// then each attached Environment Template's, filed with that attachment's
 /// check failures (`Validation`, `1 + doc`), in written order, under each
 /// document's own limits. As template validation does, a `ports` list over
-/// its cap of 10 is not checked one by one, so the errors stay bounded.
+/// its cap of 10 gets only the count error
+/// ([`report_too_many_daemon_ports`]), so the errors stay bounded.
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`validate_daemon_port_name`]: crate::template::validate_v2023_09::env_daemon::validate_daemon_port_name
+/// [`report_too_many_daemon_ports`]: crate::template::validate_v2023_09::env_daemon::report_too_many_daemon_ports
 pub(super) fn report_invalid_daemon_port_names(
     sub: &super::Submission<'_>,
     staged: &mut StagedErrors,
 ) {
-    use crate::template::validate_v2023_09::env_daemon::validate_daemon_port_name;
+    use crate::template::validate_v2023_09::env_daemon::{
+        report_too_many_daemon_ports, validate_daemon_port_name,
+    };
     use crate::template::validate_v2023_09::service::MAX_PORTS;
     use crate::template::validate_v2023_09::EffectiveLimits;
     let report = |env: &crate::template::Environment,
@@ -1204,12 +1208,14 @@ pub(super) fn report_invalid_daemon_port_names(
                   limits: &EffectiveLimits,
                   errors: &mut ValidationErrors| {
         let ports = env.ports.as_deref().unwrap_or_default();
-        // As in pass 13, a list over the cap is not checked one by one, so
-        // the errors stay bounded whatever its length (Q14).
+        let ports_path = path_field(env_path, "ports");
+        // As in pass 13, a list over the cap gets only the count error and
+        // is not checked one by one, so the errors stay bounded whatever its
+        // length (Q14).
         if ports.len() > MAX_PORTS {
+            report_too_many_daemon_ports(&ports_path, errors);
             return;
         }
-        let ports_path = path_field(env_path, "ports");
         for (j, port) in ports.iter().enumerate() {
             validate_daemon_port_name(&port.name, &path_index(&ports_path, j), limits, errors);
         }
