@@ -893,7 +893,7 @@ pub(super) fn is_one_expression(fs: &openjd_expr::FormatString) -> bool {
 }
 
 /// The most task parameters a step's parameter space has (Template
-/// Schemas §3.4.1). `MAX_COMBINATION_NESTING_DEPTH` in
+/// Schemas §3.4). `MAX_COMBINATION_NESTING_DEPTH` in
 /// `job::step_param_space` is derived from it.
 pub(crate) const MAX_TASK_PARAMETERS: usize = 16;
 

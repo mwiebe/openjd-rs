@@ -2435,9 +2435,13 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(
-            err.contains(&format!("exceeds {MAX_TASK_PARAMETERS} elements.")),
-            "{err}"
+        assert_eq!(
+            err,
+            format!(
+                "Model validation error: 1 validation error for JobTemplate\n\
+                 steps[0] -> parameterSpace -> taskParameterDefinitions:\n\t\
+                 exceeds {MAX_TASK_PARAMETERS} elements."
+            )
         );
         let names: Vec<String> = (0..=MAX_TASK_PARAMETERS).map(|i| format!("P{i}")).collect();
         let params = names
@@ -2453,9 +2457,13 @@ mod tests {
             .map(|_| ())
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains(&format!("nests parentheses {MAX_TASK_PARAMETERS} deep")),
-            "{err}"
+        assert_eq!(
+            err,
+            format!(
+                "Validation error: Combination expression nests parentheses \
+                 {MAX_TASK_PARAMETERS} deep, more than the {MAX_COMBINATION_NESTING_DEPTH} \
+                 that a combination of at most {MAX_TASK_PARAMETERS} task parameters can nest."
+            )
         );
     }
 
