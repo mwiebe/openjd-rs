@@ -1689,7 +1689,7 @@ out the Environments the Step's values are not known for, so job creation's can 
 
 So `check_environment_templates` rejects only submissions job creation rejects for every Job
 Parameter value. Beyond that it is best effort: its errors are job creation's where it can know
-them, and it may report fewer, name fewer Steps, or miss a check job creation makes. Two known
+them, and it may report fewer, name fewer Steps, or miss a check job creation makes. Known
 gaps:
 
 1. A field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
@@ -1697,12 +1697,18 @@ gaps:
    uninstantiable) or one whose failure aborts job creation (a `parameterSpace` range, a Step's
    own `hostRequirements`), hides at job creation, for those values, the errors it reports later
    or drops on the abort, which `check_environment_templates`, which cannot tell, still reports.
-2. It does not make the checks `instantiate_service` makes on a Job Template Service's resolved
-   numeric fields: two ports of one protocol with one resolved number, a `maxRestarts` above 0
-   without `completedTasks`, and a STDOUT `failureThreshold` beside a `healthIntervalSeconds`
-   that resolves to `null`. It accepts such a Service even when the fields read only
-   `Job.EnvNames`, which it knows, and so reports none of the errors these hide (the ignored
-   test `check_makes_job_creations_checks_on_a_services_resolved_fields`).
+2. It does not make the checks `instantiate_service` makes on a Service's resolved numeric
+   fields, the Job Template's or an attachment's: two ports of one protocol with one resolved
+   number, a `maxRestarts` above 0 without `completedTasks`, and a STDOUT `failureThreshold`
+   beside a `healthIntervalSeconds` that resolves to `null`. It does not report such a failure
+   even when the fields read only `Job.EnvNames`, which it knows, so for a Job Template Service it
+   also takes §7.4.1's steps and reports their errors, which job creation, which does not
+   instantiate the Service, does not report (the ignored test
+   `check_makes_job_creations_checks_on_a_services_resolved_fields`).
+3. A Service numeric field (`port`, the `healthCheck` intervals and timeouts, `maxRestarts`) that
+   fails to evaluate is an abort at job creation, a `FormatStringError` whose path does not start
+   with `JobTemplate` (`resolve_service_int`), and a located `ModelValidation` error at the check,
+   from pass 8 (the ignored test `a_services_numeric_field_that_fails_to_evaluate_is_reported_alike`).
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
 `path: message`: the two conditions §3.2.1 says an implementation should warn of (item 4, and item

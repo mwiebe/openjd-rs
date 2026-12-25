@@ -6666,11 +6666,11 @@ fn a_failing_services_own_entries_are_not_evaluated_alike() {
 
 /// A known gap of `check_environment_templates` (specs/model/job-creation.md,
 /// "check_environment_templates"): it does not make the checks job
-/// creation makes on a Job Template Service's resolved numeric fields
-/// (`instantiate_service`): two ports with one resolved number, a
-/// `maxRestarts` above 0 without `completedTasks`, and a STDOUT
-/// `failureThreshold` beside a `healthIntervalSeconds` that resolves to
-/// `null`. Each field here reads only `Job.EnvNames`, which the check
+/// creation makes on a Service's resolved numeric fields, the Job
+/// Template's or an attachment's (`instantiate_service`): two ports with one
+/// resolved number, a `maxRestarts` above 0 without `completedTasks`, and a
+/// STDOUT `failureThreshold` beside a `healthIntervalSeconds` that resolves
+/// to `null`. Each field here reads only `Job.EnvNames`, which the check
 /// knows, so it could report each as job creation does; it accepts them.
 #[test]
 #[ignore = "known gap: check_environment_templates does not make job creation's checks on a \
@@ -6700,16 +6700,51 @@ fn check_makes_job_creations_checks_on_a_services_resolved_fields() {
         ),
     ];
     let a = plain_env("A");
+    let attached = "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+services:
+  - name: S
+    ports: [{name: a, port: \"{{ len(Job.EnvNames) + 8000 }}\"}, {name: b, port: \"{{ len(Job.EnvNames) + 8000 }}\"}]
+    healthCheck: {type: STDOUT}
+    script: {actions: {onRun: {command: run}}}
+";
+    let mut runs: Vec<(String, Vec<&str>)> = cases
+        .map(fb1)
+        .into_iter()
+        .map(|t| (t, vec![a.as_str()]))
+        .collect();
+    runs.push((one_step("", ""), vec![attached]));
     let mut differ = Vec::new();
-    for t in cases.map(fb1) {
-        let created = create(&t, &[&a]).map(|_| ());
+    for (t, atts) in &runs {
+        let created = create(t, atts).map(|_| ());
         assert!(created.is_err(), "{t}");
-        let checked = check(&t, &[&a]);
+        let checked = check(t, atts);
         if checked != created {
             differ.push(format!("check: {checked:?}\ncreate: {created:?}"));
         }
     }
     assert!(differ.is_empty(), "{}", differ.join("\n---\n"));
+}
+
+/// A known gap of `check_environment_templates` (specs/model/job-creation.md,
+/// "check_environment_templates"): a Service's numeric field that fails to
+/// evaluate is an abort at job creation, a `FormatStringError` with no
+/// `JobTemplate` root, and a located validation error at the check.
+#[test]
+#[ignore = "known gap: a Service numeric field that fails to evaluate is reported in a different \
+            form by job creation and check_environment_templates"]
+fn a_services_numeric_field_that_fails_to_evaluate_is_reported_alike() {
+    let t = service_job("", "", "")
+        .replace(
+            "    ports: [{name: main}]\n",
+            "    ports: [{name: main, port: \"{{ 1 // (len(Job.EnvNames) - 1) }}\"}]\n",
+        )
+        .replace(
+            "extensions: [SERVICE, ENV_PARAMS, EXPR]",
+            "extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
+        );
+    let a = plain_env("A");
+    assert_eq!(check(&t, &[&a]), create(&t, &[&a]).map(|_| ()));
 }
 
 /// A Step whose `let` binding fails is not instantiated: job creation still
