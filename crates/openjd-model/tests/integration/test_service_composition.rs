@@ -6853,7 +6853,7 @@ fn an_attached_services_step_3_error_is_not_reported_beside_a_failing_step_let()
 /// earlier attachment's parameter (step 5), and, for any, an error of its
 /// entry's `enableIf` (step 2).
 #[test]
-#[ignore = "known gap: check_environment_templates takes steps 5 to 7 for an attached Service \
+#[ignore = "known gap: check_environment_templates takes §7.4.1 steps for an attached Service \
             that job creation does not instantiate"]
 fn an_attached_service_with_a_check_failure_stops_its_later_steps_alike() {
     let t = "specificationVersion: jobtemplate-2023-09
