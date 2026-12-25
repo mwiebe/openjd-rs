@@ -6635,6 +6635,83 @@ environment:
     );
 }
 
+/// Job creation takes none of §7.4.1's steps for a Job Template Service it
+/// does not instantiate, so neither function reports the error of its own
+/// entry's `enableIf` (step 2), which divides by zero with one Environment
+/// attached, beside its failing `timeout`.
+#[test]
+fn a_failing_services_own_entries_are_not_evaluated_alike() {
+    let t = service_job(
+        "",
+        "    dependencies: [{environment: A, enableIf: \"1 // (len(Job.EnvNames) - 1) == 1\"}]\n    \
+         script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 3 }}\"}}}\n",
+        "",
+    )
+    .replace("    script: {actions: {onRun: {command: run}}}\nsteps:", "steps:")
+    .replace(
+        "extensions: [SERVICE, ENV_PARAMS, EXPR]",
+        "extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
+    );
+    let a = plain_env("A");
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        format!(
+            "{SUBMISSION_ERR}JobTemplate -> services[0] -> script -> actions -> onRun -> timeout:\
+             \n\ttimeout must be > 0."
+        )
+    );
+}
+
+/// A known gap of `check_environment_templates` (specs/model/job-creation.md,
+/// "check_environment_templates"): it does not make the checks job
+/// creation makes on a Job Template Service's resolved numeric fields
+/// (`instantiate_service`): two ports with one resolved number, a
+/// `maxRestarts` above 0 without `completedTasks`, and a STDOUT
+/// `failureThreshold` beside a `healthIntervalSeconds` that resolves to
+/// `null`. Each field here reads only `Job.EnvNames`, which the check
+/// knows, so it could report each as job creation does; it accepts them.
+#[test]
+#[ignore = "known gap: check_environment_templates does not make job creation's checks on a \
+            Service's resolved numeric fields"]
+fn check_makes_job_creations_checks_on_a_services_resolved_fields() {
+    let fb1 = |t: String| {
+        t.replace(
+            "extensions: [SERVICE, ENV_PARAMS, EXPR]",
+            "extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
+        )
+    };
+    let base = service_job("", "", "");
+    let cases = [
+        base.replace(
+            "    ports: [{name: main}]\n",
+            "    ports: [{name: a, port: \"{{ len(Job.EnvNames) + 8000 }}\"}, \
+             {name: b, port: \"{{ len(Job.EnvNames) + 8000 }}\"}]\n",
+        ),
+        base.replace(
+            "    ports: [{name: main}]\n",
+            "    restartPolicy: {maxRestarts: \"{{ len(Job.EnvNames) }}\"}\n    ports: [{name: main}]\n",
+        ),
+        base.replace(
+            "healthCheck: {type: STDOUT}",
+            "healthCheck: {type: STDOUT, healthIntervalSeconds: \
+             \"{{ null if len(Job.EnvNames) == 1 else 5 }}\", failureThreshold: 3}",
+        ),
+    ];
+    let a = plain_env("A");
+    let mut differ = Vec::new();
+    for t in cases.map(fb1) {
+        let created = create(&t, &[&a]).map(|_| ());
+        assert!(created.is_err(), "{t}");
+        let checked = check(&t, &[&a]);
+        if checked != created {
+            differ.push(format!("check: {checked:?}\ncreate: {created:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n---\n"));
+}
+
 /// A Step whose `let` binding fails is not instantiated: job creation still
 /// reports an attached Service's failing `timeout`, as
 /// `check_environment_templates` does.

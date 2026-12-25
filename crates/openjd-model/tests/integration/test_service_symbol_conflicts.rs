@@ -519,3 +519,45 @@ fn an_attachments_names_are_checked_under_its_own_limits() {
     .unwrap();
     assert_eq!(creation_results(&jt, &[et]), (Ok(()), Ok(())));
 }
+
+/// A name error is filed with its attachment's other check failures, so it
+/// comes after an earlier attachment's: attachment 0's failing `timeout`,
+/// then attachment 1's Service renamed `p.q`, from both functions.
+#[test]
+fn an_attachments_name_error_is_filed_under_its_own_position() {
+    const WITH_FB1: &[&str] = &[
+        "EXPR",
+        "ENV_PARAMS",
+        "SERVICE",
+        "WRAP_ACTIONS",
+        "FEATURE_BUNDLE_1",
+    ];
+    let jt = job(&format!(
+        "{JT}steps:\n- name: A\n  script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    ));
+    let first = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\n\
+             extensions: [EXPR, ENV_PARAMS, SERVICE, FEATURE_BUNDLE_1]\nservices:\n{}",
+            service("Idle", &["main"], &[]).replace(
+                "{onRun: {command: run}}",
+                "{onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 2 }}\"}}"
+            )
+        )),
+        Some(WITH_FB1),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let mut second = env(&format!(
+        "{ET}services:\n{}",
+        service("Other", &["main"], &[])
+    ));
+    second.services.as_mut().unwrap()[0].name = "p.q".to_string();
+    assert_eq!(
+        creation_err(&jt, &[first, second]),
+        "Model validation error: 2 validation errors for Submission\n\
+         EnvironmentTemplate[0] -> services[0] -> script -> actions -> onRun -> timeout:\n\t\
+         timeout must be > 0.\n\
+         EnvironmentTemplate[1] -> services[0] -> name:\n\t'p.q' is not a valid identifier."
+    );
+}

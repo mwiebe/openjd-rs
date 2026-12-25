@@ -742,10 +742,12 @@ pub(crate) fn every_attached_environment(kind: RequesterKind) -> &'static str {
 /// an evaluation with a value unresolved counts both branches of an
 /// `if`/`else`. Beyond that it is best effort: its errors are job
 /// creation's where it can know them, and it may report fewer, name fewer
-/// Steps, or miss a check job creation makes. A known gap: a Step `let`
-/// binding or an aborting field that reads a Job Parameter and fails for
-/// some or every allowed value hides, at job creation, errors this still
-/// reports. Each attachment's label must name its document unambiguously, as at job creation. `ctx` supplies the
+/// Steps, or miss a check job creation makes. Two known gaps: a Step `let`
+/// binding, a Job Template Service field, or an aborting field that reads a
+/// Job Parameter and fails for some or every allowed value hides, at job
+/// creation, errors this still reports; and this does not make job
+/// creation's checks on a Service's resolved numeric fields (see
+/// `specs/model/job-creation.md`). Each attachment's label must name its document unambiguously, as at job creation. `ctx` supplies the
 /// caller limits; the Job Template is checked under its own profile and
 /// each attachment under its own. Returns the warnings
 /// ([`SubmissionWarning`]), in attachment order and then Step and entry
@@ -959,10 +961,9 @@ fn known_steps(
             Vec::new(),
         );
         if service_failed[k] {
-            // Its statuses are taken only to list what it may consider; it
-            // has no fixed set, as a stopped Service has none.
+            // Job creation takes none of §7.4.1's steps for it, so none of
+            // their errors is reported.
             super::take_job_creation_steps(&sub, &envs, &mut state, &mut StagedErrors::default());
-            state.stopped = true;
         } else {
             super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
         }

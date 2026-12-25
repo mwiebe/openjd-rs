@@ -1689,12 +1689,20 @@ out the Environments the Step's values are not known for, so job creation's can 
 
 So `check_environment_templates` rejects only submissions job creation rejects for every Job
 Parameter value. Beyond that it is best effort: its errors are job creation's where it can know
-them, and it may report fewer, name fewer Steps, or miss a check job creation makes. One known
-gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
-binding (which leaves the Step uninstantiable) or one whose failure aborts job creation (a
-`parameterSpace` range, a Step's own `hostRequirements`), hides at job creation, for those
-values, the errors it reports later or drops on the abort, which `check_environment_templates`,
-which cannot tell, still reports.
+them, and it may report fewer, name fewer Steps, or miss a check job creation makes. Two known
+gaps:
+
+1. A field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
+   binding or a Job Template Service field (each of which leaves its Step or Service
+   uninstantiable) or one whose failure aborts job creation (a `parameterSpace` range, a Step's
+   own `hostRequirements`), hides at job creation, for those values, the errors it reports later
+   or drops on the abort, which `check_environment_templates`, which cannot tell, still reports.
+2. It does not make the checks `instantiate_service` makes on a Job Template Service's resolved
+   numeric fields: two ports of one protocol with one resolved number, a `maxRestarts` above 0
+   without `completedTasks`, and a STDOUT `failureThreshold` beside a `healthIntervalSeconds`
+   that resolves to `null`. It accepts such a Service even when the fields read only
+   `Job.EnvNames`, which it knows, and so reports none of the errors these hide (the ignored
+   test `check_makes_job_creations_checks_on_a_services_resolved_fields`).
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
 `path: message`: the two conditions §3.2.1 says an implementation should warn of (item 4, and item
@@ -1728,8 +1736,8 @@ documents gives the Step that status. With no attachments it describes a Job wit
 submission that passes `check_environment_templates` can still be rejected at job creation, for a
 field that reads a value not known before then (a Job Parameter, `Job.Name`, or one that reads
 them), a `hostRequirements` or `parameterSpace` with such an item, a field evaluated once for the
-Job when a Step may evaluate it, or a caller limit; one whose Job is created passes it,
-unless `ctx`'s evaluation budgets are exceeded only because an evaluation with a value unresolved
+Job when a Step may evaluate it, a Service check of known gap 2 above, or a caller limit; one
+whose Job is created passes it, unless `ctx`'s evaluation budgets are exceeded only because an evaluation with a value unresolved
 counts both branches of an `if`/`else` (and the other operands a concrete value would skip),
 against the operation or memory budget, which job creation, with the value concrete, does not.
 
