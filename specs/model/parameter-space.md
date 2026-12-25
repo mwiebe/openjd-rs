@@ -128,12 +128,24 @@ are combined:
 
 **Parsing:**
 1. `tokenize()` splits into `Name`, `Star`, `LParen`, `RParen`, `Comma` tokens
-2. Recursive descent parser builds the node tree:
+2. Before parsing, `parse_node_expr` measures how deep the parentheses nest
+   and refuses more than `MAX_COMBINATION_NESTING_DEPTH` (15) with
+   `Combination expression nests parentheses <depth> deep, more than the 15
+   that a combination of at most 16 task parameters can nest.` The parser and
+   the node tree recurse once per level, so the check comes first. Template
+   validation already rejects every deeper combination (a single-term
+   association, see [validation.md](validation.md)), so this check matters
+   for a `job::StepParameterSpace` built by hand or deserialized, such as a
+   worker's `job::Step`. 15 is the deepest that 16 parameters can nest when
+   every association has two terms and each parameter is named once.
+3. Recursive descent parser builds the node tree:
    - `*` creates `ProductNode`
    - `(A, B)` creates `AssociationNode`
    - Bare names create leaf nodes (`RangeListNode` or `RangeExprNode`)
-3. Default (no expression): product of all parameters in definition order
-4. When adaptive chunking is active, the adaptive child is moved to the last
+   - A group with a single term, `(A)`, fails with `Association expression
+     must have more than one term.`
+4. Default (no expression): product of all parameters in definition order
+5. When adaptive chunking is active, the adaptive child is moved to the last
    (innermost) position of its `ProductNode` so it varies fastest during iteration,
    with or without a combination expression, matching the Python reference
    implementation's behavior: `P * B` with `P` adaptive iterates as `B * P`

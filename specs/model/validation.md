@@ -260,6 +260,15 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - Character allowlist, balanced parentheses, tokenization
 - All referenced parameters must exist and appear exactly once
 - All defined parameters must appear in the expression
+- Every association has at least two terms (Template Schemas §3.4.3
+  constraint 7): `(A)` fails with `Association expression '( A )' must have
+  more than one term.`, which names the first group to close with a single
+  term, printed as the Python reference prints it (`( A * B )`, `( (A, B) )`).
+  The check runs on the tokens, without recursion. With the 16-parameter
+  limit and each parameter named once, it bounds the nesting: a valid
+  combination nests at most 15 deep, as `(P0, (P1, ... (P14, P15)))` does.
+  [parameter-space.md](parameter-space.md#combination-expression-parsing)
+  gives the iterator's matching depth check.
 
 ## Pass 7: FEATURE_BUNDLE_1 Gating
 

@@ -1489,7 +1489,9 @@ impl StepParameterSpaceIterator {
     /// two), and when static `NONCONTIGUOUS` chunking would build a chunk with
     /// more than [`openjd_expr::MAX_RANGE_EXPR_CHUNKS`] runs in canonical form,
     /// which no `RangeExpr` can hold (the error names the parameter and the
-    /// chunk).
+    /// chunk), and when the combination expression nests its parentheses
+    /// more than 15 deep, which no valid combination of at most 16 task
+    /// parameters does (the error names the depth).
     pub fn new(space: &job::StepParameterSpace) -> Result<Self, ModelError> {
         Self::new_inner(space, None)
     }
@@ -1831,12 +1833,53 @@ fn size_hint_in<T: TryFrom<u64> + Copy>(remaining: u64, max: T) -> (T, Option<T>
 
 // ── Node construction from combination expression ──
 
+/// The deepest a combination expression's parentheses may nest.
+///
+/// Template validation caps a step at 16 task parameters
+/// (`validate_v2023_09/structure.rs`), and every association combines at
+/// least two terms, each naming a parameter no other term names (Template Schemas §3.4.3
+/// constraints 4 and 7). So an association nested `d` deep names at least
+/// `d + 1` parameters, and a valid combination nests at most 15 deep, as
+/// `(P0, (P1, ... (P14, P15)))` does. [`parse_node_expr`] checks this before
+/// it recurses, so a space that skipped template validation (built by
+/// hand, or deserialized) is refused with an error rather than overflowing
+/// the stack.
+const MAX_COMBINATION_NESTING_DEPTH: usize = 15;
+
+/// The deepest that `(` tokens nest in `tokens`, counting each `)` as
+/// closing one level and never going below zero.
+fn max_paren_depth(tokens: &[String]) -> usize {
+    let mut depth = 0usize;
+    let mut max_depth = 0usize;
+    for token in tokens {
+        match token.as_str() {
+            "(" => {
+                depth += 1;
+                max_depth = max_depth.max(depth);
+            }
+            ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max_depth
+}
+
 fn parse_node_expr(
     tokens: &[String],
     space: &job::StepParameterSpace,
     adaptive_info: &Option<(String, Arc<AtomicU64>)>,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
+    // The parser and the node tree it builds recurse once per level of
+    // nesting, so the depth is checked before either is built.
+    let depth = max_paren_depth(tokens);
+    if depth > MAX_COMBINATION_NESTING_DEPTH {
+        return Err(ModelError::DecodeValidation(format!(
+            "Combination expression nests parentheses {depth} deep, more than the \
+             {MAX_COMBINATION_NESTING_DEPTH} that a combination of at most 16 task \
+             parameters can nest."
+        )));
+    }
     let mut pos = 0;
     let result = parse_node_product(tokens, &mut pos, space, adaptive_info, chunk_override)?;
     if pos < tokens.len() {

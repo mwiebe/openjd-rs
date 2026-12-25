@@ -903,6 +903,8 @@ fn validate_step_param_space(
     if space.task_parameter_definitions.is_empty() {
         errors.add(&tpd_path, "must not be empty.");
     }
+    // `MAX_COMBINATION_NESTING_DEPTH` in `job::step_param_space` is derived
+    // from this limit: change both together.
     if space.task_parameter_definitions.len() > 16 {
         errors.add(&tpd_path, "exceeds 16 elements.");
     }
@@ -985,6 +987,21 @@ fn validate_combination_expr(
         RParen,
         Comma,
     }
+    /// `tokens` as the Python reference prints the expression they parse
+    /// to: `A * B`, `(A, B)`.
+    fn render_combination_tokens(tokens: &[Token]) -> String {
+        let mut text = String::new();
+        for tok in tokens {
+            match tok {
+                Token::Name(name) => text.push_str(name),
+                Token::Star => text.push_str(" * "),
+                Token::LParen => text.push('('),
+                Token::RParen => text.push(')'),
+                Token::Comma => text.push_str(", "),
+            }
+        }
+        text
+    }
     let mut tokens = Vec::new();
     let mut current = String::new();
     for ch in expr.chars() {
@@ -1017,8 +1034,41 @@ fn validate_combination_expr(
     // Structural checks
     let mut prev_was_name = false;
     let mut all_names: Vec<String> = Vec::new();
+    // One entry per open '(': the index of the token after it, and whether
+    // the group has a ',' at its own level. A group without one is an
+    // association of a single term, which Template Schemas §3.4.3
+    // constraint 7 rejects. That
+    // rule also bounds the nesting depth: every association combines at
+    // least two distinct parameters, so a combination of at most 16
+    // nests at most 15 deep (`MAX_COMBINATION_NESTING_DEPTH` in
+    // `job::step_param_space`, which the iterator enforces on spaces that
+    // skip this validation).
+    let mut open_groups: Vec<(usize, bool)> = Vec::new();
 
     for (i, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::LParen => open_groups.push((i + 1, false)),
+            Token::Comma => {
+                if let Some(group) = open_groups.last_mut() {
+                    group.1 = true;
+                }
+            }
+            Token::RParen => {
+                if let Some((start, false)) = open_groups.pop() {
+                    if prev_was_name {
+                        errors.add(
+                            path,
+                            format!(
+                                "Association expression '( {} )' must have more than one term.",
+                                render_combination_tokens(&tokens[start..i])
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+            Token::Name(_) | Token::Star => {}
+        }
         match tok {
             Token::Name(name) => {
                 if prev_was_name {

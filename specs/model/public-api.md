@@ -1711,7 +1711,9 @@ impl StepParameterSpaceIterator {
     /// `CHUNK[INT]` parameter's range (a list or a range expression) has a
     /// value of magnitude 2^62 or more (see parameter-space.md "Chunking");
     /// `ModelError::DecodeValidation` also when the combination expression
-    /// does not fit the parameters or the task count overflows `u64`;
+    /// does not fit the parameters, nests its parentheses more than 15
+    /// deep (see parameter-space.md "Combination Expression Parsing"), or
+    /// the task count overflows `u64`;
     /// and `ModelError::DecodeValidation` naming the parameter and the
     /// chunk when static `NONCONTIGUOUS` chunking would build a chunk with
     /// more than `openjd_expr::MAX_RANGE_EXPR_CHUNKS` runs in canonical
