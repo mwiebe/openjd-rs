@@ -664,3 +664,14 @@ fn iterator_counts_nesting_depth_not_groups() {
         1 << 17
     );
 }
+
+#[test]
+fn empty_group_keeps_its_own_message() {
+    // A group that closes with no operand is empty, not a single term.
+    let a = ("A", "INT", "[1,2]");
+    let b = ("B", "INT", "[3,4]");
+    let empty_group = "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> parameterSpace -> combination:\n\tempty group in combination expression.";
+    assert_eq!(combination_error(&[a], "()"), empty_group);
+    assert_eq!(combination_error(&[a, b], "(A *) * B"), empty_group);
+}

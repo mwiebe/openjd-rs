@@ -18,7 +18,7 @@ mod feature_bundle_1;
 pub(crate) mod format_strings;
 pub(crate) mod helpers;
 mod limits;
-mod structure;
+pub(crate) mod structure;
 mod task_chunking;
 pub(crate) mod wrap_actions;
 

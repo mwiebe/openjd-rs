@@ -268,7 +268,10 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   limit and each parameter named once, it bounds the nesting: a valid
   combination nests at most 15 deep, as `(P0, (P1, ... (P14, P15)))` does.
   [parameter-space.md](parameter-space.md#combination-expression-parsing)
-  gives the iterator's matching depth check.
+  gives the iterator's matching depth check. The Python reference's parser
+  recurses, so a combination nested a few hundred deep (639 in the
+  `3.4.3--deeply-nested-single-term` conformance test) fails there with
+  `maximum recursion depth exceeded` rather than this message.
 
 ## Pass 7: FEATURE_BUNDLE_1 Gating
 

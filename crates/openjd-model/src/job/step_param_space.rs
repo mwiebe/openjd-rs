@@ -34,6 +34,7 @@ use openjd_expr::{ExprValue, RangeExpr, MAX_RANGE_EXPR_CHUNKS};
 
 use crate::error::ModelError;
 use crate::job;
+use crate::template::validate_v2023_09::structure::MAX_TASK_PARAMETERS;
 use crate::template::RangeConstraint;
 use crate::types::{TaskParameterSet, TaskParameterType, TaskParameterValue};
 
@@ -1835,8 +1836,8 @@ fn size_hint_in<T: TryFrom<u64> + Copy>(remaining: u64, max: T) -> (T, Option<T>
 
 /// The deepest a combination expression's parentheses may nest.
 ///
-/// Template validation caps a step at 16 task parameters
-/// (`validate_v2023_09/structure.rs`), and every association combines at
+/// Template validation caps a step at [`MAX_TASK_PARAMETERS`] (16) task
+/// parameters, and every association combines at
 /// least two terms, each naming a parameter no other term names (Template Schemas §3.4.3
 /// constraints 4 and 7). So an association nested `d` deep names at least
 /// `d + 1` parameters, and a valid combination nests at most 15 deep, as
@@ -1844,7 +1845,7 @@ fn size_hint_in<T: TryFrom<u64> + Copy>(remaining: u64, max: T) -> (T, Option<T>
 /// it recurses, so a space that skipped template validation (built by
 /// hand, or deserialized) is refused with an error rather than overflowing
 /// the stack.
-const MAX_COMBINATION_NESTING_DEPTH: usize = 15;
+const MAX_COMBINATION_NESTING_DEPTH: usize = MAX_TASK_PARAMETERS - 1;
 
 /// The deepest that `(` tokens nest in `tokens`, counting each `)` as
 /// closing one level and never going below zero.
@@ -1876,8 +1877,8 @@ fn parse_node_expr(
     if depth > MAX_COMBINATION_NESTING_DEPTH {
         return Err(ModelError::DecodeValidation(format!(
             "Combination expression nests parentheses {depth} deep, more than the \
-             {MAX_COMBINATION_NESTING_DEPTH} that a combination of at most 16 task \
-             parameters can nest."
+             {MAX_COMBINATION_NESTING_DEPTH} that a combination of at most \
+             {MAX_TASK_PARAMETERS} task parameters can nest."
         )));
     }
     let mut pos = 0;
@@ -1992,6 +1993,9 @@ fn parse_node_element(
             }
         }
         if children.len() == 1 {
+            // Template validation (`validate_combination_expr`) rejects this
+            // first, naming the group; this error is for a space that
+            // skipped it.
             Err(ModelError::DecodeValidation(
                 "Association expression must have more than one term.".into(),
             ))
@@ -2379,6 +2383,80 @@ mod tests {
         assert_eq!(render(&[1]), "1-1");
         assert_eq!(render(&[-1]), "-1--1");
         assert_eq!(render(&[-3, -2]), "-3--2");
+    }
+
+    /// `(P0, (P1, ... (P{n-2}, P{n-1})))`, the deepest combination of `n`
+    /// parameters, as a one-step job template.
+    fn deepest_chain_template(n: usize) -> serde_json::Value {
+        let mut combination = format!("P{}", n - 1);
+        for i in (0..n - 1).rev() {
+            combination = format!("(P{i}, {combination})");
+        }
+        let defs: Vec<serde_json::Value> = (0..n)
+            .map(|i| serde_json::json!({"name": format!("P{i}"), "type": "INT", "range": [1, 2]}))
+            .collect();
+        serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "name": "J",
+            "steps": [{
+                "name": "S",
+                "parameterSpace": {"taskParameterDefinitions": defs, "combination": combination},
+                "script": {"actions": {"onRun": {"command": "echo"}}},
+            }],
+        })
+    }
+
+    /// The template limit and the iterator's depth limit agree: the
+    /// deepest combination that template validation accepts is the deepest
+    /// the iterator accepts, so neither can change without the other.
+    #[test]
+    fn test_nesting_depth_limit_matches_task_parameter_limit() {
+        let limits = crate::CallerLimits::default();
+        let jt =
+            crate::decode_job_template(deepest_chain_template(MAX_TASK_PARAMETERS), None, &limits)
+                .expect("the deepest chain of the most parameters is a valid template");
+        let combination = jt.steps[0]
+            .parameter_space
+            .as_ref()
+            .and_then(|ps| ps.combination.clone());
+        let names: Vec<String> = (0..MAX_TASK_PARAMETERS).map(|i| format!("P{i}")).collect();
+        let params = names
+            .iter()
+            .map(|n| (n.as_str(), int_param(vec![1, 2])))
+            .collect();
+        let space = make_space(params, combination.as_deref());
+        assert_eq!(StepParameterSpaceIterator::new(&space).unwrap().len(), 2);
+
+        // One parameter more is past both limits.
+        let err = crate::decode_job_template(
+            deepest_chain_template(MAX_TASK_PARAMETERS + 1),
+            None,
+            &limits,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("exceeds {MAX_TASK_PARAMETERS} elements.")),
+            "{err}"
+        );
+        let names: Vec<String> = (0..=MAX_TASK_PARAMETERS).map(|i| format!("P{i}")).collect();
+        let params = names
+            .iter()
+            .map(|n| (n.as_str(), int_param(vec![1, 2])))
+            .collect();
+        let chain = deepest_chain_template(MAX_TASK_PARAMETERS + 1);
+        let space = make_space(
+            params,
+            chain["steps"][0]["parameterSpace"]["combination"].as_str(),
+        );
+        let err = StepParameterSpaceIterator::new(&space)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("nests parentheses {MAX_TASK_PARAMETERS} deep")),
+            "{err}"
+        );
     }
 
     #[test]

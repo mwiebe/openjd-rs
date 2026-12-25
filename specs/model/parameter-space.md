@@ -137,7 +137,8 @@ are combined:
    association, see [validation.md](validation.md)), so this check matters
    for a `job::StepParameterSpace` built by hand or deserialized, such as a
    worker's `job::Step`. 15 is the deepest that 16 parameters can nest when
-   every association has two terms and each parameter is named once.
+   every association has at least two terms and each parameter is named once.
+   The limit is `MAX_TASK_PARAMETERS - 1`, so it follows the template limit.
 3. Recursive descent parser builds the node tree:
    - `*` creates `ProductNode`
    - `(A, B)` creates `AssociationNode`

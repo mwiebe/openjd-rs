@@ -892,6 +892,11 @@ pub(super) fn is_one_expression(fs: &openjd_expr::FormatString) -> bool {
     fs.segment_count() == 1 && !fs.is_literal()
 }
 
+/// The most task parameters a step's parameter space has (Template
+/// Schemas §3.4.1). `MAX_COMBINATION_NESTING_DEPTH` in
+/// `job::step_param_space` is derived from it.
+pub(crate) const MAX_TASK_PARAMETERS: usize = 16;
+
 fn validate_step_param_space(
     space: &StepParameterSpaceDefinition,
     path: &[PathElement],
@@ -903,10 +908,11 @@ fn validate_step_param_space(
     if space.task_parameter_definitions.is_empty() {
         errors.add(&tpd_path, "must not be empty.");
     }
-    // `MAX_COMBINATION_NESTING_DEPTH` in `job::step_param_space` is derived
-    // from this limit: change both together.
-    if space.task_parameter_definitions.len() > 16 {
-        errors.add(&tpd_path, "exceeds 16 elements.");
+    if space.task_parameter_definitions.len() > MAX_TASK_PARAMETERS {
+        errors.add(
+            &tpd_path,
+            format!("exceeds {MAX_TASK_PARAMETERS} elements."),
+        );
     }
     let mut names = HashSet::new();
     for (i, p) in space.task_parameter_definitions.iter().enumerate() {
@@ -1039,8 +1045,9 @@ fn validate_combination_expr(
     // association of a single term, which Template Schemas §3.4.3
     // constraint 7 rejects. That
     // rule also bounds the nesting depth: every association combines at
-    // least two distinct parameters, so a combination of at most 16
-    // nests at most 15 deep (`MAX_COMBINATION_NESTING_DEPTH` in
+    // least two distinct parameters, so a combination of at most
+    // `MAX_TASK_PARAMETERS` nests at most one less deep
+    // (`MAX_COMBINATION_NESTING_DEPTH` in
     // `job::step_param_space`, which the iterator enforces on spaces that
     // skip this validation).
     let mut open_groups: Vec<(usize, bool)> = Vec::new();
