@@ -6847,10 +6847,11 @@ fn an_attached_services_step_3_error_is_not_reported_beside_a_failing_step_let()
 }
 
 /// A known gap of `check_environment_templates` (specs/model/job-creation.md,
-/// "check_environment_templates"): it takes §7.4.1's steps 5 to 7 for a
-/// used attached Service with a check failure, which job creation does not
-/// instantiate, so it also reports that Service's missing value for an
-/// earlier attachment's parameter.
+/// "check_environment_templates"): it takes §7.4.1's steps for an attached
+/// Service with a check failure, which job creation does not instantiate,
+/// so it also reports, for a used one, that Service's missing value for an
+/// earlier attachment's parameter (step 5), and, for any, an error of its
+/// entry's `enableIf` (step 2).
 #[test]
 #[ignore = "known gap: check_environment_templates takes steps 5 to 7 for an attached Service \
             that job creation does not instantiate"]
@@ -6882,7 +6883,21 @@ services:
     healthCheck: {type: STDOUT}
     script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 1 }}\"}}}
 ";
-    assert_eq!(check(t, &[q, r]), create(t, &[q, r]).map(|_| ()));
+    let with_entry = r.replace(
+        "    ports: [{name: main}]\n",
+        "    dependencies: [{environment: Q, required: false, enableIf: \"1 // (len(Job.EnvNames) * 0) == 1\"}]\n    ports: [{name: main}]\n",
+    );
+    let plain_q = plain_env("Q");
+    let mut differ = Vec::new();
+    for atts in [[q, r], [plain_q.as_str(), with_entry.as_str()]] {
+        let created = create(t, &atts).map(|_| ());
+        assert!(created.is_err(), "{atts:?}");
+        let checked = check(t, &atts);
+        if checked != created {
+            differ.push(format!("check: {checked:?}\ncreate: {created:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n---\n"));
 }
 
 /// An `externalServices` entry that no attachment matches is reported alone

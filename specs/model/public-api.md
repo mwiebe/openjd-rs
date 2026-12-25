@@ -413,13 +413,10 @@ Parameter value, unless `ctx`'s evaluation budgets are exceeded only because
 an evaluation with a value unresolved counts both branches of an
 `if`/`else`. Beyond that it is best effort: its errors are job
 creation's, with its messages and paths, where it can know them, and it
-may report fewer, name fewer Steps, or miss a check job creation makes. Two
-known gaps: a Step `let` binding, a Job Template Service field, or an
-aborting field that reads a Job Parameter and fails for some or every
-allowed value hides, at job creation, errors that
-`check_environment_templates` still reports; and it does not make job
-creation's checks on a Service's resolved numeric fields
-([job-creation.md](job-creation.md#check_environment_templates)). Its error is
+may report fewer, name fewer Steps, or miss a check job creation makes.
+Its known gaps, where its errors differ from job creation's for values it
+knows or reports errors job creation does not, are listed in
+[job-creation.md](job-creation.md#check_environment_templates). Its error is
 of the form job creation's is: one `ModelValidation`, for `JobTemplate`
 without an attachment and `Submission` with one, or the label check's
 `DecodeValidation`, or, for Job Parameter definitions that do not merge, the

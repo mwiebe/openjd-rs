@@ -1711,9 +1711,10 @@ gaps:
    fails to evaluate is an abort at job creation, a `FormatStringError` whose path does not start
    with `JobTemplate` (`resolve_service_int`), and a located `ModelValidation` error at the check,
    from pass 8 (the ignored test `a_services_numeric_field_that_fails_to_evaluate_is_reported_alike`).
-4. It takes §7.4.1's steps 5 to 7 for a used attached Service with a check failure, which job
-   creation does not instantiate, and so reports their errors, such as that Service's missing
-   value for an earlier attachment's parameter (the ignored test
+4. It takes §7.4.1's steps for an attached Service with a check failure, which job creation does
+   not instantiate: steps 2 to 4 for any such Service and steps 5 to 7 for a used one. So it
+   reports their errors, such as an entry's `enableIf` that fails or that Service's missing value
+   for an earlier attachment's parameter (the ignored test
    `an_attached_service_with_a_check_failure_stops_its_later_steps_alike`).
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
