@@ -6599,11 +6599,39 @@ fn job_and_attached_service_timeouts_that_fail_are_reported_alike() {
     let (t, [a, idle]) = failing_timeouts("");
     let created = create(&t, &[&a, &idle]).map(|_| ()).unwrap_err();
     assert_eq!(check(&t, &[&a, &idle]).unwrap_err(), created);
-    assert!(
-        created.contains(IDLE_TIMEOUT)
-            && created
-                .contains("JobTemplate -> services[0] -> script -> actions -> onRun -> timeout"),
-        "{created}"
+    assert_eq!(
+        created,
+        format!(
+            "Model validation error: 2 validation errors for Submission\n\
+             JobTemplate -> services[0] -> script -> actions -> onRun -> timeout:\n\t\
+             timeout must be > 0.\n{IDLE_TIMEOUT}:\n\ttimeout must be > 0."
+        )
+    );
+}
+
+/// A Job Template Service that is not instantiated stops the other
+/// entities after §7.4.1 step 2 in both functions, as a Step whose `let`
+/// binding fails does: the Step's and the Service's missing value for an
+/// attached Environment's parameter (constraint 7, step 5) is not
+/// reported beside the Service's failing `timeout`.
+#[test]
+fn a_failing_service_stops_the_later_steps_alike() {
+    let (t, _) = failing_timeouts("");
+    let a = "specificationVersion: environment-2023-09
+extensions: [ENV_PARAMS, EXPR]
+environment:
+  name: A
+  envParameterDefinitions: [{name: R, type: STRING}]
+  variables: {K: v}
+";
+    let created = create(&t, &[a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        format!(
+            "{SUBMISSION_ERR}JobTemplate -> services[0] -> script -> actions -> onRun -> timeout:\
+             \n\ttimeout must be > 0."
+        )
     );
 }
 
@@ -6616,8 +6644,15 @@ fn a_failing_step_let_and_an_attached_service_timeout_are_reported_alike() {
     let t = one_step("", "    let: [\"x = 1 // (len(Job.EnvNames) - 1)\"]\n");
     let created = create(&t, &[&a, &idle]).map(|_| ()).unwrap_err();
     assert_eq!(check(&t, &[&a, &idle]).unwrap_err(), created);
+    let (step_let, rest) = created
+        .split_once(&format!("\n{IDLE_TIMEOUT}:"))
+        .expect("the attached Service's error");
+    assert_eq!(rest, "\n\ttimeout must be > 0.", "{created}");
     assert!(
-        created.contains(IDLE_TIMEOUT) && created.contains("JobTemplate -> steps[0] -> let"),
+        step_let.starts_with(
+            "Model validation error: 2 validation errors for Submission\nJobTemplate -> steps[0] \
+             -> let[0]:"
+        ),
         "{created}"
     );
 }
@@ -6635,9 +6670,13 @@ fn an_unmatched_external_service_is_reported_alone_beside_a_failing_service() {
     );
     let created = create(&t, &[&a, &idle]).map(|_| ()).unwrap_err();
     assert_eq!(check(&t, &[&a, &idle]).unwrap_err(), created);
-    assert!(
-        created.contains("'R'") && !created.contains("timeout"),
-        "{created}"
+    assert_eq!(
+        created,
+        format!(
+            "{SUBMISSION_ERR}JobTemplate -> externalServices[0]:\n\trequired Service 'R' is not \
+             provided: none of the attached Environment Templates (EnvironmentTemplate[0], \
+             EnvironmentTemplate[1]) defines a Service named 'R' (Template Schemas §1.2.2 item 2)."
+        )
     );
 }
 

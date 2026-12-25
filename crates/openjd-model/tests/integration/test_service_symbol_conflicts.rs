@@ -371,9 +371,12 @@ fn env(yaml: &str) -> EnvironmentTemplate {
     decode_environment_template(yaml_val(yaml), Some(EXTS), &CallerLimits::default()).unwrap()
 }
 
-/// The errors of job creation and of `check_environment_templates` for `jt`
-/// with `ets` attached, which must agree; one of them.
-fn creation_err(jt: &JobTemplate, ets: &[EnvironmentTemplate]) -> String {
+/// The results of job creation and of `check_environment_templates` for
+/// `jt` with `ets` attached.
+fn creation_results(
+    jt: &JobTemplate,
+    ets: &[EnvironmentTemplate],
+) -> (Result<(), String>, Result<(), String>) {
     let attached: Vec<AttachedEnvironmentTemplate<'_>> = ets.iter().map(Into::into).collect();
     let td = tempfile::TempDir::new().unwrap();
     let dir = td.path().to_str().unwrap();
@@ -385,12 +388,20 @@ fn creation_err(jt: &JobTemplate, ets: &[EnvironmentTemplate]) -> String {
     )
     .unwrap();
     let created = create_job(jt, &attached, &values, &jt.default_validation_context())
-        .expect_err("expected a job creation error")
-        .to_string();
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     let checked = check_environment_templates(jt, &attached, &jt.default_validation_context())
-        .expect_err("expected a check error")
-        .to_string();
-    assert_eq!(checked, created);
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    (created, checked)
+}
+
+/// The error of job creation for `jt` with `ets` attached, which
+/// `check_environment_templates` must give too.
+fn creation_err(jt: &JobTemplate, ets: &[EnvironmentTemplate]) -> String {
+    let (created, checked) = creation_results(jt, ets);
+    let created = created.expect_err("expected a job creation error");
+    assert_eq!(checked.expect_err("expected a check error"), created);
     created
 }
 
@@ -425,12 +436,10 @@ fn job_creation_reports_a_service_named_file_at_its_path() {
     let mut jt = job(&format!("{JT}services:\n{svc}{}", step(&["S"])));
     jt.services.as_mut().unwrap()[0].name = "File".to_string();
     jt.steps[0].dependencies.as_mut().unwrap()[0].service = Some("File".to_string());
-    let err = creation_err(&jt, &[]);
-    assert!(
-        err.contains(
-            "services[0] -> name:\n\tmust not be 'File'; it is reserved for Service.File.* references."
-        ),
-        "{err}"
+    assert_eq!(
+        creation_err(&jt, &[]),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0] -> name:\n\tmust not be 'File'; it is reserved for Service.File.* references."
     );
 }
 
@@ -459,4 +468,54 @@ fn job_creation_reports_attached_and_required_port_names_at_their_paths() {
          EnvironmentTemplate[0] -> services[0] -> ports[1] -> name:\n\t'main.port' is not a valid identifier.\n\
          EnvironmentTemplate[0] -> services[1] -> ports[1] -> name:\n\t'p.port' is not a valid identifier."
     );
+}
+
+/// A requirement and its provider renamed `R.x`: the requirement's name is
+/// reported at its path, and the provider's at its own.
+#[test]
+fn job_creation_reports_a_requirement_name_at_its_path() {
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: main}}]\n{}",
+        step(&["R"])
+    ));
+    jt.external_services.as_mut().unwrap()[0].name = "R.x".to_string();
+    jt.steps[0].dependencies.as_mut().unwrap()[0].service = Some("R.x".to_string());
+    let mut provider = env(&format!("{ET}services:\n{}", service("R", &["main"], &[])));
+    provider.services.as_mut().unwrap()[0].name = "R.x".to_string();
+    assert_eq!(
+        creation_err(&jt, &[provider]),
+        "Model validation error: 2 validation errors for Submission\n\
+         JobTemplate -> externalServices[0] -> name:\n\t'R.x' is not a valid identifier.\n\
+         EnvironmentTemplate[0] -> services[0] -> name:\n\t'R.x' is not a valid identifier."
+    );
+}
+
+/// Each document's names are checked under its own limits: an attachment
+/// that lists `FEATURE_BUNDLE_1` may give a port a 100-character name,
+/// beyond the 64 of a Job Template without it, and the submission, which
+/// no one edited, is accepted by both functions.
+#[test]
+fn an_attachments_names_are_checked_under_its_own_limits() {
+    const WITH_FB1: &[&str] = &[
+        "EXPR",
+        "ENV_PARAMS",
+        "SERVICE",
+        "WRAP_ACTIONS",
+        "FEATURE_BUNDLE_1",
+    ];
+    let jt = job(&format!(
+        "{JT}steps:\n- name: A\n  script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    ));
+    let long = "p".repeat(100);
+    let et = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\n\
+             extensions: [EXPR, ENV_PARAMS, SERVICE, FEATURE_BUNDLE_1]\nservices:\n{}",
+            service("S", &[&long], &[])
+        )),
+        Some(WITH_FB1),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(creation_results(&jt, &[et]), (Ok(()), Ok(())));
 }

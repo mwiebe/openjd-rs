@@ -880,6 +880,22 @@ fn known_steps(
     let envs = super::env_params::environments(&sub, validation);
     super::services::report_duplicate_service_names(&sub, &mut staged);
     super::services::report_invalid_service_names(&sub, &mut staged);
+    // A Job Template Service with a check failure is not instantiated by
+    // job creation (`instantiate_service` returns `None`), which then takes
+    // none of §7.4.1's steps for it and, as for a Step whose `let` binding
+    // fails, only step 2 for the others.
+    let n_own = job_template.services().len();
+    let service_failed: Vec<bool> = (0..n_own)
+        .map(|k| {
+            fields.services.errors.iter().any(|e| {
+                e.path.get(sub.job_path.len()..sub.job_path.len() + 2)
+                    == Some(&[
+                        PathElement::Field("services".to_string()),
+                        PathElement::Index(k),
+                    ])
+            })
+        })
+        .collect();
     let validation = staged.at(Stage::Validation, 0, 0);
     validation.errors.extend(fields.services.errors);
     validation.errors.extend(fields.steps.errors);
@@ -896,7 +912,6 @@ fn known_steps(
     // resolver. A field that reads anything else is left to job creation.
     let mut aborted: Option<ModelError> = None;
     let n_steps = job_template.steps.len();
-    let n_own = job_template.services().len();
     let mut let_failed = Vec::with_capacity(n_steps);
     let mut own_requirements = Vec::with_capacity(n_steps);
     let mut states: Vec<EntityState<'_>> = Vec::with_capacity(n_steps + n_own);
@@ -943,7 +958,14 @@ fn known_steps(
             sub.symtab.clone(),
             Vec::new(),
         );
-        super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
+        if service_failed[k] {
+            // Its statuses are taken only to list what it may consider; it
+            // has no fixed set, as a stopped Service has none.
+            super::take_job_creation_steps(&sub, &envs, &mut state, &mut StagedErrors::default());
+            state.stopped = true;
+        } else {
+            super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
+        }
         if wanted == Wanted::Errors {
             match known_service_requirements(&sub, &state, sub.ctx) {
                 Ok(requirements) => own_requirements.push(requirements),
@@ -1012,8 +1034,9 @@ fn known_steps(
             states.push(state);
         }
     }
-    if let_failed.contains(&true) {
-        // As at job creation, the other Steps get only §7.4.1 step 2.
+    if let_failed.contains(&true) || service_failed.contains(&true) {
+        // As at job creation, the other Steps and Services get only §7.4.1
+        // step 2.
         staged.discard_after(Stage::Step2);
     } else if wanted == Wanted::Errors {
         let certain = super::services::certain_graph(&sub, &states, bindings);

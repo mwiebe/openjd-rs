@@ -1613,7 +1613,9 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
   job creation, it leaves the Step uninstantiable: none of the later steps' errors is reported for
-  it, and for the other Steps only the Validation errors and step 2's are. Its own
+  it, and for the other Steps and Services only the Validation errors and step 2's are. A Job
+  Template Service with an error among the carried-forward checks above is left uninstantiable
+  the same way, since job creation instantiates no Service with a check failure. Its own
   `hostRequirements`, when every item reads only the known scope, are resolved by job creation's
   resolver, and its `parameterSpace`, when every range does, each whole, so that its errors and
   which of them comes first are job creation's; a failure there is the abort job creation returns,

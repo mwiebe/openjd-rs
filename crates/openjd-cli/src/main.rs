@@ -441,6 +441,8 @@ mod tests {
             "Service 'S'health probe ok",
             "Service S health probe ok",
             "Service 'S' is not yet READY",
+            "Service 'S' health probe failedX",
+            "Service 'S' health probe ok; x",
             "Note: Service 'S' health probe ok",
         ] {
             let text = format!("[Service S] {body}");

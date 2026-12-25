@@ -114,7 +114,10 @@ pub struct LogTag<'a> {
 
 impl LogTag<'_> {
     /// The message prefix these tags produce: `[<session>] [<action>] `,
-    /// with the absent parts omitted; empty when both are `None`.
+    /// with the absent parts omitted; empty when both are `None`. It is
+    /// exactly the prefix [`session_tagged_log!`](crate::session_tagged_log)
+    /// writes, so a consumer that reads a record's `openjd_session_tag` and
+    /// `openjd_action` fields can remove it from the message.
     #[must_use]
     pub fn prefix(&self) -> String {
         let mut p = String::new();
@@ -331,6 +334,37 @@ mod tests {
             // The untagged banner keeps its four lines.
             assert_eq!(logs.len(), 4 + 4);
             assert_eq!(logs[6].body, "--------- Entering Environment: E");
+        });
+    }
+
+    /// The prefix `session_tagged_log!` writes is `LogTag::prefix`, for every
+    /// shape of tag, whatever the tags hold.
+    #[test]
+    fn session_tagged_log_writes_exactly_the_tags_prefix() {
+        testing_logger::setup();
+        let tags = [
+            LogTag {
+                session: Some("Service S (from /a] [b \"q\" it's/env.yaml)"),
+                action: Some("onHealthCheck"),
+            },
+            LogTag {
+                session: Some("Service S"),
+                action: None,
+            },
+            LogTag {
+                session: None,
+                action: Some("onWrapServiceHealthCheck"),
+            },
+            LogTag::default(),
+        ];
+        for tag in tags {
+            crate::session_tagged_log!(info, "sid", tag, LogContent::PROCESS_CONTROL, "x {}", 1);
+        }
+        testing_logger::validate(|logs| {
+            assert_eq!(logs.len(), tags.len());
+            for (log, tag) in logs.iter().zip(tags) {
+                assert_eq!(log.body, format!("{}x 1", tag.prefix()), "{tag:?}");
+            }
         });
     }
 }
