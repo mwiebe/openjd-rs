@@ -1805,6 +1805,19 @@ other check failures; `check_environment_templates` reports them the same way. E
 reaches the first, so a repeat in the Job Template has an empty scope, and it is not also
 reported as unused. A Service named like one of another document is not a repeat (§1.2.2 item 3).
 
+**A name that breaks the `<Identifier>` rule.** A Service, port or `externalServices` entry whose
+name is not an `<Identifier>` within the identifier length limit, or is `File` (also a
+template-validation error, Template Schemas §9.2, §9.3 item 1, §9.8), is an error at its `name`,
+with template validation's message (`'p.port' is not a valid identifier.`, `must not be 'File';
+it is reserved for Service.File.* references.`), filed as a repeated name is
+(`services::report_invalid_service_names`, through
+`template::validate_v2023_09::service::validate_service_identifier`). Only a template edited
+after it was decoded has one. The check tables are seeded as template validation seeds them
+(`job::service_symbols::seed_unresolved_service_symbols`), so a key such a name makes conflict
+(ports `p` and `p.port`, Services `X` and `X.p`, a Service `File` beside its own
+`Service.File.*` files) is dropped rather than failing job creation without a path, and this
+error is the one reported. `check_environment_templates` reports it the same way.
+
 **An Environment Template's Service** (`services::AttachedServices`). Each attachment's
 `services` are instantiated after every Step and Job Template Service has taken its steps,
 under the attachment's own profile, with the merged Job Parameters, `Job.Name`, and
@@ -1964,10 +1977,8 @@ The `ENV_PARAMS` messages that name the requesting entities say "Step or Service
 Template lists `SERVICE`.
 
 **Duplicated Service names.** Template validation rejects two Services of one document with one
-name (pass 12). Job creation does not check it again: a template edited after decoding that has
-two Job Template Services of one name is rejected only when the second's scope is empty, and two
-Services of one attachment with one name are accepted, as two Services of the Job with one
-`(document, name)`.
+name (pass 12), and job creation checks it again for a template edited after decoding (**A
+repeated name** above).
 
 `check_environment_templates` takes the same steps before any Job Parameter value is known (see
 [check_environment_templates](#check_environment_templates)).

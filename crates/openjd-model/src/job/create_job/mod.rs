@@ -179,6 +179,7 @@ pub fn create_job(
     // it.
     let envs = env_params::environments(&sub, staged.at(Stage::Validation, 0, 0));
     services::report_duplicate_service_names(&sub, &mut staged);
+    services::report_invalid_service_names(&sub, &mut staged);
     // RFC 0009: the Job Template's Services are instantiated before the
     // Steps, in pass 8's order, but take §7.4.1's steps after them, so that
     // a decision they share with the Steps names the Steps first.

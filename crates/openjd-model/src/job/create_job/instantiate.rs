@@ -970,8 +970,12 @@ fn build_service_check_symtab<'a, 'r>(
     crate::template::validate_v2023_09::format_strings::unresolve_template_paths(&mut symtab);
     add_unresolved_session_symbols(&mut symtab)?;
     crate::job::service_symbols::add_unresolved_service_file_symbols(&mut symtab, svc);
-    crate::job::service_symbols::add_unresolved_service_symbols(&mut symtab, in_scope, Some(svc))?;
-    crate::job::service_symbols::add_unresolved_requirement_symbols(&mut symtab, requirements)?;
+    crate::job::service_symbols::seed_unresolved_service_symbols(
+        &mut symtab,
+        in_scope,
+        Some(svc),
+        requirements,
+    );
     if has_expr {
         if let Some(bindings) = &svc.script.let_bindings {
             crate::template::validate_v2023_09::format_strings::check_carried_forward_let_bindings(
@@ -1076,15 +1080,12 @@ fn build_task_check_symtab<'a>(
     let mut check_symtab = step_symtab.clone();
     crate::template::validate_v2023_09::format_strings::unresolve_template_paths(&mut check_symtab);
     add_unresolved_session_symbols(&mut check_symtab)?;
-    crate::job::service_symbols::add_unresolved_requirement_symbols(
-        &mut check_symtab,
-        requirements,
-    )?;
-    crate::job::service_symbols::add_unresolved_service_symbols(
+    crate::job::service_symbols::seed_unresolved_service_symbols(
         &mut check_symtab,
         in_scope_services,
         None,
-    )?;
+        requirements,
+    );
 
     if let Some(ps) = &st.parameter_space {
         for tp in &ps.task_parameter_definitions {
@@ -1170,12 +1171,12 @@ pub(super) fn build_env_check_symtab<'a>(
             true,
         );
     }
-    crate::job::service_symbols::add_unresolved_service_symbols(
+    crate::job::service_symbols::seed_unresolved_service_symbols(
         &mut symtab,
         in_scope_services,
         None,
-    )?;
-    crate::job::service_symbols::add_unresolved_requirement_symbols(&mut symtab, requirements)?;
+        requirements,
+    );
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
             for f in files {

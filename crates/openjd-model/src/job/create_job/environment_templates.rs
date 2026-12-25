@@ -879,6 +879,7 @@ fn known_steps(
     validation.errors.extend(fields.environments.errors);
     let envs = super::env_params::environments(&sub, validation);
     super::services::report_duplicate_service_names(&sub, &mut staged);
+    super::services::report_invalid_service_names(&sub, &mut staged);
     let validation = staged.at(Stage::Validation, 0, 0);
     validation.errors.extend(fields.services.errors);
     validation.errors.extend(fields.steps.errors);

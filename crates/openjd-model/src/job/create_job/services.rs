@@ -988,6 +988,75 @@ pub(super) fn report_duplicate_service_names(
     }
 }
 
+/// Template Schemas §9.2, §9.3 item 1 and §9.8: each name of a Service, a
+/// port or an `externalServices` entry is an `<Identifier>` within the
+/// identifier length limit, and not `File`. Template validation rejects
+/// one that is not; a template edited after it was decoded can still have
+/// one, and job creation and [`check_environment_templates`] then report
+/// it, at the name's path and with template validation's message
+/// ([`validate_service_identifier`]). Such a name can make
+/// `Service.<name>.<port>.*` keys nest (a port `p.port` beside `p`, a
+/// Service `File` beside its own `Service.File.*` files), and the check
+/// tables are seeded so that a key that conflicts is dropped
+/// ([`seed_unresolved_service_symbols`](crate::job::service_symbols::seed_unresolved_service_symbols)),
+/// so this error is the one reported. Filed as
+/// [`report_duplicate_service_names`] files a repeat: the Job Template's
+/// with the Environments' definitions (`Validation`, position 0), each
+/// attachment's with its other check failures (`Validation`, `1 + doc`),
+/// in written order, under each document's own limits.
+///
+/// [`check_environment_templates`]: super::check_environment_templates
+/// [`validate_service_identifier`]: crate::template::validate_v2023_09::service::validate_service_identifier
+pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: &mut StagedErrors) {
+    use crate::template::validate_v2023_09::service::validate_service_identifier;
+    use crate::template::validate_v2023_09::EffectiveLimits;
+    let report = |services: &[crate::template::Service],
+                  list_path: Vec<PathElement>,
+                  limits: &EffectiveLimits,
+                  errors: &mut ValidationErrors| {
+        for (k, svc) in services.iter().enumerate() {
+            let svc_path = path_index(&list_path, k);
+            validate_service_identifier(&svc.name, &path_field(&svc_path, "name"), limits, errors);
+            let ports_path = path_field(&svc_path, "ports");
+            for (j, port) in svc.ports.iter().enumerate() {
+                let name_path = path_field(&path_index(&ports_path, j), "name");
+                validate_service_identifier(&port.name, &name_path, limits, errors);
+            }
+        }
+    };
+    let errors = staged.at(Stage::Validation, 0, 0);
+    report(
+        sub.job_template.services(),
+        path_field(&sub.job_path, "services"),
+        &sub.limits,
+        errors,
+    );
+    let list_path = path_field(&sub.job_path, "externalServices");
+    for (i, req) in sub.job_template.external_services().iter().enumerate() {
+        let req_path = path_index(&list_path, i);
+        validate_service_identifier(
+            &req.name,
+            &path_field(&req_path, "name"),
+            &sub.limits,
+            errors,
+        );
+        let ports_path = path_field(&req_path, "ports");
+        for (j, port) in req.ports.iter().enumerate() {
+            let name_path = path_field(&path_index(&ports_path, j), "name");
+            validate_service_identifier(&port.name, &name_path, &sub.limits, errors);
+        }
+    }
+    for (doc, att) in sub.attached.iter().enumerate() {
+        let limits = EffectiveLimits::from_context(&super::attachment_context(att, sub.ctx));
+        report(
+            att.template.services(),
+            path_field(&attached_path(doc, att), "services"),
+            &limits,
+            staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc),
+        );
+    }
+}
+
 /// The RFC 0009 requirement matching against the combined Job (Template
 /// Schemas §1.2.2 item 2): each entry of the Job Template's
 /// `externalServices` matches exactly one attached Service with the same

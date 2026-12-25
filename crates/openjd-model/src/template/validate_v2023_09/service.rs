@@ -1559,8 +1559,10 @@ pub(crate) fn is_service_identifier(name: &str) -> bool {
 }
 
 /// §9.2 / §9.3 item 1 / §9.8: a Service, requirement, or port name is an `<Identifier>` (§7.1)
-/// within the effective identifier length limit, and is not `File`.
-fn validate_service_identifier(
+/// within the effective identifier length limit, and is not `File`. The one implementation of
+/// the rule, read by template validation and, for a template edited after it was decoded, by
+/// job creation (`report_invalid_service_names` in `job/create_job/services.rs`).
+pub(crate) fn validate_service_identifier(
     name: &str,
     path: &[PathElement],
     limits: &EffectiveLimits,

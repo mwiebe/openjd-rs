@@ -462,8 +462,10 @@ see (`job::service_symbols::seed_unresolved_service_symbols`) are seeded the sam
 Services and requirements whose names pass the `<Identifier>` rule first, then the others, and
 within each, its ports whose names pass first, with a key that conflicts with one already set
 dropped (ports `p` and `p.port`, Services `X` and `X.p`, or a Service named `File` beside the
-declaring Service's `Service.File.*` files, which are seeded first). Job creation, whose template
-passed validation, seeds them with the forms that report a conflict as an error.
+declaring Service's `Service.File.*` files, which are seeded first). Job creation seeds them the
+same way, and reports each such name at its path itself, since its template may have been edited
+after it was decoded (`specs/model/job-creation.md`, "A name that breaks the `<Identifier>`
+rule").
 
 Scope selection follows the spec's `@fmtstring` stage annotations, not the
 container: `timeout` and `notifyPeriodInSeconds` are plain `@fmtstring`

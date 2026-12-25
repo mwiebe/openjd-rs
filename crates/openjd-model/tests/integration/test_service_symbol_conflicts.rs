@@ -11,10 +11,21 @@
 //! `X.p`), and from `let` names that collide with a scope root. Each is
 //! reported as the name error it is, as for `Task.File.*`, `Env.File.*` and
 //! `WrappedEnv.*`; a key that conflicts is dropped.
+//!
+//! Job creation and `check_environment_templates` take a template that may
+//! have been edited after it was decoded. They report a name of a Service,
+//! a port or a requirement that breaks the rule as template validation
+//! does, at its path, and seed the same way, so no conflicting key fails
+//! them without a path.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
+use openjd_model::template::{EnvironmentTemplate, JobTemplate};
+use openjd_model::{
+    check_environment_templates, create_job, decode_environment_template, decode_job_template,
+    preprocess_job_parameters, AttachedEnvironmentTemplate, CallerLimits, JobParameterInputValues,
+    PathParameterOptions,
+};
 
 const EXTS: &[&str] = &["EXPR", "ENV_PARAMS", "SERVICE", "WRAP_ACTIONS"];
 
@@ -337,18 +348,115 @@ fn nested_name_shapes_never_panic_validation() {
     );
 }
 
-/// Template validation's SERVICE scope builders seed with the forms that
-/// cannot fail (`seed_unresolved_service_symbols`); the `?` forms are job
-/// creation's, whose template passed validation. A new strict call in the
-/// pass-8 scopes would bring the panic back.
+/// Template validation's SERVICE scope builders seed `Service.*` with the
+/// form that cannot fail (`seed_unresolved_service_symbols`), as job
+/// creation does, and `WrappedService.*` into a fresh table only. A strict
+/// call into a seeded table in the pass-8 scopes would bring the panic back.
 #[test]
 fn pass_8_scopes_use_only_the_seeding_that_cannot_fail() {
     let scope = include_str!("../../src/template/validate_v2023_09/format_strings/scope.rs");
-    for strict in [
-        "add_unresolved_service_symbols(",
-        "add_unresolved_requirement_symbols(",
-        "add_unresolved_wrapped_service_symbols(symtab",
-    ] {
-        assert!(!scope.contains(strict), "scope.rs calls {strict}");
-    }
+    let strict = "add_unresolved_wrapped_service_symbols(symtab";
+    assert!(!scope.contains(strict), "scope.rs calls {strict}");
+}
+
+// ── Job creation of a template edited after decoding ───────────────────
+
+/// Decode `yaml`, which must pass.
+fn job(yaml: &str) -> JobTemplate {
+    decode_job_template(yaml_val(yaml), Some(EXTS), &CallerLimits::default()).unwrap()
+}
+
+/// [`job`] for an Environment Template.
+fn env(yaml: &str) -> EnvironmentTemplate {
+    decode_environment_template(yaml_val(yaml), Some(EXTS), &CallerLimits::default()).unwrap()
+}
+
+/// The errors of job creation and of `check_environment_templates` for `jt`
+/// with `ets` attached, which must agree; one of them.
+fn creation_err(jt: &JobTemplate, ets: &[EnvironmentTemplate]) -> String {
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> = ets.iter().map(Into::into).collect();
+    let td = tempfile::TempDir::new().unwrap();
+    let dir = td.path().to_str().unwrap();
+    let values = preprocess_job_parameters(
+        jt,
+        &JobParameterInputValues::default(),
+        &attached,
+        &PathParameterOptions::new(dir, dir),
+    )
+    .unwrap();
+    let created = create_job(jt, &attached, &values, &jt.default_validation_context())
+        .expect_err("expected a job creation error")
+        .to_string();
+    let checked = check_environment_templates(jt, &attached, &jt.default_validation_context())
+        .expect_err("expected a check error")
+        .to_string();
+    assert_eq!(checked, created);
+    created
+}
+
+/// A port of a Job Template Service renamed `p.port` beside `p`: its
+/// `Service.S.p.port.port` nests under `Service.S.p.port`. Job creation
+/// reports the name as template validation does, at the port's name, in
+/// the Service's own scope and in the Step's that lists it.
+#[test]
+fn job_creation_reports_a_nesting_port_name_at_its_path() {
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p", "q"], &[]),
+        step(&["S"])
+    ));
+    jt.services.as_mut().unwrap()[0].ports[1].name = "p.port".to_string();
+    assert_eq!(
+        creation_err(&jt, &[]),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0] -> ports[1] -> name:\n\t'p.port' is not a valid identifier."
+    );
+}
+
+/// A Job Template Service renamed `File` beside its own embedded file
+/// `main` and port `main`: `Service.File.main.port` nests under the file's
+/// `Service.File.main`. Reported as the reserved name it is.
+#[test]
+fn job_creation_reports_a_service_named_file_at_its_path() {
+    let svc = service("S", &["main"], &[]).replace(
+        "script: {actions: {onRun: {command: run}}}",
+        "script: {actions: {onRun: {command: run}}, embeddedFiles: [{name: main, type: TEXT, data: x}]}",
+    );
+    let mut jt = job(&format!("{JT}services:\n{svc}{}", step(&["S"])));
+    jt.services.as_mut().unwrap()[0].name = "File".to_string();
+    jt.steps[0].dependencies.as_mut().unwrap()[0].service = Some("File".to_string());
+    let err = creation_err(&jt, &[]);
+    assert!(
+        err.contains(
+            "services[0] -> name:\n\tmust not be 'File'; it is reserved for Service.File.* references."
+        ),
+        "{err}"
+    );
+}
+
+/// An attached Service's port renamed `p.port` beside `p`, and the Job
+/// Template's requirement of it and its provider given a port `main.port`
+/// beside `main`: each is reported at its own document's path.
+#[test]
+fn job_creation_reports_attached_and_required_port_names_at_their_paths() {
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: main}}, {{name: aux}}]\n{}",
+        step(&["R"])
+    ));
+    jt.external_services.as_mut().unwrap()[0].ports[1].name = "main.port".to_string();
+    let mut provider = env(&format!(
+        "{ET}services:\n{}{}",
+        service("R", &["main", "aux"], &[]),
+        service("S", &["p", "q"], &[])
+    ));
+    let services = provider.services.as_mut().unwrap();
+    services[0].ports[1].name = "main.port".to_string();
+    services[1].ports[1].name = "p.port".to_string();
+    assert_eq!(
+        creation_err(&jt, &[provider]),
+        "Model validation error: 3 validation errors for Submission\n\
+         JobTemplate -> externalServices[0] -> ports[1] -> name:\n\t'main.port' is not a valid identifier.\n\
+         EnvironmentTemplate[0] -> services[0] -> ports[1] -> name:\n\t'main.port' is not a valid identifier.\n\
+         EnvironmentTemplate[0] -> services[1] -> ports[1] -> name:\n\t'p.port' is not a valid identifier."
+    );
 }

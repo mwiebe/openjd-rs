@@ -260,75 +260,35 @@ pub fn add_wrapped_service_symbols(
 // ── Unresolved placeholders (template validation and job creation) ────
 
 /// Seed `Unresolved` placeholders for the `Service.<name>.<port>.*` values
-/// of every Service in `in_scope` (`port` as `unresolved[int]`,
-/// `connectAddress` as `unresolved[string]`), and for `declaring` — the
-/// Service whose own body is being checked — also `bindAddress`. The same
-/// key layout as [`build_service_symbol_table`], so a reference that
-/// type-checks here resolves at run time.
+/// of every Service in `in_scope` and every requirement in `requirements`
+/// (`port` as `unresolved[int]`, `connectAddress` as `unresolved[string]`;
+/// a required Service's `bindAddress` is never in scope, §9.8), and for
+/// `declaring`, the Service whose own body is being checked, also
+/// `bindAddress`. A Service in `in_scope` that is also `declaring` is
+/// seeded once, with `bindAddress`. The same key layout as
+/// [`build_service_symbol_table`], so a reference that type-checks here
+/// resolves at run time.
 ///
-/// A Service in `in_scope` that is also `declaring` is seeded once, with
-/// `bindAddress`. For job creation, whose template passed validation: a
-/// conflicting key is an error. Template validation uses
-/// [`seed_unresolved_service_symbols`].
-pub(crate) fn add_unresolved_service_symbols<'a>(
-    symtab: &mut SymbolTable,
-    in_scope: impl IntoIterator<Item = &'a template::Service>,
-    declaring: Option<&template::Service>,
-) -> Result<(), ModelError> {
-    for service in in_scope {
-        if declaring.is_some_and(|d| d.name == service.name) {
-            continue;
-        }
-        add_unresolved_service(symtab, service, false)?;
-    }
-    if let Some(service) = declaring {
-        add_unresolved_service(symtab, service, true)?;
-    }
-    Ok(())
-}
-
-fn add_unresolved_service(
-    symtab: &mut SymbolTable,
-    service: &template::Service,
-    include_bind_address: bool,
-) -> Result<(), ModelError> {
-    for port in &service.ports {
-        symtab.set(
-            &service_port_key(&service.name, &port.name),
-            ExprValue::unresolved(ExprType::INT),
-        )?;
-        symtab.set(
-            &service_connect_address_key(&service.name, &port.name),
-            ExprValue::unresolved(ExprType::STRING),
-        )?;
-        if include_bind_address {
-            symtab.set(
-                &service_bind_address_key(&service.name, &port.name),
-                ExprValue::unresolved(ExprType::STRING),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// Template validation's form of [`add_unresolved_service_symbols`] and
-/// [`add_unresolved_requirement_symbols`], for templates whose names may
-/// fail the rules that validation reports (`<Identifier>`, the reserved
-/// `File`), as `Task.File.*` and `Env.File.*` are seeded (openjd-rs #669):
-/// no name can make it fail. The Services and requirements whose names pass
-/// the `<Identifier>` rule (a Service named `File` does), and within each
-/// its ports whose names pass it, are seeded first, in order; then the
+/// Template validation and job creation both seed this way, for templates
+/// whose names may fail the rules that validation reports (`<Identifier>`,
+/// the reserved `File`), as `Task.File.*` and `Env.File.*` are seeded
+/// (openjd-rs #669): no name can make it fail. Job creation takes a
+/// template that may have been edited after it was decoded, and reports
+/// such a name at its path itself (`report_invalid_service_names` in
+/// `job/create_job/services.rs`). The Services and requirements whose names
+/// pass the `<Identifier>` rule (a Service named `File` does), and within
+/// each its ports whose names pass it, are seeded first, in order; then the
 /// others. A key that conflicts with one already set (`Service.S.p.port`
 /// and the port `p.port`'s `Service.S.p.port.port`, or Services `X` and
 /// `X.p`, or a Service named `File` beside the declaring Service's
 /// `Service.File.*` files, which are seeded first) is dropped, so a
 /// reference to it is reported where it is used. A lone bad name is still
 /// seeded, so a reference to it draws no error beside its name error.
-pub(crate) fn seed_unresolved_service_symbols<'a>(
+pub(crate) fn seed_unresolved_service_symbols<'a, 'r>(
     symtab: &mut SymbolTable,
     in_scope: impl IntoIterator<Item = &'a template::Service>,
     declaring: Option<&template::Service>,
-    requirements: impl IntoIterator<Item = &'a template::ServiceRequirement>,
+    requirements: impl IntoIterator<Item = &'r template::ServiceRequirement>,
 ) {
     use crate::template::validate_v2023_09::service::is_service_identifier;
     let mut entities: Vec<(&str, Vec<&str>, bool)> = Vec::new();
@@ -405,29 +365,6 @@ pub(crate) fn add_unresolved_service_file_symbols(
             ExprValue::unresolved(ExprType::PATH),
         );
     }
-}
-
-/// Seed `Unresolved` placeholders for the `Service.<name>.<port>.port`
-/// (`unresolved[int]`) and `.connectAddress` (`unresolved[string]`) of every
-/// port each `externalServices` entry declares (Template Schemas §9.8). A
-/// required Service's `bindAddress` is never in scope, so none is seeded.
-pub(crate) fn add_unresolved_requirement_symbols<'a>(
-    symtab: &mut SymbolTable,
-    requirements: impl IntoIterator<Item = &'a template::ServiceRequirement>,
-) -> Result<(), ModelError> {
-    for req in requirements {
-        for port in &req.ports {
-            symtab.set(
-                &service_port_key(&req.name, &port.name),
-                ExprValue::unresolved(ExprType::INT),
-            )?;
-            symtab.set(
-                &service_connect_address_key(&req.name, &port.name),
-                ExprValue::unresolved(ExprType::STRING),
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Seed `Unresolved` placeholders for the `WrappedService.*` group, typed as
@@ -614,7 +551,7 @@ mod tests {
         )
         .unwrap();
         let mut st = SymbolTable::new();
-        add_unresolved_service_symbols(&mut st, [&svc], Some(&svc)).unwrap();
+        seed_unresolved_service_symbols(&mut st, [&svc], Some(&svc), []);
         add_unresolved_service_file_symbols(&mut st, &svc);
         add_unresolved_wrapped_service_symbols(&mut st).unwrap();
         assert_eq!(
@@ -637,7 +574,7 @@ mod tests {
         );
         // Not the declaring Service: no bindAddress.
         let mut other = SymbolTable::new();
-        add_unresolved_service_symbols(&mut other, [&svc], None).unwrap();
+        seed_unresolved_service_symbols(&mut other, [&svc], None, []);
         assert!(other.contains("Service.Cache.main.connectAddress"));
         assert!(!other.contains("Service.Cache.main.bindAddress"));
     }
