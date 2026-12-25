@@ -2271,8 +2271,8 @@ fn daemon_env_template(
 
 /// Job creation checks each document's daemon port names under that
 /// document's own identifier length limit (512 with `FEATURE_BUNDLE_1`, 64
-/// without), and, as template validation does, does not check the names
-/// of a `ports` list over its cap of 10 one by one.
+/// without), and, as template validation does, reports a `ports` list over
+/// its cap of 10 by its count alone.
 #[test]
 fn job_creation_checks_edited_daemon_port_names_under_each_documents_limits() {
     let long = "a".repeat(100);
@@ -2324,8 +2324,8 @@ fn job_creation_checks_edited_daemon_port_names_under_each_documents_limits() {
         )
     );
 
-    // Eleven ports, each edited to a name that is no identifier: none is
-    // checked, as pass 13 checks only the count of such a list.
+    // Eleven ports, each edited to a name that is no identifier: the list
+    // gets only the count error, as in pass 13, and no name is checked.
     let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
     jt.steps[0].step_environments.as_mut().unwrap()[0].ports = Some(
         (0..11)
@@ -2340,7 +2340,11 @@ fn job_creation_checks_edited_daemon_port_names_under_each_documents_limits() {
             })
             .collect(),
     );
-    assert_eq!(edited_creation_result(&jt, &[]), Ok(()));
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> ports:\n\tmust not contain more than 10 elements."
+    );
     // Ten are each checked.
     jt.steps[0].step_environments.as_mut().unwrap()[0]
         .ports

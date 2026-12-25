@@ -51,6 +51,22 @@ pub(crate) fn validate_daemon_port_name(
     );
 }
 
+/// §4.6 constraint 3: the daemon's `ports` list at `ports_path` has more
+/// than [`MAX_PORTS`] elements. Such a list's elements are not checked one
+/// by one, so the errors stay bounded whatever its length (Q14). Template
+/// validation reports it ([`validate_environment`]); job creation reports
+/// it again for a template edited after it was decoded
+/// (`report_invalid_daemon_port_names` in `job/create_job/services.rs`).
+pub(crate) fn report_too_many_daemon_ports(
+    ports_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    errors.add(
+        ports_path,
+        format!("must not contain more than {MAX_PORTS} elements."),
+    );
+}
+
 /// §4.6 constraint 1 (§1.1 item 3, §1.2 item 3): a document that lists
 /// `ENV_DAEMON` also lists `EXPR`. Reports the error and returns `false`
 /// when it does not; every `ENV_DAEMON` rule assumes `EXPR`, so the
@@ -148,10 +164,7 @@ fn validate_environment(
             // Over the cap, the elements are not checked one by one, so the
             // errors stay bounded whatever the list's length (Q14). (A
             // Service's `ports`, in service.rs, is checked by its own loop.)
-            errors.add(
-                &ports_path,
-                format!("must not contain more than {MAX_PORTS} elements."),
-            );
+            report_too_many_daemon_ports(&ports_path, errors);
         } else {
             let mut names: HashSet<&str> = HashSet::new();
             for (i, port) in ports.iter().enumerate() {
