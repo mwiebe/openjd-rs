@@ -2307,11 +2307,49 @@ fn job_creation_reports_an_edited_daemon_port_name_at_its_path() {
     .unwrap();
     et.environment.as_mut().unwrap().ports.as_mut().unwrap()[1].name = "main.port".to_string();
     assert_eq!(
-        edited_creation_err(&jt, &[et]),
+        edited_creation_err(&jt, std::slice::from_ref(&et)),
         format!(
             "Model validation error: 2 validation errors for Submission\n{}\n{}",
             msg("JobTemplate -> jobEnvironments[0]", "1x"),
             msg("EnvironmentTemplate[0] -> environment", "main.port")
+        )
+    );
+
+    // Each attachment's errors are filed with that attachment's other check
+    // failures: here the first attachment's Service name, which is
+    // reported before its daemon port, then the second attachment's port.
+    let daemon_et = |name: &str, services: &str| {
+        let mut et = decode_environment_template(
+            yaml_val(&format!(
+                "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_DAEMON, ENV_PARAMS, SERVICE]\n\
+                 environment:\n  name: {name}\n{}\n{services}",
+                daemon
+                    .lines()
+                    .map(|l| format!("  {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )),
+            Some(DAEMON_EXTS),
+            &CallerLimits::default(),
+        )
+        .unwrap();
+        et.environment.as_mut().unwrap().ports.as_mut().unwrap()[1].name = "main.port".to_string();
+        et
+    };
+    let mut first = daemon_et(
+        "A",
+        "services:\n- {name: S, ports: [{name: p}], script: {actions: {onRun: {command: run}}}}\n",
+    );
+    first.services.as_mut().unwrap()[0].name = "1x".to_string();
+    let second = daemon_et("B", "");
+    let jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", STDOUT_DAEMON));
+    assert_eq!(
+        edited_creation_err(&jt, &[first, second]),
+        format!(
+            "Model validation error: 3 validation errors for Submission\n\
+             EnvironmentTemplate[0] -> services[0] -> name:\n\t'1x' is not a valid identifier.\n{}\n{}",
+            msg("EnvironmentTemplate[0] -> environment", "main.port"),
+            msg("EnvironmentTemplate[1] -> environment", "main.port")
         )
     );
 }
