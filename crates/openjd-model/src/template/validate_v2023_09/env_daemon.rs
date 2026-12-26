@@ -24,47 +24,69 @@ use super::helpers::validate_identifier;
 use super::service::{check_declared_health_check, check_literal_int, MAX_PORTS};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
-    Entrance, Entrances, Environment, EnvironmentTemplate, JobTemplate, ServiceHealthCheck,
-    ServicePortProtocol,
+    Entrance, Entrances, Environment, EnvironmentDaemonPort, EnvironmentTemplate, JobTemplate,
+    ServiceHealthCheck, ServicePortProtocol,
 };
 use crate::types::{ModelExtension, ValidationContext};
 use std::collections::HashSet;
 
-/// §4.6 constraint 3: the name of the daemon port at `port_path` is an
-/// `<Identifier>` within the identifier length limit, reported at its
-/// `name`. Template validation checks it with the port's other rules
-/// ([`validate_environment`]); job creation checks it again, since a
-/// template edited after it was decoded can still have such a name
-/// (`report_invalid_daemon_port_names` in `job/create_job/services.rs`).
-pub(crate) fn validate_daemon_port_name(
-    name: &str,
-    port_path: &[PathElement],
-    limits: &super::EffectiveLimits,
-    errors: &mut ValidationErrors,
-) {
-    validate_identifier(
-        name,
-        "port name",
-        &path_field(port_path, "name"),
-        limits,
-        errors,
-    );
-}
-
-/// §4.6 constraint 3: the daemon's `ports` list at `ports_path` has more
-/// than [`MAX_PORTS`] elements. Such a list's elements are not checked one
-/// by one, so the errors stay bounded whatever its length (Q14). Template
-/// validation reports it ([`validate_environment`]); job creation reports
-/// it again for a template edited after it was decoded
-/// (`report_invalid_daemon_port_names` in `job/create_job/services.rs`).
-pub(crate) fn report_too_many_daemon_ports(
+/// §4.6 constraint 3 (§4 item 12): a daemon's `ports`, given as `ports` at
+/// `ports_path`, has 1 to [`MAX_PORTS`] entries, each named by an
+/// `<Identifier>` within the identifier length limit, no two by the same
+/// name. Its errors go to `report` one finding at a time, in this order:
+///
+/// 1. an empty list: `if provided, must not be empty.` at the list;
+/// 2. a list over [`MAX_PORTS`]: the count error at the list, and its
+///    entries are not checked one by one, so the errors stay bounded
+///    whatever its length (Q14);
+/// 3. otherwise, for each entry in turn, its errors: a name an earlier
+///    entry has (`duplicate port name '<name>'.` at the entry), then the
+///    name's own errors at its `name`.
+///
+/// Template validation (pass 13, [`validate_environment`]) reports every
+/// finding. Job creation and `check_environment_templates` check the list
+/// again, since a template edited after it was decoded can still break the
+/// rule, and cap the findings (`report_invalid_daemon_port_names` in
+/// `job/create_job/services.rs`).
+pub(crate) fn check_daemon_ports(
+    ports: &[EnvironmentDaemonPort],
     ports_path: &[PathElement],
-    errors: &mut ValidationErrors,
+    limits: &super::EffectiveLimits,
+    report: &mut dyn FnMut(ValidationErrors),
 ) {
-    errors.add(
-        ports_path,
-        format!("must not contain more than {MAX_PORTS} elements."),
-    );
+    let single = |message: String| {
+        let mut found = ValidationErrors::default();
+        found.add(ports_path, message);
+        found
+    };
+    if ports.is_empty() {
+        report(single("if provided, must not be empty.".to_string()));
+        return;
+    }
+    if ports.len() > MAX_PORTS {
+        report(single(format!(
+            "must not contain more than {MAX_PORTS} elements."
+        )));
+        return;
+    }
+    let mut names: HashSet<&str> = HashSet::new();
+    for (i, port) in ports.iter().enumerate() {
+        let port_path = path_index(ports_path, i);
+        let mut found = ValidationErrors::default();
+        if !names.insert(port.name.as_str()) {
+            found.add(&port_path, format!("duplicate port name '{}'.", port.name));
+        }
+        validate_identifier(
+            &port.name,
+            "port name",
+            &path_field(&port_path, "name"),
+            limits,
+            &mut found,
+        );
+        if !found.is_empty() {
+            report(found);
+        }
+    }
 }
 
 /// §4.6 constraint 1 (§1.1 item 3, §1.2 item 3): a document that lists
@@ -156,25 +178,12 @@ fn validate_environment(
 
     // Constraint 3 (§4 item 12): 1 to 10 ports, distinct identifier names.
     if let Some(ports) = &env.ports {
-        let ports_path = path_field(env_path, "ports");
-        if ports.is_empty() {
-            errors.add(&ports_path, "if provided, must not be empty.");
-        }
-        if ports.len() > MAX_PORTS {
-            // Over the cap, the elements are not checked one by one, so the
-            // errors stay bounded whatever the list's length (Q14). (A
-            // Service's `ports`, in service.rs, is checked by its own loop.)
-            report_too_many_daemon_ports(&ports_path, errors);
-        } else {
-            let mut names: HashSet<&str> = HashSet::new();
-            for (i, port) in ports.iter().enumerate() {
-                let port_path = path_index(&ports_path, i);
-                if !names.insert(port.name.as_str()) {
-                    errors.add(&port_path, format!("duplicate port name '{}'.", port.name));
-                }
-                validate_daemon_port_name(&port.name, &port_path, limits, errors);
-            }
-        }
+        check_daemon_ports(
+            ports,
+            &path_field(env_path, "ports"),
+            limits,
+            &mut |found| errors.errors.extend(found.errors),
+        );
     }
 
     // Constraint 2: healthCheck is required, with no default (§4 item 13).

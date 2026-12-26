@@ -1173,54 +1173,59 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
     }
 }
 
-/// Template Schemas §4.6 constraint 3 (`ENV_DAEMON`): each name of a
-/// daemon's `ports` is an `<Identifier>` within the identifier length limit.
-/// Template validation rejects one that is not; a template edited after it
-/// was decoded can still have one, and job creation and
-/// [`check_environment_templates`] then report it, at the name's path and
-/// with template validation's message
-/// ([`validate_daemon_port_name`]), as [`report_invalid_service_names`]
-/// reports a Service's port. The check tables add `Env.Port.<name>` only
-/// for a name that is an identifier (`add_unresolved_daemon_ports`), so this
-/// error is the one the name causes. The Environments are the Job
-/// Template's `jobEnvironments`, then each Step's `stepEnvironments`, filed
-/// with the Job Template's other definitions (`Validation`, position 0),
-/// then each attached Environment Template's, filed with that attachment's
-/// check failures (`Validation`, `1 + doc`), in written order, under each
-/// document's own limits. As template validation does, a `ports` list over
-/// its cap of 10 gets only the count error
-/// ([`report_too_many_daemon_ports`]), so the errors stay bounded.
+/// Template Schemas §4.6 constraint 3 (`ENV_DAEMON`): a daemon's `ports`
+/// has 1 to 10 entries, each named by an `<Identifier>` within the
+/// identifier length limit, no two by the same name. Template validation
+/// rejects a list that breaks it; a template edited after it was decoded can
+/// still have one, and job creation and [`check_environment_templates`] then
+/// report it with template validation's findings and messages
+/// ([`check_daemon_ports`]): an empty list, a list over 10 (by its count
+/// alone), a repeated name, and a name that is no identifier. The check
+/// tables add `Env.Port.<name>` only for a name that is an identifier
+/// (`add_unresolved_daemon_ports`), so a name's error is the one the name
+/// causes.
+///
+/// The Environments are the Job Template's `jobEnvironments`, then each
+/// Step's `stepEnvironments`, filed with the Job Template's other
+/// definitions (`Validation`, position 0), then each attached Environment
+/// Template's, filed with that attachment's check failures (`Validation`,
+/// `1 + doc`), in written order, under each document's own limits. As
+/// [`report_invalid_service_names`] caps a list's port names, the lists of
+/// one document share one cap: the findings of the first ten entries or
+/// lists with one are reported, and the rest are counted in one error, `and
+/// N more invalid daemon ports or port lists.`, at the Job Template (the
+/// whole document, since its lists are in its `jobEnvironments` and in each
+/// Step) or at an attachment's `environment`. So the errors stay bounded
+/// however many Environments or ports an edited template has (Q14).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
-/// [`validate_daemon_port_name`]: crate::template::validate_v2023_09::env_daemon::validate_daemon_port_name
-/// [`report_too_many_daemon_ports`]: crate::template::validate_v2023_09::env_daemon::report_too_many_daemon_ports
+/// [`check_daemon_ports`]: crate::template::validate_v2023_09::env_daemon::check_daemon_ports
 pub(super) fn report_invalid_daemon_port_names(
     sub: &super::Submission<'_>,
     staged: &mut StagedErrors,
 ) {
-    use crate::template::validate_v2023_09::env_daemon::{
-        report_too_many_daemon_ports, validate_daemon_port_name,
-    };
-    use crate::template::validate_v2023_09::service::MAX_PORTS;
+    use crate::template::validate_v2023_09::env_daemon::check_daemon_ports;
+    use crate::template::validate_v2023_09::service::CappedReports;
     use crate::template::validate_v2023_09::EffectiveLimits;
+    const WHAT: &str = "invalid daemon ports or port lists";
     let report = |env: &crate::template::Environment,
                   env_path: &[PathElement],
                   limits: &EffectiveLimits,
+                  invalid: &mut CappedReports,
                   errors: &mut ValidationErrors| {
-        let ports = env.ports.as_deref().unwrap_or_default();
-        let ports_path = path_field(env_path, "ports");
-        // As in pass 13, a list over the cap gets only the count error and
-        // is not checked one by one, so the errors stay bounded whatever its
-        // length (Q14).
-        if ports.len() > MAX_PORTS {
-            report_too_many_daemon_ports(&ports_path, errors);
-            return;
-        }
-        for (j, port) in ports.iter().enumerate() {
-            validate_daemon_port_name(&port.name, &path_index(&ports_path, j), limits, errors);
+        if let Some(ports) = &env.ports {
+            check_daemon_ports(
+                ports,
+                &path_field(env_path, "ports"),
+                limits,
+                &mut |found| {
+                    invalid.add_entry(errors, found);
+                },
+            );
         }
     };
     let errors = staged.at(Stage::Validation, 0, 0);
+    let mut invalid = CappedReports::default();
     let job_envs_path = path_field(&sub.job_path, "jobEnvironments");
     for (k, env) in sub
         .job_template
@@ -1229,26 +1234,38 @@ pub(super) fn report_invalid_daemon_port_names(
         .flatten()
         .enumerate()
     {
-        report(env, &path_index(&job_envs_path, k), &sub.limits, errors);
+        report(
+            env,
+            &path_index(&job_envs_path, k),
+            &sub.limits,
+            &mut invalid,
+            errors,
+        );
     }
     let steps_path = path_field(&sub.job_path, "steps");
     for (i, step) in sub.job_template.steps.iter().enumerate() {
         let step_envs_path = path_field(&path_index(&steps_path, i), "stepEnvironments");
         for (k, env) in step.step_environments.iter().flatten().enumerate() {
-            report(env, &path_index(&step_envs_path, k), &sub.limits, errors);
+            report(
+                env,
+                &path_index(&step_envs_path, k),
+                &sub.limits,
+                &mut invalid,
+                errors,
+            );
         }
     }
+    invalid.finish(errors, &sub.job_path, WHAT);
     for (doc, att) in sub.attached.iter().enumerate() {
         let Some(env) = att.template.environment() else {
             continue;
         };
         let limits = EffectiveLimits::from_context(&super::attachment_context(att, sub.ctx));
-        report(
-            env,
-            &path_field(&attached_path(doc, att), "environment"),
-            &limits,
-            staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc),
-        );
+        let env_path = path_field(&attached_path(doc, att), "environment");
+        let errors = staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc);
+        let mut invalid = CappedReports::default();
+        report(env, &env_path, &limits, &mut invalid, errors);
+        invalid.finish(errors, &env_path, WHAT);
     }
 }
 
