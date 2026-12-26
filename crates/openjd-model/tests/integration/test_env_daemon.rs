@@ -2729,3 +2729,36 @@ steps:
         assert_eq!(edited_creation_result(&daemon, &[]), Ok(()), "{hc_type}");
     }
 }
+
+/// A repeated daemon port name is echoed shortened to 64 characters, as a
+/// Service's `ports` messages echo it, so a long name repeated in many
+/// ports cannot make the message grow with the name (Q14): by template
+/// validation, and by job creation's recheck of an edited template.
+#[test]
+fn a_repeated_daemon_port_name_is_echoed_shortened() {
+    let long = "a".repeat(100);
+    let shortened = format!("{}...", "a".repeat(64));
+    let daemon = format!("ports: [{{ name: {long} }}, {{ name: {long} }}]\n{STDOUT_DAEMON}");
+    expect_job_errors(
+        &step_env_job("EXPR, ENV_DAEMON, FEATURE_BUNDLE_1", &daemon),
+        &[&format!(
+            "steps[0] -> stepEnvironments[0] -> ports[1]:\n\tduplicate port name '{shortened}'."
+        )],
+    );
+    let daemon = format!("ports: [{{ name: main }}, {{ name: aux }}]\n{STDOUT_DAEMON}");
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON, FEATURE_BUNDLE_1", &daemon));
+    for port in jt.steps[0].step_environments.as_mut().unwrap()[0]
+        .ports
+        .as_mut()
+        .unwrap()
+    {
+        port.name = long.clone();
+    }
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             steps[0] -> stepEnvironments[0] -> ports[1]:\n\tduplicate port name '{shortened}'."
+        )
+    );
+}
