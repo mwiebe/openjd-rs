@@ -13,7 +13,10 @@
 //! creation accepts.
 //!
 //! The daemon is in a `jobEnvironments` entry, a `stepEnvironments` entry,
-//! or an attached Environment Template. The submissions are a
+//! or an attached Environment Template, beside one or two other attached
+//! Environments, so `len(Job.EnvNames)` is 2 or 3, 1 or 2, and 2 or 3
+//! (a Step Environment is not in it), and a field that reads it takes
+//! each place's values. The submissions are a
 //! deterministic union of small products of the dimensions below, so that
 //! every value of every dimension is taken and so are the pairs whose
 //! agreement depends on more than one field: each health check beside each
@@ -51,10 +54,10 @@ const PORTS: [&str; 2] = ["", "ports: [{name: main}]"];
 fn health_checks() -> Vec<String> {
     vec![
         "{type: STDOUT}".to_string(),
-        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: 3}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} < 4 else 5 }}}}\", failureThreshold: 3}}"),
         format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ {L} - 1 }}}}\", failureThreshold: 3}}"),
-        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: \"{{{{ null if {L} == 2 else 2 }}}}\"}}"),
-        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 2 else 5 }}}}\", failureThreshold: \"{{{{ null if {L} == 3 else 2 }}}}\"}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} < 4 else 5 }}}}\", failureThreshold: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
         "{type: STDOUT, healthIntervalSeconds: \"{{ null if Param.Num > 0 else 5 }}\", failureThreshold: 3}".to_string(),
         format!("{{type: TCP_CONNECT, readinessTimeoutSeconds: \"{{{{ {L} - 1 }}}}\", healthIntervalSeconds: \"{{{{ {L} - 1 }}}}\"}}"),
         format!("{{type: COMMAND, readinessIntervalSeconds: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
