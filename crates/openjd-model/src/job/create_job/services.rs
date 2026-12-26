@@ -996,14 +996,17 @@ pub(super) fn report_duplicate_service_names(
 
 /// Template Schemas §9.2, §9.3 item 1 and §9.8: each name of a Service, a
 /// port or an `externalServices` entry is an `<Identifier>` within the
-/// identifier length limit, and not `File`; and (§9 item 6, §9.8) each
+/// identifier length limit, and not `File`; (§9 item 6, §9.8) each
 /// `ports` list of a Service or an entry is not empty and names no port
-/// twice. Template validation rejects a name or a list that breaks these;
+/// twice; and (§9 item 7, §9.4 item 2) a Service's `TCP_CONNECT` health
+/// check has a TCP port to probe, and its own `ports`, when given, has 1–10
+/// entries, names no port twice and names only declared TCP ports. Template validation rejects a name or a list that breaks these;
 /// a template edited after it was decoded can still have one, and job
 /// creation and [`check_environment_templates`] then report it, at its
 /// path and with template validation's message
 /// ([`validate_service_identifier`], [`EMPTY_PORTS_MESSAGE`],
-/// [`repeated_port_names`] and [`duplicate_port_name`]). Such a name can
+/// [`repeated_port_names`], [`duplicate_port_name`],
+/// [`check_tcp_connect_has_tcp_port`] and [`check_tcp_connect_ports`]). Such a name can
 /// make `Service.<name>.<port>.*` keys nest (a port `p.port` beside `p`, a
 /// Service `File` beside its own `Service.File.*` files), and the check
 /// tables are seeded so that a key that conflicts is dropped
@@ -1021,18 +1024,22 @@ pub(super) fn report_duplicate_service_names(
 /// names.`, `invalid requirement names`), and so are those of the ports of
 /// all of its entries together (`and 19990 more invalid port names.`), the
 /// empty `ports` lists of its entries (`and 5 more empty ports lists.`),
-/// and the repeated port names of its entries (`and 19990 more duplicate
-/// port names.`).
+/// the repeated port names of its entries (`and 19990 more duplicate
+/// port names.`), and the Services whose health check's ports are in error
+/// (`and 5 more Services with invalid health check ports.`; a Service's own
+/// health-check errors are bounded as template validation bounds them).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`validate_service_identifier`]: crate::template::validate_v2023_09::service::validate_service_identifier
 /// [`EMPTY_PORTS_MESSAGE`]: crate::template::validate_v2023_09::service::EMPTY_PORTS_MESSAGE
 /// [`repeated_port_names`]: crate::template::validate_v2023_09::service::repeated_port_names
 /// [`duplicate_port_name`]: crate::template::validate_v2023_09::service::duplicate_port_name
+/// [`check_tcp_connect_has_tcp_port`]: crate::template::validate_v2023_09::service::check_tcp_connect_has_tcp_port
+/// [`check_tcp_connect_ports`]: crate::template::validate_v2023_09::service::check_tcp_connect_ports
 pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: &mut StagedErrors) {
     use crate::template::validate_v2023_09::service::{
-        duplicate_port_name, repeated_port_names, validate_service_identifier, CappedReports,
-        EMPTY_PORTS_MESSAGE,
+        check_tcp_connect_has_tcp_port, check_tcp_connect_ports, duplicate_port_name,
+        repeated_port_names, validate_service_identifier, CappedReports, EMPTY_PORTS_MESSAGE,
     };
     use crate::template::validate_v2023_09::EffectiveLimits;
     /// The errors of `name`, of the entry at `entry_path`.
@@ -1089,12 +1096,41 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
                 .add_entry(errors, name_errors(name, &port_path, limits));
         }
     }
+    /// The errors of the ports the health check of `svc`, at `svc_path`,
+    /// probes, as template validation reports them (§9 item 7, §9.4 item 2;
+    /// each bounded within the Service, as there).
+    fn health_check_port_errors(
+        svc: &crate::template::Service,
+        svc_path: &[PathElement],
+    ) -> ValidationErrors {
+        let mut found = ValidationErrors::default();
+        check_tcp_connect_has_tcp_port(svc, svc_path, &mut found);
+        if let Some(crate::template::ServiceHealthCheck::TcpConnect {
+            ports: Some(probed),
+            ..
+        }) = &svc.health_check
+        {
+            let declared: Vec<(&str, crate::template::ServicePortProtocol)> = svc
+                .ports
+                .iter()
+                .map(|p| (p.name.as_str(), p.protocol))
+                .collect();
+            check_tcp_connect_ports(
+                probed,
+                &declared,
+                &path_field(&path_field(svc_path, "healthCheck"), "ports"),
+                &mut found,
+            );
+        }
+        found
+    }
     let report = |services: &[crate::template::Service],
                   list_path: Vec<PathElement>,
                   limits: &EffectiveLimits,
                   errors: &mut ValidationErrors| {
         let mut invalid = CappedReports::default();
         let mut ports = PortCounts::default();
+        let mut health = CappedReports::default();
         for (k, svc) in services.iter().enumerate() {
             let svc_path = path_index(&list_path, k);
             invalid.add_entry(errors, name_errors(&svc.name, &svc_path, limits));
@@ -1105,9 +1141,15 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
                 &mut ports,
                 errors,
             );
+            health.add_entry(errors, health_check_port_errors(svc, &svc_path));
         }
         invalid.finish(errors, &list_path, "invalid Service names");
         ports.finish(errors, &list_path);
+        health.finish(
+            errors,
+            &list_path,
+            "Services with invalid health check ports",
+        );
     };
     let errors = staged.at(Stage::Validation, 0, 0);
     report(
@@ -1166,6 +1208,11 @@ fn shortened_port_list<'n>(names: impl Iterator<Item = &'n str>, total: usize) -
 /// Environments a Service Session enters, needs every entity's Environments
 /// and is checked by [`check_wrap_hooks`].)
 ///
+/// A template edited after decoding has no cap on a requirement's `ports`,
+/// so the missing and mismatched ports of each requirement are reported
+/// ten times at most, and the rest counted in one error at the requirement
+/// (`and N more ports the provider does not match.`).
+///
 /// Returns the requirement bindings, or one `ModelValidation` error holding
 /// every violation, shaped as job creation's (for `Submission` with paths
 /// starting `JobTemplate` when Environment Templates are attached, for
@@ -1221,35 +1268,53 @@ pub(crate) fn check_services(
                 );
             }
             [(doc, svc)] => {
+                // The provider's first port of each name, looked up once per
+                // requirement port. A template edited after decoding has no
+                // cap on either list, so the errors are bounded per
+                // requirement: ten, then a count (Q14).
+                let mut provided: HashMap<&str, &crate::template::ServicePort> = HashMap::new();
+                for p in &svc.ports {
+                    provided.entry(p.name.as_str()).or_insert(p);
+                }
+                let ports_clause = if svc.ports.is_empty() {
+                    "it declares no ports".to_string()
+                } else {
+                    format!(
+                        "its ports: {}",
+                        shortened_port_list(svc.port_names(), svc.ports.len())
+                    )
+                };
+                let mut unmatched =
+                    crate::template::validate_v2023_09::service::CappedReports::default();
                 for port in &req.ports {
-                    match svc.ports.iter().find(|p| p.name == port.name) {
-                        None => errors.add(
-                            &req_path,
+                    match provided.get(port.name.as_str()) {
+                        None => unmatched.add(&mut errors, &req_path, || {
                             format!(
                                 "required Service '{}' is provided by {}, which is missing port \
-                                 '{}'; its ports: {} (Template Schemas §1.2.2 item 2).",
+                                 '{}'; {ports_clause} (Template Schemas §1.2.2 item 2).",
                                 shortened_name(&req.name),
                                 document_name(attached, Some(*doc)),
                                 shortened_name(&port.name),
-                                shortened_port_list(svc.port_names(), svc.ports.len())
-                            ),
-                        ),
-                        Some(p) if p.protocol != port.protocol => errors.add(
-                            &req_path,
-                            format!(
-                                "required Service '{}' is provided by {}, whose port '{}' has \
-                                 protocol {} but the requirement declares {} (Template Schemas \
-                                 §1.2.2 item 2).",
-                                shortened_name(&req.name),
-                                document_name(attached, Some(*doc)),
-                                shortened_name(&port.name),
-                                p.protocol,
-                                port.protocol
-                            ),
-                        ),
+                            )
+                        }),
+                        Some(p) if p.protocol != port.protocol => {
+                            unmatched.add(&mut errors, &req_path, || {
+                                format!(
+                                    "required Service '{}' is provided by {}, whose port '{}' \
+                                     has protocol {} but the requirement declares {} (Template \
+                                     Schemas §1.2.2 item 2).",
+                                    shortened_name(&req.name),
+                                    document_name(attached, Some(*doc)),
+                                    shortened_name(&port.name),
+                                    p.protocol,
+                                    port.protocol
+                                )
+                            })
+                        }
                         Some(_) => {}
                     }
                 }
+                unmatched.finish(&mut errors, &req_path, "ports the provider does not match");
                 requirement_bindings.push(job::RequirementBinding {
                     requirement: req.name.clone(),
                     document: super::environment_templates::attached_document(
@@ -1419,19 +1484,12 @@ pub(super) fn certain_graph(
                 template,
                 attachment: None,
                 ..
-            } => format!(
-                "Service {}",
-                crate::template::validate_v2023_09::service::shortened_name(&template.name)
-            ),
+            } => format!("Service {}", template.name),
             Requester::Service {
                 template,
                 attachment: Some(d),
                 ..
-            } => format!(
-                "Service {} ({})",
-                crate::template::validate_v2023_09::service::shortened_name(&template.name),
-                sub.attachment_document(d)
-            ),
+            } => format!("Service {} ({})", template.name, sub.attachment_document(d)),
         });
         if let Requester::Step(st) = state.requester {
             step_index.entry(st.name.as_str()).or_insert(i);

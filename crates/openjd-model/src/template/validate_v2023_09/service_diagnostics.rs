@@ -333,8 +333,15 @@ fn reason(
     let port = parts.next();
     let value = parts.next();
     let known = doc.known(svc)?;
-    // The names as the messages echo them (`shortened_name`).
+    // The names as the messages echo them (`shortened_name`), and the
+    // reference with each of its parts shortened.
     let shown_svc = super::service::shortened_name(svc);
+    let shown_ref = std::iter::once("Service".to_string())
+        .chain(std::iter::once(shown_svc.clone()))
+        .chain(port.map(super::service::shortened_name))
+        .chain(value.map(super::service::shortened_name))
+        .collect::<Vec<_>>()
+        .join(".");
 
     // Rule 2: job-creation fields never see Service.*.
     if let Site::JobCreation(field) = site {
@@ -348,7 +355,7 @@ fn reason(
     // Environment does not list in its dependencies.
     let missing = |who: String, where_: String| {
         format!(
-            "{who} references {name}{where_} but does not list service: {shown_svc} in \
+            "{who} references {shown_ref}{where_} but does not list service: {shown_svc} in \
              dependencies."
         )
     };

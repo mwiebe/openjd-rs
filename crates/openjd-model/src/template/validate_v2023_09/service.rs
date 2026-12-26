@@ -1286,29 +1286,9 @@ fn validate_service(
     }
     duplicate_names.finish(errors, &ports_path, "duplicate port names");
     duplicate_numbers.finish(errors, &ports_path, "ports that reuse a port number");
-    let has_tcp_port = service.tcp_port_names().next().is_some();
-
     // §9.4 <ServiceHealthCheck>
     let health = service.health_check();
-    // §9 item 7: TCP_CONNECT, given or defaulted, needs a TCP
-    // port to probe. (An empty `ports` list is already reported above.)
-    if !service.ports.is_empty()
-        && !has_tcp_port
-        && matches!(health, ServiceHealthCheck::TcpConnect { .. })
-    {
-        let which = if service.health_check.is_some() {
-            "a TCP_CONNECT health check"
-        } else {
-            "the default TCP_CONNECT health check"
-        };
-        errors.add(
-            &path_field(path, "healthCheck"),
-            format!(
-                "{which} has no TCP port to probe: none of the Service's ports has protocol \
-                 TCP, so a healthCheck of type STDOUT or COMMAND is required."
-            ),
-        );
-    }
+    check_tcp_connect_has_tcp_port(service, path, errors);
     if let Some(declared) = &service.health_check {
         let ports: Vec<(&str, ServicePortProtocol)> = service
             .ports
@@ -1416,84 +1396,11 @@ fn check_declared_health_check(
             );
         }
     }
-    // One lookup per entry: an oversized list of either kind is an error
-    // of its own, so neither is capped here. The first port of a name
-    // decides, as a search would (a repeated name is an error of its own).
-    let mut protocols: HashMap<&str, ServicePortProtocol> = HashMap::new();
-    for (name, protocol) in ports {
-        protocols.entry(name).or_insert(*protocol);
-    }
     match declared {
         ServiceHealthCheck::TcpConnect {
             ports: Some(probed),
             ..
-        } => {
-            let probed_path = path_field(hc_path, "ports");
-            if probed.is_empty() {
-                errors.add(&probed_path, "if provided, must not be empty.");
-            }
-            if probed.len() > MAX_PORTS {
-                errors.add(
-                    &probed_path,
-                    format!("must not contain more than {MAX_PORTS} elements."),
-                );
-            }
-            // §9.4 item 2: every port a TCP_CONNECT check names is declared
-            // and has protocol TCP, and none is named twice. The errors are
-            // bounded (Q14): the list of declared names is built once,
-            // capped, each name echoed is shortened, and after
-            // MAX_REPORTED_LIST_ERRORS errors of a kind the rest are
-            // counted in one.
-            let declared_list = if ports.is_empty() {
-                "no ports are declared".to_string()
-            } else {
-                let shortened: Vec<String> = ports
-                    .iter()
-                    .take(super::helpers::MAX_LISTED_NAMES)
-                    .map(|(n, _)| shortened_name(n))
-                    .collect();
-                format!(
-                    "declared ports: {}",
-                    super::helpers::capped_name_list(
-                        shortened.iter().map(String::as_str),
-                        ports.len()
-                    )
-                )
-            };
-            let mut named: HashSet<&str> = HashSet::new();
-            let mut duplicates = CappedReports::default();
-            let mut not_tcp = CappedReports::default();
-            for (i, name) in probed.iter().enumerate() {
-                let entry_path = path_index(&probed_path, i);
-                if !named.insert(name.as_str()) {
-                    // The first entry of the name was checked.
-                    duplicates.add(errors, &entry_path, || duplicate_port_name(name));
-                    continue;
-                }
-                match protocols.get(name.as_str()) {
-                    Some(ServicePortProtocol::Tcp) => {}
-                    None => not_tcp.add(errors, &entry_path, || {
-                        format!(
-                            "references undeclared port '{}'; {declared_list}.",
-                            shortened_name(name)
-                        )
-                    }),
-                    Some(protocol) => not_tcp.add(errors, &entry_path, || {
-                        format!(
-                            "port '{}' has protocol {protocol} and cannot be probed by a \
-                             TCP_CONNECT health check; only TCP ports may be named.",
-                            shortened_name(name)
-                        )
-                    }),
-                }
-            }
-            duplicates.finish(errors, &probed_path, "duplicate port names");
-            not_tcp.finish(
-                errors,
-                &probed_path,
-                "entries that do not name a declared TCP port",
-            );
-        }
+        } => check_tcp_connect_ports(probed, ports, &path_field(hc_path, "ports"), errors),
         // §9.4 item 6: a STDOUT check gives failureThreshold only together
         // with healthIntervalSeconds — without a heartbeat there is no probe
         // for it to count.
@@ -1509,6 +1416,121 @@ fn check_declared_health_check(
         }
         _ => {}
     }
+}
+
+/// §9 item 7: a `TCP_CONNECT` health check, given or defaulted, of the
+/// Service at `path` needs a TCP port to probe. Not reported when `ports`
+/// is empty, which is an error of its own. The one implementation of the
+/// rule, read by template validation ([`validate_service`]) and, for a
+/// template edited after it was decoded, by job creation
+/// (`report_invalid_service_names` in `job/create_job/services.rs`).
+pub(crate) fn check_tcp_connect_has_tcp_port(
+    service: &Service,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if !service.ports.is_empty()
+        && service.tcp_port_names().next().is_none()
+        && matches!(
+            service.health_check(),
+            ServiceHealthCheck::TcpConnect { .. }
+        )
+    {
+        let which = if service.health_check.is_some() {
+            "a TCP_CONNECT health check"
+        } else {
+            "the default TCP_CONNECT health check"
+        };
+        errors.add(
+            &path_field(path, "healthCheck"),
+            format!(
+                "{which} has no TCP port to probe: none of the Service's ports has protocol \
+                 TCP, so a healthCheck of type STDOUT or COMMAND is required."
+            ),
+        );
+    }
+}
+
+/// §9.4 item 2: a `TCP_CONNECT` check's `ports`, `probed` at `probed_path`,
+/// has 1–10 entries, names no port twice, and names only TCP ports of its
+/// Service's `ports` (each name and protocol). The one implementation of
+/// the rule, read by template validation ([`check_declared_health_check`])
+/// and, for a template edited after it was decoded, by job creation
+/// (`report_invalid_service_names` in `job/create_job/services.rs`).
+pub(crate) fn check_tcp_connect_ports(
+    probed: &[String],
+    ports: &[(&str, ServicePortProtocol)],
+    probed_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    // One lookup per entry: an oversized list of either kind is an error
+    // of its own, so neither is capped here. The first port of a name
+    // decides, as a search would (a repeated name is an error of its own).
+    let mut protocols: HashMap<&str, ServicePortProtocol> = HashMap::new();
+    for (name, protocol) in ports {
+        protocols.entry(name).or_insert(*protocol);
+    }
+    if probed.is_empty() {
+        errors.add(probed_path, "if provided, must not be empty.");
+    }
+    if probed.len() > MAX_PORTS {
+        errors.add(
+            probed_path,
+            format!("must not contain more than {MAX_PORTS} elements."),
+        );
+    }
+    // §9.4 item 2: every port a TCP_CONNECT check names is declared
+    // and has protocol TCP, and none is named twice. The errors are
+    // bounded (Q14): the list of declared names is built once,
+    // capped, each name echoed is shortened, and after
+    // MAX_REPORTED_LIST_ERRORS errors of a kind the rest are
+    // counted in one.
+    let declared_list = if ports.is_empty() {
+        "no ports are declared".to_string()
+    } else {
+        let shortened: Vec<String> = ports
+            .iter()
+            .take(super::helpers::MAX_LISTED_NAMES)
+            .map(|(n, _)| shortened_name(n))
+            .collect();
+        format!(
+            "declared ports: {}",
+            super::helpers::capped_name_list(shortened.iter().map(String::as_str), ports.len())
+        )
+    };
+    let mut named: HashSet<&str> = HashSet::new();
+    let mut duplicates = CappedReports::default();
+    let mut not_tcp = CappedReports::default();
+    for (i, name) in probed.iter().enumerate() {
+        let entry_path = path_index(probed_path, i);
+        if !named.insert(name.as_str()) {
+            // The first entry of the name was checked.
+            duplicates.add(errors, &entry_path, || duplicate_port_name(name));
+            continue;
+        }
+        match protocols.get(name.as_str()) {
+            Some(ServicePortProtocol::Tcp) => {}
+            None => not_tcp.add(errors, &entry_path, || {
+                format!(
+                    "references undeclared port '{}'; {declared_list}.",
+                    shortened_name(name)
+                )
+            }),
+            Some(protocol) => not_tcp.add(errors, &entry_path, || {
+                format!(
+                    "port '{}' has protocol {protocol} and cannot be probed by a \
+                     TCP_CONNECT health check; only TCP ports may be named.",
+                    shortened_name(name)
+                )
+            }),
+        }
+    }
+    duplicates.finish(errors, probed_path, "duplicate port names");
+    not_tcp.finish(
+        errors,
+        probed_path,
+        "entries that do not name a declared TCP port",
+    );
 }
 
 /// The most entries of one list reported with errors of one kind; the rest

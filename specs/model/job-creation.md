@@ -1710,8 +1710,13 @@ them, and it may report fewer, name fewer Steps, or miss a check job creation ma
 Service's fields the two are compared over generated submissions by
 `tests/integration/test_service_check_create_agreement.rs`: the same result where every field
 reads only `Job.EnvNames`, and no rejection by the check of what job creation accepts where a
-field reads a Job Parameter. Its submissions include a `ports` or `services` list edited after
-decoding to one template validation rejects, which job creation must reject too.
+field reads a Job Parameter. Its submissions include a `ports`, `services` or health-check
+`ports` list edited after decoding to one job creation must reject, which it checks too.
+
+Known gap: for a template edited after decoding, job creation reports each Service no Step is in
+the scope of as unused, with no cap, while `check_environment_templates` does not report it; and a
+`ports` list of more than ten entries is accepted by both. Capping the first needs the check to
+report unused Services too.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
@@ -1860,7 +1865,17 @@ is empty, or that names a port twice (also template-validation errors, Template 
 names below by `services::report_invalid_service_names`, from both functions. They are bounded as
 the names are: of a document's `services`, and of the `externalServices`, the first ten empty lists
 and the first ten repeats among all of its entries' ports are reported, and the rest counted at
-that list (`and 990 more empty ports lists.`, `and 19989 more duplicate port names.`).
+that list (`and 990 more empty ports lists.`, `and 19989 more duplicate port names.`). A list of
+more than ten ports is not rejected (a known gap, below).
+
+**An edited health check.** A Service's `TCP_CONNECT` health check, given or defaulted, with no TCP
+port to probe (Template Schemas §9 item 7), or whose own `ports` is empty, has more than ten
+entries, names a port twice or names a port that is not a declared TCP port (§9.4 item 2), is
+reported at the `healthCheck` or its entry with template validation's messages
+(`service::check_tcp_connect_has_tcp_port`, `service::check_tcp_connect_ports`), by the same
+function. A Service's own errors of each kind are bounded as template validation bounds them, and of
+a document's `services` the first ten Services with such an error are reported and the rest counted
+(`and 10 more Services with invalid health check ports.`).
 
 **A name that breaks the `<Identifier>` rule.** A Service, port or `externalServices` entry whose
 name is not an `<Identifier>` within the identifier length limit, or is `File` (also a
@@ -1970,6 +1985,12 @@ required Service 'Cache' is ambiguous: 2 attached Environment Templates define a
 required Service 'Cache' is provided by queue.yaml, which is missing port 'admin'; its ports: main (Template Schemas §1.2.2 item 2).
 required Service 'Cache' is provided by queue.yaml, whose port 'main' has protocol UDP but the requirement declares TCP (Template Schemas §1.2.2 item 2).
 ```
+
+A provider that declares no ports is "it declares no ports" in place of the list, and the list
+shows at most 50 names, each shortened, in at most 512 bytes. A requirement edited after decoding
+has no cap on its `ports`, so of one requirement's missing and mismatched ports the first ten are
+reported and the rest counted at the requirement (`and 19990 more ports the provider does not
+match.`).
 
 The matches are kept on the Job as `Job::requirement_bindings` (JSON `requirementBindings`,
 omitted when empty). A submission with no attachment has no Service to match, so each entry is

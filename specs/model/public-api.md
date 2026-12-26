@@ -984,7 +984,7 @@ pub struct ServiceDependencyCycle {
     pub path: Vec<String>,                          // ["Step Use", "Service Indexer", "Step Use"]
     pub via_environment: Option<CycleViaEnvironment>, // the first edge that entering an Environment added
 }
-impl Display for ServiceDependencyCycle;   // "dependencies contain a cycle: Step Use -> Service Indexer -> Step Use." (+ the Environment clause; for `X -> X`, that the Service would wait for itself, with the remedies)
+impl Display for ServiceDependencyCycle;   // "dependencies contain a cycle: Step Use -> Service Indexer -> Step Use." (+ the Environment clause; for `X -> X`, that the Service would wait for itself, with the remedies); the fields hold whole names, and the message shortens a Service name over 64 characters to 64 and `...`
 
 /// Scopes of every inline Service (rules 1–3), or the first known cycle among
 /// the `dependsOn`/`step`/`service` edges plus an edge from each Step and each

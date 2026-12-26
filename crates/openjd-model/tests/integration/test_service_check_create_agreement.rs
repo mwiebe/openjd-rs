@@ -17,9 +17,9 @@
 //! `let` beside each numeric field, a rule beside a later field or Service,
 //! a Service with a check failure attached and used or unused, each pair of
 //! aborts, an Environment's own `enableIf` evaluated for the Job, a
-//! wrapper the Sessions of a used Service would enter, and a `ports` list
-//! or a `services` list edited after decoding to one template validation
-//! rejects, which job creation must reject too.
+//! wrapper the Sessions of a used Service would enter, and a `ports`,
+//! `services` or health-check `ports` list edited after decoding to one
+//! that job creation must reject ([`EDITS`]).
 
 use openjd_model::{
     check_environment_templates, create_job, decode_environment_template, decode_job_template,
@@ -76,7 +76,7 @@ struct Case {
     /// Task-Session hooks, which the Sessions of a used Service must not
     /// enter (§4.3 WRAP_ACTIONS constraint 6).
     wrapper: usize,
-    /// A `ports` or `services` list edited after decoding ([`EDITS`]).
+    /// A list edited after decoding ([`EDITS`]).
     edit: usize,
 }
 
@@ -84,9 +84,12 @@ struct Case {
 /// reject (Template Schemas §9 item 6, §9.8, §1.1 item 8 constraint 3):
 /// none; `R`'s `ports` emptied; a port with no number appended to `R`'s,
 /// named like its first; the requirement's (when `R` is attached and used)
-/// emptied; a copy of its first port appended to it; and a copy of `R`
-/// appended to its `services`.
-const EDITS: usize = 6;
+/// emptied; a copy of its first port appended to it; a copy of `R`
+/// appended to its `services`; `R`'s health check made a `TCP_CONNECT`
+/// check that probes its first port twice (§9.4 item 2); and 30 ports the
+/// provider does not declare appended to the requirement's (§1.2.2 item 2;
+/// job creation rejects it, which template validation cannot know).
+const EDITS: usize = 8;
 
 fn ports() -> Vec<String> {
     vec![
@@ -391,6 +394,17 @@ fn edit_ports(
         services.push(repeat);
         return true;
     }
+    if case.edit == 6 {
+        let first = services[0].ports[0].name.clone();
+        services[0].health_check = Some(openjd_model::template::ServiceHealthCheck::TcpConnect {
+            ports: Some(vec![first.clone(), first]),
+            readiness_interval_seconds: None,
+            readiness_timeout_seconds: None,
+            health_interval_seconds: None,
+            failure_threshold: None,
+        });
+        return true;
+    }
     let r = &mut services[0];
     match case.edit {
         1 => r.ports.clear(),
@@ -399,7 +413,7 @@ fn edit_ports(
             repeat.port = None;
             r.ports.push(repeat);
         }
-        3 | 4 => {
+        3 | 4 | 7 => {
             let Some(req) = jt
                 .external_services
                 .as_mut()
@@ -409,6 +423,13 @@ fn edit_ports(
             };
             if case.edit == 3 {
                 req.ports.clear();
+            } else if case.edit == 7 {
+                let port = req.ports[0].clone();
+                req.ports.extend((0..30).map(|i| {
+                    let mut p = port.clone();
+                    p.name = format!("missing{i}");
+                    p
+                }));
             } else {
                 let repeat = req.ports[0].clone();
                 req.ports.push(repeat);

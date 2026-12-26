@@ -604,7 +604,9 @@ pub(super) fn instantiate_service<'s>(
         template::ServiceHealthCheck::TcpConnect { ports: probed, .. } => {
             job::ServiceHealthCheck::TcpConnect {
                 // §9 item 7 / §9.4 item 2: the default port set is every
-                // TCP port; validation has rejected a Service with none.
+                // TCP port. Template validation rejects a Service with none,
+                // and job creation rejects one edited to have none
+                // (`services::report_invalid_service_names`).
                 ports: probed
                     .clone()
                     .unwrap_or_else(|| svc.tcp_port_names().map(str::to_string).collect()),

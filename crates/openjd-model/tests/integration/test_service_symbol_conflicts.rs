@@ -829,3 +829,160 @@ fn repeated_service_names_in_a_long_list_are_reported_ten_then_counted() {
     expected.push_str("EnvironmentTemplate[0] -> services:\n\tand 4 more duplicate Service names.");
     assert_eq!(creation_err(&jt, &[provider]), expected);
 }
+
+/// A requirement edited to list 20,000 ports its provider does not
+/// declare: the matching errors are bounded per requirement, ten and then
+/// a count, from both functions.
+#[test]
+fn unmatched_requirement_ports_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: main}}]\n{}",
+        step(&["R"])
+    ));
+    let req = &mut jt.external_services.as_mut().unwrap()[0];
+    let port = req.ports[0].clone();
+    req.ports = (0..20_000)
+        .map(|i| {
+            let mut p = port.clone();
+            p.name = format!("p{i}");
+            p
+        })
+        .collect();
+    let provider = env(&format!("{ET}services:\n{}", service("R", &["main"], &[])));
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for Submission\n");
+    for i in 0..10 {
+        expected.push_str(&format!(
+            "JobTemplate -> externalServices[0]:\n\trequired Service 'R' is provided by \
+             EnvironmentTemplate[0], which is missing port 'p{i}'; its ports: main (Template \
+             Schemas §1.2.2 item 2).\n"
+        ));
+    }
+    expected.push_str(
+        "JobTemplate -> externalServices[0]:\n\tand 19990 more ports the provider does not match.",
+    );
+    assert_eq!(creation_err(&jt, &[provider]), expected);
+}
+
+/// A health check edited to one template validation rejects (Template
+/// Schemas §9 item 7, §9.4 item 2): a `TCP_CONNECT` check's `ports` naming
+/// a port twice, a UDP port and an undeclared one, and a Service whose only
+/// port is changed to UDP under the default check. Each is reported at its
+/// path with template validation's message, from both functions.
+#[test]
+fn job_creation_reports_an_edited_health_check_port_at_its_path() {
+    let probed = service("S", &["main", "u"], &[]).replace(
+        "healthCheck: {type: STDOUT}",
+        "healthCheck: {type: TCP_CONNECT, ports: [main]}",
+    );
+    let plain = service("T", &["main"], &[]).replace("  healthCheck: {type: STDOUT}\n", "");
+    let mut jt = job(&format!(
+        "{JT}services:\n{probed}{plain}steps:\n- name: A\n  dependencies: [{{service: S}}, \
+         {{service: T}}]\n  script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    ));
+    let services = jt.services.as_mut().unwrap();
+    services[0].ports[1].protocol = openjd_model::template::ServicePortProtocol::Udp;
+    if let Some(openjd_model::template::ServiceHealthCheck::TcpConnect {
+        ports: Some(ports), ..
+    }) = &mut services[0].health_check
+    {
+        *ports = ["main", "main", "u", "nope"].map(String::from).to_vec();
+    } else {
+        panic!("expected a TCP_CONNECT check");
+    }
+    services[1].ports[0].protocol = openjd_model::template::ServicePortProtocol::Udp;
+    assert_eq!(
+        creation_err(&jt, &[]),
+        "Model validation error: 4 validation errors for JobTemplate\n\
+         services[0] -> healthCheck -> ports[1]:\n\tduplicate port name 'main'.\n\
+         services[0] -> healthCheck -> ports[2]:\n\tport 'u' has protocol UDP and cannot be \
+         probed by a TCP_CONNECT health check; only TCP ports may be named.\n\
+         services[0] -> healthCheck -> ports[3]:\n\treferences undeclared port 'nope'; declared \
+         ports: main, u.\n\
+         services[1] -> healthCheck:\n\tthe default TCP_CONNECT health check has no TCP port to \
+         probe: none of the Service's ports has protocol TCP, so a healthCheck of type STDOUT or \
+         COMMAND is required."
+    );
+}
+
+/// The Services with an edited health check's port in error are bounded
+/// per list: 20 Services whose `TCP_CONNECT` check probes an empty list
+/// give ten errors and a count.
+#[test]
+fn edited_health_check_ports_are_reported_ten_then_counted() {
+    let probed = service("S", &["main"], &[]).replace(
+        "healthCheck: {type: STDOUT}",
+        "healthCheck: {type: TCP_CONNECT, ports: [main]}",
+    );
+    let mut jt = job(&format!("{JT}services:\n{probed}{}", step(&["S"])));
+    let mut template_service = jt.services.as_ref().unwrap()[0].clone();
+    if let Some(openjd_model::template::ServiceHealthCheck::TcpConnect {
+        ports: Some(ports), ..
+    }) = &mut template_service.health_check
+    {
+        ports.clear();
+    }
+    jt.services = Some(
+        (0..20)
+            .map(|k| {
+                let mut s = template_service.clone();
+                s.name = format!("S{k}");
+                s
+            })
+            .collect(),
+    );
+    let dep = jt.steps[0].dependencies.as_ref().unwrap()[0].clone();
+    jt.steps[0].dependencies = Some(
+        (0..20)
+            .map(|k| {
+                let mut d = dep.clone();
+                d.service = Some(format!("S{k}"));
+                d
+            })
+            .collect(),
+    );
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for JobTemplate\n");
+    for k in 0..10 {
+        expected.push_str(&format!(
+            "services[{k}] -> healthCheck -> ports:\n\tif provided, must not be empty.\n"
+        ));
+    }
+    expected.push_str("services:\n\tand 10 more Services with invalid health check ports.");
+    assert_eq!(creation_err(&jt, &[]), expected);
+}
+
+/// Known gap (specs/model/job-creation.md): the Services of an edited
+/// template that no entry lists are each reported unused by job creation,
+/// with no cap, and not by `check_environment_templates`. Capping them
+/// needs the check to report unused Services too.
+#[test]
+#[ignore = "known gap: job creation's unused-Service errors are not capped, and the check does \
+            not report them (specs/model/job-creation.md)"]
+fn unused_services_in_a_long_edited_list_are_bounded() {
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    let template_service = jt.services.as_ref().unwrap()[0].clone();
+    jt.services = Some(
+        (0..1_000)
+            .map(|k| {
+                let mut s = template_service.clone();
+                if k > 0 {
+                    s.name = format!("S{k}");
+                }
+                s
+            })
+            .collect(),
+    );
+    let (created, checked) = creation_results(&jt, &[]);
+    assert_eq!(created, checked);
+    let created = created.expect_err("expected a job creation error");
+    assert!(
+        created.lines().count() <= 30,
+        "{} lines",
+        created.lines().count()
+    );
+}
