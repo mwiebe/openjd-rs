@@ -333,6 +333,15 @@ pub(super) struct FsCtx<'a> {
     /// (`create_job::environment_templates::left_to_job_creation`). `false`
     /// at template validation, which checks every field.
     pub(super) job_creation_fields_skipped: bool,
+    /// Whether the rules job creation makes on resolved values, which
+    /// template validation makes only on the fields as written, are made
+    /// too: with `ENV_DAEMON`, a daemon's `STDOUT` `failureThreshold` beside
+    /// an interval that resolves to `null`
+    /// ([`check_daemon_stdout_threshold`](super::carried_forward::check_daemon_stdout_threshold)).
+    /// `true` at job creation's re-check of the carried-forward fields and
+    /// in `check_environment_templates`' re-run of pass 8; `false` at
+    /// template validation.
+    pub(super) resolved_value_rules: bool,
 }
 
 impl<'a> FsCtx<'a> {
@@ -374,6 +383,7 @@ impl<'a> FsCtx<'a> {
             env_names: None,
             step_name: None,
             job_creation_fields_skipped: false,
+            resolved_value_rules: false,
         }
     }
 

@@ -1563,6 +1563,37 @@ pub(crate) const STDOUT_FAILURE_THRESHOLD_WITHOUT_INTERVAL: &str =
     "a STDOUT health check gives failureThreshold only together with healthIntervalSeconds; \
      without a heartbeat interval there is no probe for it to count.";
 
+/// Template Schemas §9.4 item 6 with §9.5.1, over resolved values: a
+/// `STDOUT` `health_check`, at `hc_path`, whose `failureThreshold` resolves
+/// to a number (`threshold_resolves_to_number`) beside a
+/// `healthIntervalSeconds` that is not provided (`interval_not_provided`:
+/// absent, or resolves to `null`) is reported at `failureThreshold`. Both
+/// not provided is accepted, and a field the caller could not resolve, or
+/// that failed with its own error, is passed as `false`. Job creation and
+/// `check_environment_templates` make it for a Service
+/// (`create_job::instantiate::check_service_number_rules`) and, with
+/// `ENV_DAEMON`, for an Environment's daemon
+/// (`format_strings::carried_forward::check_daemon_stdout_threshold`).
+/// Template validation makes it on the fields as written, in
+/// [`check_declared_health_check`].
+pub(crate) fn check_resolved_stdout_failure_threshold(
+    health_check: &ServiceHealthCheck,
+    interval_not_provided: bool,
+    threshold_resolves_to_number: bool,
+    hc_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if matches!(health_check, ServiceHealthCheck::Stdout { .. })
+        && interval_not_provided
+        && threshold_resolves_to_number
+    {
+        errors.add(
+            &path_field(hc_path, "failureThreshold"),
+            STDOUT_FAILURE_THRESHOLD_WITHOUT_INTERVAL,
+        );
+    }
+}
+
 /// §9.5 item 2: the message for a `restartPolicy` whose
 /// `maxRestarts` (`n`, greater than 0) is given without `completedTasks`.
 pub fn completed_tasks_required_message(n: i64) -> String {

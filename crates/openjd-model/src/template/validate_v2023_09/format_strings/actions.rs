@@ -299,7 +299,11 @@ fn check_embedded_files_data(
 /// scope; every action's `timeout` and `cancelation` in `template_symtab`
 /// (the wrap hooks with their `WrappedAction.*` scope); each embedded
 /// file's `data` in `symtab`; and the numbers of a daemon's `healthCheck`
-/// and `restartPolicy` in `template_symtab` (RFC 0014). Pass 8 and job
+/// and `restartPolicy` in `template_symtab` (RFC 0014), then, when
+/// [`FsCtx::resolved_value_rules`] is set, the daemon's `STDOUT`
+/// `failureThreshold` rule over their resolved values
+/// ([`check_daemon_stdout_threshold`](super::carried_forward::check_daemon_stdout_threshold)).
+/// Pass 8, `check_environment_templates`' re-run of it, and job
 /// creation's re-check
 /// ([`check_carried_forward_environment`](super::carried_forward::check_carried_forward_environment)) both run it.
 pub(super) fn validate_env_body(
@@ -379,6 +383,15 @@ pub(super) fn validate_env_body(
         &script_path,
         errors,
     );
+    if f.resolved_value_rules {
+        super::carried_forward::check_daemon_stdout_threshold(
+            f,
+            env,
+            template_symtab,
+            path,
+            errors,
+        );
+    }
 }
 
 /// The numeric `@fmtstring` fields of `env`'s daemon (RFC 0014), in

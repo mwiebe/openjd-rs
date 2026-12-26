@@ -31,6 +31,8 @@ mod test_colocated_service;
 mod test_combination_expr;
 #[path = "integration/test_create_job.rs"]
 mod test_create_job;
+#[path = "integration/test_daemon_check_create_agreement.rs"]
+mod test_daemon_check_create_agreement;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
 #[path = "integration/test_env_daemon.rs"]

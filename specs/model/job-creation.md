@@ -621,7 +621,7 @@ re-run on the result:
 | deferred cancelation `mode` (FB1) | `TERMINATE` / `NOTIFY_THEN_TERMINATE`; `null` = unset (spec-mandated) |
 | a daemon's `healthCheck` numbers (ENV_DAEMON) | coerced integer > 0; `null` = the default (spec-mandated, Template Schemas §4.6 constraint 5) |
 | a daemon's `restartPolicy.maxRestarts` (ENV_DAEMON) | coerced integer >= 0; `null` = 0 (spec-mandated) |
-| a daemon's `STDOUT` `failureThreshold` beside its `healthIntervalSeconds` (ENV_DAEMON) | a threshold that resolves to a number beside an interval that resolves to `null` (not provided, §9.5.1) is `a STDOUT health check gives failureThreshold only together with healthIntervalSeconds; …` at `healthCheck -> failureThreshold`, as `instantiate_service` reports it for a Service (Template Schemas §4.6 item 2 reads §9.4 item 6); a field that fails its own row adds nothing. Job creation only (`check_daemon_stdout_threshold`); pass 8 checks the pair as written |
+| a daemon's `STDOUT` `failureThreshold` beside its `healthIntervalSeconds` (ENV_DAEMON) | a threshold that resolves to a number beside an interval that resolves to `null` (not provided, §9.5.1) is `a STDOUT health check gives failureThreshold only together with healthIntervalSeconds; …` at `healthCheck -> failureThreshold`, as `instantiate_service` reports it for a Service (Template Schemas §4.6 item 2 reads §9.4 item 6), through the one rule both use (`service::check_resolved_stdout_failure_threshold`); a field that fails its own row adds nothing. Made by job creation and by `check_environment_templates`' re-run of pass 8 over what it knows (`check_daemon_stdout_threshold`, when `FsCtx::resolved_value_rules` is set), for a `jobEnvironments` entry, a `stepEnvironments` entry and an attached Environment Template's Environment; template validation checks the pair as written |
 
 The three FB1 rows run through the same helper pass 8 uses
 (`validate_action_timing_fs`, with `TIMEOUT_CONSTRAINT`,
@@ -1712,9 +1712,11 @@ So `check_environment_templates` rejects only submissions job creation rejects f
 Parameter value. Beyond that it is best effort: its errors are job creation's where it can know
 them, and it may report fewer, name fewer Steps, or miss a check job creation makes. For a
 Service's fields the two are compared over generated submissions by
-`tests/integration/test_service_check_create_agreement.rs`: the same result where every field
-reads only `Job.EnvNames`, and no rejection by the check of what job creation accepts where a
-field reads a Job Parameter.
+`tests/integration/test_service_check_create_agreement.rs`, and for an Environment's daemon's
+numeric fields (ENV_DAEMON), in a `jobEnvironments` entry, a `stepEnvironments` entry or an
+attached Environment Template, by `tests/integration/test_daemon_check_create_agreement.rs`: the
+same result where every field reads only `Job.EnvNames`, and no rejection by the check of what job
+creation accepts where a field reads a Job Parameter.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)

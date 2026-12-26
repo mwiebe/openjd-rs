@@ -888,17 +888,13 @@ pub(super) fn check_service_number_rules(
         }
     }
     let [_, _, health_interval, failure_threshold] = numbers.health_check;
-    if matches!(
-        svc.health_check(),
-        template::ServiceHealthCheck::Stdout { .. }
-    ) && health_interval == ServiceNumber::NotProvided
-        && matches!(failure_threshold, ServiceNumber::Value(_))
-    {
-        errors.add(
-            &path_field(&path_field(path, "healthCheck"), "failureThreshold"),
-            service::STDOUT_FAILURE_THRESHOLD_WITHOUT_INTERVAL,
-        );
-    }
+    service::check_resolved_stdout_failure_threshold(
+        &svc.health_check(),
+        health_interval == ServiceNumber::NotProvided,
+        matches!(failure_threshold, ServiceNumber::Value(_)),
+        &path_field(path, "healthCheck"),
+        errors,
+    );
     if let ServiceNumber::Value(n @ 1..) = numbers.max_restarts {
         if svc.restart_policy().completed_tasks.is_none() {
             errors.add(
