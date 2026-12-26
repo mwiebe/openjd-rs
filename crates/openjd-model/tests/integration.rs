@@ -143,6 +143,8 @@ mod test_scope_library_split;
 mod test_service;
 #[path = "integration/test_service_always_evaluated.rs"]
 mod test_service_always_evaluated;
+#[path = "integration/test_service_check_create_agreement.rs"]
+mod test_service_check_create_agreement;
 #[path = "integration/test_service_composition.rs"]
 mod test_service_composition;
 #[path = "integration/test_service_early_validation.rs"]

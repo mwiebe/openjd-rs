@@ -1,0 +1,431 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! A standing differential test of `check_environment_templates` against
+//! `create_job` over a Service's resolved fields (RFC 0009): generated
+//! submissions, each run through both functions with the default Job
+//! Parameter values. For a submission whose fields read only
+//! `Job.EnvNames` and literals, which the check knows, the two results must
+//! be the same, byte for byte; for one that reads a Job Parameter, the check
+//! must not reject a submission job creation accepts (it rejects only what
+//! job creation rejects for every value).
+//!
+//! The submissions are a deterministic union of small products of the
+//! dimensions below, so that every value of every dimension is taken and so
+//! are the pairs whose agreement depends on more than one field: a failing
+//! `let` beside each numeric field, a rule beside a later field or Service,
+//! a Service with a check failure attached and used or unused, each pair of
+//! aborts, an Environment's own `enableIf` evaluated for the Job, and a
+//! wrapper the Sessions of a used Service would enter.
+
+use openjd_model::{
+    check_environment_templates, create_job, decode_environment_template, decode_job_template,
+    preprocess_job_parameters, AttachedEnvironmentTemplate, CallerLimits, JobParameterInputValues,
+    PathParameterOptions,
+};
+
+const EXTS: &[&str] = &[
+    "EXPR",
+    "ENV_PARAMS",
+    "SERVICE",
+    "WRAP_ACTIONS",
+    "FEATURE_BUNDLE_1",
+];
+
+/// `len(Job.EnvNames)`, which the check knows.
+const L: &str = "len(Job.EnvNames)";
+
+/// Where the Service `R` under test is.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// The Job Template's, listed by Step `A`.
+    Job,
+    /// An attachment's, required by the Job Template and listed by `A`.
+    AttachedUsed,
+    /// An attachment's that nothing lists.
+    AttachedUnused,
+}
+
+/// One generated submission: an index into each dimension's values.
+#[derive(Clone, Copy, Debug, Default)]
+struct Case {
+    place: usize,
+    /// 0: one attached Environment; 1: two.
+    envs: usize,
+    port: usize,
+    hc: usize,
+    rp: usize,
+    let_: usize,
+    hr: usize,
+    timeout: usize,
+    entry: usize,
+    /// 0: nothing; 1: a `variables` entry that fails; 2: a second Service
+    /// after `R` whose `timeout` fails.
+    body: usize,
+    /// A failing `hostRequirements` amount of Step `A`.
+    step_hr: usize,
+    /// An `externalServices` entry no attachment matches.
+    unmatched: usize,
+    /// An attached `ON_REQUEST` Environment that nothing requests, whose
+    /// own `enableIf` fails, so it is evaluated for the Job.
+    lone_env: usize,
+    /// A first attachment: a wrapping Environment with only the three
+    /// Task-Session hooks, which the Sessions of a used Service must not
+    /// enter (§4.3 WRAP_ACTIONS constraint 6).
+    wrapper: usize,
+}
+
+fn ports() -> Vec<String> {
+    vec![
+        "[{name: main}]".to_string(),
+        format!("[{{name: a, port: \"{{{{ {L} + 8000 }}}}\"}}, {{name: b, port: \"{{{{ {L} + 8000 }}}}\"}}]"),
+        format!("[{{name: a, port: \"{{{{ {L} + 8000 }}}}\"}}, {{name: b, port: 8001}}]"),
+        format!("[{{name: a, port: \"{{{{ 1 // ({L} - 1) }}}}\"}}]"),
+        "[{name: a, port: \"{{ Param.Num }}\"}, {name: b, port: 8001}]".to_string(),
+        "[{name: a, port: \"{{ null }}\"}, {name: b, port: \"{{ null }}\"}]".to_string(),
+        format!("[{{name: a, port: \"{{{{ {L} * 70000 }}}}\"}}, {{name: b, port: \"{{{{ {L} * 70000 }}}}\"}}]"),
+        format!("[{{name: a, port: \"{{{{ {L} + 8000 }}}}\", protocol: UDP}}, {{name: b, port: 8001}}]"),
+        format!("[{{name: a, port: \"{{{{ 8001 if {L} == 1 else Param.Num }}}}\"}}, {{name: b, port: 8001}}]"),
+    ]
+}
+
+fn health_checks() -> Vec<String> {
+    vec![
+        "{type: STDOUT}".to_string(),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: 3}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ {L} - 1 }}}}\", failureThreshold: 3}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: \"{{{{ null if {L} == 2 else 2 }}}}\"}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
+        "{type: STDOUT, healthIntervalSeconds: \"{{ null if Param.Num > 0 else 5 }}\", failureThreshold: 3}".to_string(),
+        format!("{{type: TCP_CONNECT, readinessTimeoutSeconds: \"{{{{ {L} - 1 }}}}\", healthIntervalSeconds: \"{{{{ {L} - 1 }}}}\"}}"),
+        format!("{{type: COMMAND, readinessIntervalSeconds: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
+    ]
+}
+
+fn restart_policies() -> Vec<String> {
+    vec![
+        String::new(),
+        format!("    restartPolicy: {{maxRestarts: \"{{{{ {L} }}}}\"}}\n"),
+        format!("    restartPolicy: {{maxRestarts: \"{{{{ {L} - 1 }}}}\"}}\n"),
+        format!("    restartPolicy: {{maxRestarts: \"{{{{ {L} }}}}\", completedTasks: KEEP}}\n"),
+        "    restartPolicy: {maxRestarts: \"{{ Param.Num - 8000 }}\"}\n".to_string(),
+        format!("    restartPolicy: {{maxRestarts: \"{{{{ {L} - 3 }}}}\"}}\n"),
+    ]
+}
+
+fn lets() -> Vec<String> {
+    vec![
+        String::new(),
+        format!("    let: [\"x = 1 // ({L} - 1)\"]\n"),
+        format!("    let: [\"x = {L} + 8000\"]\n"),
+    ]
+}
+
+fn host_requirements() -> Vec<String> {
+    vec![
+        String::new(),
+        format!("    hostRequirements: {{amounts: [{{name: amount.worker.vcpu, min: \"{{{{ 1 // ({L} - 1) }}}}\"}}]}}\n"),
+        "    hostRequirements: {amounts: [{name: amount.worker.vcpu, min: 1}]}\n".to_string(),
+        format!("    hostRequirements: {{amounts: [{{name: amount.worker.vcpu, min: \"a{{{{ {L} }}}}\"}}]}}\n"),
+    ]
+}
+
+/// No `timeout`; one that fails with one Environment of the Job; one that
+/// fails with fewer than ten.
+const TIMEOUTS: [&str; 3] = [
+    "",
+    ", timeout: \"{{ len(Job.EnvNames) - 1 }}\"",
+    ", timeout: \"{{ len(Job.EnvNames) - 9 }}\"",
+];
+
+fn entries() -> Vec<String> {
+    vec![
+        String::new(),
+        format!("    dependencies: [{{environment: E0, required: false, enableIf: \"1 // ({L} * 0) == 1\"}}]\n"),
+    ]
+}
+
+/// The number of values of each dimension, in [`Case`] field order.
+fn sizes() -> [usize; 14] {
+    [
+        3,
+        2,
+        ports().len(),
+        health_checks().len(),
+        restart_policies().len(),
+        lets().len(),
+        host_requirements().len(),
+        TIMEOUTS.len(),
+        entries().len(),
+        3,
+        2,
+        2,
+        2,
+        2,
+    ]
+}
+
+fn set(case: &mut Case, dim: usize, v: usize) {
+    match dim {
+        0 => case.place = v,
+        1 => case.envs = v,
+        2 => case.port = v,
+        3 => case.hc = v,
+        4 => case.rp = v,
+        5 => case.let_ = v,
+        6 => case.hr = v,
+        7 => case.timeout = v,
+        8 => case.entry = v,
+        9 => case.body = v,
+        10 => case.step_hr = v,
+        11 => case.unmatched = v,
+        12 => case.lone_env = v,
+        _ => case.wrapper = v,
+    }
+}
+
+/// Every combination of the dimensions `dims`, the others at 0.
+fn product(dims: &[usize]) -> Vec<Case> {
+    let sizes = sizes();
+    let mut out = vec![Case::default()];
+    for &d in dims {
+        out = out
+            .into_iter()
+            .flat_map(|c| {
+                (0..sizes[d]).map(move |v| {
+                    let mut c = c;
+                    set(&mut c, d, v);
+                    c
+                })
+            })
+            .collect();
+    }
+    out
+}
+
+/// The generated submissions.
+fn cases() -> Vec<Case> {
+    const PLACE: usize = 0;
+    const ENVS: usize = 1;
+    const PORT: usize = 2;
+    const HC: usize = 3;
+    const RP: usize = 4;
+    const LET: usize = 5;
+    const HR: usize = 6;
+    const TIMEOUT: usize = 7;
+    const ENTRY: usize = 8;
+    const BODY: usize = 9;
+    const STEP_HR: usize = 10;
+    const UNMATCHED: usize = 11;
+    const LONE_ENV: usize = 12;
+    const WRAPPER: usize = 13;
+    [
+        // Each numeric field's values, where the Service is.
+        &[PLACE, ENVS, PORT, HC][..],
+        // The other fields of a Service, and its entry.
+        &[PLACE, ENVS, RP, LET, HR, TIMEOUT, ENTRY],
+        // A failing `let` beside each numeric field.
+        &[PLACE, LET, PORT, HC],
+        &[PLACE, LET, RP, HR],
+        // A rule beside a later field or Service.
+        &[PLACE, PORT, HC, BODY],
+        &[PLACE, RP, BODY, TIMEOUT],
+        // Each pair of aborts, and a failure to match.
+        &[PLACE, ENVS, HR, STEP_HR, UNMATCHED, LET],
+        // An Environment's own `enableIf` evaluated for the Job, beside a
+        // Service that is or is not in the Job.
+        &[PLACE, ENVS, LONE_ENV, TIMEOUT, PORT, ENTRY],
+        // A used Service with or without a check failure, beside a wrapper
+        // its Sessions would enter.
+        &[PLACE, WRAPPER, TIMEOUT, PORT, ENVS],
+    ]
+    .iter()
+    .flat_map(|dims| product(dims))
+    .collect()
+}
+
+/// Whether a field of `case` reads a Job Parameter.
+fn reads_param(case: &Case) -> bool {
+    matches!(case.port, 4 | 8) || case.hc == 5 || case.rp == 4
+}
+
+/// The Job Template and the attachments of `case`.
+fn submission(case: &Case) -> (String, Vec<String>) {
+    let place = [Place::Job, Place::AttachedUsed, Place::AttachedUnused][case.place];
+    let body = match case.body {
+        1 => format!("    variables: {{V: \"{{{{ 1 // ({L} - 1) }}}}\"}}\n"),
+        _ => String::new(),
+    };
+    let svc = format!(
+        "  - name: R\n{}{}{}{}{body}    ports: {}\n    healthCheck: {}\n    script: {{actions: {{onRun: {{command: run{}}}}}}}\n",
+        lets()[case.let_],
+        host_requirements()[case.hr],
+        entries()[case.entry],
+        restart_policies()[case.rp],
+        ports()[case.port],
+        health_checks()[case.hc],
+        TIMEOUTS[case.timeout],
+    );
+    let second = if case.body == 2 {
+        "  - name: Second\n    ports: [{name: main}]\n    healthCheck: {type: STDOUT}\n    script: {actions: {onRun: {command: run, timeout: \"{{ len(Job.EnvNames) - 1 }}\"}}}\n"
+    } else {
+        ""
+    };
+    let params = "parameterDefinitions: [{name: Num, type: INT, default: 8001}]\n";
+    let mut atts: Vec<String> = (0..=case.envs)
+        .map(|i| {
+            format!(
+                "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR]\n\
+                 environment: {{name: E{i}, variables: {{K: v}}}}\n"
+            )
+        })
+        .collect();
+    if case.wrapper == 1 {
+        atts.insert(
+            0,
+            "specificationVersion: environment-2023-09\nextensions: [SERVICE, ENV_PARAMS, EXPR, \
+             WRAP_ACTIONS]\nenvironment:\n  name: QWrap\n  script:\n    actions:\n      \
+             onWrapEnvEnter: {command: c}\n      onWrapTaskRun: {command: c}\n      \
+             onWrapEnvExit: {command: c}\n"
+                .to_string(),
+        );
+    }
+    if case.lone_env == 1 {
+        atts.push(
+            "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR]\n\
+             environment: {name: Lone, activation: ON_REQUEST, enableIf: \"1 // \
+             (len(Job.EnvNames) * 0) == 1\", variables: {K: v}}\n"
+                .to_string(),
+        );
+    }
+    let mut external = String::new();
+    let mut listed = Vec::new();
+    match place {
+        Place::Job => {
+            listed.push("{service: R}".to_string());
+            if case.body == 2 {
+                listed.push("{service: Second}".to_string());
+            }
+        }
+        Place::AttachedUsed => {
+            // The requirement lists the first port the Service declares.
+            let port = if case.port == 0 { "main" } else { "a" };
+            external.push_str(&format!("  - name: R\n    ports: [{{name: {port}}}]\n"));
+            listed.push("{service: R}".to_string());
+        }
+        Place::AttachedUnused => {}
+    }
+    if case.unmatched == 1 {
+        external.push_str("  - name: Missing\n    ports: [{name: main}]\n");
+        listed.push("{service: Missing}".to_string());
+    }
+    let external = if external.is_empty() {
+        String::new()
+    } else {
+        format!("externalServices:\n{external}")
+    };
+    let services = match place {
+        Place::Job => format!("services:\n{svc}{second}"),
+        _ => {
+            atts.push(format!(
+                "specificationVersion: environment-2023-09\nextensions: [SERVICE, ENV_PARAMS, \
+                 EXPR, FEATURE_BUNDLE_1]\n{params}services:\n{svc}{second}"
+            ));
+            String::new()
+        }
+    };
+    let deps = if listed.is_empty() {
+        String::new()
+    } else {
+        format!("    dependencies: [{}]\n", listed.join(", "))
+    };
+    let step_hr = if case.step_hr == 1 {
+        format!(
+            "    hostRequirements: {{amounts: [{{name: amount.worker.vcpu, min: \"{{{{ 3 // ({L} - \
+             1) }}}}\"}}]}}\n"
+        )
+    } else {
+        String::new()
+    };
+    let jt = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [SERVICE, ENV_PARAMS, EXPR, \
+         FEATURE_BUNDLE_1]\nname: J\n{params}{external}{services}steps:\n  - name: A\n{deps}{step_hr}    \
+         script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    );
+    (jt, atts)
+}
+
+/// What each function gives for `case`, or `None` when a document does not
+/// decode (template validation rejects it, so neither function sees it).
+fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>)> {
+    let (jt, atts) = submission(case);
+    let yaml = |s: &str| -> serde_json::Value { serde_saphyr::from_str(s).unwrap() };
+    let jt = decode_job_template(yaml(&jt), Some(EXTS), &CallerLimits::default()).ok()?;
+    let ets = atts
+        .iter()
+        .map(|a| decode_environment_template(yaml(a), Some(EXTS), &CallerLimits::default()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> = ets.iter().map(Into::into).collect();
+    let ctx = jt.default_validation_context();
+    let checked = check_environment_templates(&jt, &attached, &ctx)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let created = preprocess_job_parameters(
+        &jt,
+        &JobParameterInputValues::default(),
+        &attached,
+        &PathParameterOptions::new(dir, dir),
+    )
+    .map_err(|e| e.to_string())
+    .and_then(|values| {
+        create_job(&jt, &attached, &values, &ctx)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    Some((checked, created))
+}
+
+#[test]
+fn check_and_create_agree_on_generated_service_submissions() {
+    let td = tempfile::TempDir::new().unwrap();
+    let dir = td.path().to_str().unwrap().to_string();
+    let cases = cases();
+    let mut decoded = 0;
+    let mut disagree = Vec::new();
+    for case in &cases {
+        let Some((checked, created)) = run(case, &dir) else {
+            continue;
+        };
+        decoded += 1;
+        let wrong = if reads_param(case) {
+            checked.is_err() && created.is_ok()
+        } else {
+            checked != created
+        };
+        if wrong && disagree.len() < 5 {
+            disagree.push(format!(
+                "{case:?}\ncheck:  {checked:?}\ncreate: {created:?}"
+            ));
+        } else if wrong {
+            disagree.push(String::new());
+        }
+    }
+    // Most generated submissions decode, so the test is not vacuous.
+    assert!(
+        decoded * 10 >= cases.len() * 7,
+        "{decoded} of {}",
+        cases.len()
+    );
+    assert!(
+        disagree.is_empty(),
+        "{} disagree; the first:\n{}",
+        disagree.len(),
+        disagree
+            .iter()
+            .filter(|d| !d.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n---\n")
+    );
+}

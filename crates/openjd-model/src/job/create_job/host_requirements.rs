@@ -60,7 +60,8 @@ pub(super) struct Site {
     /// the messages of the other errors stay relative to the Job Template.
     /// Not read for an Environment's, whose errors join the submission's.
     step_model: (&'static str, Vec<PathElement>),
-    /// Whether a resolution failure names its path ([`Site::err`]): for
+    /// Whether a resolution failure (a `FormatStringError` or an
+    /// `Expression` error) names its path ([`Site::err`]): for
     /// an owner other than a Step (a Service), whose failure would
     /// otherwise name neither it nor its field's path.
     names_path: bool,
@@ -163,10 +164,22 @@ impl Site {
                     e
                 }
                 Failure::Resolution(mut e) => {
-                    if let (true, ModelError::FormatStringError { message, .. }) =
-                        (self.names_path, &mut e)
-                    {
-                        *message = format!("{}: {message}", path_to_string(path));
+                    if !self.names_path {
+                        return e;
+                    }
+                    match &mut e {
+                        ModelError::FormatStringError { message, .. } => {
+                            *message = format!("{}: {message}", path_to_string(path));
+                        }
+                        // A bound whose text is not a number, as
+                        // `in_document` names a document.
+                        ModelError::Expression(inner) => {
+                            e = ModelError::Expression(openjd_expr::ExpressionError::new(format!(
+                                "{}: {inner}",
+                                path_to_string(path)
+                            )));
+                        }
+                        _ => {}
                     }
                     e
                 }

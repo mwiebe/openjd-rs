@@ -565,8 +565,10 @@ fn an_attachments_name_error_is_filed_under_its_own_position() {
 /// A template edited after decoding has no cap on its lists, so job
 /// creation and `check_environment_templates` bound their errors of
 /// invalid names per list: the first ten entries with one are reported,
-/// and the rest counted at the list. Here a Service with 20,000 ports
-/// named `1p<j>`, and 15 requirements and their providers named `R.<i>`.
+/// and the rest counted at the list, the ports of all of a list's entries
+/// together. Here a Service with 20,000 ports named `1p<j>`, 1,000 Services
+/// with one such port each, and 15 requirements and their providers named
+/// `R.<i>`.
 #[test]
 fn invalid_names_in_a_long_list_are_reported_ten_then_counted() {
     let mut jt = job(&format!(
@@ -590,7 +592,45 @@ fn invalid_names_in_a_long_list_are_reported_ten_then_counted() {
             "services[0] -> ports[{j}] -> name:\n\t'1p{j}' is not a valid identifier.\n"
         ));
     }
-    expected.push_str("services[0] -> ports:\n\tand 19990 more invalid port names.");
+    expected.push_str("services:\n\tand 19990 more invalid port names.");
+    assert_eq!(created, expected);
+
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    let template_service = jt.services.as_ref().unwrap()[0].clone();
+    jt.services = Some(
+        (0..1_000)
+            .map(|k| {
+                let mut s = template_service.clone();
+                s.name = format!("S{k}");
+                s.ports[0].name = format!("1p{k}");
+                s
+            })
+            .collect(),
+    );
+    // Step A lists every one, so none is unused.
+    let dep = jt.steps[0].dependencies.as_ref().unwrap()[0].clone();
+    jt.steps[0].dependencies = Some(
+        (0..1_000)
+            .map(|k| {
+                let mut d = dep.clone();
+                d.service = Some(format!("S{k}"));
+                d
+            })
+            .collect(),
+    );
+    let created = creation_err(&jt, &[]);
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for JobTemplate\n");
+    for k in 0..10 {
+        expected.push_str(&format!(
+            "services[{k}] -> ports[0] -> name:\n\t'1p{k}' is not a valid identifier.\n"
+        ));
+    }
+    expected.push_str("services:\n\tand 990 more invalid port names.");
     assert_eq!(created, expected);
 
     // Decoding caps `externalServices` at 10, so the lists are grown

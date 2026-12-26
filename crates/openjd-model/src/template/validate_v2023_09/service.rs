@@ -1478,15 +1478,18 @@ fn check_declared_health_check(
     }
 }
 
-/// The most errors of one kind reported for the entries of one list; the
-/// rest are counted in one error at the list ([`CappedReports`]).
+/// The most entries of one list reported with errors of one kind; the rest
+/// are counted in one error at the list ([`CappedReports`]).
 const MAX_REPORTED_LIST_ERRORS: usize = 10;
 
 /// The errors of one kind for the entries of one list, such as the
-/// repeated names of a `ports` list: the first
-/// [`MAX_REPORTED_LIST_ERRORS`] are reported at their entries, and
-/// [`finish`](Self::finish) counts the rest in one error at the list, so an
-/// oversized list cannot make the output grow with it (Q14).
+/// repeated names of a `ports` list: those of the first
+/// [`MAX_REPORTED_LIST_ERRORS`] entries are reported at the entries (one
+/// error each with [`add`](Self::add); with
+/// [`add_entry`](Self::add_entry), every error of the entry, which for a
+/// name is at most three), and [`finish`](Self::finish) counts the other
+/// entries in one error at the list, so an oversized list cannot make the
+/// output grow with it (Q14).
 #[derive(Default)]
 pub(crate) struct CappedReports {
     reported: usize,

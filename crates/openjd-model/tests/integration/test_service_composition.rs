@@ -7254,6 +7254,20 @@ fn a_services_host_requirement_that_fails_to_evaluate_names_its_path_alike() {
          amounts[0] -> min: hostRequirements amount min: Division by zero\n  1 // \
          (len(Job.EnvNames) - 1)\n  ~~^~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
+    // A bound whose text is not a number is an `Expression` error, which
+    // names the path too.
+    let t = fb1_service_job(
+        "    hostRequirements: {amounts: [{name: amount.worker.vcpu, min: \"a{{ \
+         len(Job.EnvNames) }}\"}]}\n",
+        "[{name: main}]",
+    );
+    let created = create(&t, &[&a]).map(|_| ()).unwrap_err();
+    assert_eq!(check(&t, &[&a]).unwrap_err(), created);
+    assert_eq!(
+        created,
+        "Expression error: services[0] -> hostRequirements -> amounts[0] -> min: \
+         hostRequirements amount min: 'a1' is not a valid number"
+    );
 }
 
 /// An attached Service with a check failure is not in the Job, so it is
