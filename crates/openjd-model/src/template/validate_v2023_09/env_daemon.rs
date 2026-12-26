@@ -21,7 +21,7 @@
 
 use super::format_strings::KnownEnableIfs;
 use super::helpers::validate_identifier;
-use super::service::{check_declared_health_check, check_literal_int, MAX_PORTS};
+use super::service::{check_declared_health_check, check_literal_int, shortened_name, MAX_PORTS};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
     Entrance, Entrances, Environment, EnvironmentDaemonPort, EnvironmentTemplate, JobTemplate,
@@ -40,8 +40,9 @@ use std::collections::HashSet;
 ///    entries are not checked one by one, so the errors stay bounded
 ///    whatever its length (Q14);
 /// 3. otherwise, for each entry in turn, its errors: a name an earlier
-///    entry has (`duplicate port name '<name>'.` at the entry), then the
-///    name's own errors at its `name`.
+///    entry has (`duplicate port name '<name>'.` at the entry, the name
+///    shortened to 64 characters as a Service's `ports` messages shorten
+///    it), then the name's own errors at its `name`.
 ///
 /// Template validation (pass 13, [`validate_environment`]) reports every
 /// finding. Job creation and `check_environment_templates` check the list
@@ -74,7 +75,10 @@ pub(crate) fn check_daemon_ports(
         let port_path = path_index(ports_path, i);
         let mut found = ValidationErrors::default();
         if !names.insert(port.name.as_str()) {
-            found.add(&port_path, format!("duplicate port name '{}'.", port.name));
+            found.add(
+                &port_path,
+                format!("duplicate port name '{}'.", shortened_name(&port.name)),
+            );
         }
         validate_identifier(
             &port.name,
