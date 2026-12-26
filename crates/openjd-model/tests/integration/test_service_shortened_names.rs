@@ -690,3 +690,158 @@ fn requirement_matching_lists_and_first_ports() {
          EnvironmentTemplate[0] -> services[0] -> ports[1]:\n\tduplicate port name 'main'."
     );
 }
+
+/// The X -> X clause of a cycle whose `enableIf` only job creation and the
+/// check know, with the Service's name shown as `who`.
+fn self_cycle(who: &str) -> String {
+    format!(
+        "JobTemplate: dependencies contain a cycle: Service {who} -> Service {who} (the \
+         Sessions of Service {who} enter Job Environment 'E', which lists Service '{who}', so \
+         it would wait for itself to be READY. There is no exception for an Environment that \
+         lists the Service: keep the Service's Sessions out of it: drop any 'environment:' \
+         dependency of the Service that requests it, and decline a BY_DEFAULT one with a \
+         disabled 'environment:' dependency of the Service, or make it ON_REQUEST and request it \
+         only from the Steps that need it; Template Schemas §3.2 constraint 12)."
+    )
+}
+
+/// A cycle found at job creation and by the check (through an `enableIf`
+/// that reads `Job.EnvNames`, which template validation does not know), of
+/// a Job Template's Service and of an attached one, and an Environment
+/// Template's own cycle: each label shows the shortened name, and the
+/// Environment clause names the Service by its whole shortened name, even
+/// one with a space.
+#[test]
+fn cycle_labels_are_shortened_at_every_graph() {
+    let (l, r) = (long_name('L'), long_name('R'));
+    let entry = "  dependencies: [{environment: E, enableIf: \"len(Job.EnvNames) > 0\"}]\n";
+    let jt = job_ok(&format!(
+        "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  \
+         dependencies: [{{service: {l}}}]\n  variables: {{V: v}}\nservices:\n{}{}",
+        svc(&l, entry),
+        step_a(&format!("  dependencies: [{{service: {l}}}]\n"))
+    ));
+    assert_eq!(
+        tokens(&creation_err(&jt, &[])),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n{}",
+            self_cycle("<L...>")
+        )
+    );
+    let mut spaced = jt;
+    let name = format!("a {l}");
+    spaced.services.as_mut().unwrap()[0].name = name.clone();
+    spaced.steps[0].dependencies.as_mut().unwrap()[0].service = Some(name.clone());
+    spaced.job_environments.as_mut().unwrap()[0]
+        .dependencies
+        .as_mut()
+        .unwrap()[0]
+        .service = Some(name.clone());
+    let shown = short(&name);
+    assert_eq!(
+        creation_err(&spaced, &[]),
+        format!(
+            "Model validation error: 2 validation errors for JobTemplate\n\
+             services[0] -> name:\n\t'{shown}' is not a valid identifier.\n{}",
+            self_cycle(&shown)
+        )
+    );
+
+    let required = job_ok(&format!(
+        "externalServices:\n- name: {r}\n  ports: [{{name: main}}]\n{}",
+        step_a(&format!("  dependencies: [{{service: {r}}}]\n"))
+    ));
+    let provider = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\n\
+             extensions: [EXPR, ENV_PARAMS, SERVICE, FEATURE_BUNDLE_1]\n\
+             environment: {{name: E, activation: ON_REQUEST, dependencies: [{{service: {r}}}], \
+             variables: {{V: v}}}}\nservices:\n{}",
+            svc(&r, entry)
+        )),
+        Some(EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let who = "<R...> (EnvironmentTemplate[0])";
+    assert_eq!(
+        tokens(&creation_err(&required, &[provider])),
+        format!(
+            "Model validation error: 1 validation error for Submission\n\
+             EnvironmentTemplate[0] -> services:\n\tdependencies contain a cycle: Service {who} \
+             -> Service {who} (the Sessions of Service {who} enter Job Environment 'E' \
+             (EnvironmentTemplate[0]), which lists Service '<R...>', so it would wait for itself \
+             to be READY. There is no exception for an Environment that lists the Service: keep \
+             the Service's Sessions out of it: drop any 'environment:' dependency of the Service \
+             that requests it, and decline a BY_DEFAULT one with a disabled 'environment:' \
+             dependency of the Service, or make it ON_REQUEST and request it only from the Steps \
+             that need it; Template Schemas §3.2 constraint 12)."
+        )
+    );
+
+    let et = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\n\
+             extensions: [EXPR, ENV_PARAMS, SERVICE, FEATURE_BUNDLE_1]\nservices:\n{}{}",
+            svc(&l, &format!("  dependencies: [{{service: {r}}}]\n")),
+            svc(&r, &format!("  dependencies: [{{service: {l}}}]\n"))
+        )),
+        Some(EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        tokens(&et),
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         services:\n\tdependencies contain a cycle: Service <L...> -> Service <R...> -> Service \
+         <L...>."
+    );
+}
+
+/// Requirement matching skips a repeated requirement, and a provider's
+/// first Service of a name decides; repeats name their own requirement.
+#[test]
+fn requirement_repeats_and_first_providers() {
+    let jt = job_ok(&format!(
+        "externalServices:\n- name: R\n  ports: [{{name: main}}]\n- name: Q\n  \
+         ports: [{{name: main}}]\n{}",
+        step_a("  dependencies: [{service: R}, {service: Q}]\n")
+    ));
+    let mut repeated = jt.clone();
+    let reqs = repeated.external_services.as_mut().unwrap();
+    let r = reqs[0].clone();
+    reqs.insert(1, r);
+    // The repeat at [1] is not matched again (and, since matching fails,
+    // not reported either: that failure is reported alone).
+    assert_eq!(
+        creation_err(&repeated, &[]),
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         externalServices[0]:\n\trequired Service 'R' is not provided: no Environment Template \
+         is attached (Template Schemas §1.2.2 item 2).\n\
+         externalServices[2]:\n\trequired Service 'Q' is not provided: no Environment Template \
+         is attached (Template Schemas §1.2.2 item 2)."
+    );
+    let mut four = jt.clone();
+    let reqs = four.external_services.as_mut().unwrap();
+    let (r, q) = (reqs[0].clone(), reqs[1].clone());
+    reqs.extend([r, q]);
+    let mut provider = env_with(&format!("{}{}", svc("R", ""), svc("Q", "")));
+    assert_eq!(
+        creation_err(&four, std::slice::from_ref(&provider)),
+        "Model validation error: 2 validation errors for Submission\n\
+         JobTemplate -> externalServices[2]:\n\tduplicate service requirement name: 'R'\n\
+         JobTemplate -> externalServices[3]:\n\tduplicate service requirement name: 'Q'"
+    );
+    let services = provider.services.as_mut().unwrap();
+    let mut other = services[0].clone();
+    other.ports[0].name = "other".to_string();
+    services.push(other);
+    // The provider's first `R` has `main`; its repeat, without, does not
+    // decide the match.
+    assert_eq!(
+        creation_err(&jt, &[provider]),
+        "Model validation error: 1 validation error for Submission\n\
+         EnvironmentTemplate[0] -> services[2]:\n\tduplicate service name: 'R'"
+    );
+}

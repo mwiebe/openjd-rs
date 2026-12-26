@@ -20,7 +20,7 @@
 //! constraint 6 for the wrapping Environments a Session enters (§1.2.2
 //! item 4) is [`check_wrap_hooks`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::error::{
     path_field, path_index, path_to_string, ModelError, PathElement, ValidationErrors,
@@ -1269,11 +1269,14 @@ pub(crate) fn check_services(
     // errors are bounded (Q14): those of each requirement as below, and of
     // the first ten requirements with any, then a count. A repeated
     // requirement name is not matched again: the first decides, and the
-    // repeat is reported as such ([`report_duplicate_service_names`]).
-    let mut seen: HashSet<&str> = HashSet::new();
+    // repeat is reported as such ([`report_duplicate_service_names`])
+    // unless this check fails, whose failure is reported alone.
+    let repeats = crate::template::validate_v2023_09::service::repeated_names(
+        requirements.iter().map(|r| r.name.as_str()),
+    );
     let mut matching = crate::template::validate_v2023_09::service::CappedReports::default();
-    for (i, req) in requirements.iter().enumerate() {
-        if !seen.insert(req.name.as_str()) {
+    for ((i, req), repeat) in requirements.iter().enumerate().zip(repeats) {
+        if repeat {
             continue;
         }
         let req_path = path_index(&requirements_path, i);
@@ -1524,26 +1527,17 @@ pub(super) fn certain_graph(
     let mut step_index: HashMap<&str, usize> = HashMap::new();
     for &t in &order {
         let state = &states[t];
-        let i = graph.node(match state.requester {
-            Requester::Step(st) => format!("Step {}", st.name),
+        let i = match state.requester {
+            Requester::Step(st) => graph.node(format!("Step {}", st.name)),
             Requester::Service {
                 template,
-                attachment: None,
+                attachment,
                 ..
-            } => format!(
-                "Service {}",
-                crate::template::validate_v2023_09::service::shortened_name(&template.name)
-            ),
-            Requester::Service {
-                template,
-                attachment: Some(d),
-                ..
-            } => format!(
-                "Service {} ({})",
-                crate::template::validate_v2023_09::service::shortened_name(&template.name),
-                sub.attachment_document(d)
-            ),
-        });
+            } => {
+                let document = attachment.map(|d| sub.attachment_document(d).to_string());
+                graph.service_node(&template.name, document.as_deref())
+            }
+        };
         if let Requester::Step(st) = state.requester {
             step_index.entry(st.name.as_str()).or_insert(i);
         }

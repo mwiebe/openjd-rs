@@ -406,8 +406,9 @@ pub struct CycleViaEnvironment {
 /// A cycle in the graph the `dependencies` of a template's Steps, Services,
 /// and Job Environments form (§3.2 constraint 12). Its fields are the
 /// labels its message shows, in which a Service's name longer than 64
-/// characters is shortened to 64 and `...`, as SERVICE messages show it
-/// (a template edited after decoding may give a name of any length).
+/// characters is shortened to 64 and `...`, as SERVICE messages show it (a
+/// name may be longer: up to 512 characters with `FEATURE_BUNDLE_1`, or
+/// any length in a template edited after decoding).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDependencyCycle {
     /// The nodes along the cycle — `Step X` or `Service X` — starting and
@@ -464,19 +465,41 @@ pub(crate) struct GraphEdge {
 }
 
 /// A dependency graph (§3.2 constraint 12): node labels (`Step X`,
-/// `Service X`) and each node's out-edges, index for index.
+/// `Service X`), each Service node's name as the labels show it, and each
+/// node's out-edges, index for index.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DependencyGraph {
     pub(crate) labels: Vec<String>,
+    /// The Service's name, shortened ([`shortened_name`]), of a Service
+    /// node; `None` for a Step's.
+    service_names: Vec<Option<String>>,
     pub(crate) edges: Vec<Vec<GraphEdge>>,
 }
 
 impl DependencyGraph {
-    /// Add a node and return its index.
+    /// Add a Step's node, labelled `label`, and return its index.
     pub(crate) fn node(&mut self, label: String) -> usize {
         self.labels.push(label);
+        self.service_names.push(None);
         self.edges.push(Vec::new());
         self.labels.len() - 1
+    }
+
+    /// Add the node of the Service `name`, of the attached document
+    /// `document` or the template's own (`None`), and return its index. The
+    /// one place a Service's label is built: `Service X`, or `Service X
+    /// (<document>)`, with `X` shortened as SERVICE messages show it
+    /// ([`shortened_name`]), since a cycle's message and fields show the
+    /// labels.
+    pub(crate) fn service_node(&mut self, name: &str, document: Option<&str>) -> usize {
+        let shown = shortened_name(name);
+        let label = match document {
+            None => format!("Service {shown}"),
+            Some(document) => format!("Service {shown} ({document})"),
+        };
+        let i = self.node(label);
+        self.service_names[i] = Some(shown);
+        i
     }
 
     /// Add the edge `from -> to` unless it is already there; an edge the
@@ -552,17 +575,12 @@ impl DependencyGraph {
                                 e.via_environment.as_ref().map(|env| CycleViaEnvironment {
                                     from: self.labels[from].clone(),
                                     environment: env.clone(),
-                                    // The Service's name alone: a label
-                                    // may add its document, `Service X
-                                    // (EnvironmentTemplate[0])`, and a
-                                    // name never holds a space.
-                                    service: self.labels[e.to]
-                                        .strip_prefix("Service ")
-                                        .unwrap_or(&self.labels[e.to])
-                                        .split(' ')
-                                        .next()
-                                        .unwrap_or_default()
-                                        .to_string(),
+                                    // An entering edge always ends at a
+                                    // Service, which a Job Environment
+                                    // lists.
+                                    service: self.service_names[e.to]
+                                        .clone()
+                                        .unwrap_or_else(|| self.labels[e.to].clone()),
                                 })
                             });
                         return Some(ServiceDependencyCycle {
@@ -662,7 +680,7 @@ pub(crate) fn compute_service_scopes_with(
     }
     let mut service_index: HashMap<&str, usize> = HashMap::new();
     for svc in services {
-        let i = graph.node(format!("Service {}", shortened_name(&svc.name)));
+        let i = graph.service_node(&svc.name, None);
         service_index.entry(svc.name.as_str()).or_insert(i);
     }
     let deps_of = |i: usize| {
@@ -952,7 +970,7 @@ pub(crate) fn environment_template_service_cycle_with(
     let mut graph = DependencyGraph::default();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for svc in services {
-        let i = graph.node(format!("Service {}", shortened_name(&svc.name)));
+        let i = graph.service_node(&svc.name, None);
         index.entry(svc.name.as_str()).or_insert(i);
     }
     for (i, svc) in services.iter().enumerate() {

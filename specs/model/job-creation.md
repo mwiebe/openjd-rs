@@ -1996,7 +1996,7 @@ has no cap on its lists, so of one requirement's missing and mismatched ports th
 reported and the rest counted at the requirement (`and 19990 more ports the provider does not
 match.`), and of the requirements with any error the first ten are reported and the rest counted
 at `externalServices` (`and 5 more requirements that are not matched.`). Each document's Services
-are looked up by name once.
+are put in a map by name once, so each requirement takes one lookup per document.
 
 The matches are kept on the Job as `Job::requirement_bindings` (JSON `requirementBindings`,
 omitted when empty). A submission with no attachment has no Service to match, so each entry is

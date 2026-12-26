@@ -82,19 +82,6 @@ impl<'a> ServiceResolver<'a> {
     }
 }
 
-/// `Service X` for the Job Template's own, `Service X (<document>)` for an
-/// external one: how the graph's messages name a Service.
-pub(crate) fn service_label(svc: &job::Service) -> String {
-    // The name as SERVICE messages show it: the label is what a cycle
-    // message shows ([`ServiceDependencyCycle`](crate::template::ServiceDependencyCycle)).
-    let name = crate::template::validate_v2023_09::service::shortened_name(&svc.name);
-    if svc.document == job::Document::JobTemplate {
-        format!("Service {name}")
-    } else {
-        format!("Service {name} ({})", svc.document)
-    }
-}
-
 /// `Job Environment 'E'`, with its document when attached.
 pub(crate) fn environment_label(env: &job::Environment, document: &job::Document) -> String {
     if *document == job::Document::JobTemplate {
@@ -174,7 +161,9 @@ pub(crate) fn analyze(
         step_index.entry(step.name.as_str()).or_insert(i);
     }
     for svc in services {
-        graph.node(service_label(svc));
+        let document =
+            (svc.document != job::Document::JobTemplate).then(|| svc.document.to_string());
+        graph.service_node(&svc.name, document.as_deref());
     }
     let env_lists: Vec<Vec<usize>> = envs
         .iter()
