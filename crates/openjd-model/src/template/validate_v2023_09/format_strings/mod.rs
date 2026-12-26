@@ -150,6 +150,7 @@ pub(crate) fn validate_format_strings_in_fields(
         env_names: env_names.cloned(),
         step_name: step_name.map(str::to_string),
         job_creation_fields_skipped: fields != Fields::All,
+        resolved_value_rules: fields != Fields::All,
         services: ListedByName::new(services),
         requirements: ListedByName::new(requirements),
         ..base
@@ -831,6 +832,7 @@ pub(crate) fn validate_format_strings_environment_template_in_fields(
     let f = FsCtx {
         env_names: env_names.cloned(),
         job_creation_fields_skipped: fields != Fields::All,
+        resolved_value_rules: fields != Fields::All,
         services: ListedByName::new(services),
         ..base
     };

@@ -1,0 +1,293 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! A standing differential test of `check_environment_templates` against
+//! `create_job` over an Environment's daemon's numeric fields (RFC 0014,
+//! Template Schemas §4.6.2), the daemon counterpart of
+//! `test_service_check_create_agreement`: generated submissions, each run
+//! through both functions with the default Job Parameter values. For a
+//! submission whose fields read only `Job.EnvNames` and literals, which the
+//! check knows, the two results must be the same, byte for byte; for one
+//! that reads a Job Parameter, the check must not reject a submission job
+//! creation accepts.
+//!
+//! The daemon is in a `jobEnvironments` entry, a `stepEnvironments` entry,
+//! or an attached Environment Template. The submissions are a
+//! deterministic union of small products of the dimensions below, so that
+//! every value of every dimension is taken and so are the pairs whose
+//! agreement depends on more than one field: each health check beside each
+//! restart policy, and a failing Step `let` beside each numeric field.
+
+use openjd_model::{
+    check_environment_templates, create_job, decode_environment_template, decode_job_template,
+    preprocess_job_parameters, AttachedEnvironmentTemplate, CallerLimits, JobParameterInputValues,
+    PathParameterOptions,
+};
+
+const EXTS: &[&str] = &["EXPR", "ENV_PARAMS", "ENV_DAEMON"];
+
+/// `len(Job.EnvNames)`, which the check knows.
+const L: &str = "len(Job.EnvNames)";
+
+/// One generated submission: an index into each dimension's values.
+#[derive(Clone, Copy, Debug, Default)]
+struct Case {
+    /// 0: a `jobEnvironments` entry; 1: a `stepEnvironments` entry of
+    /// Step `A`; 2: an attached Environment Template's `environment`.
+    place: usize,
+    /// 0: one other attached Environment; 1: two.
+    envs: usize,
+    ports: usize,
+    hc: usize,
+    rp: usize,
+    timeout: usize,
+    /// 0: none; 1: a Step `let` binding of `A` that fails.
+    let_: usize,
+}
+
+const PORTS: [&str; 2] = ["", "ports: [{name: main}]"];
+
+fn health_checks() -> Vec<String> {
+    vec![
+        "{type: STDOUT}".to_string(),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: 3}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ {L} - 1 }}}}\", failureThreshold: 3}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: \"{{{{ null if {L} == 2 else 2 }}}}\"}}"),
+        format!("{{type: STDOUT, healthIntervalSeconds: \"{{{{ null if {L} == 1 else 5 }}}}\", failureThreshold: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
+        "{type: STDOUT, healthIntervalSeconds: \"{{ null if Param.Num > 0 else 5 }}\", failureThreshold: 3}".to_string(),
+        format!("{{type: TCP_CONNECT, readinessTimeoutSeconds: \"{{{{ {L} - 1 }}}}\", healthIntervalSeconds: \"{{{{ {L} - 1 }}}}\"}}"),
+        format!("{{type: COMMAND, readinessIntervalSeconds: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
+        format!("{{type: STDOUT, readinessTimeoutSeconds: \"a{{{{ {L} }}}}\"}}"),
+    ]
+}
+
+fn restart_policies() -> Vec<String> {
+    vec![
+        String::new(),
+        format!("restartPolicy: {{maxRestarts: \"{{{{ {L} }}}}\"}}"),
+        format!("restartPolicy: {{maxRestarts: \"{{{{ {L} - 3 }}}}\"}}"),
+        "restartPolicy: {maxRestarts: \"{{ Param.Num - 9000 }}\"}".to_string(),
+        format!("restartPolicy: {{maxRestarts: \"{{{{ 1 // ({L} - 1) }}}}\"}}"),
+    ]
+}
+
+/// No `timeout`; one that fails with one Environment of the Job; one that
+/// fails with fewer than ten.
+const TIMEOUTS: [&str; 3] = [
+    "",
+    ", timeout: \"{{ len(Job.EnvNames) - 1 }}\"",
+    ", timeout: \"{{ len(Job.EnvNames) - 9 }}\"",
+];
+
+/// The number of values of each dimension, in [`Case`] field order.
+fn sizes() -> [usize; 7] {
+    [
+        3,
+        2,
+        PORTS.len(),
+        health_checks().len(),
+        restart_policies().len(),
+        TIMEOUTS.len(),
+        2,
+    ]
+}
+
+fn set(case: &mut Case, dim: usize, v: usize) {
+    match dim {
+        0 => case.place = v,
+        1 => case.envs = v,
+        2 => case.ports = v,
+        3 => case.hc = v,
+        4 => case.rp = v,
+        5 => case.timeout = v,
+        _ => case.let_ = v,
+    }
+}
+
+/// Every combination of the dimensions `dims`, the others at 0.
+fn product(dims: &[usize]) -> Vec<Case> {
+    let sizes = sizes();
+    let mut out = vec![Case::default()];
+    for &d in dims {
+        out = out
+            .into_iter()
+            .flat_map(|c| {
+                (0..sizes[d]).map(move |v| {
+                    let mut c = c;
+                    set(&mut c, d, v);
+                    c
+                })
+            })
+            .collect();
+    }
+    out
+}
+
+/// The generated submissions.
+fn cases() -> Vec<Case> {
+    const PLACE: usize = 0;
+    const ENVS: usize = 1;
+    const PORTS_: usize = 2;
+    const HC: usize = 3;
+    const RP: usize = 4;
+    const TIMEOUT: usize = 5;
+    const LET: usize = 6;
+    [
+        // Each numeric field's values, where the daemon is.
+        &[PLACE, ENVS, PORTS_, HC, RP][..],
+        // The action's own timeout beside each rule.
+        &[PLACE, ENVS, HC, TIMEOUT],
+        &[PLACE, RP, TIMEOUT],
+        // A failing Step `let` beside each numeric field.
+        &[PLACE, LET, HC, RP],
+    ]
+    .iter()
+    .flat_map(|dims| product(dims))
+    .collect()
+}
+
+/// Whether a field of `case` reads a Job Parameter.
+fn reads_param(case: &Case) -> bool {
+    case.hc == 5 || case.rp == 3
+}
+
+/// The daemon's Environment `D` of `case`, as a mapping whose first line
+/// follows a list entry's `- ` and whose later lines start with `indent`.
+fn daemon(case: &Case, indent: &str) -> String {
+    let hc = &health_checks()[case.hc];
+    let mut lines = vec!["name: D".to_string()];
+    lines.extend([
+        PORTS[case.ports].to_string(),
+        restart_policies()[case.rp].clone(),
+    ]);
+    lines.push(format!("healthCheck: {hc}"));
+    lines.push("script:".to_string());
+    lines.push("  actions:".to_string());
+    lines.push(format!(
+        "    onDaemonRun: {{command: d{}}}",
+        TIMEOUTS[case.timeout]
+    ));
+    if hc.starts_with("{type: COMMAND") {
+        lines.push("    onDaemonHealthCheck: {command: probe}".to_string());
+    }
+    let lines: Vec<String> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    format!("{}\n", lines.join(&format!("\n{indent}")))
+}
+
+/// The Job Template and the attachments of `case`.
+fn submission(case: &Case) -> (String, Vec<String>) {
+    let params = "parameterDefinitions: [{name: Num, type: INT, default: 8001}]\n";
+    let mut atts: Vec<String> = (0..=case.envs)
+        .map(|i| {
+            format!(
+                "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS]\n\
+                 environment: {{name: E{i}, variables: {{K: v}}}}\n"
+            )
+        })
+        .collect();
+    let mut job_envs = String::new();
+    let mut step_envs = String::new();
+    match case.place {
+        0 => job_envs = format!("jobEnvironments:\n- {}", daemon(case, "  ")),
+        1 => step_envs = format!("  stepEnvironments:\n  - {}", daemon(case, "    ")),
+        _ => atts.push(format!(
+            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_PARAMS, ENV_DAEMON]\n\
+             environment:\n  {}",
+            daemon(case, "  ")
+        )),
+    }
+    let step_let = if case.let_ == 1 {
+        format!("  let: [\"x = 1 // ({L} - 1)\"]\n")
+    } else {
+        String::new()
+    };
+    let jt = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR, ENV_PARAMS, ENV_DAEMON]\n\
+         name: J\n{params}{job_envs}steps:\n- name: A\n{step_let}{step_envs}  \
+         script: {{actions: {{onRun: {{command: run}}}}}}\n"
+    );
+    (jt, atts)
+}
+
+/// What each function gives for `case`, or `None` when a document does not
+/// decode (template validation rejects it, so neither function sees it).
+fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>)> {
+    let (jt, atts) = submission(case);
+    let yaml = |s: &str| -> serde_json::Value { serde_saphyr::from_str(s).unwrap() };
+    let jt = decode_job_template(yaml(&jt), Some(EXTS), &CallerLimits::default()).ok()?;
+    let ets = atts
+        .iter()
+        .map(|a| decode_environment_template(yaml(a), Some(EXTS), &CallerLimits::default()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> = ets.iter().map(Into::into).collect();
+    let ctx = jt.default_validation_context();
+    let checked = check_environment_templates(&jt, &attached, &ctx)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let created = preprocess_job_parameters(
+        &jt,
+        &JobParameterInputValues::default(),
+        &attached,
+        &PathParameterOptions::new(dir, dir),
+    )
+    .map_err(|e| e.to_string())
+    .and_then(|values| {
+        create_job(&jt, &attached, &values, &ctx)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    Some((checked, created))
+}
+
+#[test]
+fn check_and_create_agree_on_generated_daemon_submissions() {
+    let td = tempfile::TempDir::new().unwrap();
+    let dir = td.path().to_str().unwrap().to_string();
+    let cases = cases();
+    let mut decoded = 0;
+    let mut rejected = 0;
+    let mut disagree = Vec::new();
+    for case in &cases {
+        let Some((checked, created)) = run(case, &dir) else {
+            continue;
+        };
+        decoded += 1;
+        rejected += usize::from(created.is_err());
+        let wrong = if reads_param(case) {
+            checked.is_err() && created.is_ok()
+        } else {
+            checked != created
+        };
+        if wrong && disagree.len() < 5 {
+            disagree.push(format!(
+                "{case:?}\n{}\ncheck:  {checked:?}\ncreate: {created:?}",
+                submission(case).0
+            ));
+        } else if wrong {
+            disagree.push(String::new());
+        }
+    }
+    // Most generated submissions decode, and both outcomes occur, so the
+    // test is not vacuous.
+    assert!(
+        decoded * 10 >= cases.len() * 7,
+        "{decoded} of {}",
+        cases.len()
+    );
+    assert!(
+        rejected * 5 >= decoded && rejected * 5 <= decoded * 4,
+        "{rejected} of {decoded} rejected"
+    );
+    assert!(
+        disagree.is_empty(),
+        "{} of {decoded} disagree; the first:\n{}",
+        disagree.len(),
+        disagree
+            .iter()
+            .filter(|d| !d.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n---\n")
+    );
+}

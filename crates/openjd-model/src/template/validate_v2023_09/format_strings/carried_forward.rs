@@ -78,36 +78,43 @@ pub(crate) fn check_carried_forward_environment(
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let f = FsCtx::new(ctx, None);
+    let f = FsCtx {
+        resolved_value_rules: true,
+        ..FsCtx::new(ctx, None)
+    };
     validate_env_body(&f, env, symtab, template_symtab, path, errors);
-    check_daemon_stdout_threshold(&f, env, template_symtab, path, errors);
 }
 
 /// Template Schemas §9.4 item 6 with §9.5.1 for an Environment's daemon,
 /// whose `healthCheck` §4.6 item 2 reads through §9.4: a `STDOUT`
 /// `failureThreshold` that resolves to a number beside a
 /// `healthIntervalSeconds` that resolves to `null` (not provided) is
-/// rejected when the Job is created, at the `failureThreshold` path and
-/// with template validation's message for an absent interval, as job
-/// creation's `instantiate_service` rejects it for a Service. Template
-/// validation (`service::check_declared_health_check`) can check only the
-/// fields as written, so it rejects a threshold beside an absent interval
-/// only. Each field resolves in `template_symtab`, the scope of the
-/// daemon's numbers; a field that fails its own check has its error from
-/// [`validate_env_body`] and adds none here, and a `failureThreshold`
-/// that resolves to `null` is not provided either.
-fn check_daemon_stdout_threshold(
+/// rejected ([`service::check_resolved_stdout_failure_threshold`], the rule
+/// job creation makes for a Service). [`validate_env_body`] makes it when
+/// [`FsCtx::resolved_value_rules`] is set: at job creation
+/// ([`check_carried_forward_environment`]) and in
+/// `check_environment_templates`' re-run of pass 8 over what it knows.
+/// Template validation (`service::check_declared_health_check`) can check
+/// only the fields as written, so it rejects a threshold beside an absent
+/// interval only. Each field resolves in `template_symtab`, the scope of
+/// the daemon's numbers; a field that fails its own check has its error
+/// from [`validate_env_body`] and adds none here, and one that reads a
+/// value `template_symtab` does not hold is not resolved, so it breaks no
+/// rule.
+pub(super) fn check_daemon_stdout_threshold(
     f: &FsCtx<'_>,
     env: &Environment,
     template_symtab: &SymbolTable,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let Some(ServiceHealthCheck::Stdout {
-        health_interval_seconds: Some(interval),
-        failure_threshold: Some(threshold),
-        ..
-    }) = &env.health_check
+    let Some(
+        health_check @ ServiceHealthCheck::Stdout {
+            health_interval_seconds: Some(interval),
+            failure_threshold: Some(threshold),
+            ..
+        },
+    ) = &env.health_check
     else {
         return;
     };
@@ -135,12 +142,13 @@ fn check_daemon_stdout_threshold(
                 .map(Some),
         }
     };
-    if resolve(interval) == Some(None) && matches!(resolve(threshold), Some(Some(_))) {
-        errors.add(
-            &path_field(&path_field(path, "healthCheck"), "failureThreshold"),
-            service::STDOUT_FAILURE_THRESHOLD_WITHOUT_INTERVAL,
-        );
-    }
+    service::check_resolved_stdout_failure_threshold(
+        health_check,
+        resolve(interval) == Some(None),
+        matches!(resolve(threshold), Some(Some(_))),
+        &path_field(path, "healthCheck"),
+        errors,
+    );
 }
 
 /// Job-creation resolved-value checks for a Service (RFC 0009): the body
