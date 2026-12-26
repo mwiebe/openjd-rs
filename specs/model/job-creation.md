@@ -1358,7 +1358,7 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
    (got 200)", "Job name must not resolve to an empty string", "Job name must not contain control
    characters".
 7. With `SERVICE`, for each Job Template Service in turn, before any Step, resolving its own
-   `hostRequirements`: as for a Step's (item 8), but a value that fails to resolve, and a bound
+   `hostRequirements`: as for a Step's (item 8), but a value that fails to resolve, or a bound
    whose text is not a number, names its path below the Service, "Format string error:
    services[0] -> hostRequirements -> amounts[0] -> min: hostRequirements amount min: Division by
    zero ...", "Expression error: services[0] -> hostRequirements -> amounts[0] -> min:
@@ -1710,7 +1710,9 @@ them, and it may report fewer, name fewer Steps, or miss a check job creation ma
 Service's fields the two are compared over generated submissions by
 `tests/integration/test_service_check_create_agreement.rs`: the same result where every field
 reads only `Job.EnvNames`, and no rejection by the check of what job creation accepts where a
-field reads a Job Parameter. One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
+field reads a Job Parameter.
+
+One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
 or one whose failure aborts job creation (a `parameterSpace` range, a Step's or a Service's own
 `hostRequirements`), hides at job creation, for those values, the errors it reports later or
