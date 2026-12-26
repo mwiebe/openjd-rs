@@ -89,8 +89,11 @@ struct Case {
 /// check that probes its first port twice (§9.4 item 2); and 30 ports the
 /// provider does not declare appended to the requirement's (§1.2.2 item 2;
 /// job creation rejects it, which template validation cannot know); and a
-/// copy of the requirement appended to `externalServices` (§1.1 item 9).
-const EDITS: usize = 9;
+/// copy of the requirement appended to `externalServices` (§1.1 item 9);
+/// and two copies of `R` appended to its `services`, named with a common
+/// 70-character prefix and listing each other, a cycle whose labels shorten
+/// alike (§3.2 constraint 12).
+const EDITS: usize = 10;
 
 fn ports() -> Vec<String> {
     vec![
@@ -393,6 +396,20 @@ fn edit_ports(
     if case.edit == 5 {
         let repeat = services[0].clone();
         services.push(repeat);
+        return true;
+    }
+    if case.edit == 9 {
+        let prefix = "r".repeat(70);
+        let (x, y) = (format!("{prefix}_x"), format!("{prefix}_y"));
+        let mut dep = openjd_model::template::StepDependency::on_service(y.clone());
+        let mut first = services[0].clone();
+        first.name = x.clone();
+        first.dependencies = Some(vec![dep.clone()]);
+        dep.service = Some(x);
+        let mut second = services[0].clone();
+        second.name = y;
+        second.dependencies = Some(vec![dep]);
+        services.extend([first, second]);
         return true;
     }
     if case.edit == 6 {
