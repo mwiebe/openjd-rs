@@ -845,3 +845,25 @@ fn requirement_repeats_and_first_providers() {
          EnvironmentTemplate[0] -> services[2]:\n\tduplicate service name: 'R'"
     );
 }
+
+/// Two Services whose names share their first 64 characters get labels
+/// that differ: the second is numbered.
+#[test]
+fn names_that_shorten_alike_get_different_labels() {
+    let common = "p".repeat(70);
+    let (front, back) = (format!("{common}_Front"), format!("{common}_Back"));
+    let shown = format!("{}...", "p".repeat(64));
+    assert_eq!(
+        job_err(&format!(
+            "services:\n{}{}{}",
+            svc(&front, &format!("  dependencies: [{{service: {back}}}]\n")),
+            svc(&back, &format!("  dependencies: [{{service: {front}}}]\n")),
+            step_a(&format!("  dependencies: [{{service: {front}}}]\n"))
+        )),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             JobTemplate: dependencies contain a cycle: Service {shown} -> Service {shown} #2 -> \
+             Service {shown}."
+        )
+    );
+}

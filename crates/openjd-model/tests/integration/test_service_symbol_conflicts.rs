@@ -1050,3 +1050,26 @@ fn unmatched_requirements_are_reported_ten_then_counted() {
     expected.push_str("externalServices:\n\tand 5 more requirements that are not matched.");
     assert_eq!(creation_err(&jt, &[]), expected);
 }
+
+/// The `externalServices` counts of edited port lists: a requirement whose
+/// 12 ports are all named `p`, matched by a provider with `p`, gives ten
+/// repeats and a count at the list.
+#[test]
+fn repeated_requirement_ports_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: p}}]\n{}",
+        step(&["R"])
+    ));
+    let req = &mut jt.external_services.as_mut().unwrap()[0];
+    req.ports = vec![req.ports[0].clone(); 12];
+    let provider = env(&format!("{ET}services:\n{}", service("R", &["p"], &[])));
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for Submission\n");
+    for j in 1..=10 {
+        expected.push_str(&format!(
+            "JobTemplate -> externalServices[0] -> ports[{j}]:\n\tduplicate port name 'p'.\n"
+        ));
+    }
+    expected.push_str("JobTemplate -> externalServices:\n\tand 1 more duplicate port names.");
+    assert_eq!(creation_err(&jt, &[provider]), expected);
+}

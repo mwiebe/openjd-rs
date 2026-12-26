@@ -408,7 +408,8 @@ pub struct CycleViaEnvironment {
 /// labels its message shows, in which a Service's name longer than 64
 /// characters is shortened to 64 and `...`, as SERVICE messages show it (a
 /// name may be longer: up to 512 characters with `FEATURE_BUNDLE_1`, or
-/// any length in a template edited after decoding).
+/// any length in a template edited after decoding), and the second and
+/// later of names that shorten alike are numbered (`Service ppp... #2`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDependencyCycle {
     /// The nodes along the cycle — `Step X` or `Service X` — starting and
@@ -473,6 +474,9 @@ pub(crate) struct DependencyGraph {
     /// The Service's name, shortened ([`shortened_name`]), of a Service
     /// node; `None` for a Step's.
     service_names: Vec<Option<String>>,
+    /// For each label of a shortened name, the whole names given it, so
+    /// that two names that shorten alike get labels that differ.
+    shortened_labels: std::collections::HashMap<String, Vec<String>>,
     pub(crate) edges: Vec<Vec<GraphEdge>>,
 }
 
@@ -490,14 +494,29 @@ impl DependencyGraph {
     /// one place a Service's label is built: `Service X`, or `Service X
     /// (<document>)`, with `X` shortened as SERVICE messages show it
     /// ([`shortened_name`]), since a cycle's message and fields show the
-    /// labels.
+    /// labels. Two names that shorten alike in one document, such as two
+    /// that share their first 64 characters, are told apart by a number
+    /// after the second and later: `Service ppp... #2`.
     pub(crate) fn service_node(&mut self, name: &str, document: Option<&str>) -> usize {
-        let shown = shortened_name(name);
-        let label = match document {
+        let mut shown = shortened_name(name);
+        let label_of = |shown: &str| match document {
             None => format!("Service {shown}"),
             Some(document) => format!("Service {shown} ({document})"),
         };
-        let i = self.node(label);
+        if shown != name {
+            let names = self.shortened_labels.entry(label_of(&shown)).or_default();
+            let k = match names.iter().position(|n| n == name) {
+                Some(k) => k,
+                None => {
+                    names.push(name.to_string());
+                    names.len() - 1
+                }
+            };
+            if k > 0 {
+                shown = format!("{shown} #{}", k + 1);
+            }
+        }
+        let i = self.node(label_of(&shown));
         self.service_names[i] = Some(shown);
         i
     }

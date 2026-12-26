@@ -1715,8 +1715,9 @@ field reads a Job Parameter. Its submissions include a `ports`, `services` or he
 
 Known gap: for a template edited after decoding, job creation reports each Service no Step is in
 the scope of as unused, with no cap, while `check_environment_templates` does not report it; and a
-`ports` list of more than ten entries is accepted by both. Capping the first needs the check to
-report unused Services too.
+`ports` list of more than ten entries is accepted by both; and the rule that `onHealthCheck` is
+defined exactly when the health check is `COMMAND` (Template Schemas §9.4, §9.7) is not rechecked.
+Capping the first needs the check to report unused Services too.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
@@ -1868,7 +1869,9 @@ is empty, or that names a port twice (also template-validation errors, Template 
 names below by `services::report_invalid_service_names`, from both functions. They are bounded as
 the names are: of a document's `services`, and of the `externalServices`, the first ten empty lists
 and the first ten repeats among all of its entries' ports are reported, and the rest counted at
-that list (`and 990 more empty ports lists.`, `and 19989 more duplicate port names.`). A list of
+that list (`and 990 more empty ports lists.`, `and 19989 more duplicate port names.`). Because the
+count is per list of Services rather than per `ports` list, a template with more than ten repeats
+among several Services' `ports` counts some where template validation lists each. A list of
 more than ten ports is not rejected (a known gap, in
 [check_environment_templates](#check_environment_templates)).
 
