@@ -408,8 +408,9 @@ pub struct CycleViaEnvironment {
 /// labels its message shows, in which a Service's name longer than 64
 /// characters is shortened to 64 and `...`, as SERVICE messages show it (a
 /// name may be longer: up to 512 characters with `FEATURE_BUNDLE_1`, or
-/// any length in a template edited after decoding), and the second and
-/// later of names that shorten alike are numbered (`Service ppp... #2`).
+/// any length in a template edited after decoding) and followed by a tag
+/// the whole name decides (`Service ppp... [1a2b3c4d]`), so names that
+/// shorten alike stay apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDependencyCycle {
     /// The nodes along the cycle — `Step X` or `Service X` — starting and
@@ -456,6 +457,19 @@ impl fmt::Display for ServiceDependencyCycle {
     }
 }
 
+/// A Service's name as a graph label shows it ([`DependencyGraph::service_node`]).
+fn shown_service_name(name: &str) -> String {
+    if name.chars().count() <= 64 {
+        return name.to_string();
+    }
+    // FNV-1a over the name's bytes: the same on every platform and run.
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in name.bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    format!("{} [{hash:08x}]", shortened_name(name))
+}
+
 /// One out-edge of a dependency graph, by node index, with the Environment
 /// it comes from when entering an Environment added it rather than the
 /// entity's own `dependencies`.
@@ -474,9 +488,6 @@ pub(crate) struct DependencyGraph {
     /// The Service's name, shortened ([`shortened_name`]), of a Service
     /// node; `None` for a Step's.
     service_names: Vec<Option<String>>,
-    /// For each label of a shortened name, the whole names given it, so
-    /// that two names that shorten alike get labels that differ.
-    shortened_labels: std::collections::HashMap<String, Vec<String>>,
     pub(crate) edges: Vec<Vec<GraphEdge>>,
 }
 
@@ -492,31 +503,19 @@ impl DependencyGraph {
     /// Add the node of the Service `name`, of the attached document
     /// `document` or the template's own (`None`), and return its index. The
     /// one place a Service's label is built: `Service X`, or `Service X
-    /// (<document>)`, with `X` shortened as SERVICE messages show it
-    /// ([`shortened_name`]), since a cycle's message and fields show the
-    /// labels. Two names that shorten alike in one document, such as two
-    /// that share their first 64 characters, are told apart by a number
-    /// after the second and later: `Service ppp... #2`.
+    /// (<document>)`, since a cycle's message and fields show the labels. A
+    /// name of at most 64 characters is `X` whole. A longer one is shortened
+    /// as SERVICE messages show it ([`shortened_name`]) and followed by a
+    /// tag that only the whole name decides, `Service ppp... [1a2b3c4d]`, so
+    /// that two names that shorten alike get different labels, the same in
+    /// every graph whatever else it holds.
     pub(crate) fn service_node(&mut self, name: &str, document: Option<&str>) -> usize {
-        let mut shown = shortened_name(name);
-        let label_of = |shown: &str| match document {
+        let shown = shown_service_name(name);
+        let label = match document {
             None => format!("Service {shown}"),
             Some(document) => format!("Service {shown} ({document})"),
         };
-        if shown != name {
-            let names = self.shortened_labels.entry(label_of(&shown)).or_default();
-            let k = match names.iter().position(|n| n == name) {
-                Some(k) => k,
-                None => {
-                    names.push(name.to_string());
-                    names.len() - 1
-                }
-            };
-            if k > 0 {
-                shown = format!("{shown} #{}", k + 1);
-            }
-        }
-        let i = self.node(label_of(&shown));
+        let i = self.node(label);
         self.service_names[i] = Some(shown);
         i
     }
