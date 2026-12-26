@@ -1116,19 +1116,31 @@ pub(crate) fn duplicate_service_name(name: &str) -> String {
 /// `job/create_job/services.rs`).
 pub(crate) const EMPTY_PORTS_MESSAGE: &str = "must not be empty.";
 
-/// Template Schemas §9 item 6 and §9.8: for each port of one `ports` list,
-/// a Service's or a requirement's, whether an earlier port of the list has
-/// its name. The one implementation of the rule, read by template
-/// validation ([`validate_service`], [`validate_requirement_list`]) and,
-/// for a template edited after it was decoded, by job creation
-/// (`report_invalid_service_names` in `job/create_job/services.rs`).
-pub(crate) fn repeated_port_names<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<bool> {
+/// For each name of one list (the ports of a Service's or a requirement's
+/// `ports`, §9 item 6 and §9.8, or the entries of `externalServices`,
+/// §1.1 item 9), whether an earlier entry of the list has it. The one
+/// implementation of these rules, read by template validation
+/// ([`validate_service`], [`validate_requirement_list`]) and, for a
+/// template edited after it was decoded, by job creation
+/// (`report_invalid_service_names` and `report_duplicate_service_names` in
+/// `job/create_job/services.rs`).
+pub(crate) fn repeated_names<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<bool> {
     let mut seen: HashSet<&str> = HashSet::new();
     names.into_iter().map(|name| !seen.insert(name)).collect()
 }
 
+/// The message for an `externalServices` entry whose name an earlier entry
+/// has ([`repeated_names`]), at template validation and, for a template
+/// edited after it was decoded, at job creation.
+pub(crate) fn duplicate_requirement_name(name: &str) -> String {
+    format!(
+        "duplicate service requirement name: '{}'",
+        shortened_name(name)
+    )
+}
+
 /// The message for a port whose name an earlier port of the same list has
-/// ([`repeated_port_names`]; a TCP_CONNECT health check's `ports` too,
+/// ([`repeated_names`]; a TCP_CONNECT health check's `ports` too,
 /// §9.4 item 2), with the name shortened ([`shortened_name`]).
 pub(crate) fn duplicate_port_name(name: &str) -> String {
     format!("duplicate port name '{}'.", shortened_name(name))
@@ -1153,17 +1165,11 @@ fn validate_requirement_list(
             format!("must not contain more than {MAX_SERVICES} elements."),
         );
     }
-    let mut names: HashSet<&str> = HashSet::new();
-    for (i, req) in requirements.iter().enumerate() {
+    let repeats = repeated_names(requirements.iter().map(|r| r.name.as_str()));
+    for ((i, req), repeat) in requirements.iter().enumerate().zip(repeats) {
         let req_path = path_index(list_path, i);
-        if !names.insert(req.name.as_str()) {
-            errors.add(
-                &req_path,
-                format!(
-                    "duplicate service requirement name: '{}'",
-                    shortened_name(&req.name)
-                ),
-            );
+        if repeat {
+            errors.add(&req_path, duplicate_requirement_name(&req.name));
         }
         let name_path = path_field(&req_path, "name");
         validate_service_identifier(&req.name, &name_path, limits, errors);
@@ -1188,7 +1194,7 @@ fn validate_requirement_list(
             );
         }
         let mut duplicate_names = CappedReports::default();
-        let repeats = repeated_port_names(req.ports.iter().map(|p| p.name.as_str()));
+        let repeats = repeated_names(req.ports.iter().map(|p| p.name.as_str()));
         for ((j, port), repeat) in req.ports.iter().enumerate().zip(repeats) {
             let port_path = path_index(&ports_path, j);
             if repeat {
@@ -1242,7 +1248,7 @@ fn validate_service(
     // above), so each check makes one map lookup per port and reports at
     // most MAX_REPORTED_LIST_ERRORS of its kind (Q14).
     let mut duplicate_names = CappedReports::default();
-    let repeats = repeated_port_names(service.ports.iter().map(|p| p.name.as_str()));
+    let repeats = repeated_names(service.ports.iter().map(|p| p.name.as_str()));
     // §9 item 6.4: the first port of each (protocol, literal number).
     let mut numbers: HashMap<(ServicePortProtocol, i64), &str> = HashMap::new();
     let mut duplicate_numbers = CappedReports::default();

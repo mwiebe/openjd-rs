@@ -88,8 +88,9 @@ struct Case {
 /// appended to its `services`; `R`'s health check made a `TCP_CONNECT`
 /// check that probes its first port twice (§9.4 item 2); and 30 ports the
 /// provider does not declare appended to the requirement's (§1.2.2 item 2;
-/// job creation rejects it, which template validation cannot know).
-const EDITS: usize = 8;
+/// job creation rejects it, which template validation cannot know); and a
+/// copy of the requirement appended to `externalServices` (§1.1 item 9).
+const EDITS: usize = 9;
 
 fn ports() -> Vec<String> {
     vec![
@@ -412,6 +413,15 @@ fn edit_ports(
             let mut repeat = r.ports[0].clone();
             repeat.port = None;
             r.ports.push(repeat);
+        }
+        8 => {
+            let Some(reqs) = jt.external_services.as_mut() else {
+                return false;
+            };
+            let Some(req) = reqs.iter().find(|req| req.name == "R").cloned() else {
+                return false;
+            };
+            reqs.push(req);
         }
         3 | 4 | 7 => {
             let Some(req) = jt

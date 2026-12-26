@@ -1707,7 +1707,7 @@ RFC 0009 removed it, and the decode error carries the hint `'runScope' is not a 
   at most ten times, and the rest are counted in one error on the list: `and N more duplicate
   port names.`, `and N more ports that reuse a port number.`, `and N more entries that do not
   name a declared TCP port.` (`service::CappedReports`). An empty list and a repeated name are
-  reported with `service::EMPTY_PORTS_MESSAGE` and `service::repeated_port_names` /
+  reported with `service::EMPTY_PORTS_MESSAGE` and `service::repeated_names` /
   `duplicate_port_name`, which job creation reuses for a template edited after decoding.
 - **Echoed names:** a SERVICE message of template validation or job creation that quotes a
   Service's, a port's or a requirement's name (the `Service 'X'` labels, `service: X` in a

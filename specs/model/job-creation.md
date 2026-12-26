@@ -1851,7 +1851,10 @@ constraint 3) is an error at `services[k]`, or `<document> -> services[k]` in an
 "duplicate service name: 'X'", whatever it declares (`services::report_duplicate_service_names`).
 Such a template has no cap on its lists, so of each document's `services` the first ten repeats
 are reported and the rest counted in one error at that list (`and 19989 more duplicate Service
-names.`, with `CappedReports`).
+names.`, with `CappedReports`). A repeated `externalServices` name (Template Schemas §1.1 item 9)
+is reported the same way, at `externalServices[i]` (`duplicate service requirement name: 'R'`,
+through `service::repeated_names` and `service::duplicate_requirement_name`, which template
+validation reports it with), and requirement matching matches only its first entry.
 The Job Template's are filed with the Environments' definitions and an attachment's with its
 other check failures; `check_environment_templates` reports them the same way. Every reference
 reaches the first, so a repeat in the Job Template has an empty scope, and it is not also
@@ -1861,12 +1864,13 @@ reported as unused. A Service named like one of another document is not a repeat
 is empty, or that names a port twice (also template-validation errors, Template Schemas §9 item 6,
 §9.8), is an error at the list (`must not be empty.`) or at the repeat (`duplicate port name
 'p'.`), with template validation's message (`service::EMPTY_PORTS_MESSAGE`,
-`service::repeated_port_names`, `service::duplicate_port_name`), reported and filed beside the
+`service::repeated_names`, `service::duplicate_port_name`), reported and filed beside the
 names below by `services::report_invalid_service_names`, from both functions. They are bounded as
 the names are: of a document's `services`, and of the `externalServices`, the first ten empty lists
 and the first ten repeats among all of its entries' ports are reported, and the rest counted at
 that list (`and 990 more empty ports lists.`, `and 19989 more duplicate port names.`). A list of
-more than ten ports is not rejected (a known gap, below).
+more than ten ports is not rejected (a known gap, in
+[check_environment_templates](#check_environment_templates)).
 
 **An edited health check.** A Service's `TCP_CONNECT` health check, given or defaulted, with no TCP
 port to probe (Template Schemas §9 item 7), or whose own `ports` is empty, has more than ten
@@ -1988,9 +1992,11 @@ required Service 'Cache' is provided by queue.yaml, whose port 'main' has protoc
 
 A provider that declares no ports is "it declares no ports" in place of the list, and the list
 shows at most 50 names, each shortened, in at most 512 bytes. A requirement edited after decoding
-has no cap on its `ports`, so of one requirement's missing and mismatched ports the first ten are
+has no cap on its lists, so of one requirement's missing and mismatched ports the first ten are
 reported and the rest counted at the requirement (`and 19990 more ports the provider does not
-match.`).
+match.`), and of the requirements with any error the first ten are reported and the rest counted
+at `externalServices` (`and 5 more requirements that are not matched.`). Each document's Services
+are looked up by name once.
 
 The matches are kept on the Job as `Job::requirement_bindings` (JSON `requirementBindings`,
 omitted when empty). A submission with no attachment has no Service to match, so each entry is

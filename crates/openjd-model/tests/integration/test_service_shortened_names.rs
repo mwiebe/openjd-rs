@@ -232,7 +232,7 @@ fn job_creation_shortens_long_names() {
 /// expected message shows which form each echo takes.
 fn tokens(text: &str) -> String {
     let mut out = text.to_string();
-    for first in ['L', 'M', 'R'] {
+    for first in ['L', 'M', 'P', 'R', 'V'] {
         let name = long_name(first);
         out = out
             .replace(&short(&name), &format!("<{first}...>"))
@@ -498,10 +498,10 @@ fn job_creation_labels_shorten_each_name() {
     );
 }
 
-/// A cycle's fields keep whole names, which a caller can look Services up
-/// by; only its message shortens them.
+/// A cycle's fields are the labels its message shows, with each Service
+/// name shortened.
 #[test]
-fn a_cycle_keeps_whole_names_in_its_fields() {
+fn a_cycle_shows_shortened_names_in_its_fields() {
     let (l, m) = (long_name('L'), long_name('M'));
     let mut jt = job_ok(&format!(
         "services:\n{}{}{}",
@@ -519,15 +519,174 @@ fn a_cycle_keeps_whole_names_in_its_fields() {
     jt.services.as_mut().unwrap()[0].dependencies = Some(vec![dep]);
     let cycle = openjd_model::template::compute_service_scopes(&jt).unwrap_err();
     assert_eq!(
-        cycle.path,
-        [
-            format!("Service {m}"),
-            format!("Service {l}"),
-            format!("Service {m}")
-        ]
+        cycle.path.iter().map(|p| tokens(p)).collect::<Vec<_>>(),
+        ["Service <M...>", "Service <L...>", "Service <M...>"]
     );
     assert_eq!(
         tokens(&cycle.to_string()),
         "dependencies contain a cycle: Service <M...> -> Service <L...> -> Service <M...>."
+    );
+}
+
+/// Template validation with `WRAP_ACTIONS` too; the error with [`tokens`].
+fn wrap_job_err(body: &str) -> String {
+    let yaml = format!(
+        "specificationVersion: jobtemplate-2023-09\n\
+         extensions: [EXPR, ENV_PARAMS, SERVICE, WRAP_ACTIONS, FEATURE_BUNDLE_1]\nname: J\n{body}"
+    );
+    tokens(
+        &decode_job_template(
+            yaml_val(&yaml),
+            Some(&[
+                "EXPR",
+                "ENV_PARAMS",
+                "SERVICE",
+                "WRAP_ACTIONS",
+                "FEATURE_BUNDLE_1",
+            ]),
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string(),
+    )
+}
+
+/// The cycle clauses, a reference's every part, and the WRAP_ACTIONS
+/// messages that name a Service.
+#[test]
+fn cycle_reference_and_wrap_messages_shorten_each_name() {
+    let (l, m) = (long_name('L'), long_name('M'));
+    let (p, v) = (long_name('P'), long_name('V'));
+    assert_eq!(
+        job_err(&format!(
+            "jobEnvironments:\n- name: E\n  dependencies: [{{service: {l}}}]\n  \
+             variables: {{V: v}}\nservices:\n{}{}",
+            svc(&l, ""),
+            step_a(&format!("  dependencies: [{{service: {l}}}]\n"))
+        )),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         JobTemplate: dependencies contain a cycle: Service <L...> -> Service <L...> (the \
+         Sessions of Service <L...> enter Job Environment 'E', which lists Service '<L...>', so \
+         it would wait for itself to be READY. There is no exception for an Environment that \
+         lists the Service: keep the Service's Sessions out of it: drop any 'environment:' \
+         dependency of the Service that requests it, and decline a BY_DEFAULT one with a \
+         disabled 'environment:' dependency of the Service, or make it ON_REQUEST and request it \
+         only from the Steps that need it; Template Schemas §3.2 constraint 12)."
+    );
+    assert_eq!(
+        job_err(&format!(
+            "jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  \
+             dependencies: [{{service: {l}}}]\n  variables: {{V: v}}\nservices:\n{}{}",
+            svc(&l, "  dependencies: [{dependsOn: A}]\n"),
+            step_a("  dependencies: [{environment: E}]\n")
+        )),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         JobTemplate: dependencies contain a cycle: Step A -> Service <L...> -> Step A (the \
+         Sessions of Step A enter Job Environment 'E', which lists Service '<L...>', so Step A \
+         depends on it; Template Schemas §3.2 constraint 12)."
+    );
+    assert_eq!(
+        job_err(&format!(
+            "services:\n{}{}- name: B\n  script: {{actions: {{onRun: {{command: \
+             \"{{{{ Service.{l}.{p}.{v} }}}}\"}}}}}}\n",
+            svc(&l, "").replace("[{name: main}]", &format!("[{{name: {p}}}]")),
+            step_a(&format!("  dependencies: [{{service: {l}}}]\n"))
+        )),
+        // The expression and its caret line are the expression's own text.
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             steps[1] -> script -> actions -> onRun -> command:\n\tFailed to parse \
+             interpolation expression at [0, 1219]. Step 'B' references \
+             Service.<L...>.<P...>.<V...> but does not list service: <L...> in dependencies.\n  \
+             Service.<L>.<P>.<V>\n  {}^{}",
+            "~".repeat(812),
+            "~".repeat(400)
+        )
+    );
+    let wrap = "  script: {actions: {onEnter: {command: c}, onWrapEnvEnter: {command: c}}}\n";
+    assert_eq!(
+        wrap_job_err(&format!(
+            "jobEnvironments:\n- name: W\n{wrap}services:\n{}{}",
+            svc(&l, ""),
+            step_a(&format!("  dependencies: [{{service: {l}}}]\n"))
+        )),
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         jobEnvironments[0] -> script -> actions:\n\tthe Sessions of Step 'A' enter this \
+         wrapping environment, which therefore must define onWrapEnvEnter, onWrapTaskRun, and \
+         onWrapEnvExit; missing: onWrapTaskRun, onWrapEnvExit (Template Schemas §4.3 \
+         WRAP_ACTIONS constraint 6).\n\
+         jobEnvironments[0] -> script -> actions:\n\tthe Sessions of Service '<L...>' enter \
+         this wrapping environment, which therefore must define onWrapEnvEnter, onWrapEnvExit, \
+         onWrapServiceEnter, onWrapServiceRun, onWrapServiceHealthCheck, and onWrapServiceExit; \
+         missing: onWrapEnvExit, onWrapServiceEnter, onWrapServiceRun, \
+         onWrapServiceHealthCheck, onWrapServiceExit (Template Schemas §4.3 WRAP_ACTIONS \
+         constraint 6)."
+    );
+    let full = "  script: {actions: {onWrapEnvEnter: {command: c}, onWrapEnvExit: {command: c}, \
+                onWrapTaskRun: {command: c}, onWrapServiceRun: {command: c}, \
+                onWrapServiceHealthCheck: {command: c}, onWrapServiceEnter: {command: c}, \
+                onWrapServiceExit: {command: c}}}\n";
+    assert_eq!(
+        wrap_job_err(&format!(
+            "jobEnvironments:\n- name: W1\n  activation: ON_REQUEST\n{full}- name: W2\n  \
+             activation: ON_REQUEST\n{full}services:\n{}{}{}",
+            svc(
+                &l,
+                "  dependencies: [{environment: W1}, {environment: W2}]\n"
+            ),
+            svc(
+                &m,
+                "  dependencies: [{environment: W1}, {environment: W2}]\n"
+            ),
+            step_a(&format!(
+                "  dependencies: [{{service: {l}}}, {{service: {m}}}]\n"
+            ))
+        )),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         services[0]:\n\tthe Sessions of Services '<L...>' and '<M...>' would enter 2 \
+         Environments that define wrap hooks (onWrapEnvEnter, onWrapEnvExit, onWrapService*): \
+         'W1', 'W2'. A Session may have at most one Environment defining wrap hooks (RFC 0008)."
+    );
+}
+
+/// Requirement matching: a provider edited to 60 short port names lists
+/// 50 and a count, and one whose repeated port name has protocol TCP first
+/// is matched by its first, so only the repeat is reported.
+#[test]
+fn requirement_matching_lists_and_first_ports() {
+    let r = long_name('R');
+    let jt = job_ok(&format!(
+        "externalServices:\n- name: {r}\n  ports: [{{name: main}}]\n{}",
+        step_a(&format!("  dependencies: [{{service: {r}}}]\n"))
+    ));
+    let mut many = env_with(&svc(&r, ""));
+    let port = many.services.as_ref().unwrap()[0].ports[0].clone();
+    many.services.as_mut().unwrap()[0].ports = (0..60)
+        .map(|i| {
+            let mut p = port.clone();
+            p.name = format!("p{i}");
+            p
+        })
+        .collect();
+    let listed: Vec<String> = (0..50).map(|i| format!("p{i}")).collect();
+    assert_eq!(
+        creation_tokens(&jt, &[many]),
+        format!(
+            "Model validation error: 1 validation error for Submission\n\
+             JobTemplate -> externalServices[0]:\n\trequired Service '<R...>' is provided by \
+             EnvironmentTemplate[0], which is missing port 'main'; its ports: {}, and 10 more \
+             (Template Schemas §1.2.2 item 2).",
+            listed.join(", ")
+        )
+    );
+    let mut repeated = env_with(&svc(&r, ""));
+    let ports = &mut repeated.services.as_mut().unwrap()[0].ports;
+    let mut udp = ports[0].clone();
+    udp.protocol = openjd_model::template::ServicePortProtocol::Udp;
+    ports.push(udp);
+    assert_eq!(
+        creation_tokens(&jt, &[repeated]),
+        "Model validation error: 1 validation error for Submission\n\
+         EnvironmentTemplate[0] -> services[0] -> ports[1]:\n\tduplicate port name 'main'."
     );
 }

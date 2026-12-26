@@ -398,14 +398,16 @@ pub struct CycleViaEnvironment {
     /// `Environment 'E'` in an Environment Template, with the document
     /// for an attached one.
     pub environment: String,
-    /// The Service the Environment lists.
+    /// The name of the Service the Environment lists, shortened as in
+    /// [`ServiceDependencyCycle`]'s labels.
     pub service: String,
 }
 
 /// A cycle in the graph the `dependencies` of a template's Steps, Services,
-/// and Job Environments form (§3.2 constraint 12). Its fields hold whole
-/// names; its `Display`, the error message, shortens a Service's name longer
-/// than 64 characters to 64 and `...`, as SERVICE messages do.
+/// and Job Environments form (§3.2 constraint 12). Its fields are the
+/// labels its message shows, in which a Service's name longer than 64
+/// characters is shortened to 64 and `...`, as SERVICE messages show it
+/// (a template edited after decoding may give a name of any length).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDependencyCycle {
     /// The nodes along the cycle — `Step X` or `Service X` — starting and
@@ -423,11 +425,7 @@ impl fmt::Display for ServiceDependencyCycle {
         write!(
             f,
             "dependencies contain a cycle: {}",
-            self.path
-                .iter()
-                .map(|label| shown_label(label))
-                .collect::<Vec<_>>()
-                .join(" -> ")
+            self.path.join(" -> ")
         )?;
         match &self.via_environment {
             // The edge `X -> X`: the Service's Sessions enter an
@@ -443,35 +441,16 @@ impl fmt::Display for ServiceDependencyCycle {
                  disabled 'environment:' dependency of the Service, or make it ON_REQUEST and \
                  request it only from the Steps that need it; Template Schemas §3.2 constraint \
                  12).",
-                shown_label(&via.from),
-                via.environment,
-                shortened_name(&via.service)
+                via.from, via.environment, via.service
             ),
             Some(via) => write!(
                 f,
                 " (the Sessions of {} enter {}, which lists Service '{}', so {} depends on it; \
                  Template Schemas §3.2 constraint 12).",
-                shown_label(&via.from),
-                via.environment,
-                shortened_name(&via.service),
-                shown_label(&via.from)
+                via.from, via.environment, via.service, via.from
             ),
             None => f.write_str("."),
         }
-    }
-}
-
-/// A node label of [`ServiceDependencyCycle`] as its message shows it: a
-/// Service's name (`Service X` or `Service X (<document>)`) shortened as
-/// SERVICE messages echo it ([`shortened_name`]); a Step's label whole. The
-/// cycle's fields keep the whole names.
-fn shown_label(label: &str) -> String {
-    match label.strip_prefix("Service ") {
-        Some(rest) => match rest.split_once(' ') {
-            Some((name, document)) => format!("Service {} {document}", shortened_name(name)),
-            None => format!("Service {}", shortened_name(rest)),
-        },
-        None => label.to_string(),
     }
 }
 
@@ -683,7 +662,7 @@ pub(crate) fn compute_service_scopes_with(
     }
     let mut service_index: HashMap<&str, usize> = HashMap::new();
     for svc in services {
-        let i = graph.node(format!("Service {}", svc.name));
+        let i = graph.node(format!("Service {}", shortened_name(&svc.name)));
         service_index.entry(svc.name.as_str()).or_insert(i);
     }
     let deps_of = |i: usize| {
@@ -973,7 +952,7 @@ pub(crate) fn environment_template_service_cycle_with(
     let mut graph = DependencyGraph::default();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for svc in services {
-        let i = graph.node(format!("Service {}", svc.name));
+        let i = graph.node(format!("Service {}", shortened_name(&svc.name)));
         index.entry(svc.name.as_str()).or_insert(i);
     }
     for (i, svc) in services.iter().enumerate() {

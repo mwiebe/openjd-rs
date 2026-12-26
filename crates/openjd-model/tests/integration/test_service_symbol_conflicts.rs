@@ -986,3 +986,67 @@ fn unused_services_in_a_long_edited_list_are_bounded() {
         created.lines().count()
     );
 }
+
+/// An `externalServices` list edited to repeat a name (Template Schemas
+/// §1.1 item 9) is reported as template validation reports it, ten and
+/// then a count, from both functions; the repeats are not matched again.
+#[test]
+fn repeated_requirement_names_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: main}}]\n{}",
+        step(&["R"])
+    ));
+    let req = jt.external_services.as_ref().unwrap()[0].clone();
+    jt.external_services = Some(vec![req; 15]);
+    let provider = env(&format!("{ET}services:\n{}", service("R", &["main"], &[])));
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for Submission\n");
+    for i in 1..=10 {
+        expected.push_str(&format!(
+            "JobTemplate -> externalServices[{i}]:\n\tduplicate service requirement name: 'R'\n"
+        ));
+    }
+    expected
+        .push_str("JobTemplate -> externalServices:\n\tand 4 more duplicate requirement names.");
+    assert_eq!(creation_err(&jt, &[provider]), expected);
+}
+
+/// The requirement-matching errors are bounded over the requirements too:
+/// 15 requirements that nothing provides give ten errors and a count.
+#[test]
+fn unmatched_requirements_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}externalServices:\n- name: R\n  ports: [{{name: main}}]\n{}",
+        step(&["R"])
+    ));
+    let req = jt.external_services.as_ref().unwrap()[0].clone();
+    let dep = jt.steps[0].dependencies.as_ref().unwrap()[0].clone();
+    jt.external_services = Some(
+        (0..15)
+            .map(|i| {
+                let mut r = req.clone();
+                r.name = format!("R{i}");
+                r
+            })
+            .collect(),
+    );
+    jt.steps[0].dependencies = Some(
+        (0..15)
+            .map(|i| {
+                let mut d = dep.clone();
+                d.service = Some(format!("R{i}"));
+                d
+            })
+            .collect(),
+    );
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for JobTemplate\n");
+    for i in 0..10 {
+        expected.push_str(&format!(
+            "externalServices[{i}]:\n\trequired Service 'R{i}' is not provided: no Environment \
+             Template is attached (Template Schemas §1.2.2 item 2).\n"
+        ));
+    }
+    expected.push_str("externalServices:\n\tand 5 more requirements that are not matched.");
+    assert_eq!(creation_err(&jt, &[]), expected);
+}

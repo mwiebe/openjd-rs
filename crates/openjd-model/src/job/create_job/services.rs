@@ -20,7 +20,7 @@
 //! constraint 6 for the wrapping Environments a Session enters (§1.2.2
 //! item 4) is [`check_wrap_hooks`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{
     path_field, path_index, path_to_string, ModelError, PathElement, ValidationErrors,
@@ -954,7 +954,10 @@ pub(super) fn in_document(err: ModelError, doc: &[PathElement]) -> ModelError {
 /// lists, so the repeats are bounded per document's `services`, as
 /// [`report_invalid_service_names`] bounds its errors (Q14): the first ten
 /// are reported and the rest counted in one error at the list (`and 19989
-/// more duplicate Service names.`).
+/// more duplicate Service names.`). A repeated `externalServices` name
+/// (§1.1 item 9) is reported the same way, with the Job Template's,
+/// at `externalServices[i]` (`duplicate service requirement name: 'R'`,
+/// `and N more duplicate requirement names.`).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 pub(super) fn report_duplicate_service_names(
@@ -985,6 +988,26 @@ pub(super) fn report_duplicate_service_names(
         path_field(&sub.job_path, "services"),
         staged.at(Stage::Validation, 0, 0),
     );
+    // The Job Template's `externalServices` (§1.1 item 9), likewise.
+    let requirements = sub.job_template.external_services();
+    let list_path = path_field(&sub.job_path, "externalServices");
+    let errors = staged.at(Stage::Validation, 0, 0);
+    let mut repeats = crate::template::validate_v2023_09::service::CappedReports::default();
+    for (i, repeat) in crate::template::validate_v2023_09::service::repeated_names(
+        requirements.iter().map(|r| r.name.as_str()),
+    )
+    .into_iter()
+    .enumerate()
+    {
+        if repeat {
+            repeats.add(errors, &path_index(&list_path, i), || {
+                crate::template::validate_v2023_09::service::duplicate_requirement_name(
+                    &requirements[i].name,
+                )
+            });
+        }
+    }
+    repeats.finish(errors, &list_path, "duplicate requirement names");
     for (doc, att) in sub.attached.iter().enumerate() {
         report(
             att.template.services(),
@@ -1000,12 +1023,13 @@ pub(super) fn report_duplicate_service_names(
 /// `ports` list of a Service or an entry is not empty and names no port
 /// twice; and (§9 item 7, §9.4 item 2) a Service's `TCP_CONNECT` health
 /// check has a TCP port to probe, and its own `ports`, when given, has 1–10
-/// entries, names no port twice and names only declared TCP ports. Template validation rejects a name or a list that breaks these;
+/// entries, names no port twice and names only declared TCP ports.
+/// Template validation rejects a name or a list that breaks these;
 /// a template edited after it was decoded can still have one, and job
 /// creation and [`check_environment_templates`] then report it, at its
 /// path and with template validation's message
 /// ([`validate_service_identifier`], [`EMPTY_PORTS_MESSAGE`],
-/// [`repeated_port_names`], [`duplicate_port_name`],
+/// [`repeated_names`], [`duplicate_port_name`],
 /// [`check_tcp_connect_has_tcp_port`] and [`check_tcp_connect_ports`]). Such a name can
 /// make `Service.<name>.<port>.*` keys nest (a port `p.port` beside `p`, a
 /// Service `File` beside its own `Service.File.*` files), and the check
@@ -1032,14 +1056,14 @@ pub(super) fn report_duplicate_service_names(
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`validate_service_identifier`]: crate::template::validate_v2023_09::service::validate_service_identifier
 /// [`EMPTY_PORTS_MESSAGE`]: crate::template::validate_v2023_09::service::EMPTY_PORTS_MESSAGE
-/// [`repeated_port_names`]: crate::template::validate_v2023_09::service::repeated_port_names
+/// [`repeated_names`]: crate::template::validate_v2023_09::service::repeated_names
 /// [`duplicate_port_name`]: crate::template::validate_v2023_09::service::duplicate_port_name
 /// [`check_tcp_connect_has_tcp_port`]: crate::template::validate_v2023_09::service::check_tcp_connect_has_tcp_port
 /// [`check_tcp_connect_ports`]: crate::template::validate_v2023_09::service::check_tcp_connect_ports
 pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: &mut StagedErrors) {
     use crate::template::validate_v2023_09::service::{
         check_tcp_connect_has_tcp_port, check_tcp_connect_ports, duplicate_port_name,
-        repeated_port_names, validate_service_identifier, CappedReports, EMPTY_PORTS_MESSAGE,
+        repeated_names, validate_service_identifier, CappedReports, EMPTY_PORTS_MESSAGE,
     };
     use crate::template::validate_v2023_09::EffectiveLimits;
     /// The errors of `name`, of the entry at `entry_path`.
@@ -1084,7 +1108,7 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
                 .empty
                 .add(errors, &ports_path, || EMPTY_PORTS_MESSAGE.to_string());
         }
-        for ((j, name), repeat) in names.clone().enumerate().zip(repeated_port_names(names)) {
+        for ((j, name), repeat) in names.clone().enumerate().zip(repeated_names(names)) {
             let port_path = path_index(&ports_path, j);
             if repeat {
                 counts
@@ -1226,22 +1250,38 @@ pub(crate) fn check_services(
     let mut errors = ValidationErrors::default();
     let mut requirement_bindings = Vec::new();
     let requirements_path = path_field(job_path, "externalServices");
+    // Each document's first Service of each name: a repeated name within
+    // one document, which only an edited template has, is not a second
+    // provider. It is reported as such ([`report_duplicate_service_names`])
+    // unless this check fails, whose failure is reported alone. Built once,
+    // so each requirement is one lookup per document.
+    let by_name: Vec<HashMap<&str, &crate::template::Service>> = attached
+        .iter()
+        .map(|att| {
+            let mut first = HashMap::new();
+            for s in att.template.services() {
+                first.entry(s.name.as_str()).or_insert(s);
+            }
+            first
+        })
+        .collect();
+    // A template edited after decoding has no cap on its lists, so the
+    // errors are bounded (Q14): those of each requirement as below, and of
+    // the first ten requirements with any, then a count. A repeated
+    // requirement name is not matched again: the first decides, and the
+    // repeat is reported as such ([`report_duplicate_service_names`]).
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut matching = crate::template::validate_v2023_09::service::CappedReports::default();
     for (i, req) in requirements.iter().enumerate() {
+        if !seen.insert(req.name.as_str()) {
+            continue;
+        }
         let req_path = path_index(&requirements_path, i);
-        // At most one per document, the first: a repeated name within one
-        // document, which only an edited template has, is not a second
-        // provider. It is reported as such ([`report_duplicate_service_names`])
-        // unless this check fails, whose failure is reported alone.
-        let candidates: Vec<(usize, &crate::template::Service)> = attached
+        let mut found = ValidationErrors::default();
+        let candidates: Vec<(usize, &crate::template::Service)> = by_name
             .iter()
             .enumerate()
-            .filter_map(|(doc, att)| {
-                att.template
-                    .services()
-                    .iter()
-                    .find(|s| s.name == req.name)
-                    .map(|s| (doc, s))
-            })
+            .filter_map(|(doc, first)| first.get(req.name.as_str()).map(|s| (doc, *s)))
             .collect();
         match candidates.as_slice() {
             [] => {
@@ -1258,7 +1298,7 @@ pub(crate) fn check_services(
                         shortened_name(&req.name)
                     )
                 };
-                errors.add(
+                found.add(
                     &req_path,
                     format!(
                         "required Service '{}' is not provided: {where_} (Template Schemas \
@@ -1288,7 +1328,7 @@ pub(crate) fn check_services(
                     crate::template::validate_v2023_09::service::CappedReports::default();
                 for port in &req.ports {
                     match provided.get(port.name.as_str()) {
-                        None => unmatched.add(&mut errors, &req_path, || {
+                        None => unmatched.add(&mut found, &req_path, || {
                             format!(
                                 "required Service '{}' is provided by {}, which is missing port \
                                  '{}'; {ports_clause} (Template Schemas §1.2.2 item 2).",
@@ -1298,7 +1338,7 @@ pub(crate) fn check_services(
                             )
                         }),
                         Some(p) if p.protocol != port.protocol => {
-                            unmatched.add(&mut errors, &req_path, || {
+                            unmatched.add(&mut found, &req_path, || {
                                 format!(
                                     "required Service '{}' is provided by {}, whose port '{}' \
                                      has protocol {} but the requirement declares {} (Template \
@@ -1314,7 +1354,7 @@ pub(crate) fn check_services(
                         Some(_) => {}
                     }
                 }
-                unmatched.finish(&mut errors, &req_path, "ports the provider does not match");
+                unmatched.finish(&mut found, &req_path, "ports the provider does not match");
                 requirement_bindings.push(job::RequirementBinding {
                     requirement: req.name.clone(),
                     document: super::environment_templates::attached_document(
@@ -1329,7 +1369,7 @@ pub(crate) fn check_services(
                     .iter()
                     .map(|(doc, _)| document_name(attached, Some(*doc)))
                     .collect();
-                errors.add(
+                found.add(
                     &req_path,
                     format!(
                         "required Service '{}' is ambiguous: {} attached Environment Templates \
@@ -1342,7 +1382,13 @@ pub(crate) fn check_services(
                 );
             }
         }
+        matching.add_entry(&mut errors, found);
     }
+    matching.finish(
+        &mut errors,
+        &requirements_path,
+        "requirements that are not matched",
+    );
     errors.into_result(if attached.is_empty() {
         "JobTemplate"
     } else {
@@ -1484,12 +1530,19 @@ pub(super) fn certain_graph(
                 template,
                 attachment: None,
                 ..
-            } => format!("Service {}", template.name),
+            } => format!(
+                "Service {}",
+                crate::template::validate_v2023_09::service::shortened_name(&template.name)
+            ),
             Requester::Service {
                 template,
                 attachment: Some(d),
                 ..
-            } => format!("Service {} ({})", template.name, sub.attachment_document(d)),
+            } => format!(
+                "Service {} ({})",
+                crate::template::validate_v2023_09::service::shortened_name(&template.name),
+                sub.attachment_document(d)
+            ),
         });
         if let Requester::Step(st) = state.requester {
             step_index.entry(st.name.as_str()).or_insert(i);
