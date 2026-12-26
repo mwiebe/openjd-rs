@@ -74,7 +74,6 @@ use super::environment_template::EnvironmentTemplate;
 use super::job_template::JobTemplate;
 use super::service::{Service, ServiceRequirement};
 use super::step::{listed_service_names, listed_step_names, StepDependency, StepTemplate};
-use super::validate_v2023_09::service::shortened_name;
 use crate::format_string::FormatString;
 use crate::template::validate_v2023_09::format_strings::KnownEnableIfs;
 
@@ -398,19 +397,13 @@ pub struct CycleViaEnvironment {
     /// `Environment 'E'` in an Environment Template, with the document
     /// for an attached one.
     pub environment: String,
-    /// The name of the Service the Environment lists, shortened as in
-    /// [`ServiceDependencyCycle`]'s labels.
+    /// The name of the Service the Environment lists.
     pub service: String,
 }
 
 /// A cycle in the graph the `dependencies` of a template's Steps, Services,
-/// and Job Environments form (§3.2 constraint 12). Its fields are the
-/// labels its message shows, in which a Service's name longer than 64
-/// characters is shortened to 64 and `...`, as SERVICE messages show it (a
-/// name may be longer: up to 512 characters with `FEATURE_BUNDLE_1`, or
-/// any length in a template edited after decoding) and followed by a tag
-/// the whole name decides (`Service ppp... [1a2b3c4d]`), so names that
-/// shorten alike stay apart.
+/// and Job Environments form (§3.2 constraint 12). Its fields and its
+/// message name each Service by its whole name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDependencyCycle {
     /// The nodes along the cycle — `Step X` or `Service X` — starting and
@@ -457,19 +450,6 @@ impl fmt::Display for ServiceDependencyCycle {
     }
 }
 
-/// A Service's name as a graph label shows it ([`DependencyGraph::service_node`]).
-fn shown_service_name(name: &str) -> String {
-    if name.chars().count() <= 64 {
-        return name.to_string();
-    }
-    // FNV-1a over the name's bytes: the same on every platform and run.
-    let mut hash: u32 = 0x811c_9dc5;
-    for byte in name.bytes() {
-        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-    }
-    format!("{} [{hash:08x}]", shortened_name(name))
-}
-
 /// One out-edge of a dependency graph, by node index, with the Environment
 /// it comes from when entering an Environment added it rather than the
 /// entity's own `dependencies`.
@@ -485,8 +465,7 @@ pub(crate) struct GraphEdge {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DependencyGraph {
     pub(crate) labels: Vec<String>,
-    /// The Service's name, shortened ([`shortened_name`]), of a Service
-    /// node; `None` for a Step's.
+    /// The Service's name of a Service node; `None` for a Step's.
     service_names: Vec<Option<String>>,
     pub(crate) edges: Vec<Vec<GraphEdge>>,
 }
@@ -503,14 +482,10 @@ impl DependencyGraph {
     /// Add the node of the Service `name`, of the attached document
     /// `document` or the template's own (`None`), and return its index. The
     /// one place a Service's label is built: `Service X`, or `Service X
-    /// (<document>)`, since a cycle's message and fields show the labels. A
-    /// name of at most 64 characters is `X` whole. A longer one is shortened
-    /// as SERVICE messages show it ([`shortened_name`]) and followed by a
-    /// tag that only the whole name decides, `Service ppp... [1a2b3c4d]`, so
-    /// that two names that shorten alike get different labels, the same in
-    /// every graph whatever else it holds.
+    /// (<document>)`, with the whole name, which the cycle's
+    /// `CycleViaEnvironment::service` also gets.
     pub(crate) fn service_node(&mut self, name: &str, document: Option<&str>) -> usize {
-        let shown = shown_service_name(name);
+        let shown = name.to_string();
         let label = match document {
             None => format!("Service {shown}"),
             Some(document) => format!("Service {shown} ({document})"),

@@ -1715,10 +1715,8 @@ RFC 0009 removed it, and the decode error carries the hint `'runScope' is not a 
   messages) shortens it to 64 characters and `...` (`service::shortened_name`). A template being
   decoded or edited after decoding may give a name of any length, and one message can be repeated
   for each entry that reaches the name. A list of port names in such a message is also capped
-  (`helpers::capped_name_list`). In a dependency-cycle message, which names a Service by its graph
-  label, a shortened name is followed by a tag that only the whole name decides (`Service ppp...
-  [1a2b3c4d]`, `DependencyGraph::service_node`), so two names that share their first 64
-  characters stay apart in every graph. Step and Environment names are echoed whole.
+  (`helpers::capped_name_list`). Step and Environment names are echoed whole, and so is a Service's
+  name in a dependency-cycle message, which names it by its graph label (an open item).
 - **Reused validators:** `variables`
   (`validate_variables`, shared with `<Environment>`), `hostRequirements`
   (`validate_host_requirements_in_context`, shared with `<StepTemplate>`), every defined

@@ -4,7 +4,8 @@
 
 //! RFC 0009: a `SERVICE` message of template validation or job creation
 //! echoes a Service's, a port's or a requirement's name shortened to 64
-//! characters and `...`, never whole. A template being decoded, or one
+//! characters and `...`, never whole, except in a dependency-cycle message,
+//! whose graph labels carry whole names. A template being decoded, or one
 //! edited after it was decoded, may give a name of any length, and with
 //! `FEATURE_BUNDLE_1` a valid name may have 512 characters; a message can
 //! be repeated once for each entry that reaches the name.
@@ -227,32 +228,11 @@ fn job_creation_shortens_long_names() {
 
 // ── One case per message ─────────────────────────────────────────────
 
-/// `text` with each graph-label tag (`... [` and 8 hex digits and `]`)
-/// written `... [#]`.
-fn untag(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("... [") {
-        let (head, tail) = rest.split_at(at + 5);
-        out.push_str(head);
-        let tag = tail.get(..9).unwrap_or("");
-        if tag.len() == 9 && tag.ends_with(']') && tag[..8].chars().all(|c| c.is_ascii_hexdigit()) {
-            out.push_str("#]");
-            rest = &tail[9..];
-        } else {
-            rest = tail;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// `text` with every long name of [`long_name`] written `<X>` when whole
 /// and `<X...>` when shortened, `X` its first character, so that an
-/// expected message shows which form each echo takes. A graph label's tag
-/// after a shortened name (` [1a2b3c4d]`) is written ` [#]`.
+/// expected message shows which form each echo takes.
 fn tokens(text: &str) -> String {
-    let mut out = untag(text);
+    let mut out = text.to_string();
     for first in ['L', 'M', 'P', 'R', 'V'] {
         let name = long_name(first);
         out = out
@@ -378,8 +358,8 @@ fn template_validation_messages_shorten_each_name() {
             step_a(&format!("  dependencies: [{{service: {l}}}]\n"))
         )),
         "Model validation error: 1 validation error for JobTemplate\n\
-         JobTemplate: dependencies contain a cycle: Service <L...> [#] -> Service <M...> [#] -> Service \
-         <L...> [#]."
+         JobTemplate: dependencies contain a cycle: Service <L> -> Service <M> -> Service \
+         <L>."
     );
     // A reference to a Service the Step does not list.
     assert_eq!(
@@ -531,10 +511,10 @@ fn job_creation_labels_shorten_each_name() {
     );
 }
 
-/// A cycle's fields are the labels its message shows, with each Service
-/// name shortened.
+/// A cycle's fields are the labels its message shows, with each Service's
+/// whole name.
 #[test]
-fn a_cycle_shows_shortened_names_in_its_fields() {
+fn a_cycle_shows_whole_names_in_its_fields() {
     let (l, m) = (long_name('L'), long_name('M'));
     let mut jt = job_ok(&format!(
         "services:\n{}{}{}",
@@ -553,15 +533,11 @@ fn a_cycle_shows_shortened_names_in_its_fields() {
     let cycle = openjd_model::template::compute_service_scopes(&jt).unwrap_err();
     assert_eq!(
         cycle.path.iter().map(|p| tokens(p)).collect::<Vec<_>>(),
-        [
-            "Service <M...> [#]",
-            "Service <L...> [#]",
-            "Service <M...> [#]"
-        ]
+        ["Service <M>", "Service <L>", "Service <M>"]
     );
     assert_eq!(
         tokens(&cycle.to_string()),
-        "dependencies contain a cycle: Service <M...> [#] -> Service <L...> [#] -> Service <M...> [#]."
+        "dependencies contain a cycle: Service <M> -> Service <L> -> Service <M>."
     );
 }
 
@@ -602,8 +578,8 @@ fn cycle_reference_and_wrap_messages_shorten_each_name() {
             step_a(&format!("  dependencies: [{{service: {l}}}]\n"))
         )),
         "Model validation error: 1 validation error for JobTemplate\n\
-         JobTemplate: dependencies contain a cycle: Service <L...> [#] -> Service <L...> [#] (the \
-         Sessions of Service <L...> [#] enter Job Environment 'E', which lists Service '<L...> [#]', so \
+         JobTemplate: dependencies contain a cycle: Service <L> -> Service <L> (the \
+         Sessions of Service <L> enter Job Environment 'E', which lists Service '<L>', so \
          it would wait for itself to be READY. There is no exception for an Environment that \
          lists the Service: keep the Service's Sessions out of it: drop any 'environment:' \
          dependency of the Service that requests it, and decline a BY_DEFAULT one with a \
@@ -618,8 +594,8 @@ fn cycle_reference_and_wrap_messages_shorten_each_name() {
             step_a("  dependencies: [{environment: E}]\n")
         )),
         "Model validation error: 1 validation error for JobTemplate\n\
-         JobTemplate: dependencies contain a cycle: Step A -> Service <L...> [#] -> Step A (the \
-         Sessions of Step A enter Job Environment 'E', which lists Service '<L...> [#]', so Step A \
+         JobTemplate: dependencies contain a cycle: Step A -> Service <L> -> Step A (the \
+         Sessions of Step A enter Job Environment 'E', which lists Service '<L>', so Step A \
          depends on it; Template Schemas §3.2 constraint 12)."
     );
     assert_eq!(
@@ -745,11 +721,11 @@ fn self_cycle(who: &str) -> String {
 /// A cycle found at job creation and by the check (through an `enableIf`
 /// that reads `Job.EnvNames`, which template validation does not know), of
 /// a Job Template's Service and of an attached one, and an Environment
-/// Template's own cycle: each label shows the shortened name, and the
-/// Environment clause names the Service by its whole shortened name, even
-/// one with a space.
+/// Template's own cycle: each label shows the whole name, and the
+/// Environment clause names the Service by its whole name, even one with a
+/// space.
 #[test]
-fn cycle_labels_are_shortened_at_every_graph() {
+fn cycle_labels_are_whole_at_every_graph() {
     let (l, r) = (long_name('L'), long_name('R'));
     let entry = "  dependencies: [{environment: E, enableIf: \"len(Job.EnvNames) > 0\"}]\n";
     let jt = job_ok(&format!(
@@ -762,7 +738,7 @@ fn cycle_labels_are_shortened_at_every_graph() {
         tokens(&creation_err(&jt, &[])),
         format!(
             "Model validation error: 1 validation error for JobTemplate\n{}",
-            self_cycle("<L...> [#]")
+            self_cycle("<L>")
         )
     );
     let mut spaced = jt;
@@ -776,11 +752,11 @@ fn cycle_labels_are_shortened_at_every_graph() {
         .service = Some(name.clone());
     let shown = short(&name);
     assert_eq!(
-        untag(&creation_err(&spaced, &[])),
+        creation_err(&spaced, &[]),
         format!(
             "Model validation error: 2 validation errors for JobTemplate\n\
              services[0] -> name:\n\t'{shown}' is not a valid identifier.\n{}",
-            self_cycle(&format!("{shown} [#]"))
+            self_cycle(&name)
         )
     );
 
@@ -800,14 +776,14 @@ fn cycle_labels_are_shortened_at_every_graph() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let who = "<R...> [#] (EnvironmentTemplate[0])";
+    let who = "<R> (EnvironmentTemplate[0])";
     assert_eq!(
         tokens(&creation_err(&required, &[provider])),
         format!(
             "Model validation error: 1 validation error for Submission\n\
              EnvironmentTemplate[0] -> services:\n\tdependencies contain a cycle: Service {who} \
              -> Service {who} (the Sessions of Service {who} enter Job Environment 'E' \
-             (EnvironmentTemplate[0]), which lists Service '<R...> [#]', so it would wait for itself \
+             (EnvironmentTemplate[0]), which lists Service '<R>', so it would wait for itself \
              to be READY. There is no exception for an Environment that lists the Service: keep \
              the Service's Sessions out of it: drop any 'environment:' dependency of the Service \
              that requests it, and decline a BY_DEFAULT one with a disabled 'environment:' \
@@ -831,8 +807,8 @@ fn cycle_labels_are_shortened_at_every_graph() {
     assert_eq!(
         tokens(&et),
         "Model validation error: 1 validation error for EnvironmentTemplate\n\
-         services:\n\tdependencies contain a cycle: Service <L...> [#] -> Service <R...> [#] -> Service \
-         <L...> [#]."
+         services:\n\tdependencies contain a cycle: Service <L> -> Service <R> -> Service \
+         <L>."
     );
 }
 
@@ -883,32 +859,25 @@ fn requirement_repeats_and_first_providers() {
     );
 }
 
-/// Two Services whose names share their first 64 characters get labels
-/// that differ: the second is numbered.
+/// Two Services whose names share their first 64 characters stay apart in
+/// a cycle message: graph labels carry whole names.
 #[test]
 fn names_that_shorten_alike_get_different_labels() {
     let common = "p".repeat(70);
     let (front, back) = (format!("{common}_Front"), format!("{common}_Back"));
-    let shown = format!("{}... [#]", "p".repeat(64));
-    let err = job_err_raw(&format!(
-        "services:\n{}{}{}",
-        svc(&front, &format!("  dependencies: [{{service: {back}}}]\n")),
-        svc(&back, &format!("  dependencies: [{{service: {front}}}]\n")),
-        step_a(&format!("  dependencies: [{{service: {front}}}]\n"))
-    ));
     assert_eq!(
-        untag(&err),
+        job_err_raw(&format!(
+            "services:\n{}{}{}",
+            svc(&front, &format!("  dependencies: [{{service: {back}}}]\n")),
+            svc(&back, &format!("  dependencies: [{{service: {front}}}]\n")),
+            step_a(&format!("  dependencies: [{{service: {front}}}]\n"))
+        )),
         format!(
             "Model validation error: 1 validation error for JobTemplate\n\
-             JobTemplate: dependencies contain a cycle: Service {shown} -> Service {shown} -> \
-             Service {shown}."
+             JobTemplate: dependencies contain a cycle: Service {front} -> Service {back} -> \
+             Service {front}."
         )
     );
-    // The two tags differ, and the first label is the last.
-    let tags: Vec<&str> = err.split("... [").skip(1).map(|t| &t[..8]).collect();
-    assert_eq!(tags.len(), 3);
-    assert_ne!(tags[0], tags[1]);
-    assert_eq!(tags[0], tags[2]);
 }
 
 /// Names that shorten alike get the same labels from job creation and the
