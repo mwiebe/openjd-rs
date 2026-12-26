@@ -68,7 +68,7 @@ pub(crate) struct Supplied<'s> {
     pub(crate) noun: &'s str,
     /// The name of the Step (or Service) whose entry it is, which the
     /// constraint 5 messages name first.
-    pub(crate) entity: &'s str,
+    pub(crate) entity: std::borrow::Cow<'s, str>,
     /// The entry's `parameters`, by name; empty for an entry without them.
     pub(crate) params: &'s BTreeMap<String, EnvironmentParameterValue>,
     /// The scope its format strings resolve in (§3.2 bullet 2).
@@ -861,7 +861,7 @@ impl<'a> DeclaringEnvironment<'a> {
     fn check_supplied_keys(&self, s: &Supplied<'_>, errors: &mut ValidationErrors) {
         let mut keys = tv::SuppliedKeys::new(
             s.noun,
-            s.entity,
+            &s.entity,
             &self.label,
             &self.names,
             &self.declared_list,
@@ -1455,6 +1455,19 @@ pub(crate) enum Requester<'a> {
 }
 
 impl<'a> Requester<'a> {
+    /// The name as a message shows it: a Step's whole, a Service's
+    /// shortened as SERVICE messages echo it ([`shortened_name`]).
+    ///
+    /// [`shortened_name`]: crate::template::validate_v2023_09::service::shortened_name
+    pub(crate) fn shown_name(&self) -> std::borrow::Cow<'a, str> {
+        match self {
+            Self::Step(step) => std::borrow::Cow::Borrowed(&step.name),
+            Self::Service { template, .. } => std::borrow::Cow::Owned(
+                crate::template::validate_v2023_09::service::shortened_name(&template.name),
+            ),
+        }
+    }
+
     /// Step or Service.
     pub(crate) fn kind(self) -> RequesterKind {
         match self {
@@ -1625,13 +1638,10 @@ impl<'a> EntityState<'a> {
         symtab: SymbolTable,
         discarded_host_requirements: Vec<DiscardedHostRequirement>,
     ) -> Self {
+        let name = requester.shown_name();
         let label = match requester.attachment() {
-            None => format!("{} '{}'", requester.kind().noun(), requester.name()),
-            Some(doc) => format!(
-                "Service '{}' ({})",
-                requester.name(),
-                sub.attachment_document(doc)
-            ),
+            None => format!("{} '{name}'", requester.kind().noun()),
+            Some(doc) => format!("Service '{name}' ({})", sub.attachment_document(doc)),
         };
         Self {
             index,
@@ -1791,7 +1801,7 @@ impl<'a> EntityState<'a> {
         };
         Some(Supplied {
             noun: self.requester.kind().noun(),
-            entity: self.requester.name(),
+            entity: self.requester.shown_name(),
             params,
             symtab: &self.symtab,
             entry_path: entry.path.clone(),
@@ -1925,7 +1935,7 @@ pub(crate) fn step4_environment_set(
                             &path_field(&e.path, "enableIf"),
                             always_entry_disabled_message(
                                 state.requester.kind(),
-                                state.requester.name(),
+                                &state.requester.shown_name(),
                                 &de.label,
                             ),
                         );
@@ -2024,7 +2034,7 @@ pub(crate) fn step5_effective_values<'a>(
         report_missing_parameters(
             &state.path,
             kind.noun(),
-            state.requester.name(),
+            &state.requester.shown_name(),
             &list,
             why,
             staged.at(Stage::Step5, state.index, first.unwrap_or(NO_SINGLE_INDEX)),

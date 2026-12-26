@@ -305,8 +305,12 @@ pub(crate) fn validate_wrap_actions_job_template(
         let path = path_index(&path_field(&[], "jobEnvironments"), k);
         let entrants = KnownEntrants {
             task: first_known(|t| &t.steps, k).map(|s| format!("Step '{}'", jt.steps[s].name)),
-            service: first_known(|t| &t.services, k)
-                .map(|s| format!("Service '{}'", jt.services()[s].name)),
+            service: first_known(|t| &t.services, k).map(|s| {
+                format!(
+                    "Service '{}'",
+                    super::service::shortened_name(&jt.services()[s].name)
+                )
+            }),
         };
         check_env(env, &path, entrants, gating, errors);
     }
@@ -573,7 +577,10 @@ fn report_layers<'s>(
             ([_], _) => "its Sessions".to_string(),
             (_, RequesterKind::Step) => format!("the Sessions of {}", steps_phrase(names)),
             (_, RequesterKind::Service) => {
-                let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+                let quoted: Vec<String> = names
+                    .iter()
+                    .map(|n| format!("'{}'", super::service::shortened_name(n)))
+                    .collect();
                 format!(
                     "the Sessions of Services {}",
                     name_list(&quoted.iter().map(String::as_str).collect::<Vec<_>>())

@@ -16,8 +16,10 @@
 //! are the pairs whose agreement depends on more than one field: a failing
 //! `let` beside each numeric field, a rule beside a later field or Service,
 //! a Service with a check failure attached and used or unused, each pair of
-//! aborts, an Environment's own `enableIf` evaluated for the Job, and a
-//! wrapper the Sessions of a used Service would enter.
+//! aborts, an Environment's own `enableIf` evaluated for the Job, a
+//! wrapper the Sessions of a used Service would enter, and a `ports` list
+//! or a `services` list edited after decoding to one template validation
+//! rejects, which job creation must reject too.
 
 use openjd_model::{
     check_environment_templates, create_job, decode_environment_template, decode_job_template,
@@ -74,7 +76,17 @@ struct Case {
     /// Task-Session hooks, which the Sessions of a used Service must not
     /// enter (§4.3 WRAP_ACTIONS constraint 6).
     wrapper: usize,
+    /// A `ports` or `services` list edited after decoding ([`EDITS`]).
+    edit: usize,
 }
+
+/// The edits of a decoded template, which template validation would
+/// reject (Template Schemas §9 item 6, §9.8, §1.1 item 8 constraint 3):
+/// none; `R`'s `ports` emptied; a port with no number appended to `R`'s,
+/// named like its first; the requirement's (when `R` is attached and used)
+/// emptied; a copy of its first port appended to it; and a copy of `R`
+/// appended to its `services`.
+const EDITS: usize = 6;
 
 fn ports() -> Vec<String> {
     vec![
@@ -147,7 +159,7 @@ fn entries() -> Vec<String> {
 }
 
 /// The number of values of each dimension, in [`Case`] field order.
-fn sizes() -> [usize; 14] {
+fn sizes() -> [usize; 15] {
     [
         3,
         2,
@@ -163,6 +175,7 @@ fn sizes() -> [usize; 14] {
         2,
         2,
         2,
+        EDITS,
     ]
 }
 
@@ -181,7 +194,8 @@ fn set(case: &mut Case, dim: usize, v: usize) {
         10 => case.step_hr = v,
         11 => case.unmatched = v,
         12 => case.lone_env = v,
-        _ => case.wrapper = v,
+        13 => case.wrapper = v,
+        _ => case.edit = v,
     }
 }
 
@@ -220,6 +234,7 @@ fn cases() -> Vec<Case> {
     const UNMATCHED: usize = 11;
     const LONE_ENV: usize = 12;
     const WRAPPER: usize = 13;
+    const EDIT: usize = 14;
     [
         // Each numeric field's values, where the Service is.
         &[PLACE, ENVS, PORT, HC][..],
@@ -239,6 +254,10 @@ fn cases() -> Vec<Case> {
         // A used Service with or without a check failure, beside a wrapper
         // its Sessions would enter.
         &[PLACE, WRAPPER, TIMEOUT, PORT, ENVS],
+        // An edited `ports` list beside each numeric field, a failing
+        // field, a second Service and a failure to match.
+        &[PLACE, EDIT, PORT, HC],
+        &[PLACE, EDIT, ENVS, LET, BODY, UNMATCHED],
     ]
     .iter()
     .flat_map(|dims| product(dims))
@@ -356,9 +375,58 @@ fn submission(case: &Case) -> (String, Vec<String>) {
     (jt, atts)
 }
 
-/// What each function gives for `case`, or `None` when a document does not
-/// decode (template validation rejects it, so neither function sees it).
-fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>)> {
+/// Apply `case`'s edit ([`EDITS`]) to the decoded `jt` and `ets`, and
+/// whether it made a change (a requirement's edit needs a requirement).
+fn edit_ports(
+    case: &Case,
+    jt: &mut openjd_model::template::JobTemplate,
+    ets: &mut [openjd_model::template::EnvironmentTemplate],
+) -> bool {
+    let services = match ets.last_mut().and_then(|et| et.services.as_mut()) {
+        Some(services) => services,
+        None => jt.services.as_mut().expect("R is the Job Template's"),
+    };
+    if case.edit == 5 {
+        let repeat = services[0].clone();
+        services.push(repeat);
+        return true;
+    }
+    let r = &mut services[0];
+    match case.edit {
+        1 => r.ports.clear(),
+        2 => {
+            let mut repeat = r.ports[0].clone();
+            repeat.port = None;
+            r.ports.push(repeat);
+        }
+        3 | 4 => {
+            let Some(req) = jt
+                .external_services
+                .as_mut()
+                .and_then(|reqs| reqs.iter_mut().find(|req| req.name == "R"))
+            else {
+                return false;
+            };
+            if case.edit == 3 {
+                req.ports.clear();
+            } else {
+                let repeat = req.ports[0].clone();
+                req.ports.push(repeat);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The results of `check_environment_templates` and of job creation, and
+/// whether the case's edit made a change.
+type Outcome = (Result<(), String>, Result<(), String>, bool);
+
+/// What each function gives for `case`, and whether its `ports` edit made a
+/// change; or `None` when a document does not decode (template validation
+/// rejects it, so neither function sees it).
+fn run(case: &Case, dir: &str) -> Option<Outcome> {
     let (jt, atts) = submission(case);
     let yaml = |s: &str| -> serde_json::Value { serde_saphyr::from_str(s).unwrap() };
     let jt = decode_job_template(yaml(&jt), Some(EXTS), &CallerLimits::default()).ok()?;
@@ -366,6 +434,8 @@ fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>
         .iter()
         .map(|a| decode_environment_template(yaml(a), Some(EXTS), &CallerLimits::default()).ok())
         .collect::<Option<Vec<_>>>()?;
+    let (mut jt, mut ets) = (jt, ets);
+    let edited = edit_ports(case, &mut jt, &mut ets);
     let attached: Vec<AttachedEnvironmentTemplate<'_>> = ets.iter().map(Into::into).collect();
     let ctx = jt.default_validation_context();
     let checked = check_environment_templates(&jt, &attached, &ctx)
@@ -383,7 +453,7 @@ fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    Some((checked, created))
+    Some((checked, created, edited))
 }
 
 #[test]
@@ -394,15 +464,18 @@ fn check_and_create_agree_on_generated_service_submissions() {
     let mut decoded = 0;
     let mut disagree = Vec::new();
     for case in &cases {
-        let Some((checked, created)) = run(case, &dir) else {
+        let Some((checked, created, edited)) = run(case, &dir) else {
             continue;
         };
         decoded += 1;
-        let wrong = if reads_param(case) {
-            checked.is_err() && created.is_ok()
-        } else {
-            checked != created
-        };
+        // An edited `ports` list is one template validation rejects, so job
+        // creation must too.
+        let wrong = (edited && created.is_ok())
+            || if reads_param(case) {
+                checked.is_err() && created.is_ok()
+            } else {
+                checked != created
+            };
         if wrong && disagree.len() < 5 {
             disagree.push(format!(
                 "{case:?}\ncheck:  {checked:?}\ncreate: {created:?}"

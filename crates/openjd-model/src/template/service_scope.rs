@@ -74,6 +74,7 @@ use super::environment_template::EnvironmentTemplate;
 use super::job_template::JobTemplate;
 use super::service::{Service, ServiceRequirement};
 use super::step::{listed_service_names, listed_step_names, StepDependency, StepTemplate};
+use super::validate_v2023_09::service::shortened_name;
 use crate::format_string::FormatString;
 use crate::template::validate_v2023_09::format_strings::KnownEnableIfs;
 
@@ -657,7 +658,7 @@ pub(crate) fn compute_service_scopes_with(
     }
     let mut service_index: HashMap<&str, usize> = HashMap::new();
     for svc in services {
-        let i = graph.node(format!("Service {}", svc.name));
+        let i = graph.node(format!("Service {}", shortened_name(&svc.name)));
         service_index.entry(svc.name.as_str()).or_insert(i);
     }
     let deps_of = |i: usize| {
@@ -947,7 +948,7 @@ pub(crate) fn environment_template_service_cycle_with(
     let mut graph = DependencyGraph::default();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for svc in services {
-        let i = graph.node(format!("Service {}", svc.name));
+        let i = graph.node(format!("Service {}", shortened_name(&svc.name)));
         index.entry(svc.name.as_str()).or_insert(i);
     }
     for (i, svc) in services.iter().enumerate() {

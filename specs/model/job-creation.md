@@ -1710,7 +1710,8 @@ them, and it may report fewer, name fewer Steps, or miss a check job creation ma
 Service's fields the two are compared over generated submissions by
 `tests/integration/test_service_check_create_agreement.rs`: the same result where every field
 reads only `Job.EnvNames`, and no rejection by the check of what job creation accepts where a
-field reads a Job Parameter.
+field reads a Job Parameter. Its submissions include a `ports` or `services` list edited after
+decoding to one template validation rejects, which job creation must reject too.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
@@ -1843,10 +1844,23 @@ has no Step Environments. Before the Job is created its entries' known `enableIf
 a template-validation error, Template Schemas §1.1 item 8 constraint 3 and §1.2 item 6
 constraint 3) is an error at `services[k]`, or `<document> -> services[k]` in an attachment,
 "duplicate service name: 'X'", whatever it declares (`services::report_duplicate_service_names`).
+Such a template has no cap on its lists, so of each document's `services` the first ten repeats
+are reported and the rest counted in one error at that list (`and 19989 more duplicate Service
+names.`, with `CappedReports`).
 The Job Template's are filed with the Environments' definitions and an attachment's with its
 other check failures; `check_environment_templates` reports them the same way. Every reference
 reaches the first, so a repeat in the Job Template has an empty scope, and it is not also
 reported as unused. A Service named like one of another document is not a repeat (§1.2.2 item 3).
+
+**An empty or repeating `ports` list.** A Service's or an `externalServices` entry's `ports` that
+is empty, or that names a port twice (also template-validation errors, Template Schemas §9 item 6,
+§9.8), is an error at the list (`must not be empty.`) or at the repeat (`duplicate port name
+'p'.`), with template validation's message (`service::EMPTY_PORTS_MESSAGE`,
+`service::repeated_port_names`, `service::duplicate_port_name`), reported and filed beside the
+names below by `services::report_invalid_service_names`, from both functions. They are bounded as
+the names are: of a document's `services`, and of the `externalServices`, the first ten empty lists
+and the first ten repeats among all of its entries' ports are reported, and the rest counted at
+that list (`and 990 more empty ports lists.`, `and 19989 more duplicate port names.`).
 
 **A name that breaks the `<Identifier>` rule.** A Service, port or `externalServices` entry whose
 name is not an `<Identifier>` within the identifier length limit, or is `File` (also a

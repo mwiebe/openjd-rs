@@ -28,6 +28,7 @@ use crate::error::{
 use crate::job;
 use crate::template::validate_v2023_09::env_params::RequesterKind;
 use crate::template::validate_v2023_09::helpers::capped_name_list;
+use crate::template::validate_v2023_09::service::shortened_name;
 use crate::template::EnvironmentActivation;
 use crate::types::ModelExtension;
 
@@ -949,7 +950,11 @@ pub(super) fn in_document(err: ModelError, doc: &[PathElement]) -> ModelError {
 /// Environments' definitions (`Validation`, position 0) and an
 /// attachment's with its other check failures (`Validation`, `1 + doc`). A
 /// Service named like another document's is not a repeat: it is known by
-/// (document, name) (§1.2.2 item 3).
+/// (document, name) (§1.2.2 item 3). Such a template has no cap on its
+/// lists, so the repeats are bounded per document's `services`, as
+/// [`report_invalid_service_names`] bounds its errors (Q14): the first ten
+/// are reported and the rest counted in one error at the list (`and 19989
+/// more duplicate Service names.`).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 pub(super) fn report_duplicate_service_names(
@@ -959,20 +964,21 @@ pub(super) fn report_duplicate_service_names(
     let report = |services: &[crate::template::Service],
                   list_path: Vec<PathElement>,
                   errors: &mut ValidationErrors| {
+        let mut repeats = crate::template::validate_v2023_09::service::CappedReports::default();
         for (k, repeat) in
             crate::template::validate_v2023_09::service::repeated_service_names(services)
                 .into_iter()
                 .enumerate()
         {
             if repeat {
-                errors.add(
-                    &path_index(&list_path, k),
+                repeats.add(errors, &path_index(&list_path, k), || {
                     crate::template::validate_v2023_09::service::duplicate_service_name(
                         &services[k].name,
-                    ),
-                );
+                    )
+                });
             }
         }
+        repeats.finish(errors, &list_path, "duplicate Service names");
     };
     report(
         sub.job_template.services(),
@@ -990,12 +996,15 @@ pub(super) fn report_duplicate_service_names(
 
 /// Template Schemas §9.2, §9.3 item 1 and §9.8: each name of a Service, a
 /// port or an `externalServices` entry is an `<Identifier>` within the
-/// identifier length limit, and not `File`. Template validation rejects
-/// one that is not; a template edited after it was decoded can still have
-/// one, and job creation and [`check_environment_templates`] then report
-/// it, at the name's path and with template validation's message
-/// ([`validate_service_identifier`]). Such a name can make
-/// `Service.<name>.<port>.*` keys nest (a port `p.port` beside `p`, a
+/// identifier length limit, and not `File`; and (§9 item 6, §9.8) each
+/// `ports` list of a Service or an entry is not empty and names no port
+/// twice. Template validation rejects a name or a list that breaks these;
+/// a template edited after it was decoded can still have one, and job
+/// creation and [`check_environment_templates`] then report it, at its
+/// path and with template validation's message
+/// ([`validate_service_identifier`], [`EMPTY_PORTS_MESSAGE`],
+/// [`repeated_port_names`] and [`duplicate_port_name`]). Such a name can
+/// make `Service.<name>.<port>.*` keys nest (a port `p.port` beside `p`, a
 /// Service `File` beside its own `Service.File.*` files), and the check
 /// tables are seeded so that a key that conflicts is dropped
 /// ([`seed_unresolved_service_symbols`](crate::job::service_symbols::seed_unresolved_service_symbols)),
@@ -1010,12 +1019,21 @@ pub(super) fn report_duplicate_service_names(
 /// errors of the first ten entries with an invalid name are reported and
 /// the rest counted in one error at that list (`and 5 more invalid Service
 /// names.`, `invalid requirement names`), and so are those of the ports of
-/// all of its entries together (`and 19990 more invalid port names.`).
+/// all of its entries together (`and 19990 more invalid port names.`), the
+/// empty `ports` lists of its entries (`and 5 more empty ports lists.`),
+/// and the repeated port names of its entries (`and 19990 more duplicate
+/// port names.`).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`validate_service_identifier`]: crate::template::validate_v2023_09::service::validate_service_identifier
+/// [`EMPTY_PORTS_MESSAGE`]: crate::template::validate_v2023_09::service::EMPTY_PORTS_MESSAGE
+/// [`repeated_port_names`]: crate::template::validate_v2023_09::service::repeated_port_names
+/// [`duplicate_port_name`]: crate::template::validate_v2023_09::service::duplicate_port_name
 pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: &mut StagedErrors) {
-    use crate::template::validate_v2023_09::service::{validate_service_identifier, CappedReports};
+    use crate::template::validate_v2023_09::service::{
+        duplicate_port_name, repeated_port_names, validate_service_identifier, CappedReports,
+        EMPTY_PORTS_MESSAGE,
+    };
     use crate::template::validate_v2023_09::EffectiveLimits;
     /// The errors of `name`, of the entry at `entry_path`.
     fn name_errors(
@@ -1027,21 +1045,48 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
         validate_service_identifier(name, &path_field(entry_path, "name"), limits, &mut found);
         found
     }
-    /// The port names `names` of the `ports` at `ports_path`, counted
-    /// in `invalid`, which every `ports` list of one list of Services or
-    /// requirements shares.
+    /// The counts of one list of Services or requirements, which every
+    /// `ports` list of its entries shares.
+    #[derive(Default)]
+    struct PortCounts {
+        invalid: CappedReports,
+        empty: CappedReports,
+        repeated: CappedReports,
+    }
+    impl PortCounts {
+        /// `and N more ...` at `list_path` for each kind counted.
+        fn finish(self, errors: &mut ValidationErrors, list_path: &[PathElement]) {
+            self.invalid.finish(errors, list_path, "invalid port names");
+            self.empty.finish(errors, list_path, "empty ports lists");
+            self.repeated
+                .finish(errors, list_path, "duplicate port names");
+        }
+    }
+    /// The `ports` at `ports_path`, whose port names are `names`, in the
+    /// order template validation reports them: the list if it is empty,
+    /// then each port's repeat and its name.
     fn report_ports<'n>(
-        names: impl Iterator<Item = &'n str>,
+        names: impl Iterator<Item = &'n str> + Clone,
         ports_path: Vec<PathElement>,
         limits: &EffectiveLimits,
-        invalid: &mut CappedReports,
+        counts: &mut PortCounts,
         errors: &mut ValidationErrors,
     ) {
-        for (j, name) in names.enumerate() {
-            invalid.add_entry(
-                errors,
-                name_errors(name, &path_index(&ports_path, j), limits),
-            );
+        if names.clone().next().is_none() {
+            counts
+                .empty
+                .add(errors, &ports_path, || EMPTY_PORTS_MESSAGE.to_string());
+        }
+        for ((j, name), repeat) in names.clone().enumerate().zip(repeated_port_names(names)) {
+            let port_path = path_index(&ports_path, j);
+            if repeat {
+                counts
+                    .repeated
+                    .add(errors, &port_path, || duplicate_port_name(name));
+            }
+            counts
+                .invalid
+                .add_entry(errors, name_errors(name, &port_path, limits));
         }
     }
     let report = |services: &[crate::template::Service],
@@ -1049,7 +1094,7 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
                   limits: &EffectiveLimits,
                   errors: &mut ValidationErrors| {
         let mut invalid = CappedReports::default();
-        let mut invalid_ports = CappedReports::default();
+        let mut ports = PortCounts::default();
         for (k, svc) in services.iter().enumerate() {
             let svc_path = path_index(&list_path, k);
             invalid.add_entry(errors, name_errors(&svc.name, &svc_path, limits));
@@ -1057,12 +1102,12 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
                 svc.ports.iter().map(|p| p.name.as_str()),
                 path_field(&svc_path, "ports"),
                 limits,
-                &mut invalid_ports,
+                &mut ports,
                 errors,
             );
         }
         invalid.finish(errors, &list_path, "invalid Service names");
-        invalid_ports.finish(errors, &list_path, "invalid port names");
+        ports.finish(errors, &list_path);
     };
     let errors = staged.at(Stage::Validation, 0, 0);
     report(
@@ -1073,7 +1118,7 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
     );
     let list_path = path_field(&sub.job_path, "externalServices");
     let mut invalid = CappedReports::default();
-    let mut invalid_ports = CappedReports::default();
+    let mut ports = PortCounts::default();
     for (i, req) in sub.job_template.external_services().iter().enumerate() {
         let req_path = path_index(&list_path, i);
         invalid.add_entry(errors, name_errors(&req.name, &req_path, &sub.limits));
@@ -1081,12 +1126,12 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
             req.ports.iter().map(|p| p.name.as_str()),
             path_field(&req_path, "ports"),
             &sub.limits,
-            &mut invalid_ports,
+            &mut ports,
             errors,
         );
     }
     invalid.finish(errors, &list_path, "invalid requirement names");
-    invalid_ports.finish(errors, &list_path, "invalid port names");
+    ports.finish(errors, &list_path);
     for (doc, att) in sub.attached.iter().enumerate() {
         let limits = EffectiveLimits::from_context(&super::attachment_context(att, sub.ctx));
         report(
@@ -1096,6 +1141,18 @@ pub(super) fn report_invalid_service_names(sub: &super::Submission<'_>, staged: 
             staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc),
         );
     }
+}
+
+/// The port names `names` of a provider, as a requirement-matching
+/// message lists them: each shortened ([`shortened_name`]), at most
+/// [`MAX_LISTED_NAMES`](crate::template::validate_v2023_09::helpers::MAX_LISTED_NAMES)
+/// of them and then a count
+/// ([`capped_name_list`](crate::template::validate_v2023_09::helpers::capped_name_list)),
+/// since the message is repeated for each missing port.
+fn shortened_port_list<'n>(names: impl Iterator<Item = &'n str>, total: usize) -> String {
+    use crate::template::validate_v2023_09::helpers::MAX_LISTED_NAMES;
+    let shortened: Vec<String> = names.take(MAX_LISTED_NAMES).map(shortened_name).collect();
+    capped_name_list(shortened.iter().map(String::as_str), total)
 }
 
 /// The RFC 0009 requirement matching against the combined Job (Template
@@ -1151,7 +1208,7 @@ pub(crate) fn check_services(
                             .map(|d| document_name(attached, Some(d)))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        req.name
+                        shortened_name(&req.name)
                     )
                 };
                 errors.add(
@@ -1159,7 +1216,7 @@ pub(crate) fn check_services(
                     format!(
                         "required Service '{}' is not provided: {where_} (Template Schemas \
                          §1.2.2 item 2).",
-                        req.name
+                        shortened_name(&req.name)
                     ),
                 );
             }
@@ -1171,10 +1228,10 @@ pub(crate) fn check_services(
                             format!(
                                 "required Service '{}' is provided by {}, which is missing port \
                                  '{}'; its ports: {} (Template Schemas §1.2.2 item 2).",
-                                req.name,
+                                shortened_name(&req.name),
                                 document_name(attached, Some(*doc)),
-                                port.name,
-                                svc.port_names().collect::<Vec<_>>().join(", ")
+                                shortened_name(&port.name),
+                                shortened_port_list(svc.port_names(), svc.ports.len())
                             ),
                         ),
                         Some(p) if p.protocol != port.protocol => errors.add(
@@ -1183,9 +1240,9 @@ pub(crate) fn check_services(
                                 "required Service '{}' is provided by {}, whose port '{}' has \
                                  protocol {} but the requirement declares {} (Template Schemas \
                                  §1.2.2 item 2).",
-                                req.name,
+                                shortened_name(&req.name),
                                 document_name(attached, Some(*doc)),
-                                port.name,
+                                shortened_name(&port.name),
                                 p.protocol,
                                 port.protocol
                             ),
@@ -1213,7 +1270,7 @@ pub(crate) fn check_services(
                         "required Service '{}' is ambiguous: {} attached Environment Templates \
                          define a Service with that name ({}); a requirement must match exactly \
                          one (Template Schemas §1.2.2 item 2).",
-                        req.name,
+                        shortened_name(&req.name),
                         many.len(),
                         providers.join(", ")
                     ),
@@ -1362,12 +1419,19 @@ pub(super) fn certain_graph(
                 template,
                 attachment: None,
                 ..
-            } => format!("Service {}", template.name),
+            } => format!(
+                "Service {}",
+                crate::template::validate_v2023_09::service::shortened_name(&template.name)
+            ),
             Requester::Service {
                 template,
                 attachment: Some(d),
                 ..
-            } => format!("Service {} ({})", template.name, sub.attachment_document(d)),
+            } => format!(
+                "Service {} ({})",
+                crate::template::validate_v2023_09::service::shortened_name(&template.name),
+                sub.attachment_document(d)
+            ),
         });
         if let Requester::Step(st) = state.requester {
             step_index.entry(st.name.as_str()).or_insert(i);

@@ -1706,8 +1706,16 @@ RFC 0009 removed it, and the decode error carries the hint `'runScope' is not a 
   number; a check entry that does not name a declared TCP port, undeclared or UDP) is reported
   at most ten times, and the rest are counted in one error on the list: `and N more duplicate
   port names.`, `and N more ports that reuse a port number.`, `and N more entries that do not
-  name a declared TCP port.` (`service::CappedReports`). A name these messages echo is
-  shortened to 64 characters and `...`.
+  name a declared TCP port.` (`service::CappedReports`). An empty list and a repeated name are
+  reported with `service::EMPTY_PORTS_MESSAGE` and `service::repeated_port_names` /
+  `duplicate_port_name`, which job creation reuses for a template edited after decoding.
+- **Echoed names:** a SERVICE message of template validation or job creation that quotes a
+  Service's, a port's or a requirement's name (the `Service 'X'` labels, `service: X` in a
+  dependency, the unused, duplicate, identifier, requirement-matching and port-reference
+  messages) shortens it to 64 characters and `...` (`service::shortened_name`). A template being
+  decoded or edited after decoding may give a name of any length, and one message can be repeated
+  for each entry that reaches the name. A list of port names in such a message is also capped
+  (`helpers::capped_name_list`). Step and Environment names are echoed whole.
 - **Reused validators:** `variables`
   (`validate_variables`, shared with `<Environment>`), `hostRequirements`
   (`validate_host_requirements_in_context`, shared with `<StepTemplate>`), every defined

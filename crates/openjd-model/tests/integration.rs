@@ -165,6 +165,8 @@ mod test_service_scope;
 mod test_service_scope_agreement;
 #[path = "integration/test_service_scope_rules.rs"]
 mod test_service_scope_rules;
+#[path = "integration/test_service_shortened_names.rs"]
+mod test_service_shortened_names;
 #[path = "integration/test_service_symbol_conflicts.rs"]
 mod test_service_symbol_conflicts;
 #[path = "integration/test_simple_action_let.rs"]

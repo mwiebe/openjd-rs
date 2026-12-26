@@ -333,6 +333,8 @@ fn reason(
     let port = parts.next();
     let value = parts.next();
     let known = doc.known(svc)?;
+    // The names as the messages echo them (`shortened_name`).
+    let shown_svc = super::service::shortened_name(svc);
 
     // Rule 2: job-creation fields never see Service.*.
     if let Site::JobCreation(field) = site {
@@ -345,7 +347,10 @@ fn reason(
     // Rule 3: a declared or required Service the Step, Service, or
     // Environment does not list in its dependencies.
     let missing = |who: String, where_: String| {
-        format!("{who} references {name}{where_} but does not list service: {svc} in dependencies.")
+        format!(
+            "{who} references {name}{where_} but does not list service: {shown_svc} in \
+             dependencies."
+        )
     };
     match site {
         Site::Task { step } if !lists_service(step.dependencies.as_deref(), svc) => {
@@ -375,7 +380,10 @@ fn reason(
             if service.name != svc && !lists_service(service.dependencies.as_deref(), svc) =>
         {
             return Some(Refinement::Rewrite(missing(
-                format!("Service '{}'", service.name),
+                format!(
+                    "Service '{}'",
+                    super::service::shortened_name(&service.name)
+                ),
                 String::new(),
             )));
         }
@@ -395,10 +403,22 @@ fn reason(
         let declared = if declared_ports.is_empty() {
             "it declares no ports".to_string()
         } else {
-            format!("declared ports: {}", declared_ports.join(", "))
+            let shortened: Vec<String> = declared_ports
+                .iter()
+                .take(super::helpers::MAX_LISTED_NAMES)
+                .map(|n| super::service::shortened_name(n))
+                .collect();
+            format!(
+                "declared ports: {}",
+                super::helpers::capped_name_list(
+                    shortened.iter().map(String::as_str),
+                    declared_ports.len()
+                )
+            )
         };
+        let shown_port = super::service::shortened_name(port);
         return Some(Refinement::Rewrite(format!(
-            "{what} '{svc}' has no port '{port}'; {declared}."
+            "{what} '{shown_svc}' has no port '{shown_port}'; {declared}."
         )));
     }
 
@@ -407,7 +427,7 @@ fn reason(
             // Rule 5: a required Service's bindAddress is never in scope.
             Known::Required { .. } => {
                 return Some(Refinement::Rewrite(format!(
-                    "bindAddress of required Service '{svc}' is not available; use connectAddress \
+                    "bindAddress of required Service '{shown_svc}' is not available; use connectAddress \
                      to reach it."
                 )));
             }
@@ -416,8 +436,10 @@ fn reason(
                 let within = matches!(site, Site::Service { service } if service.name == svc);
                 if !within {
                     return Some(Refinement::Rewrite(format!(
-                        "Service.{svc}.{port}.bindAddress is available only within the Service \
-                         '{svc}' itself; use connectAddress to reach it from elsewhere."
+                        "Service.{shown_svc}.{}.bindAddress is available only within the \
+                         Service '{shown_svc}' itself; use connectAddress to reach it from \
+                         elsewhere.",
+                        super::service::shortened_name(port)
                     )));
                 }
             }

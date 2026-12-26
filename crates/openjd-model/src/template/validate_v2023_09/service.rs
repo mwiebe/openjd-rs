@@ -540,6 +540,9 @@ pub(super) fn malformed_service_owned_dependency(dep: &StepDependency) -> String
 pub(super) fn duplicate_dependency(dep: &StepDependency) -> String {
     match dep.target() {
         Some(DependencyTarget::Step(name, _)) => format!("duplicate dependency '{name}'."),
+        Some(DependencyTarget::Service(name)) => {
+            format!("duplicate dependency 'service: {}'.", shortened_name(name))
+        }
         _ => format!("duplicate dependency '{}'.", dep.describe()),
     }
 }
@@ -555,6 +558,7 @@ fn unknown_service_dependency<'a>(
     step_names: impl IntoIterator<Item = &'a str>,
 ) -> String {
     let hint = dependency_kind_hint(DependencyTarget::Service(name), step_names);
+    let name = shortened_name(name);
     if hint == "." {
         format!("dependency 'service: {name}' not found: {where_}.")
     } else {
@@ -704,7 +708,9 @@ fn validate_job_template_dependencies(
 /// entry in whose scope no Step falls, naming the inline Services that list
 /// it when that is why (they are unused too).
 fn unused_external_service_message(name: &str, listers: &[&str]) -> String {
-    match listers {
+    let name = shortened_name(name);
+    let listers: Vec<String> = listers.iter().map(|s| shortened_name(s)).collect();
+    match listers.as_slice() {
         [] => format!(
             "external Service '{name}' is unused: no Step, Service, or Job Environment lists it."
         ),
@@ -748,7 +754,7 @@ pub(super) fn unknown_step_dependency<'a>(
 /// they are unused too (a Service listed only by unused Services is
 /// unused); otherwise nothing lists it at all.
 fn unused_service_message(computed: &ComputedServiceScope) -> String {
-    let name = &computed.name;
+    let name = shortened_name(&computed.name);
     // Listed by Job Environments that no Step's Sessions enter (rule 3: an
     // `ON_REQUEST` Environment no Step requests, or one every Step's
     // `enableIf` excludes).
@@ -772,7 +778,7 @@ fn unused_service_message(computed: &ComputedServiceScope) -> String {
             let svcs: Vec<String> = computed
                 .dependent_services
                 .iter()
-                .map(|s| format!("'{s}'"))
+                .map(|s| format!("'{}'", shortened_name(s)))
                 .collect();
             why.push_str(&format!(
                 ", and no Step is in the scope of Service{} {}",
@@ -782,7 +788,12 @@ fn unused_service_message(computed: &ComputedServiceScope) -> String {
         }
         return format!("Service '{name}' is unused: no Step is in its scope ({why}).");
     }
-    match computed.dependent_services.as_slice() {
+    let dependents: Vec<String> = computed
+        .dependent_services
+        .iter()
+        .map(|s| shortened_name(s))
+        .collect();
+    match dependents.as_slice() {
         [] => format!("Service '{name}' is unused: no Step, Service, or Job Environment lists it."),
         [only] => format!(
             "Service '{name}' is unused: no Step is in its scope (Service '{only}' lists it, but \
@@ -1095,7 +1106,32 @@ pub(crate) fn repeated_service_names(services: &[Service]) -> Vec<bool> {
 /// it was decoded, at job creation (`report_duplicate_service_names` in
 /// `job/create_job/services.rs`).
 pub(crate) fn duplicate_service_name(name: &str) -> String {
-    format!("duplicate service name: '{name}'")
+    format!("duplicate service name: '{}'", shortened_name(name))
+}
+
+/// Template Schemas §9 item 6 and §9.8: the message for a Service's or a
+/// requirement's `ports` list that is empty, at the list, at template
+/// validation and, for a template edited after it was decoded, at job
+/// creation (`report_invalid_service_names` in
+/// `job/create_job/services.rs`).
+pub(crate) const EMPTY_PORTS_MESSAGE: &str = "must not be empty.";
+
+/// Template Schemas §9 item 6 and §9.8: for each port of one `ports` list,
+/// a Service's or a requirement's, whether an earlier port of the list has
+/// its name. The one implementation of the rule, read by template
+/// validation ([`validate_service`], [`validate_requirement_list`]) and,
+/// for a template edited after it was decoded, by job creation
+/// (`report_invalid_service_names` in `job/create_job/services.rs`).
+pub(crate) fn repeated_port_names<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<bool> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    names.into_iter().map(|name| !seen.insert(name)).collect()
+}
+
+/// The message for a port whose name an earlier port of the same list has
+/// ([`repeated_port_names`]; a TCP_CONNECT health check's `ports` too,
+/// §9.4 item 2), with the name shortened ([`shortened_name`]).
+pub(crate) fn duplicate_port_name(name: &str) -> String {
+    format!("duplicate port name '{}'.", shortened_name(name))
 }
 
 /// Validate an `externalServices` list (§1.1 item 9, §9.8): its size, the
@@ -1123,7 +1159,10 @@ fn validate_requirement_list(
         if !names.insert(req.name.as_str()) {
             errors.add(
                 &req_path,
-                format!("duplicate service requirement name: '{}'", req.name),
+                format!(
+                    "duplicate service requirement name: '{}'",
+                    shortened_name(&req.name)
+                ),
             );
         }
         let name_path = path_field(&req_path, "name");
@@ -1134,13 +1173,13 @@ fn validate_requirement_list(
                 format!(
                     "'{}' is also declared in services; a Service is either declared or \
                      required, not both.",
-                    req.name
+                    shortened_name(&req.name)
                 ),
             );
         }
         let ports_path = path_field(&req_path, "ports");
         if req.ports.is_empty() {
-            errors.add(&ports_path, "must not be empty.");
+            errors.add(&ports_path, EMPTY_PORTS_MESSAGE);
         }
         if req.ports.len() > MAX_PORTS {
             errors.add(
@@ -1148,14 +1187,12 @@ fn validate_requirement_list(
                 format!("must not contain more than {MAX_PORTS} elements."),
             );
         }
-        let mut port_names: HashSet<&str> = HashSet::new();
         let mut duplicate_names = CappedReports::default();
-        for (j, port) in req.ports.iter().enumerate() {
+        let repeats = repeated_port_names(req.ports.iter().map(|p| p.name.as_str()));
+        for ((j, port), repeat) in req.ports.iter().enumerate().zip(repeats) {
             let port_path = path_index(&ports_path, j);
-            if !port_names.insert(port.name.as_str()) {
-                duplicate_names.add(errors, &port_path, || {
-                    format!("duplicate port name '{}'.", shortened_name(&port.name))
-                });
+            if repeat {
+                duplicate_names.add(errors, &port_path, || duplicate_port_name(&port.name));
             }
             validate_service_identifier(
                 &port.name,
@@ -1193,7 +1230,7 @@ fn validate_service(
     // §9 item 6, §9.3 <ServicePort>
     let ports_path = path_field(path, "ports");
     if service.ports.is_empty() {
-        errors.add(&ports_path, "must not be empty.");
+        errors.add(&ports_path, EMPTY_PORTS_MESSAGE);
     }
     if service.ports.len() > MAX_PORTS {
         errors.add(
@@ -1204,17 +1241,15 @@ fn validate_service(
     // The list has no cap of its own here (an oversized one is reported
     // above), so each check makes one map lookup per port and reports at
     // most MAX_REPORTED_LIST_ERRORS of its kind (Q14).
-    let mut port_names: HashSet<&str> = HashSet::new();
     let mut duplicate_names = CappedReports::default();
+    let repeats = repeated_port_names(service.ports.iter().map(|p| p.name.as_str()));
     // §9 item 6.4: the first port of each (protocol, literal number).
     let mut numbers: HashMap<(ServicePortProtocol, i64), &str> = HashMap::new();
     let mut duplicate_numbers = CappedReports::default();
-    for (i, port) in service.ports.iter().enumerate() {
+    for ((i, port), repeat) in service.ports.iter().enumerate().zip(repeats) {
         let port_path = path_index(&ports_path, i);
-        if !port_names.insert(port.name.as_str()) {
-            duplicate_names.add(errors, &port_path, || {
-                format!("duplicate port name '{}'.", shortened_name(&port.name))
-            });
+        if repeat {
+            duplicate_names.add(errors, &port_path, || duplicate_port_name(&port.name));
         }
         validate_service_identifier(&port.name, &path_field(&port_path, "name"), limits, errors);
         if let Some(number) = &port.port {
@@ -1432,9 +1467,7 @@ fn check_declared_health_check(
                 let entry_path = path_index(&probed_path, i);
                 if !named.insert(name.as_str()) {
                     // The first entry of the name was checked.
-                    duplicates.add(errors, &entry_path, || {
-                        format!("duplicate port name '{}'.", shortened_name(name))
-                    });
+                    duplicates.add(errors, &entry_path, || duplicate_port_name(name));
                     continue;
                 }
                 match protocols.get(name.as_str()) {
@@ -1499,7 +1532,7 @@ pub(crate) struct CappedReports {
 impl CappedReports {
     /// Report `message()` at `path`, or count it once the cap is reached;
     /// `message` is built only when it is reported.
-    fn add(
+    pub(crate) fn add(
         &mut self,
         errors: &mut ValidationErrors,
         path: &[PathElement],
@@ -1540,11 +1573,16 @@ impl CappedReports {
     }
 }
 
-/// The longest port name, in characters, a `ports` message echoes.
+/// The longest Service, port or requirement name, in characters, that a
+/// `SERVICE` message echoes.
 const MAX_ECHOED_NAME_CHARS: usize = 64;
 
-/// `name` as a `ports` message echoes it: at most
-/// [`MAX_ECHOED_NAME_CHARS`] characters, then `...`.
+/// `name`, a Service's, a port's or a requirement's, as a `SERVICE` message
+/// of template validation or job creation echoes it: at most
+/// [`MAX_ECHOED_NAME_CHARS`] characters, then `...`. A template edited
+/// after it was decoded, or one being decoded, may give a name of any
+/// length, and a message may repeat it once for each entry that reaches
+/// it, so the whole name is never repeated (Q14).
 pub(crate) fn shortened_name(name: &str) -> String {
     match name.char_indices().nth(MAX_ECHOED_NAME_CHARS) {
         Some((end, _)) => format!("{}...", &name[..end]),
@@ -1591,7 +1629,10 @@ pub(crate) fn validate_service_identifier(
     errors: &mut ValidationErrors,
 ) {
     if !is_service_identifier(name) {
-        errors.add(path, format!("'{name}' is not a valid identifier."));
+        errors.add(
+            path,
+            format!("'{}' is not a valid identifier.", shortened_name(name)),
+        );
     }
     if name.chars().count() > limits.max_identifier_len {
         errors.add(

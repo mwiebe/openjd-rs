@@ -775,9 +775,12 @@ fn check_service_entries(
     errors: &mut ValidationErrors,
 ) {
     for (k, svc) in services.iter().enumerate() {
+        // The name only appears in messages, shortened as SERVICE messages
+        // echo a Service's name.
+        let shown = super::service::shortened_name(&svc.name);
         check_requester_entries(
             RequesterKind::Service,
-            &svc.name,
+            &shown,
             svc.dependencies.as_deref(),
             |j| known.service_entry(k, j),
             &path_field(&path_index(&path_field(&[], "services"), k), "dependencies"),
@@ -1288,7 +1291,7 @@ fn check_required_parameters_supplied(
         .map(|(i, step)| {
             (
                 path_index(&path_field(&[], "steps"), i),
-                step.name.as_str(),
+                std::borrow::Cow::Borrowed(step.name.as_str()),
                 step.dependencies.as_deref(),
                 RequesterKind::Step,
                 i,
@@ -1297,7 +1300,8 @@ fn check_required_parameters_supplied(
         .chain(services.iter().enumerate().map(|(k, svc)| {
             (
                 path_index(&path_field(&[], "services"), k),
-                svc.name.as_str(),
+                // Only messages read it: a Service's name as they echo it.
+                std::borrow::Cow::Owned(super::service::shortened_name(&svc.name)),
                 svc.dependencies.as_deref(),
                 RequesterKind::Service,
                 k,
@@ -1348,7 +1352,7 @@ fn check_required_parameters_supplied(
                 &entity_path,
                 missing_parameters_message(
                     kind.noun(),
-                    entity_name,
+                    &entity_name,
                     &missing,
                     job_envs.owner.every_environment(kind),
                     &disabled,

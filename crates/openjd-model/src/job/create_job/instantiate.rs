@@ -528,7 +528,10 @@ pub(super) fn instantiate_service<'s>(
                 ctx,
                 &super::host_requirements::Site::owner(
                     path,
-                    &format!("Service '{}'", svc.name),
+                    &format!(
+                        "Service '{}'",
+                        crate::template::validate_v2023_09::service::shortened_name(&svc.name)
+                    ),
                     error_root.0,
                     error_root.1,
                 ),

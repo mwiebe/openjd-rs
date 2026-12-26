@@ -1415,7 +1415,10 @@ fn known_service_requirements(
         ctx,
         &super::host_requirements::Site::owner(
             &crate::error::path_index(&path_field(&[], "services"), k),
-            &format!("Service '{}'", svc.name),
+            &format!(
+                "Service '{}'",
+                crate::template::validate_v2023_09::service::shortened_name(&svc.name)
+            ),
             model,
             prefix,
         ),

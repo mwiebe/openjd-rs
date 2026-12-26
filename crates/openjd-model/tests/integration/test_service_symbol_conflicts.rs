@@ -689,3 +689,143 @@ fn invalid_names_in_a_long_list_are_reported_ten_then_counted() {
     expected.push_str("EnvironmentTemplate[0] -> services:\n\tand 5 more invalid Service names.");
     assert_eq!(created, expected);
 }
+
+/// A `ports` list edited to one template validation rejects (Template
+/// Schemas §9 item 6, §9.8): a Job Template Service's emptied, a
+/// requirement's given its first port twice, and an attached Service's
+/// second port renamed like its first. Each is reported at its path with
+/// template validation's message, from both functions.
+#[test]
+fn job_creation_reports_an_empty_or_repeating_ports_list_at_its_path() {
+    let mut jt = job(&format!(
+        "{JT}services:\n{}externalServices:\n- name: R\n  ports: [{{name: main}}]\n\
+         steps:\n- name: A\n  dependencies: [{{service: S}}, {{service: R}}]\n  \
+         script: {{actions: {{onRun: {{command: run}}}}}}\n",
+        service("S", &["p"], &[])
+    ));
+    jt.services.as_mut().unwrap()[0].ports.clear();
+    let req = &mut jt.external_services.as_mut().unwrap()[0];
+    let first = req.ports[0].clone();
+    req.ports.push(first);
+    let mut provider = env(&format!(
+        "{ET}services:\n{}",
+        service("R", &["main", "aux"], &[])
+    ));
+    provider.services.as_mut().unwrap()[0].ports[1].name = "main".to_string();
+    assert_eq!(
+        creation_err(&jt, &[provider]),
+        "Model validation error: 3 validation errors for Submission\n\
+         JobTemplate -> services[0] -> ports:\n\tmust not be empty.\n\
+         JobTemplate -> externalServices[0] -> ports[1]:\n\tduplicate port name 'main'.\n\
+         EnvironmentTemplate[0] -> services[0] -> ports[1]:\n\tduplicate port name 'main'."
+    );
+}
+
+/// The errors of edited `ports` lists are bounded per list of Services or
+/// requirements, as their invalid names are: a Service with 20,000 ports
+/// named `p`, then 1,000 Services with no ports, each give ten errors and
+/// a count. The repeated name is shortened to 64 characters, as template
+/// validation shortens it.
+#[test]
+fn edited_ports_lists_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    let long = "p".repeat(100);
+    let ports = &mut jt.services.as_mut().unwrap()[0].ports;
+    ports[0].name = long.clone();
+    let port = ports[0].clone();
+    *ports = vec![port; 20_000];
+    let mut expected = String::from(
+        "Model validation error: 22 validation errors for JobTemplate\n\
+         services[0] -> ports[0] -> name:\n\texceeds 64 characters.\n",
+    );
+    let shortened = format!("{}...", "p".repeat(64));
+    // The first ten ports with a name error are 0 to 9, and the first ten
+    // repeats are 1 to 10.
+    for j in 1..=10 {
+        expected.push_str(&format!(
+            "services[0] -> ports[{j}]:\n\tduplicate port name '{shortened}'.\n"
+        ));
+        if j < 10 {
+            expected.push_str(&format!(
+                "services[0] -> ports[{j}] -> name:\n\texceeds 64 characters.\n"
+            ));
+        }
+    }
+    expected.push_str(
+        "services:\n\tand 19990 more invalid port names.\n\
+         services:\n\tand 19989 more duplicate port names.",
+    );
+    assert_eq!(creation_err(&jt, &[]), expected);
+
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    let template_service = jt.services.as_ref().unwrap()[0].clone();
+    jt.services = Some(
+        (0..1_000)
+            .map(|k| {
+                let mut s = template_service.clone();
+                s.name = format!("S{k}");
+                s.ports.clear();
+                s
+            })
+            .collect(),
+    );
+    let dep = jt.steps[0].dependencies.as_ref().unwrap()[0].clone();
+    jt.steps[0].dependencies = Some(
+        (0..1_000)
+            .map(|k| {
+                let mut d = dep.clone();
+                d.service = Some(format!("S{k}"));
+                d
+            })
+            .collect(),
+    );
+    let mut expected =
+        String::from("Model validation error: 11 validation errors for JobTemplate\n");
+    for k in 0..10 {
+        expected.push_str(&format!("services[{k}] -> ports:\n\tmust not be empty.\n"));
+    }
+    expected.push_str("services:\n\tand 990 more empty ports lists.");
+    assert_eq!(creation_err(&jt, &[]), expected);
+}
+
+/// A `services` list edited to repeat a name (Template Schemas §1.1 item 8
+/// constraint 3, §1.2 item 6 constraint 3) is bounded per list as the
+/// name errors are: 20,000 Services named `S` in the Job Template, and 15
+/// in an attachment, give ten repeats each and a count, from both
+/// functions.
+#[test]
+fn repeated_service_names_in_a_long_list_are_reported_ten_then_counted() {
+    let mut jt = job(&format!(
+        "{JT}services:\n{}{}",
+        service("S", &["p"], &[]),
+        step(&["S"])
+    ));
+    let svc = jt.services.as_ref().unwrap()[0].clone();
+    jt.services = Some(vec![svc.clone(); 20_000]);
+    let mut provider = env(&format!("{ET}services:\n{}", service("T", &["p"], &[])));
+    let other = provider.services.as_ref().unwrap()[0].clone();
+    provider.services = Some(vec![other; 15]);
+    let mut expected =
+        String::from("Model validation error: 22 validation errors for Submission\n");
+    for k in 1..=10 {
+        expected.push_str(&format!(
+            "JobTemplate -> services[{k}]:\n\tduplicate service name: 'S'\n"
+        ));
+    }
+    expected.push_str("JobTemplate -> services:\n\tand 19989 more duplicate Service names.\n");
+    for k in 1..=10 {
+        expected.push_str(&format!(
+            "EnvironmentTemplate[0] -> services[{k}]:\n\tduplicate service name: 'T'\n"
+        ));
+    }
+    expected.push_str("EnvironmentTemplate[0] -> services:\n\tand 4 more duplicate Service names.");
+    assert_eq!(creation_err(&jt, &[provider]), expected);
+}

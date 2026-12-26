@@ -195,7 +195,7 @@ pub(super) fn created_job<'a>(
                         format!(
                             "Service '{}' is unused: no Step is in its scope once every \
                              enableIf and exclusiveGroup is decided (Template Schemas §9.1 rule 4).",
-                            states[t].requester.name()
+                            crate::template::validate_v2023_09::service::shortened_name(states[t].requester.name())
                         ),
                     );
                 }

@@ -85,10 +85,11 @@ impl<'a> ServiceResolver<'a> {
 /// `Service X` for the Job Template's own, `Service X (<document>)` for an
 /// external one: how the graph's messages name a Service.
 pub(crate) fn service_label(svc: &job::Service) -> String {
+    let name = crate::template::validate_v2023_09::service::shortened_name(&svc.name);
     if svc.document == job::Document::JobTemplate {
-        format!("Service {}", svc.name)
+        format!("Service {name}")
     } else {
-        format!("Service {} ({})", svc.name, svc.document)
+        format!("Service {name} ({})", svc.document)
     }
 }
 
