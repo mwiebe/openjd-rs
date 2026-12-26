@@ -2467,3 +2467,210 @@ fn job_creation_reports_an_edited_daemon_port_name_at_its_path() {
         )
     );
 }
+
+/// A daemon `ports` list edited after decoding to be empty, or to repeat a
+/// name, breaks §4.6 constraint 3, and job creation and
+/// `check_environment_templates` reject it with template validation's
+/// messages, at the list or at the later entry: in a `stepEnvironments`
+/// entry, a `jobEnvironments` entry and an attached Environment Template.
+/// A repeated name that is also no identifier gets both errors, in pass
+/// 13's order.
+#[test]
+fn job_creation_rejects_an_edited_empty_or_repeating_daemon_ports_list() {
+    let daemon = format!("ports: [{{ name: main }}, {{ name: aux }}]\n{STDOUT_DAEMON}");
+    let indented = || {
+        daemon
+            .lines()
+            .map(|l| format!("  {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let step_ports = |jt: &mut openjd_model::template::JobTemplate| {
+        jt.steps[0].step_environments.as_mut().unwrap()[0]
+            .ports
+            .as_mut()
+            .unwrap()
+            .clone()
+    };
+    let set_step_ports =
+        |jt: &mut openjd_model::template::JobTemplate,
+         ports: Vec<openjd_model::template::EnvironmentDaemonPort>| {
+            jt.steps[0].step_environments.as_mut().unwrap()[0].ports = Some(ports);
+        };
+
+    // Empty, in a Step Environment.
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
+    set_step_ports(&mut jt, Vec::new());
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> ports:\n\tif provided, must not be empty."
+    );
+
+    // A repeated name, then one that is also no identifier.
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
+    let mut ports = step_ports(&mut jt);
+    ports[1].name = "main".to_string();
+    ports.push(ports[0].clone());
+    ports.push(ports[0].clone());
+    ports[2].name = "1x".to_string();
+    ports[3].name = "1x".to_string();
+    set_step_ports(&mut jt, ports);
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        "Model validation error: 4 validation errors for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> ports[1]:\n\tduplicate port name 'main'.\n\
+         steps[0] -> stepEnvironments[0] -> ports[2] -> name:\n\t'1x' is not a valid port name: \
+         it must match [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1).\n\
+         steps[0] -> stepEnvironments[0] -> ports[3]:\n\tduplicate port name '1x'.\n\
+         steps[0] -> stepEnvironments[0] -> ports[3] -> name:\n\t'1x' is not a valid port name: \
+         it must match [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
+    );
+
+    // An empty list in a Job Environment and a repeated name in an attached
+    // Environment Template.
+    let mut jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon).replacen(
+        "steps:\n",
+        &format!("jobEnvironments:\n- name: J\n{}\nsteps:\n", indented()),
+        1,
+    ));
+    jt.job_environments.as_mut().unwrap()[0].ports = Some(Vec::new());
+    let mut et = daemon_env_template("EXPR, ENV_DAEMON", "A", "[{ name: main }, { name: aux }]");
+    et.environment.as_mut().unwrap().ports.as_mut().unwrap()[1].name = "main".to_string();
+    assert_eq!(
+        edited_creation_err(&jt, &[et]),
+        "Model validation error: 2 validation errors for Submission\n\
+         JobTemplate -> jobEnvironments[0] -> ports:\n\tif provided, must not be empty.\n\
+         EnvironmentTemplate[0] -> environment -> ports[1]:\n\tduplicate port name 'main'."
+    );
+}
+
+/// The daemon `ports` lists of one document share one cap at job creation,
+/// as a list's Service ports do (Q14): the findings of the first ten
+/// entries or lists with one are reported, in written order across the
+/// `jobEnvironments` and every Step's `stepEnvironments`, and the rest are
+/// counted in one error at the Job Template. A list's own error (empty, or
+/// over 10) counts as one, as does each port with errors, however many it
+/// has. An attachment's cap is its own.
+#[test]
+fn job_creation_caps_the_edited_daemon_port_findings_of_each_document() {
+    let daemon = format!("ports: [{{ name: main }}]\n{STDOUT_DAEMON}");
+    let base = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", &daemon));
+    let env = base.steps[0].step_environments.as_ref().unwrap()[0].clone();
+    let port = env.ports.as_ref().unwrap()[0].clone();
+    let named = |names: &[&str]| -> Vec<openjd_model::template::EnvironmentDaemonPort> {
+        names
+            .iter()
+            .map(|n| {
+                let mut p = port.clone();
+                p.name = (*n).to_string();
+                p
+            })
+            .collect()
+    };
+    let with_ports = |name: &str, ports: Vec<openjd_model::template::EnvironmentDaemonPort>| {
+        let mut e = env.clone();
+        e.name = name.to_string();
+        e.ports = Some(ports);
+        e
+    };
+    let bad = |i: usize| format!("{i}x");
+    let bad_msg = |path: &str, i: usize| {
+        format!(
+            "{path} -> name:\n\t'{i}x' is not a valid port name: it must match \
+             [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
+        )
+    };
+
+    // A Job Environment with an empty list (1), a Step Environment of Step
+    // 0 with a name that is no identifier and the same name again (2 entries,
+    // 3 errors) and 6 more such names (6), then Step 1's with 11 ports (1,
+    // the 10th finding),
+    // then Step 2's with 3 bad names and an empty list in a fourth Step
+    // (counted: 4).
+    let mut jt = base.clone();
+    jt.job_environments = Some(vec![with_ports("J", Vec::new())]);
+    let mut first: Vec<String> = vec!["0x".to_string(), "0x".to_string()];
+    first.extend((1..=6).map(bad));
+    let first: Vec<&str> = first.iter().map(String::as_str).collect();
+    jt.steps[0].step_environments = Some(vec![with_ports("D0", named(&first))]);
+    let mut steps = vec![jt.steps[0].clone(); 4];
+    for (i, step) in steps.iter_mut().enumerate() {
+        step.name = format!("S{i}");
+    }
+    steps[1].step_environments = Some(vec![with_ports("D1", named(&["a"; 11]))]);
+    steps[2].step_environments = Some(vec![with_ports("D2", named(&["9x", "9x", "1y"]))]);
+    steps[3].step_environments = Some(vec![with_ports("D3", Vec::new())]);
+    jt.steps = steps;
+    let step0 = "steps[0] -> stepEnvironments[0] -> ports";
+    let mut expected = vec![
+        "jobEnvironments[0] -> ports:\n\tif provided, must not be empty.".to_string(),
+        bad_msg(&format!("{step0}[0]"), 0),
+        format!("{step0}[1]:\n\tduplicate port name '0x'."),
+        bad_msg(&format!("{step0}[1]"), 0),
+    ];
+    expected.extend((1..=6).map(|i| bad_msg(&format!("{step0}[{}]", i + 1), i)));
+    expected.push(
+        "steps[1] -> stepEnvironments[0] -> ports:\n\tmust not contain more than 10 elements."
+            .to_string(),
+    );
+    expected.push("JobTemplate: and 4 more invalid daemon ports or port lists.".to_string());
+    let err = edited_creation_err(&jt, &[]);
+    assert_eq!(
+        err,
+        format!(
+            "Model validation error: {} validation errors for JobTemplate\n{}",
+            expected.len(),
+            expected.join("\n")
+        )
+    );
+
+    // Many Steps, each with an empty list: the errors stay at eleven.
+    let mut jt = base.clone();
+    let mut step = jt.steps[0].clone();
+    step.step_environments = Some(vec![with_ports("D", Vec::new())]);
+    jt.steps = (0..5000)
+        .map(|i| {
+            let mut s = step.clone();
+            s.name = format!("S{i}");
+            s
+        })
+        .collect();
+    let err = edited_creation_err(&jt, &[]);
+    assert!(
+        err.starts_with("Model validation error: 11 validation errors for JobTemplate\n"),
+        "{}",
+        &err[..err.len().min(2000)]
+    );
+    assert!(
+        err.ends_with("\nJobTemplate: and 4990 more invalid daemon ports or port lists."),
+        "{}",
+        &err[err.len().saturating_sub(2000)..]
+    );
+
+    // An attachment's findings are not counted in the Job Template's cap,
+    // and each document's count is filed with that document's errors.
+    let mut jt = base.clone();
+    jt.steps = (0..11)
+        .map(|i| {
+            let mut s = step.clone();
+            s.name = format!("S{i}");
+            s
+        })
+        .collect();
+    let mut et = daemon_env_template("EXPR, ENV_DAEMON", "A", "[{ name: main }]");
+    et.environment.as_mut().unwrap().ports = Some(Vec::new());
+    let err = edited_creation_err(&jt, &[et]);
+    assert!(
+        err.starts_with("Model validation error: 12 validation errors for Submission\n"),
+        "{err}"
+    );
+    assert!(
+        err.ends_with(
+            "JobTemplate -> steps[9] -> stepEnvironments[0] -> ports:\n\tif provided, must not be \
+             empty.\nJobTemplate:\n\tand 1 more invalid daemon ports or port lists.\n\
+             EnvironmentTemplate[0] -> environment -> ports:\n\tif provided, must not be empty."
+        ),
+        "{err}"
+    );
+}
