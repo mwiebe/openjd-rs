@@ -2674,3 +2674,58 @@ fn job_creation_caps_the_edited_daemon_port_findings_of_each_document() {
         "{err}"
     );
 }
+
+/// The resolved-value rule a daemon shares with a Service
+/// (`check_resolved_stdout_failure_threshold`) is about a `STDOUT` health
+/// check only: a `COMMAND` or `TCP_CONNECT` health check whose
+/// `healthIntervalSeconds` resolves to `null` beside a `failureThreshold` is
+/// accepted by job creation and by `check_environment_templates`, for a
+/// Service and for a daemon alike.
+#[test]
+fn the_resolved_failure_threshold_rule_is_for_a_stdout_health_check_only() {
+    let interval = "\"{{ null if len(Job.EnvNames) > 0 else 5 }}\"";
+    for (hc_type, svc_probe, daemon_probe) in [
+        (
+            "COMMAND",
+            ", onHealthCheck: {command: probe}",
+            ", onDaemonHealthCheck: {command: probe}",
+        ),
+        ("TCP_CONNECT", "", ""),
+    ] {
+        let hc =
+            format!("{{type: {hc_type}, healthIntervalSeconds: {interval}, failureThreshold: 3}}");
+        let service = expect_job_ok(&format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, SERVICE]
+name: J
+jobEnvironments:
+- {{name: E, variables: {{K: v}}}}
+services:
+- name: S
+  ports: [{{name: main}}]
+  healthCheck: {hc}
+  script: {{actions: {{onRun: {{command: run}}{svc_probe}}}}}
+steps:
+- name: A
+  dependencies: [{{service: S}}]
+  script: {{actions: {{onRun: {{command: run}}}}}}
+"
+        ));
+        assert_eq!(edited_creation_result(&service, &[]), Ok(()), "{hc_type}");
+        let daemon = expect_job_ok(&format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, ENV_DAEMON]
+name: J
+jobEnvironments:
+- name: D
+  ports: [{{name: main}}]
+  healthCheck: {hc}
+  script: {{actions: {{onDaemonRun: {{command: d}}{daemon_probe}}}}}
+steps:
+- name: A
+  script: {{actions: {{onRun: {{command: run}}}}}}
+"
+        ));
+        assert_eq!(edited_creation_result(&daemon, &[]), Ok(()), "{hc_type}");
+    }
+}
