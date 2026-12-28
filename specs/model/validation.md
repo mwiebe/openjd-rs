@@ -1829,14 +1829,16 @@ Job Environment, Step Environment and Environment Template `environment`:
   `healthCheck` is required (`must be provided on an Environment whose script defines
   onDaemonRun; a daemon's health check has no default …` at `healthCheck`).
 - **Constraint 3.** `ports` has 1 to 10 elements with distinct names, each an identifier
-  (`if provided, must not be empty.`, `duplicate port name '<name>'.` on the repeat, with the name
-  shortened to 64 characters as a Service's `ports` messages shorten it, `'1x' is not a valid port
-  name: …`), in `env_daemon::check_daemon_ports`, which job creation also calls for a
+  (`if provided, must not be empty.`, since a daemon's `ports` is optional, `duplicate port name
+  '<name>'.` on the repeat, with the name shortened to 64 characters, through the Service rule's
+  `service::repeated_names` and `service::duplicate_port_name`, `'1x' is not a valid port name:
+  …`), in `env_daemon::check_daemon_ports`, which job creation also calls for a
   template edited after decoding. A list over 10 gets only the count error, and its elements are
   not checked one by one, so the errors stay bounded. A `port` key, or a
   `protocol` other than `TCP` or `UDP`, is a decode error.
 - **Constraint 4.** A `TCP_CONNECT` check needs a TCP port (`a TCP_CONNECT health check has no
-  TCP port to probe: …`); the other checks of a declared health check are a Service's
+  TCP port to probe: …`, a message of the daemon's own, since its `ports` may be omitted and its
+  check has no default); the other checks of a declared health check are a Service's
   (`service::check_declared_health_check`, one home for both): literal numbers `> 0`, a
   `TCP_CONNECT` check's `ports` not empty, at most 10 entries (`must not contain more than 10
   elements.`, the Environment's own limit), no name twice (`duplicate port name '<name>'.` on
@@ -1867,7 +1869,9 @@ Job Environment, Step Environment and Environment Template `environment`:
   constraint 6, §4.6.3).` at the wrapper's `actions`), and the daemon's health check is not
   `TCP_CONNECT` (`… enter the wrapping Environment 'W', defined by the Job Template, before the
   Environment 'D' …, so its daemon is wrapped and may not have a TCP_CONNECT health check …` at
-  its `healthCheck`). Each error names the first Step or Service whose Sessions enter both, and
+  its `healthCheck`). Each error names the first Step or Service whose Sessions enter both (a
+  Service's name shortened to 64 characters, as every SERVICE message and job creation's check
+  show it), and
   is reported once for each pair of Environments. A wrapper's own daemon and one entered before
   it are not wrapped. Only a Session with exactly one wrapping Environment is checked: with more,
   the single-layer rule is its error. A Session whose Environments were already checked is not

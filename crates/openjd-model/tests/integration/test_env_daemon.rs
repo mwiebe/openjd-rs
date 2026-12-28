@@ -864,6 +864,76 @@ fn a_wrapped_daemon_has_no_tcp_connect_check() {
     );
 }
 
+/// A Service named in a wrapped-daemon message is shown as every SERVICE
+/// message shows it: a name over 64 characters is cut to 64 and `...`, at
+/// template validation as at job creation (whose label is the Service
+/// requester's). A name of 100 characters is a valid identifier with
+/// `FEATURE_BUNDLE_1`.
+#[test]
+fn a_wrapped_daemon_message_shortens_a_long_service_name() {
+    let long = format!("S{}", "x".repeat(99));
+    let shown = format!("S{}...", "x".repeat(63));
+    let job = |daemon_hooks: &str| {
+        format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, WRAP_ACTIONS, ENV_DAEMON, ENV_PARAMS, SERVICE, FEATURE_BUNDLE_1]
+name: J
+jobEnvironments:
+- name: W
+  script:
+    actions:
+      onWrapEnvEnter: {{ command: w }}
+      onWrapTaskRun: {{ command: w }}
+      onWrapEnvExit: {{ command: w }}
+      onWrapServiceEnter: {{ command: w }}
+      onWrapServiceRun: {{ command: w }}
+      onWrapServiceHealthCheck: {{ command: w }}
+      onWrapServiceExit: {{ command: w }}{daemon_hooks}
+- name: D
+  activation: ON_REQUEST
+  healthCheck: {{ type: STDOUT }}
+  script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+services:
+- name: {long}
+  ports: [{{ name: main }}]
+  dependencies: [{{ environment: D }}]
+  script: {{ actions: {{ onRun: {{ command: store }} }} }}
+steps:
+- name: S
+  dependencies: [{{ service: {long} }}]
+  script: {{ actions: {{ onRun: {{ command: run }} }} }}
+"
+        )
+    };
+    let message = format!(
+        "jobEnvironments[0] -> script -> actions:\n\tthe Sessions of Service '{shown}' enter \
+         wrapping Environment 'W', defined by the Job Template, and then the Environment 'D', \
+         defined by the Job Template, which defines onDaemonRun, so the wrapper must define \
+         onWrapDaemonRun and onWrapDaemonHealthCheck; missing: onWrapDaemonRun, \
+         onWrapDaemonHealthCheck (Template Schemas §4.3 WRAP_ACTIONS constraint 6, §4.6.3)."
+    );
+    expect_job_errors(&job(""), &[message.as_str()]);
+
+    // The same Job, valid until its wrapper's daemon hooks are removed after
+    // decoding: job creation names the Service the same way.
+    let mut jt = expect_job_ok(&job(
+        "\n      onWrapDaemonRun: { command: w }\n      onWrapDaemonHealthCheck: { command: w }",
+    ));
+    let actions = &mut jt.job_environments.as_mut().unwrap()[0]
+        .script
+        .as_mut()
+        .unwrap()
+        .actions;
+    actions.on_wrap_daemon_run = None;
+    actions.on_wrap_daemon_health_check = None;
+    let err = edited_creation_err(&jt, &[]);
+    assert!(
+        err.contains(&format!("the Sessions of Service '{shown}' enter wrapping")),
+        "{err}"
+    );
+    assert!(!err.contains(&long), "{err}");
+}
+
 /// The wrapper's own daemon, and one entered before it, are not wrapped.
 #[test]
 fn a_daemon_entered_before_the_wrapper_or_the_wrappers_own_is_not_wrapped() {
@@ -2670,6 +2740,171 @@ fn job_creation_caps_the_edited_daemon_port_findings_of_each_document() {
             "JobTemplate -> steps[9] -> stepEnvironments[0] -> ports:\n\tif provided, must not be \
              empty.\nJobTemplate:\n\tand 1 more invalid daemon ports or port lists.\n\
              EnvironmentTemplate[0] -> environment -> ports:\n\tif provided, must not be empty."
+        ),
+        "{err}"
+    );
+}
+
+/// A daemon's `TCP_CONNECT` health check edited after decoding to break §4
+/// item 13 constraint 1 or §9.4 item 2 (§4.6 constraint 4) is rejected by
+/// job creation and `check_environment_templates` with template
+/// validation's messages: a `ports` list that is empty, repeats a name, or
+/// names a port the Environment does not declare or that is not TCP, and a
+/// check with no TCP port to probe. Each daemon's errors are one finding,
+/// and the daemons of one document share one cap (Q14); an attachment's
+/// cap is its own.
+#[test]
+fn job_creation_rejects_an_edited_daemon_health_check_port_list() {
+    let daemon = "ports: [{ name: main }, { name: stats, protocol: UDP }]
+healthCheck: { type: TCP_CONNECT, ports: [main] }
+script:
+  actions:
+    onDaemonRun: { command: serve }";
+    let base = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", daemon));
+    let env = base.steps[0].step_environments.as_ref().unwrap()[0].clone();
+    let probing = |names: &[&str]| {
+        let mut e = env.clone();
+        if let Some(ServiceHealthCheck::TcpConnect { ports, .. }) = e.health_check.as_mut() {
+            *ports = Some(names.iter().map(|n| (*n).to_string()).collect());
+        }
+        e
+    };
+    let hc = "steps[0] -> stepEnvironments[0] -> healthCheck";
+
+    // An empty list.
+    let mut jt = base.clone();
+    jt.steps[0].step_environments = Some(vec![probing(&[])]);
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             {hc} -> ports:\n\tif provided, must not be empty."
+        )
+    );
+
+    // A repeated name, a UDP port and an undeclared one, in pass 13's order
+    // and with its messages.
+    let mut jt = base.clone();
+    jt.steps[0].step_environments = Some(vec![probing(&["main", "main", "stats", "nope"])]);
+    let pass13 = job_result(&step_env_job(
+        "EXPR, ENV_DAEMON",
+        &daemon.replace("ports: [main]", "ports: [main, main, stats, nope]"),
+    ))
+    .expect_err("template validation rejects the same list");
+    let created = edited_creation_err(&jt, &[]);
+    assert!(
+        created.starts_with("Model validation error: 3 validation errors for JobTemplate\n"),
+        "{created}"
+    );
+    for line in [
+        format!("{hc} -> ports[1]:\n\tduplicate port name 'main'."),
+        format!("{hc} -> ports[2]:"),
+        format!("{hc} -> ports[3]:"),
+    ] {
+        assert!(created.contains(&line), "{line}\n{created}");
+    }
+    let body = |e: &str| e.split_once('\n').map(|(_, b)| b.to_string()).unwrap();
+    assert_eq!(body(&created), body(&pass13), "{pass13}");
+
+    // A repeated daemon port and a bad health-check list on one daemon: the
+    // `ports` errors come first, as in pass 13.
+    let mut jt = base.clone();
+    let mut e = probing(&["main", "nope"]);
+    e.ports.as_mut().unwrap()[1].name = "main".to_string();
+    jt.steps[0].step_environments = Some(vec![e]);
+    let pass13 = job_result(&step_env_job(
+        "EXPR, ENV_DAEMON",
+        &daemon
+            .replace("name: stats", "name: main")
+            .replace("ports: [main]", "ports: [main, nope]"),
+    ))
+    .expect_err("template validation rejects the same Environment");
+    let created = edited_creation_err(&jt, &[]);
+    assert!(
+        created.starts_with("Model validation error: 2 validation errors for JobTemplate\n"),
+        "{created}"
+    );
+    assert_eq!(body(&created), body(&pass13), "{pass13}");
+
+    // No TCP port to probe: the only TCP port made UDP.
+    let mut jt = base.clone();
+    let mut e = env.clone();
+    if let Some(ServiceHealthCheck::TcpConnect { ports, .. }) = e.health_check.as_mut() {
+        *ports = None;
+    }
+    e.ports.as_mut().unwrap()[0].protocol = ServicePortProtocol::Udp;
+    jt.steps[0].step_environments = Some(vec![e]);
+    assert_eq!(
+        edited_creation_err(&jt, &[]),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             {hc}:\n\ta TCP_CONNECT health check has no TCP port to probe: the Environment \
+             declares no port with protocol TCP, so a healthCheck of type STDOUT or COMMAND is \
+             required (Template Schemas §4 item 13 constraint 1)."
+        )
+    );
+
+    // An Environment edited to define no daemon is not rechecked, whatever
+    // its health check: pass 13 reports its fields as constraint 2 errors
+    // instead, and job creation does not recheck that rule.
+    let mut jt = base.clone();
+    let mut e = env.clone();
+    e.script.as_mut().unwrap().actions.on_daemon_run = None;
+    e.script.as_mut().unwrap().actions.on_enter = Some(
+        base.steps[0]
+            .script
+            .as_ref()
+            .unwrap()
+            .actions
+            .on_run
+            .clone(),
+    );
+    e.ports.as_mut().unwrap()[0].protocol = ServicePortProtocol::Udp;
+    jt.steps[0].step_environments = Some(vec![e]);
+    assert_eq!(edited_creation_result(&jt, &[]), Ok(()));
+
+    // Twelve Steps, each with an empty list: ten reported, two counted at
+    // the Job Template; an attachment's own finding follows it.
+    let mut jt = base.clone();
+    let mut step = jt.steps[0].clone();
+    step.step_environments = Some(vec![probing(&[])]);
+    jt.steps = (0..12)
+        .map(|i| {
+            let mut s = step.clone();
+            s.name = format!("S{i}");
+            s
+        })
+        .collect();
+    let mut et = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_DAEMON]\n\
+             environment:\n  name: A\n{}\n",
+            daemon
+                .lines()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+        Some(DAEMON_EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    if let Some(ServiceHealthCheck::TcpConnect { ports, .. }) =
+        et.environment.as_mut().unwrap().health_check.as_mut()
+    {
+        *ports = Some(Vec::new());
+    }
+    let err = edited_creation_err(&jt, &[et]);
+    assert!(
+        err.starts_with("Model validation error: 12 validation errors for Submission\n"),
+        "{err}"
+    );
+    assert!(
+        err.ends_with(
+            "JobTemplate -> steps[9] -> stepEnvironments[0] -> healthCheck -> ports:\n\tif \
+             provided, must not be empty.\nJobTemplate:\n\tand 2 more daemons with invalid \
+             health check ports.\nEnvironmentTemplate[0] -> environment -> healthCheck -> \
+             ports:\n\tif provided, must not be empty."
         ),
         "{err}"
     );

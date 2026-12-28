@@ -1945,8 +1945,9 @@ that list (`and 5 more invalid Service names.`, `invalid requirement names`), an
 the ports of all of its entries together (`and 19990 more invalid port names.`, at the same list),
 with `CappedReports`, which template validation counts a `ports` list's errors of one kind with.
 
-**A daemon `ports` list that breaks Template Schemas §4.6 constraint 3 (ENV_DAEMON).** Only a
-template edited after it was decoded has one, since template validation rejects each of these.
+**A daemon `ports` list or health check that breaks Template Schemas §4.6 constraint 3 or 4
+(ENV_DAEMON).** Only a template edited after it was decoded has one, since template validation
+rejects each of these.
 Job creation reports, with template validation's messages and in its order, an empty list (`if
 provided, must not be empty.` at `ports`), a list over 10 by its count alone (`must not contain
 more than 10 elements.`, its names not checked one by one), a repeated name (`duplicate port
@@ -1954,12 +1955,19 @@ name 'main'.` at the later entry), and a name that is not an `<Identifier>` with
 identifier length limit (`'p.port' is not a valid port name: it must match …` at its `name`),
 through the one implementation of the rule (`template::validate_v2023_09::env_daemon::check_daemon_ports`,
 which pass 13 calls too), from `services::report_invalid_daemon_port_names`, called beside
-`report_invalid_service_names`. It covers the Job Template's `jobEnvironments` and each Step's
+`report_invalid_service_names`. The same function rechecks a daemon's health check against its
+ports (Template Schemas §4 item 13 constraint 1, §4.6 constraint 4, §9.4 item 2), with pass 13's
+messages and in its order (`env_daemon::daemon_health_check_port_errors`): a `TCP_CONNECT` check
+with no TCP port to probe, at `healthCheck`, then its own `ports`, through the Service rule's
+`service::check_tcp_connect_ports`; nothing for an Environment that defines no daemon or gives
+no health check. It covers the Job Template's `jobEnvironments` and each Step's
 `stepEnvironments`, filed with the Job Template's definitions, and each attached Environment
 Template's Environment, filed with that attachment's check failures. The lists of one document
 share one cap (`CappedReports`): the findings of the first ten entries or lists with one are
 reported, and the rest counted in one error, `and 4990 more invalid daemon ports or port lists.`,
-at the Job Template, or at an attachment's `environment`, so the errors stay bounded however many
+at the Job Template, or at an attachment's `environment`; the daemons whose health check's ports
+are in error share a second such cap (`and 2 more daemons with invalid health check ports.`), each
+daemon's errors one finding. So the errors stay bounded however many
 Environments an edited template has. The check tables add `Env.Port.<name>` only for a name that
 is an identifier (`add_unresolved_daemon_ports`), so a name's error is the one it causes.
 `check_environment_templates` reports all of it the same way.

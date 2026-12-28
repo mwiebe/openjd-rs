@@ -21,7 +21,10 @@
 
 use super::format_strings::KnownEnableIfs;
 use super::helpers::validate_identifier;
-use super::service::{check_declared_health_check, check_literal_int, shortened_name, MAX_PORTS};
+use super::service::{
+    check_declared_health_check, check_literal_int, check_tcp_connect_ports, duplicate_port_name,
+    repeated_names, MAX_PORTS,
+};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
     Entrance, Entrances, Environment, EnvironmentDaemonPort, EnvironmentTemplate, JobTemplate,
@@ -41,8 +44,13 @@ use std::collections::HashSet;
 ///    whatever its length (Q14);
 /// 3. otherwise, for each entry in turn, its errors: a name an earlier
 ///    entry has (`duplicate port name '<name>'.` at the entry, the name
-///    shortened to 64 characters as a Service's `ports` messages shorten
-///    it), then the name's own errors at its `name`.
+///    shortened to 64 characters: the Service rule's [`repeated_names`] and
+///    [`duplicate_port_name`]), then the name's own errors at its `name`.
+///
+/// The empty list's message is not the Service rule's
+/// (`service::EMPTY_PORTS_MESSAGE`, `must not be empty.`): a daemon's
+/// `ports` is optional, and an optional list says `if provided`, as a
+/// `TCP_CONNECT` check's `ports` does.
 ///
 /// Template validation (pass 13, [`validate_environment`]) reports every
 /// finding. Job creation and `check_environment_templates` check the list
@@ -70,15 +78,12 @@ pub(crate) fn check_daemon_ports(
         )));
         return;
     }
-    let mut names: HashSet<&str> = HashSet::new();
-    for (i, port) in ports.iter().enumerate() {
+    let repeats = repeated_names(ports.iter().map(|p| p.name.as_str()));
+    for ((i, port), repeat) in ports.iter().enumerate().zip(repeats) {
         let port_path = path_index(ports_path, i);
         let mut found = ValidationErrors::default();
-        if !names.insert(port.name.as_str()) {
-            found.add(
-                &port_path,
-                format!("duplicate port name '{}'.", shortened_name(&port.name)),
-            );
+        if repeat {
+            found.add(&port_path, duplicate_port_name(&port.name));
         }
         validate_identifier(
             &port.name,
@@ -91,6 +96,77 @@ pub(crate) fn check_daemon_ports(
             report(found);
         }
     }
+}
+
+/// Each of `env`'s daemon `ports` (none when it gives no `ports`), as its
+/// name and protocol, in written order: what a health check is checked
+/// against ([`check_declared_health_check`], [`check_tcp_connect_ports`]).
+fn daemon_port_protocols(env: &Environment) -> Vec<(&str, ServicePortProtocol)> {
+    env.ports
+        .iter()
+        .flatten()
+        .map(|p| (p.name.as_str(), p.protocol))
+        .collect()
+}
+
+/// Template Schemas §4 item 13 constraint 1 (`ENV_DAEMON`): a daemon's
+/// `TCP_CONNECT` health check, `health` at `hc_path`, needs a port with
+/// protocol TCP among `env`'s `ports`. Unlike a Service's
+/// (`service::check_tcp_connect_has_tcp_port`), a daemon's `ports` may be
+/// omitted and its health check has no default, so this is reported
+/// whenever the check is `TCP_CONNECT` and no port is TCP, with a message of
+/// its own.
+fn check_daemon_tcp_connect_has_tcp_port(
+    env: &Environment,
+    health: &ServiceHealthCheck,
+    hc_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if matches!(health, ServiceHealthCheck::TcpConnect { .. })
+        && env.daemon_tcp_port_names().next().is_none()
+    {
+        errors.add(
+            hc_path,
+            "a TCP_CONNECT health check has no TCP port to probe: the Environment declares \
+             no port with protocol TCP, so a healthCheck of type STDOUT or COMMAND is \
+             required (Template Schemas §4 item 13 constraint 1).",
+        );
+    }
+}
+
+/// §4 item 13 constraint 1 and §4.6 constraint 4 with §9.4 item 2, for a
+/// template edited after it was decoded: the errors of the ports the
+/// health check of `env`'s daemon, at `env_path`, probes, with template
+/// validation's messages and in its order ([`validate_environment`]): a
+/// `TCP_CONNECT` check with no TCP port to probe, then its own `ports`,
+/// when given, through the rule's one implementation
+/// ([`check_tcp_connect_ports`]). Nothing for an Environment that defines
+/// no daemon or gives no health check, which pass 13 reports instead. Job
+/// creation and `check_environment_templates` call it and cap its findings
+/// (`report_invalid_daemon_port_names` in `job/create_job/services.rs`).
+pub(crate) fn daemon_health_check_port_errors(
+    env: &Environment,
+    env_path: &[PathElement],
+) -> ValidationErrors {
+    let mut found = ValidationErrors::default();
+    let Some(health) = env.health_check.as_ref().filter(|_| env.defines_daemon()) else {
+        return found;
+    };
+    let hc_path = path_field(env_path, "healthCheck");
+    check_daemon_tcp_connect_has_tcp_port(env, health, &hc_path, &mut found);
+    if let ServiceHealthCheck::TcpConnect {
+        ports: Some(probed),
+        ..
+    } = health
+    {
+        check_tcp_connect_ports(
+            probed,
+            &daemon_port_protocols(env),
+            &path_field(&hc_path, "ports"),
+            &mut found,
+        );
+    }
+    found
 }
 
 /// §4.6 constraint 1 (§1.1 item 3, §1.2 item 3): a document that lists
@@ -203,23 +279,8 @@ fn validate_environment(
 
     // Constraint 4: the health check against the ports.
     let hc_path = path_field(env_path, "healthCheck");
-    let ports: Vec<(&str, ServicePortProtocol)> = env
-        .ports
-        .iter()
-        .flatten()
-        .map(|p| (p.name.as_str(), p.protocol))
-        .collect();
-    if matches!(health, ServiceHealthCheck::TcpConnect { .. })
-        && env.daemon_tcp_port_names().next().is_none()
-    {
-        errors.add(
-            &hc_path,
-            "a TCP_CONNECT health check has no TCP port to probe: the Environment declares \
-             no port with protocol TCP, so a healthCheck of type STDOUT or COMMAND is \
-             required (Template Schemas §4 item 13 constraint 1).",
-        );
-    }
-    check_declared_health_check(health, &ports, &hc_path, errors);
+    check_daemon_tcp_connect_has_tcp_port(env, health, &hc_path, errors);
+    check_declared_health_check(health, &daemon_port_protocols(env), &hc_path, errors);
     let is_command = matches!(health, ServiceHealthCheck::Command { .. });
     let probe = env
         .script
@@ -486,8 +547,10 @@ fn check_wrapped_daemons(jt: &JobTemplate, known: &KnownEnableIfs, errors: &mut 
         check.check(&format!("Step '{}'", step.name), &entered, errors);
     }
     for (k, svc) in jt.services().iter().enumerate() {
+        // Named as every SERVICE message names a Service, and as job
+        // creation's check names its requester.
         check.check(
-            &format!("Service '{}'", svc.name),
+            &format!("Service '{}'", super::service::shortened_name(&svc.name)),
             &job_entered(&entrances.services[k]),
             errors,
         );

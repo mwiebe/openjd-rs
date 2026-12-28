@@ -1352,23 +1352,48 @@ fn shortened_port_list<'n>(names: impl Iterator<Item = &'n str>, total: usize) -
 /// lists with one are reported, and the rest are counted in one error, `and
 /// N more invalid daemon ports or port lists.`, at the Job Template (the
 /// whole document, since its lists are in its `jobEnvironments` and in each
-/// Step) or at an attachment's `environment`. So the errors stay bounded
-/// however many Environments or ports an edited template has (Q14).
+/// Step) or at an attachment's `environment`.
+///
+/// It also rechecks each daemon's health check against its ports (§4 item
+/// 13 constraint 1, §4.6 constraint 4, §9.4 item 2), with pass 13's
+/// messages ([`daemon_health_check_port_errors`]), after that daemon's
+/// `ports`. Each daemon's errors there are one finding, and the daemons of
+/// one document share a second cap of ten, then `and N more daemons with
+/// invalid health check ports.` at the same place. So the errors stay
+/// bounded however many Environments or ports an edited template has
+/// (Q14).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`check_daemon_ports`]: crate::template::validate_v2023_09::env_daemon::check_daemon_ports
+/// [`daemon_health_check_port_errors`]: crate::template::validate_v2023_09::env_daemon::daemon_health_check_port_errors
 pub(super) fn report_invalid_daemon_port_names(
     sub: &super::Submission<'_>,
     staged: &mut StagedErrors,
 ) {
-    use crate::template::validate_v2023_09::env_daemon::check_daemon_ports;
+    use crate::template::validate_v2023_09::env_daemon::{
+        check_daemon_ports, daemon_health_check_port_errors,
+    };
     use crate::template::validate_v2023_09::service::CappedReports;
     use crate::template::validate_v2023_09::EffectiveLimits;
-    const WHAT: &str = "invalid daemon ports or port lists";
+    /// The counts of one document, which all of its daemons share.
+    #[derive(Default)]
+    struct DaemonCounts {
+        ports: CappedReports,
+        health: CappedReports,
+    }
+    impl DaemonCounts {
+        /// `and N more ...` at `path` for each kind counted.
+        fn finish(self, errors: &mut ValidationErrors, path: &[PathElement]) {
+            self.ports
+                .finish(errors, path, "invalid daemon ports or port lists");
+            self.health
+                .finish(errors, path, "daemons with invalid health check ports");
+        }
+    }
     let report = |env: &crate::template::Environment,
                   env_path: &[PathElement],
                   limits: &EffectiveLimits,
-                  invalid: &mut CappedReports,
+                  counts: &mut DaemonCounts,
                   errors: &mut ValidationErrors| {
         if let Some(ports) = &env.ports {
             check_daemon_ports(
@@ -1376,13 +1401,16 @@ pub(super) fn report_invalid_daemon_port_names(
                 &path_field(env_path, "ports"),
                 limits,
                 &mut |found| {
-                    invalid.add_entry(errors, found);
+                    counts.ports.add_entry(errors, found);
                 },
             );
         }
+        counts
+            .health
+            .add_entry(errors, daemon_health_check_port_errors(env, env_path));
     };
     let errors = staged.at(Stage::Validation, 0, 0);
-    let mut invalid = CappedReports::default();
+    let mut counts = DaemonCounts::default();
     let job_envs_path = path_field(&sub.job_path, "jobEnvironments");
     for (k, env) in sub
         .job_template
@@ -1395,7 +1423,7 @@ pub(super) fn report_invalid_daemon_port_names(
             env,
             &path_index(&job_envs_path, k),
             &sub.limits,
-            &mut invalid,
+            &mut counts,
             errors,
         );
     }
@@ -1407,12 +1435,12 @@ pub(super) fn report_invalid_daemon_port_names(
                 env,
                 &path_index(&step_envs_path, k),
                 &sub.limits,
-                &mut invalid,
+                &mut counts,
                 errors,
             );
         }
     }
-    invalid.finish(errors, &sub.job_path, WHAT);
+    counts.finish(errors, &sub.job_path);
     for (doc, att) in sub.attached.iter().enumerate() {
         let Some(env) = att.template.environment() else {
             continue;
@@ -1420,9 +1448,9 @@ pub(super) fn report_invalid_daemon_port_names(
         let limits = EffectiveLimits::from_context(&super::attachment_context(att, sub.ctx));
         let env_path = path_field(&attached_path(doc, att), "environment");
         let errors = staged.at(Stage::Validation, NO_SINGLE_INDEX, 1 + doc);
-        let mut invalid = CappedReports::default();
-        report(env, &env_path, &limits, &mut invalid, errors);
-        invalid.finish(errors, &env_path, WHAT);
+        let mut counts = DaemonCounts::default();
+        report(env, &env_path, &limits, &mut counts, errors);
+        counts.finish(errors, &env_path);
     }
 }
 
