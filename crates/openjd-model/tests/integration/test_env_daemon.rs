@@ -2826,6 +2826,29 @@ script:
     );
     assert_eq!(body(&created), body(&pass13), "{pass13}");
 
+    // `ports` removed beside a probe list: the no-TCP-port error, then the
+    // list's, in pass 13's order.
+    let mut jt = base.clone();
+    let mut e = probing(&["x"]);
+    e.ports = None;
+    jt.steps[0].step_environments = Some(vec![e]);
+    let pass13 = job_result(&step_env_job(
+        "EXPR, ENV_DAEMON",
+        &daemon
+            .replace(
+                "ports: [{ name: main }, { name: stats, protocol: UDP }]\n",
+                "",
+            )
+            .replace("ports: [main]", "ports: [x]"),
+    ))
+    .expect_err("template validation rejects the same Environment");
+    let created = edited_creation_err(&jt, &[]);
+    assert!(
+        created.starts_with("Model validation error: 2 validation errors for JobTemplate\n"),
+        "{created}"
+    );
+    assert_eq!(body(&created), body(&pass13), "{pass13}");
+
     // No TCP port to probe: the only TCP port made UDP.
     let mut jt = base.clone();
     let mut e = env.clone();
@@ -2907,6 +2930,29 @@ script:
              ports:\n\tif provided, must not be empty."
         ),
         "{err}"
+    );
+
+    // Eleven Steps whose daemon has an empty `ports` list and an empty
+    // probe list: each cap counts one, the `ports` count first.
+    let mut e = probing(&[]);
+    e.ports = Some(Vec::new());
+    step.step_environments = Some(vec![e]);
+    let mut jt = base.clone();
+    jt.steps = (0..11)
+        .map(|i| {
+            let mut s = step.clone();
+            s.name = format!("S{i}");
+            s
+        })
+        .collect();
+    let err = edited_creation_err(&jt, &[]);
+    assert!(
+        err.ends_with(
+            "JobTemplate: and 1 more invalid daemon ports or port lists.\nJobTemplate: and 1 \
+             more daemons with invalid health check ports."
+        ),
+        "{}",
+        &err[err.len().saturating_sub(2000)..]
     );
 }
 

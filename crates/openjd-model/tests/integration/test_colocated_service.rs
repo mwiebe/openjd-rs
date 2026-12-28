@@ -1159,6 +1159,133 @@ services:
     }
 }
 
+/// A constraint 1 message names each Service as every SERVICE message
+/// does: a name over 64 characters is cut to 64 and `...`, with an
+/// attached Service's document after it, in the per-dependency message and
+/// in the count, at template validation, at job creation and in
+/// `check_environment_templates`. The output then stays bounded by the
+/// number of dependencies, whatever the names' length. Names of 67 and
+/// 100 characters are valid identifiers with `FEATURE_BUNDLE_1`.
+#[test]
+fn constraint_1_messages_shorten_each_service_name() {
+    let exts: Vec<&str> = EXTS.iter().copied().chain(["FEATURE_BUNDLE_1"]).collect();
+    let decode_job = |t: &str| {
+        decode_job_template(yaml_val(t), Some(&exts), &CallerLimits::default())
+            .map_err(|e| e.to_string())
+    };
+    let shown = |c: char| format!("{c}{}...", "x".repeat(63));
+    // `B` is 67 characters, so its shortened form has as many bytes as it.
+    let (a, b) = (
+        format!("A{}", "x".repeat(99)),
+        format!("B{}", "x".repeat(66)),
+    );
+    let lists = "[SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]";
+
+    // Template validation, an edge the Job Template lists.
+    let t = job(
+        lists,
+        &[
+            service(&a, &format!("dependencies: [{{ service: {b} }}]")),
+            service(&b, "placement: WITH_CONSUMERS"),
+        ],
+        &[step("S", &format!("dependencies: [{{ service: {a} }}]"))],
+        "",
+    );
+    let msg = decode_job(&t).expect_err("expected a constraint 1 error");
+    assert_errors(
+        &msg,
+        "JobTemplate",
+        &[&format!(
+            "services[0]:\n\t{}",
+            lists_message(
+                &format!("Service {}", shown('A')),
+                &format!("Service {}", shown('B'))
+            )
+        )],
+    );
+    assert!(!msg.contains(&a) && !msg.contains(&b), "{msg}");
+
+    // Job creation and the check: an ANY_HOST Service whose Sessions enter
+    // two attached Environments that list 6 and 5 WITH_CONSUMERS Services,
+    // the first with a long name: ten messages, then the count, each
+    // naming the depending Service shortened.
+    let jt = decode_job(&job(
+        "[SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]",
+        &[service(&a, "")],
+        &[step("S", &format!("dependencies: [{{ service: {a} }}]"))],
+        "",
+    ))
+    .unwrap();
+    let attachment = |env: &str, names: &[String]| {
+        let services: String = names
+            .iter()
+            .map(|n| {
+                service(
+                    n,
+                    &format!(
+                        "placement: WITH_CONSUMERS\ndependencies: [{{ environment: {env}, enableIf: false }}]"
+                    ),
+                )
+            })
+            .collect();
+        let deps: Vec<String> = names
+            .iter()
+            .map(|n| format!("{{ service: {n} }}"))
+            .collect();
+        decode_environment_template(
+            yaml_val(&format!(
+                "specificationVersion: environment-2023-09
+extensions: [SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+environment:
+  name: {env}
+  activation: BY_DEFAULT
+  dependencies: [{}]
+  script: {{ actions: {{ onEnter: {{ command: c }} }} }}
+services:
+{services}",
+                deps.join(", ")
+            )),
+            Some(&exts),
+            &CallerLimits::default(),
+        )
+        .unwrap()
+    };
+    let first: Vec<String> = std::iter::once(b.clone())
+        .chain((1..6).map(|i| format!("W{i}")))
+        .collect();
+    let second: Vec<String> = (6..11).map(|i| format!("W{i}")).collect();
+    let attached = [attachment("C0", &first), attachment("C1", &second)];
+    let msg = create(&jt, &attached, &[]).expect_err("expected constraint 1 errors");
+    let from = format!("Service {}", shown('A'));
+    let mut expected = vec![enters_message(
+        &from,
+        &format!("Service {} (env0.yaml)", shown('B')),
+        "Job Environment 'C0' (env0.yaml)",
+    )];
+    expected.extend((1..6).map(|i| {
+        enters_message(
+            &from,
+            &format!("Service W{i} (env0.yaml)"),
+            "Job Environment 'C0' (env0.yaml)",
+        )
+    }));
+    expected.extend((6..10).map(|i| {
+        enters_message(
+            &from,
+            &format!("Service W{i} (env1.yaml)"),
+            "Job Environment 'C1' (env1.yaml)",
+        )
+    }));
+    expected.push(format!(
+        "JobTemplate -> services[0]:\n\t{from}, whose placement is ANY_HOST, depends on 1 more \
+         Service whose placement is WITH_CONSUMERS (Template Schemas §9.10 constraint 1)."
+    ));
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_errors(&msg, "Submission", &expected);
+    assert!(!msg.contains(&a) && !msg.contains(&b), "{msg}");
+    assert_eq!(check(&jt, &attached).expect_err("expected errors"), msg);
+}
+
 // ── 6. job::Service::placement ──────────────────────────────────────
 
 /// The placement reaches the Job; the default is omitted from JSON and

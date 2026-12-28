@@ -519,6 +519,32 @@ impl DependencyGraph {
         &self.environments[env.0]
     }
 
+    /// The label of node `i` as a message other than a cycle's shows it:
+    /// a Service's ([`Self::service_node`]) with its name shortened as every
+    /// SERVICE message shortens one (`Service <64 characters>... (<document>)`,
+    /// [`shortened_name`](crate::template::validate_v2023_09::service::shortened_name)),
+    /// a Step's whole. A template being decoded or edited after decoding may
+    /// give a Service name of any length, and a placement message is
+    /// repeated for each dependency that reaches the name (Q14).
+    pub(crate) fn shown_label(&self, i: usize) -> std::borrow::Cow<'_, str> {
+        use crate::template::validate_v2023_09::service::shortened_name;
+        let label = &self.labels[i];
+        match &self.service_names[i] {
+            Some(name) => {
+                let shown = shortened_name(name);
+                if shown == *name {
+                    std::borrow::Cow::Borrowed(label)
+                } else {
+                    // `Service <name>`, then ` (<document>)` for an
+                    // attached one, as `service_node` builds it.
+                    let rest = &label["Service ".len() + name.len()..];
+                    std::borrow::Cow::Owned(format!("Service {shown}{rest}"))
+                }
+            }
+            None => std::borrow::Cow::Borrowed(label),
+        }
+    }
+
     /// Add the edge `from -> to` unless it is already there; an edge the
     /// entity's own `dependencies` wrote is kept in preference to one that
     /// entering an Environment adds.
@@ -1104,7 +1130,7 @@ pub(crate) fn any_host_on_with_consumers(
                 format!(
                     "{}, whose placement is ANY_HOST, depends on {unreported} more {} whose \
                      placement is WITH_CONSUMERS (Template Schemas §9.10 constraint 1).",
-                    graph.labels[from],
+                    graph.shown_label(from),
                     if unreported == 1 {
                         "Service"
                     } else {
@@ -1119,7 +1145,8 @@ pub(crate) fn any_host_on_with_consumers(
 
 /// The error for one dependency [`any_host_on_with_consumers`] finds, from
 /// the `from` node to the edge's: both Services by their graph labels
-/// (`Service X`, with the document for an attached one), and the
+/// as messages show them ([`DependencyGraph::shown_label`]: `Service X`,
+/// with the document for an attached one, the name shortened), and the
 /// Environment for one entering it added (Template Schemas §9.10
 /// constraint 1).
 fn any_host_on_with_consumers_message(
@@ -1127,7 +1154,7 @@ fn any_host_on_with_consumers_message(
     from: usize,
     edge: &GraphEdge,
 ) -> String {
-    let (from, to) = (&graph.labels[from], &graph.labels[edge.to]);
+    let (from, to) = (graph.shown_label(from), graph.shown_label(edge.to));
     let how = match edge.via_environment {
         None => format!("lists {to}, whose placement is WITH_CONSUMERS, in its dependencies"),
         Some(env) => format!(

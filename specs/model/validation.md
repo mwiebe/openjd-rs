@@ -1870,7 +1870,7 @@ Job Environment, Step Environment and Environment Template `environment`:
   `TCP_CONNECT` (`… enter the wrapping Environment 'W', defined by the Job Template, before the
   Environment 'D' …, so its daemon is wrapped and may not have a TCP_CONNECT health check …` at
   its `healthCheck`). Each error names the first Step or Service whose Sessions enter both (a
-  Service's name shortened to 64 characters, as every SERVICE message and job creation's check
+  Service's name shortened to 64 characters, as pass 12's "Echoed names" and job creation's check
   show it), and
   is reported once for each pair of Environments. A wrapper's own daemon and one entered before
   it are not wrapped. Only a Session with exactly one wrapping Environment is checked: with more,
@@ -1916,7 +1916,10 @@ only when the document lists `SERVICE`; without it `services` itself is the erro
   WITH_CONSUMERS, in its dependencies: the host the scheduler chooses for an ANY_HOST Service
   need run no instance of a WITH_CONSUMERS Service (Template Schemas §9.10 constraint 1).`, or,
   for an edge entering an Environment adds, `… depends on Service Local, whose placement is
-  WITH_CONSUMERS, because its Sessions enter Job Environment 'Client', which lists it: …`. The
+  WITH_CONSUMERS, because its Sessions enter Job Environment 'Client', which lists it: …`. Each
+  Service is named by its graph label with its name shortened as pass 12's "Echoed names" shorten
+  one (`DependencyGraph::shown_label`: `Service <64 characters>...`, then ` (<document>)` for an
+  attached one), so a long name repeated by many dependencies stays bounded. The
   graph's edges are the ones known here: each `service:` entry naming a Service of the document,
   and an Environment the Service's Sessions are known to enter (`Entrances`, as for the cycles).
   An edge decided by an `enableIf` that is not known, by an `exclusiveGroup`, or by an attached

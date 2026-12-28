@@ -1749,6 +1749,13 @@ know of. So wherever job creation computes the scopes, the check's are a subset 
 Both report them through `statuses::report_unused_services`: the first ten at their Services and the
 rest counted at the list (`and 989 more unused Services.`).
 
+Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, only its
+`ports` and its health check's ports are rechecked (see "A daemon `ports` list or health check"
+below): both functions accept a daemon edited to have no `healthCheck`, a `COMMAND` check with no
+`onDaemonHealthCheck`, a literal health-check number of `0`, or a `STDOUT` check whose
+`healthIntervalSeconds` is removed beside a literal `failureThreshold`, which template validation
+rejects.
+
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
 or one whose failure aborts job creation (a `parameterSpace` range, a Step's or a Service's own
@@ -1965,9 +1972,9 @@ no health check. It covers the Job Template's `jobEnvironments` and each Step's
 Template's Environment, filed with that attachment's check failures. The lists of one document
 share one cap (`CappedReports`): the findings of the first ten entries or lists with one are
 reported, and the rest counted in one error, `and 4990 more invalid daemon ports or port lists.`,
-at the Job Template, or at an attachment's `environment`; the daemons whose health check's ports
-are in error share a second such cap (`and 2 more daemons with invalid health check ports.`), each
-daemon's errors one finding. So the errors stay bounded however many
+at the Job Template, or at an attachment's `environment`. The daemons whose health check's ports
+are in error share a second such cap (`and 2 more daemons with invalid health check ports.`, after
+the first count), each daemon's errors one finding. So the errors stay bounded however many
 Environments an edited template has. The check tables add `Env.Port.<name>` only for a name that
 is an identifier (`add_unresolved_daemon_ports`), so a name's error is the one it causes.
 `check_environment_templates` reports all of it the same way.

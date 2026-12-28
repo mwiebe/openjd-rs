@@ -547,8 +547,9 @@ fn check_wrapped_daemons(jt: &JobTemplate, known: &KnownEnableIfs, errors: &mut 
         check.check(&format!("Step '{}'", step.name), &entered, errors);
     }
     for (k, svc) in jt.services().iter().enumerate() {
-        // Named as every SERVICE message names a Service, and as job
-        // creation's check names its requester.
+        // Named as SERVICE messages other than a cycle's name a Service
+        // (`shortened_name`), and as job creation's check names its
+        // requester.
         check.check(
             &format!("Service '{}'", super::service::shortened_name(&svc.name)),
             &job_entered(&entrances.services[k]),
