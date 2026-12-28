@@ -1057,6 +1057,85 @@ steps:
     );
 }
 
+/// The cap on a wrapper's hooks errors is per wrapper: two Step
+/// Environment wrappers, each entered before more daemons than the cap,
+/// each get ten errors and a count at their own `actions`, at template
+/// validation and at job creation.
+#[test]
+fn each_wrapper_has_its_own_hooks_error_cap() {
+    let step = |name: &str, wrapper: &str, daemons: usize| {
+        let daemons: String = (0..daemons)
+            .map(|i| {
+                format!(
+                    "  - name: {name}D{i}
+    healthCheck: {{ type: STDOUT }}
+    script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+"
+                )
+            })
+            .collect();
+        format!(
+            "- name: {name}
+  stepEnvironments:
+  - name: {wrapper}
+    script:
+      actions:
+        onWrapEnvEnter: {{ command: w }}
+        onWrapTaskRun: {{ command: w }}
+        onWrapEnvExit: {{ command: w }}
+{daemons}  script: {{ actions: {{ onRun: {{ command: run }} }} }}
+"
+        )
+    };
+    let template = format!(
+        "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, WRAP_ACTIONS, ENV_DAEMON]
+name: J
+steps:
+{}{}",
+        step("B", "W2", 12),
+        step("A", "W1", 13)
+    );
+    let count = |i: usize, n: usize, w: &str, s: &str| {
+        format!(
+            "steps[{i}] -> stepEnvironments[0] -> script -> actions:\n\tand {n} more Environments \
+             that define onDaemonRun and are entered after wrapping Environment '{w}' \
+             (stepEnvironments of Step '{s}')."
+        )
+    };
+    let err = job_result(&template).expect_err("expected wrapper errors");
+    assert!(err.contains("22 validation errors"), "{err}");
+    assert!(err.contains(&count(0, 2, "W2", "B")), "{err}");
+    assert!(err.contains(&count(1, 3, "W1", "A")), "{err}");
+    assert_eq!(
+        err.matches("steps[1] -> stepEnvironments[0] -> script -> actions:\n\tthe Sessions")
+            .count(),
+        10,
+        "{err}"
+    );
+
+    // Job creation, with the same Job valid until both wrappers' daemon
+    // hooks are removed after decoding.
+    let mut jt = expect_job_ok(&template.replace(
+        "        onWrapEnvExit: { command: w }\n",
+        "        onWrapEnvExit: { command: w }\n        onWrapDaemonRun: { command: w }\n        \
+         onWrapDaemonHealthCheck: { command: w }\n",
+    ));
+    for step in &mut jt.steps {
+        let actions = &mut step.step_environments.as_mut().unwrap()[0]
+            .script
+            .as_mut()
+            .unwrap()
+            .actions;
+        actions.on_wrap_daemon_run = None;
+        actions.on_wrap_daemon_health_check = None;
+    }
+    let err = edited_creation_err(&jt, &[]);
+    assert!(err.contains("22 validation errors"), "{err}");
+    assert!(err.contains(&count(0, 2, "W2", "B")), "{err}");
+    assert!(err.contains(&count(1, 3, "W1", "A")), "{err}");
+}
+
 /// The wrapper's own daemon, and one entered before it, are not wrapped.
 #[test]
 fn a_daemon_entered_before_the_wrapper_or_the_wrappers_own_is_not_wrapped() {

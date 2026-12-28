@@ -1773,6 +1773,10 @@ RFC 0009 removed it, and the decode error carries the hint `'runScope' is not a 
      (`DependencyGraph::environment`), not on each edge entering it adds, so its size does not
      grow with the label's length times those edges.
 
+  ENV_DAEMON and COLOCATED_SERVICE add two messages to case 2, since each is repeated per
+  dependency or per daemon: the COLOCATED_SERVICE constraint 1 messages and the ENV_DAEMON §4.6.3
+  messages (below).
+
   `tests/integration/test_service_long_names_corpus.rs` checks the rule: it gives every Step and
   Environment of every SERVICE template in the repository (the CLI's test templates and
   `tests/fixtures/rfc0009`) a 100-character name, runs the three stages, and finds no message
