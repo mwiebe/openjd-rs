@@ -878,7 +878,9 @@ pub(super) fn check_wrapped_daemons(
                 path: cand.path.clone(),
                 label: format!(
                     "'{}', defined by {}",
-                    cand.environment.name,
+                    crate::template::validate_v2023_09::service::shortened_name(
+                        &cand.environment.name
+                    ),
                     document_name(sub.attached, cand.attachment)
                 ),
                 declares_env_daemon: cand.ctx.profile.has_extension(ModelExtension::EnvDaemon),
@@ -897,7 +899,11 @@ pub(super) fn check_wrapped_daemons(
                 entered.push(EnteredEnvironment {
                     env,
                     path: path_index(&path_field(&state.path, "stepEnvironments"), j),
-                    label: format!("'{}' (stepEnvironments of {})", env.name, state.label),
+                    label: format!(
+                        "'{}' (stepEnvironments of {})",
+                        crate::template::validate_v2023_09::service::shortened_name(&env.name),
+                        state.label
+                    ),
                     declares_env_daemon: job_declares,
                     key: (Some(t), j),
                 });
@@ -905,6 +911,7 @@ pub(super) fn check_wrapped_daemons(
         }
         check.check(&state.label, &entered, errors);
     }
+    check.finish(errors);
 }
 
 /// Template Schemas §4.3 WRAP_ACTIONS constraint 6 for one wrapping

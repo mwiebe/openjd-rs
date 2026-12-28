@@ -934,6 +934,129 @@ steps:
     assert!(!err.contains(&long), "{err}");
 }
 
+/// A wrapper entered before many daemons gets its hooks error for the
+/// first ten and one count for the rest, at its `actions`, and every
+/// message names it shortened as pass 12's SERVICE messages shorten a
+/// Service's, so the output stays bounded however many daemons it wraps
+/// and however long its name: at template validation, at job creation and
+/// in `check_environment_templates`. A wrapped `TCP_CONNECT` daemon's error
+/// names the wrapper shortened too. A name of 100 characters is valid with
+/// `FEATURE_BUNDLE_1`.
+#[test]
+fn a_wrappers_hooks_errors_are_capped_and_name_it_shortened() {
+    let long = format!("W{}", "x".repeat(99));
+    let shown = format!("W{}...", "x".repeat(63));
+    // Each daemon's Environment has a long name too, named shortened.
+    let daemon = |i: usize| format!("D{i}{}", "y".repeat(98));
+    let daemon_shown = |i: usize| format!("{}...", &daemon(i)[..64]);
+    let job = |daemon_hooks: &str, steps: usize| {
+        let steps: String = (0..steps)
+            .map(|i| {
+                let check = if i == 0 { "TCP_CONNECT" } else { "STDOUT" };
+                format!(
+                    "- name: S{i}
+  stepEnvironments:
+  - name: {}
+    ports: [{{ name: main }}]
+    healthCheck: {{ type: {check} }}
+    script: {{ actions: {{ onDaemonRun: {{ command: s }} }} }}
+  script: {{ actions: {{ onRun: {{ command: run }} }} }}
+",
+                    daemon(i)
+                )
+            })
+            .collect();
+        format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, WRAP_ACTIONS, ENV_DAEMON, FEATURE_BUNDLE_1]
+name: J
+jobEnvironments:
+- name: {long}
+  script:
+    actions:
+      onWrapEnvEnter: {{ command: w }}
+      onWrapTaskRun: {{ command: w }}
+      onWrapEnvExit: {{ command: w }}{daemon_hooks}
+steps:
+{steps}"
+        )
+    };
+    let hooks = |i: usize| {
+        format!(
+            "jobEnvironments[0] -> script -> actions:\n\tthe Sessions of Step 'S{i}' enter wrapping \
+             Environment '{shown}', defined by the Job Template, and then the Environment '{}' \
+             (stepEnvironments of Step 'S{i}'), which defines onDaemonRun, so the wrapper must \
+             define onWrapDaemonRun and onWrapDaemonHealthCheck; missing: onWrapDaemonRun, \
+             onWrapDaemonHealthCheck (Template Schemas §4.3 WRAP_ACTIONS constraint 6, §4.6.3).",
+            daemon_shown(i)
+        )
+    };
+    let count = |n: usize| {
+        format!(
+            "jobEnvironments[0] -> script -> actions:\n\tand {n} more Environments that define \
+             onDaemonRun and are entered after wrapping Environment '{shown}', defined by the Job \
+             Template."
+        )
+    };
+    let tcp = format!(
+        "steps[0] -> stepEnvironments[0] -> healthCheck:\n\tthe Sessions of Step 'S0' enter the \
+         wrapping Environment '{shown}', defined by the Job Template, before the Environment '{}' \
+         (stepEnvironments of Step 'S0'), so its daemon is wrapped and may not have a TCP_CONNECT \
+         health check, which connects from the Worker Host; use STDOUT or COMMAND, whose probe \
+         runs through onWrapDaemonHealthCheck (Template Schemas §4.6.3).",
+        daemon_shown(0)
+    );
+
+    // Exactly the cap (10 daemons), then 12.
+    for (n, counted) in [(10, None), (12, Some(2))] {
+        let mut expected: Vec<String> = (0..10).map(hooks).collect();
+        expected.extend(counted.map(count));
+        expected.push(tcp.clone());
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        let err = job_result(&job("", n)).expect_err("expected wrapper errors");
+        assert!(!err.contains(&long) && !err.contains(&daemon(1)), "{err}");
+        for line in &expected {
+            assert!(err.contains(line), "missing {line:?} in:\n{err}");
+        }
+        assert!(
+            err.contains(&format!("{} validation errors", expected.len())),
+            "{err}"
+        );
+    }
+
+    // Many daemons: the output does not grow with their number past the
+    // cap, beyond the count's digits.
+    let size = |n: usize| job_result(&job("", n)).unwrap_err().len();
+    assert!(size(200) < size(12) + 10, "{} vs {}", size(200), size(12));
+
+    // Job creation and the check, for the same Job valid until the
+    // wrapper's daemon hooks are removed after decoding.
+    let mut jt = expect_job_ok(
+        &job(
+            "\n      onWrapDaemonRun: { command: w }\n      onWrapDaemonHealthCheck: { command: w }",
+            12,
+        )
+        .replace("type: TCP_CONNECT", "type: STDOUT"),
+    );
+    let actions = &mut jt.job_environments.as_mut().unwrap()[0]
+        .script
+        .as_mut()
+        .unwrap()
+        .actions;
+    actions.on_wrap_daemon_run = None;
+    actions.on_wrap_daemon_health_check = None;
+    let err = edited_creation_err(&jt, &[]);
+    assert!(!err.contains(&long), "{err}");
+    let expected: Vec<String> = (0..10).map(hooks).chain([count(2)]).collect();
+    assert_eq!(
+        err,
+        format!(
+            "Model validation error: 11 validation errors for JobTemplate\n{}",
+            expected.join("\n")
+        )
+    );
+}
+
 /// The wrapper's own daemon, and one entered before it, are not wrapped.
 #[test]
 fn a_daemon_entered_before_the_wrapper_or_the_wrappers_own_is_not_wrapped() {

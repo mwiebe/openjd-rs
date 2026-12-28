@@ -23,7 +23,7 @@ use super::format_strings::KnownEnableIfs;
 use super::helpers::validate_identifier;
 use super::service::{
     check_declared_health_check, check_literal_int, check_tcp_connect_ports, duplicate_port_name,
-    repeated_names, MAX_PORTS,
+    repeated_names, shortened_name, CappedReports, MAX_PORTS,
 };
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
@@ -403,7 +403,13 @@ pub(crate) struct EnteredEnvironment<'a, K> {
 /// constraint 6), with a remedy when the wrapper's document does not
 /// declare `ENV_DAEMON`, and a wrapped daemon whose health check is
 /// `TCP_CONNECT`. Each error names the first entity that has the pair and
-/// is reported once for each pair of Environments.
+/// is reported once for each pair of Environments; of one wrapper's hooks
+/// errors, the first ten are reported and the rest counted in one error at
+/// its `actions` ([`Self::finish`]), so a wrapper entered before many
+/// daemons gives a bounded output (Q14). The labels name each Environment
+/// with its name shortened as pass 12's SERVICE messages shorten a
+/// Service's (`shortened_name`), since a wrapper's label is repeated in
+/// each of its errors.
 ///
 /// Only a Session with exactly one wrapping Environment is checked: one
 /// with more already breaks the single-layer rule (§4.3 WRAP_ACTIONS
@@ -415,6 +421,10 @@ pub(crate) struct WrappedDaemonCheck<K> {
     reported_hooks: HashSet<(K, K)>,
     reported_tcp: HashSet<K>,
     checked: HashSet<Vec<K>>,
+    /// Per wrapper, in the order first reported: its key, the path of its
+    /// `actions` and its label, and the count of its hooks errors, which
+    /// [`Self::finish`] reports past the cap.
+    hooks_counts: Vec<(K, Vec<PathElement>, String, CappedReports)>,
 }
 
 impl<K: Copy + Eq + std::hash::Hash> WrappedDaemonCheck<K> {
@@ -423,6 +433,23 @@ impl<K: Copy + Eq + std::hash::Hash> WrappedDaemonCheck<K> {
             reported_hooks: HashSet::new(),
             reported_tcp: HashSet::new(),
             checked: HashSet::new(),
+            hooks_counts: Vec::new(),
+        }
+    }
+
+    /// Report, for each wrapper with more hooks errors than the cap, the
+    /// rest in one error at its `actions` (Q14). Call once, after every
+    /// [`Self::check`].
+    pub(crate) fn finish(self, errors: &mut ValidationErrors) {
+        for (_, path, label, counts) in self.hooks_counts {
+            counts.finish(
+                errors,
+                &path,
+                &format!(
+                    "Environments that define onDaemonRun and are entered after wrapping \
+                     Environment {label}"
+                ),
+            );
         }
     }
 
@@ -454,6 +481,23 @@ impl<K: Copy + Eq + std::hash::Hash> WrappedDaemonCheck<K> {
             .collect();
         for daemon in entered[w + 1..].iter().filter(|e| e.env.defines_daemon()) {
             if !missing.is_empty() && self.reported_hooks.insert((wrapper.key, daemon.key)) {
+                let actions_path = path_field(&path_field(&wrapper.path, "script"), "actions");
+                let w = match self
+                    .hooks_counts
+                    .iter()
+                    .position(|(k, ..)| *k == wrapper.key)
+                {
+                    Some(w) => w,
+                    None => {
+                        self.hooks_counts.push((
+                            wrapper.key,
+                            actions_path.clone(),
+                            wrapper.label.clone(),
+                            CappedReports::default(),
+                        ));
+                        self.hooks_counts.len() - 1
+                    }
+                };
                 let note = if wrapper.declares_env_daemon {
                     ""
                 } else {
@@ -462,8 +506,7 @@ impl<K: Copy + Eq + std::hash::Hash> WrappedDaemonCheck<K> {
                      Environment entered before the wrapper, or, with ENV_PARAMS, let the Steps \
                      that enter the wrapper leave the daemon's Environment out."
                 };
-                errors.add(
-                    &path_field(&path_field(&wrapper.path, "script"), "actions"),
+                self.hooks_counts[w].3.add(errors, &actions_path, || {
                     format!(
                         "the Sessions of {entity} enter wrapping Environment {}, and then the \
                          Environment {}, which defines onDaemonRun, so the wrapper must define \
@@ -472,8 +515,8 @@ impl<K: Copy + Eq + std::hash::Hash> WrappedDaemonCheck<K> {
                         wrapper.label,
                         daemon.label,
                         missing.join(", ")
-                    ),
-                );
+                    )
+                });
             }
             if matches!(
                 daemon.env.health_check,
@@ -519,7 +562,10 @@ fn check_wrapped_daemons(jt: &JobTemplate, known: &KnownEnableIfs, errors: &mut 
             .map(|(k, (env, _))| EnteredEnvironment {
                 env,
                 path: path_index(&job_envs_path, k),
-                label: format!("'{}', defined by the Job Template", env.name),
+                label: format!(
+                    "'{}', defined by the Job Template",
+                    shortened_name(&env.name)
+                ),
                 // The Job Template lists ENV_DAEMON: this runs only then.
                 declares_env_daemon: true,
                 key: (None, k),
@@ -538,7 +584,11 @@ fn check_wrapped_daemons(jt: &JobTemplate, known: &KnownEnableIfs, errors: &mut 
                 entered.push(EnteredEnvironment {
                     env,
                     path: path_index(&step_envs_path, j),
-                    label: format!("'{}' (stepEnvironments of Step '{}')", env.name, step.name),
+                    label: format!(
+                        "'{}' (stepEnvironments of Step '{}')",
+                        shortened_name(&env.name),
+                        step.name
+                    ),
                     declares_env_daemon: true,
                     key: (Some(i), j),
                 });
@@ -551,9 +601,10 @@ fn check_wrapped_daemons(jt: &JobTemplate, known: &KnownEnableIfs, errors: &mut 
         // (`shortened_name`), and as job creation's check names its
         // requester.
         check.check(
-            &format!("Service '{}'", super::service::shortened_name(&svc.name)),
+            &format!("Service '{}'", shortened_name(&svc.name)),
             &job_entered(&entrances.services[k]),
             errors,
         );
     }
+    check.finish(errors);
 }

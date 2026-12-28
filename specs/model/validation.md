@@ -1872,7 +1872,11 @@ Job Environment, Step Environment and Environment Template `environment`:
   its `healthCheck`). Each error names the first Step or Service whose Sessions enter both (a
   Service's name shortened to 64 characters, as pass 12's "Echoed names" and job creation's check
   show it), and
-  is reported once for each pair of Environments. A wrapper's own daemon and one entered before
+  is reported once for each pair of Environments. Of one wrapper's hooks errors the first ten are
+  reported and the rest counted in one at its `actions` (`and N more Environments that define
+  onDaemonRun and are entered after wrapping Environment 'W', defined by the Job Template.`), and
+  each label names its Environment shortened to 64 characters, so a wrapper entered before many
+  daemons gives a bounded output. A wrapper's own daemon and one entered before
   it are not wrapped. Only a Session with exactly one wrapping Environment is checked: with more,
   the single-layer rule is its error. A Session whose Environments were already checked is not
   checked again, so the pairs are examined once for each distinct sequence of Environments;
