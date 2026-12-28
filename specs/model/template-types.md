@@ -755,9 +755,11 @@ node as `Step X` or `Service X` and starts and ends with the same node, and whos
 that depends on an `enableIf` not known or an `exclusiveGroup`, or that runs through an attached
 Environment Template, is reported at job creation (`job/create_job/composition.rs`). The graph
 all three stages build (`service_scope::DependencyGraph`) keeps the label of each Environment
-once (`DependencyGraph::environment`), and an entering edge holds the Environment's index, which
-`find_cycle` turns into its label only for the cycle it reports, so the graph's size does not
-grow with a label's length times the edges entering the Environment adds (Q14).
+once, as its kind, name and document (`DependencyGraph::environment`), and an entering edge holds
+the Environment's index, which `DependencyGraph::environment_label` turns into its label only for
+a message that names it: whole for the cycle `find_cycle` reports, and with the name shortened
+for a COLOCATED_SERVICE placement message (RFC 0014). So the graph's size does not grow with a
+label's length times the edges entering the Environment adds (Q14).
 `environment_template_service_cycle` finds a cycle among the Service dependencies of an
 Environment Template's Services (which have no Steps); pass 12 reports it at `services`.
 

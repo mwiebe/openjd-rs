@@ -864,8 +864,8 @@ fn a_wrapped_daemon_has_no_tcp_connect_check() {
     );
 }
 
-/// A Service named in a wrapped-daemon message is shown as every SERVICE
-/// message shows it: a name over 64 characters is cut to 64 and `...`, at
+/// A Service named in a wrapped-daemon message is shown as pass 12's
+/// SERVICE messages show it (`shortened_name`): a name over 64 characters is cut to 64 and `...`, at
 /// template validation as at job creation (whose label is the Service
 /// requester's). A name of 100 characters is a valid identifier with
 /// `FEATURE_BUNDLE_1`.

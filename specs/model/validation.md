@@ -1917,9 +1917,12 @@ only when the document lists `SERVICE`; without it `services` itself is the erro
   need run no instance of a WITH_CONSUMERS Service (Template Schemas §9.10 constraint 1).`, or,
   for an edge entering an Environment adds, `… depends on Service Local, whose placement is
   WITH_CONSUMERS, because its Sessions enter Job Environment 'Client', which lists it: …`. Each
-  Service is named by its graph label with its name shortened as pass 12's "Echoed names" shorten
-  one (`DependencyGraph::shown_label`: `Service <64 characters>...`, then ` (<document>)` for an
-  attached one), so a long name repeated by many dependencies stays bounded. The
+  Service, and the Environment an edge enters, is named by its graph label with its name
+  shortened as pass 12's "Echoed names" shorten a Service's (`DependencyGraph::shown_label`, and
+  `DependencyGraph::environment_label` with `EchoedName::Shortened`: `Service <64 characters>...`
+  or `Job Environment '<64 characters>...'`, then ` (<document>)` for an attached one), because the
+  message is repeated for each dependency, so a long name stays bounded. Cycle messages keep the
+  whole labels. The
   graph's edges are the ones known here: each `service:` entry naming a Service of the document,
   and an Environment the Service's Sessions are known to enter (`Entrances`, as for the cycles).
   An edge decided by an `enableIf` that is not known, by an `exclusiveGroup`, or by an attached

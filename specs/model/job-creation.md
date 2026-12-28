@@ -1970,7 +1970,7 @@ with no TCP port to probe, at `healthCheck`, then its own `ports`, through the S
 no health check. It covers the Job Template's `jobEnvironments` and each Step's
 `stepEnvironments`, filed with the Job Template's definitions, and each attached Environment
 Template's Environment, filed with that attachment's check failures. The lists of one document
-share one cap (`CappedReports`): the findings of the first ten entries or lists with one are
+share one cap (`CappedReports`): the findings of the first ten lists or entries that have any are
 reported, and the rest counted in one error, `and 4990 more invalid daemon ports or port lists.`,
 at the Job Template, or at an attachment's `environment`. The daemons whose health check's ports
 are in error share a second such cap (`and 2 more daemons with invalid health check ports.`, after
@@ -2218,7 +2218,9 @@ In both checks of constraint 1, after ten errors for one depending Service its o
 dependencies on `WITH_CONSUMERS` Services are counted in one error, `Service Central, whose
 placement is ANY_HOST, depends on N more Services whose placement is WITH_CONSUMERS (Template
 Schemas §9.10 constraint 1).` (`1 more Service` when N is 1), so the errors grow with the number
-of Services, not edges.
+of Services, not edges. Each message names its Services and Environment with their names
+shortened, as template validation's do (validation.md, COLOCATED_SERVICE constraint 1), so its
+size does not grow with a name's length either.
 
 ### convert_environment
 

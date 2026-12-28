@@ -82,15 +82,6 @@ impl<'a> ServiceResolver<'a> {
     }
 }
 
-/// `Job Environment 'E'`, with its document when attached.
-pub(crate) fn environment_label(env: &job::Environment, document: &job::Document) -> String {
-    if *document == job::Document::JobTemplate {
-        format!("Job Environment '{}'", env.name)
-    } else {
-        format!("Job Environment '{}' ({document})", env.name)
-    }
-}
-
 /// The result of [`analyze`].
 pub(crate) struct Composition {
     /// The first cycle of the combined graph, if there is one.
@@ -177,7 +168,10 @@ pub(crate) fn analyze(
     let env_ids: Vec<GraphEnvironment> = envs
         .iter()
         .zip(documents)
-        .map(|(env, doc)| graph.environment(environment_label(env, doc)))
+        .map(|(env, doc)| {
+            let document = (*doc != job::Document::JobTemplate).then(|| doc.to_string());
+            graph.environment("Job Environment", &env.name, document.as_deref())
+        })
         .collect();
 
     let jt = job::Document::JobTemplate;

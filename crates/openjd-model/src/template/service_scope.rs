@@ -76,6 +76,7 @@ use super::service::{Service, ServicePlacement, ServiceRequirement};
 use super::step::{listed_service_names, listed_step_names, StepDependency, StepTemplate};
 use crate::format_string::FormatString;
 use crate::template::validate_v2023_09::format_strings::KnownEnableIfs;
+use crate::template::validate_v2023_09::service::EchoedName;
 
 /// The Steps whose Tasks depend on a Service (§9.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -455,6 +456,14 @@ impl fmt::Display for ServiceDependencyCycle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GraphEnvironment(usize);
 
+/// The parts of a [`GraphEnvironment`]'s label.
+#[derive(Debug, Clone)]
+struct EnvironmentLabelParts {
+    kind: &'static str,
+    name: String,
+    document: Option<String>,
+}
+
 /// One out-edge of a dependency graph, by node index, with the Environment
 /// it comes from when entering an Environment added it rather than the
 /// entity's own `dependencies`. The edge holds the Environment's index, not
@@ -476,10 +485,9 @@ pub(crate) struct DependencyGraph {
     /// The Service's name of a Service node; `None` for a Step's.
     service_names: Vec<Option<String>>,
     pub(crate) edges: Vec<Vec<GraphEdge>>,
-    /// The label of each [`GraphEnvironment`], as messages name it:
-    /// `Job Environment 'E'`, or `Environment 'E'` in an Environment
-    /// Template, with the document for an attached one.
-    environments: Vec<String>,
+    /// The label of each [`GraphEnvironment`], in its parts
+    /// ([`Self::environment_label`] joins them), once per Environment.
+    environments: Vec<EnvironmentLabelParts>,
 }
 
 impl DependencyGraph {
@@ -507,21 +515,9 @@ impl DependencyGraph {
         i
     }
 
-    /// Add an Environment labelled `label`, which edges entering it adds
-    /// name, and return it.
-    pub(crate) fn environment(&mut self, label: String) -> GraphEnvironment {
-        self.environments.push(label);
-        GraphEnvironment(self.environments.len() - 1)
-    }
-
-    /// The label of `env`, as [`Self::environment`] was given it.
-    pub(crate) fn environment_label(&self, env: GraphEnvironment) -> &str {
-        &self.environments[env.0]
-    }
-
     /// The label of node `i` as a message other than a cycle's shows it:
-    /// a Service's ([`Self::service_node`]) with its name shortened as every
-    /// SERVICE message shortens one (`Service <64 characters>... (<document>)`,
+    /// a Service's ([`Self::service_node`]) with its name shortened as
+    /// pass 12's SERVICE messages shorten one (`Service <64 characters>... (<document>)`,
     /// [`shortened_name`](crate::template::validate_v2023_09::service::shortened_name)),
     /// a Step's whole. A template being decoded or edited after decoding may
     /// give a Service name of any length, and a placement message is
@@ -542,6 +538,38 @@ impl DependencyGraph {
                 }
             }
             None => std::borrow::Cow::Borrowed(label),
+        }
+    }
+
+    /// Add the Environment named `name` of `kind` (`Job Environment`, or
+    /// `Environment` in an Environment Template), of the attached document
+    /// `document` or the template's own (`None`), which edges entering it
+    /// adds name, and return it.
+    pub(crate) fn environment(
+        &mut self,
+        kind: &'static str,
+        name: &str,
+        document: Option<&str>,
+    ) -> GraphEnvironment {
+        self.environments.push(EnvironmentLabelParts {
+            kind,
+            name: name.to_string(),
+            document: document.map(str::to_string),
+        });
+        GraphEnvironment(self.environments.len() - 1)
+    }
+
+    /// The label of `env`: `<kind> '<name>'` (`Job Environment 'E'`,
+    /// `Environment 'E'`), then ` (<document>)` for an attached one, with
+    /// the name as `echo` shows it: whole in a cycle message, and shortened
+    /// in a message repeated for each dependency that enters the
+    /// Environment (Q14; `specs/model/validation.md` "Echoed names").
+    pub(crate) fn environment_label(&self, env: GraphEnvironment, echo: EchoedName) -> String {
+        let parts = &self.environments[env.0];
+        let name = echo.shown(&parts.name);
+        match &parts.document {
+            None => format!("{} '{name}'", parts.kind),
+            Some(document) => format!("{} '{name}' ({document})", parts.kind),
         }
     }
 
@@ -622,7 +650,7 @@ impl DependencyGraph {
                             .find_map(|(from, e)| {
                                 e.via_environment.map(|env| CycleViaEnvironment {
                                     from: self.labels[from].clone(),
-                                    environment: self.environments[env.0].clone(),
+                                    environment: self.environment_label(env, EchoedName::Whole),
                                     // An entering edge always ends at a
                                     // Service, which a Job Environment
                                     // lists.
@@ -745,7 +773,7 @@ pub(crate) fn known_job_template_graph<'t>(
         .collect();
     let env_ids: Vec<GraphEnvironment> = envs
         .iter()
-        .map(|env| graph.environment(format!("Job Environment '{}'", env.name)))
+        .map(|env| graph.environment("Job Environment", &env.name, None))
         .collect();
     let mut possible: Vec<(usize, usize)> = Vec::new();
     for i in 0..graph.labels.len() {
@@ -1069,7 +1097,7 @@ pub(crate) fn environment_template_graph(
         let lists_env_params = et
             .profile()
             .has_extension(crate::types::ModelExtension::EnvParams);
-        let via = graph.environment(format!("Environment '{}'", env.name));
+        let via = graph.environment("Environment", &env.name, None);
         for (i, svc) in services.iter().enumerate() {
             let entry = known.entry_in_service(i, svc, &env.name);
             if !env
@@ -1147,7 +1175,8 @@ pub(crate) fn any_host_on_with_consumers(
 /// the `from` node to the edge's: both Services by their graph labels
 /// as messages show them ([`DependencyGraph::shown_label`]: `Service X`,
 /// with the document for an attached one, the name shortened), and the
-/// Environment for one entering it added (Template Schemas §9.10
+/// Environment for one entering it added, its name shortened too
+/// ([`DependencyGraph::environment_label`]) (Template Schemas §9.10
 /// constraint 1).
 fn any_host_on_with_consumers_message(
     graph: &DependencyGraph,
@@ -1160,7 +1189,7 @@ fn any_host_on_with_consumers_message(
         Some(env) => format!(
             "depends on {to}, whose placement is WITH_CONSUMERS, because its Sessions enter {}, \
              which lists it",
-            graph.environment_label(env)
+            graph.environment_label(env, EchoedName::Shortened)
         ),
     };
     format!(

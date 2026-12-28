@@ -1900,10 +1900,8 @@ pub(super) fn certain_graph(
         .candidates
         .iter()
         .map(|c| {
-            graph.environment(match c.attachment {
-                Some(_) => format!("Job Environment '{}' ({})", c.environment.name, c.document),
-                None => format!("Job Environment '{}'", c.environment.name),
-            })
+            let document = c.attachment.map(|_| c.document.to_string());
+            graph.environment("Job Environment", &c.environment.name, document.as_deref())
         })
         .collect();
     for &t in order.iter().filter(|t| !excluded[**t]) {

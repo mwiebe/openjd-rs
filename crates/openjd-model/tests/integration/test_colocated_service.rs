@@ -1159,13 +1159,13 @@ services:
     }
 }
 
-/// A constraint 1 message names each Service as every SERVICE message
-/// does: a name over 64 characters is cut to 64 and `...`, with an
-/// attached Service's document after it, in the per-dependency message and
-/// in the count, at template validation, at job creation and in
+/// A constraint 1 message names each Service, and the Environment an edge
+/// enters, as pass 12's SERVICE messages name a Service: a name over 64
+/// characters is cut to 64 and `...`, with an attached one's document after
+/// it, in the per-dependency message and in the count, at template validation, at job creation and in
 /// `check_environment_templates`. The output then stays bounded by the
 /// number of dependencies, whatever the names' length. Names of 67 and
-/// 100 characters are valid identifiers with `FEATURE_BUNDLE_1`.
+/// 100 characters are valid with `FEATURE_BUNDLE_1`.
 #[test]
 fn constraint_1_messages_shorten_each_service_name() {
     let exts: Vec<&str> = EXTS.iter().copied().chain(["FEATURE_BUNDLE_1"]).collect();
@@ -1204,6 +1204,93 @@ fn constraint_1_messages_shorten_each_service_name() {
         )],
     );
     assert!(!msg.contains(&a) && !msg.contains(&b), "{msg}");
+
+    // An Environment's name is shortened as well, since the message is
+    // repeated for each dependency that enters it: a Job Environment at
+    // template validation and job creation, and an Environment Template's
+    // own Environment. `E` is 67 characters, `F` 100.
+    let (e, f) = (
+        format!("E{}", "x".repeat(66)),
+        format!("F{}", "x".repeat(99)),
+    );
+    let enters_env = |env: &str| {
+        job(
+            lists,
+            &[
+                service("A", ""),
+                service(
+                    "L",
+                    &format!(
+                        "placement: WITH_CONSUMERS\ndependencies: [{{ environment: {env}, enableIf: false }}]"
+                    ),
+                ),
+            ],
+            &[step("S", "dependencies: [{ service: A }]")],
+            &format!(
+                "jobEnvironments:\n- name: {env}\n  activation: BY_DEFAULT\n  dependencies: [{{ service: L }}]\n  \
+                 script: {{ actions: {{ onEnter: {{ command: c }} }} }}\n"
+            ),
+        )
+    };
+    let msg = decode_job(&enters_env(&e)).expect_err("expected a constraint 1 error");
+    assert_errors(
+        &msg,
+        "JobTemplate",
+        &[&format!(
+            "services[0]:\n\t{}",
+            enters_message(
+                "Service A",
+                "Service L",
+                &format!("Job Environment '{}'", shown('E'))
+            )
+        )],
+    );
+    assert!(!msg.contains(&e), "{msg}");
+    let mut jt = decode_job(&enters_env(&f).replace("  placement: WITH_CONSUMERS\n", "")).unwrap();
+    jt.services.as_mut().unwrap()[1].placement = Some(ServicePlacement::WithConsumers);
+    let msg = create(&jt, &[], &[]).expect_err("expected a constraint 1 error");
+    assert!(
+        msg.contains(&enters_message(
+            "Service A",
+            "Service L",
+            &format!("Job Environment '{}'", shown('F'))
+        )),
+        "{msg}"
+    );
+    assert!(!msg.contains(&f), "{msg}");
+    assert_eq!(check(&jt, &[]).expect_err("expected errors"), msg);
+    let msg = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09
+extensions: {lists}
+environment:
+  name: {f}
+  activation: BY_DEFAULT
+  dependencies: [{{ service: W }}]
+  script: {{ actions: {{ onEnter: {{ command: c }} }} }}
+services:
+{}{}",
+        service("A", ""),
+        service(
+            "W",
+            &format!("placement: WITH_CONSUMERS\ndependencies: [{{ environment: {f}, enableIf: false }}]")
+        )
+        )),
+        Some(&exts),
+        &CallerLimits::default(),
+    )
+    .map(|_| ())
+    .expect_err("expected a constraint 1 error")
+    .to_string();
+    assert!(
+        msg.contains(&enters_message(
+            "Service A",
+            "Service W",
+            &format!("Environment '{}'", shown('F'))
+        )),
+        "{msg}"
+    );
+    assert!(!msg.contains(&f), "{msg}");
 
     // Job creation and the check: an ANY_HOST Service whose Sessions enter
     // two attached Environments that list 6 and 5 WITH_CONSUMERS Services,
