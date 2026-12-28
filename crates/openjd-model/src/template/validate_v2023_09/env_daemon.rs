@@ -406,10 +406,11 @@ pub(crate) struct EnteredEnvironment<'a, K> {
 /// is reported once for each pair of Environments; of one wrapper's hooks
 /// errors, the first ten are reported and the rest counted in one error at
 /// its `actions` ([`Self::finish`]), so a wrapper entered before many
-/// daemons gives a bounded output (Q14). The labels name each Environment
-/// with its name shortened as pass 12's SERVICE messages shorten a
-/// Service's (`shortened_name`), since a wrapper's label is repeated in
-/// each of its errors.
+/// daemons gives a bounded output (Q14). The labels name each Environment,
+/// and the entity names each Step and Service, with its name shortened
+/// (`shortened_name`), as SERVICE's §4.3 WRAP_ACTIONS constraint 6 messages
+/// do (`specs/model/validation.md` "Echoed names" case 2), since a
+/// wrapper's and an entity's labels are repeated in each of their errors.
 ///
 /// Only a Session with exactly one wrapping Environment is checked: one
 /// with more already breaks the single-layer rule (§4.3 WRAP_ACTIONS
@@ -587,14 +588,18 @@ fn check_wrapped_daemons(jt: &JobTemplate, known: &KnownEnableIfs, errors: &mut 
                     label: format!(
                         "'{}' (stepEnvironments of Step '{}')",
                         shortened_name(&env.name),
-                        step.name
+                        shortened_name(&step.name)
                     ),
                     declares_env_daemon: true,
                     key: (Some(i), j),
                 });
             }
         }
-        check.check(&format!("Step '{}'", step.name), &entered, errors);
+        check.check(
+            &format!("Step '{}'", shortened_name(&step.name)),
+            &entered,
+            errors,
+        );
     }
     for (k, svc) in jt.services().iter().enumerate() {
         // Named as SERVICE messages other than a cycle's name a Service

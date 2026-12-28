@@ -2125,9 +2125,9 @@ the combined Job, after the wrap rules below: for each Step that is not stopped 
 Service, wherever the Environments its Sessions enter put a wrapping Environment before one that
 defines `onDaemonRun`, the wrapper must define both `onWrapDaemon*` hooks, whatever its document
 declares, and the daemon must not have a `TCP_CONNECT` health check. Each error names the first
-such entity in the Job's order, both Environments (shortened to 64 characters) and their
-documents, once for each pair, with one wrapper's hooks errors capped at ten and the rest counted
-at its `actions`, as template validation does; see "Submission-time checks" in
+such entity in the Job's order and both Environments, each name shortened to 64 characters, and the
+Environments' documents, once for each pair, with one wrapper's hooks errors capped at ten and the
+rest counted at its `actions`, as template validation does; see "Submission-time checks" in
 [validation.md](validation.md). It also runs for a Job Template
 alone, where it covers an `enableIf` or `exclusiveGroup` template validation did not know.
 

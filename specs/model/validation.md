@@ -1773,14 +1773,19 @@ RFC 0009 removed it, and the decode error carries the hint `'runScope' is not a 
      (`DependencyGraph::environment`), not on each edge entering it adds, so its size does not
      grow with the label's length times those edges.
 
-  ENV_DAEMON and COLOCATED_SERVICE add two messages to case 2, since each is repeated per
-  dependency or per daemon: the COLOCATED_SERVICE constraint 1 messages and the ENV_DAEMON §4.6.3
-  messages (below).
+  RFC 0014 adds two messages to case 2, each repeated per dependency or per daemon:
+  - the COLOCATED_SERVICE §9.10 constraint 1 messages (below), which name each Service
+    (`DependencyGraph::shown_label`) and the Environment an edge enters
+    (`DependencyGraph::environment_label` with `EchoedName::Shortened`) shortened;
+  - the ENV_DAEMON §4.6.3 hooks and `TCP_CONNECT` messages (below), which name the Step or
+    Service, the wrapper and the daemon's Environment shortened (`env_daemon::WrappedDaemonCheck`,
+    at template validation and through `check_wrapped_daemons` at job creation).
 
   `tests/integration/test_service_long_names_corpus.rs` checks the rule: it gives every Step and
   Environment of every SERVICE template in the repository (the CLI's test templates and
   `tests/fixtures/rfc0009`) a 100-character name, runs the three stages, and finds no message
-  that shows one whole outside case 4; a table covers the cases no template reaches.
+  that shows one whole outside case 4; a table covers the cases no template reaches, and the two
+  RFC 0014 messages, whose templates are not in the repository.
 - **Reused validators:** `variables`
   (`validate_variables`, shared with `<Environment>`), `hostRequirements`
   (`validate_host_requirements_in_context`, shared with `<StepTemplate>`), every defined
@@ -1873,9 +1878,8 @@ Job Environment, Step Environment and Environment Template `environment`:
   constraint 6, §4.6.3).` at the wrapper's `actions`), and the daemon's health check is not
   `TCP_CONNECT` (`… enter the wrapping Environment 'W', defined by the Job Template, before the
   Environment 'D' …, so its daemon is wrapped and may not have a TCP_CONNECT health check …` at
-  its `healthCheck`). Each error names the first Step or Service whose Sessions enter both (a
-  Service's name shortened to 64 characters, as pass 12's "Echoed names" and job creation's check
-  show it), and
+  its `healthCheck`). Each error names the first Step or Service whose Sessions enter both, with
+  its name shortened to 64 characters (pass 12's "Echoed names" case 2, as for constraint 6), and
   is reported once for each pair of Environments. Of one wrapper's hooks errors the first ten are
   reported and the rest counted in one at its `actions` (`and N more Environments that define
   onDaemonRun and are entered after wrapping Environment 'W', defined by the Job Template.`), and

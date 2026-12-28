@@ -19,7 +19,9 @@
 //!   names are valid, for template validation; and after decoding, for the
 //!   check and job creation;
 //! - [`case_table`]: one row for each case of "Echoed names" 2 and 3 that no
-//!   corpus template reaches.
+//!   corpus template reaches, and for the RFC 0014 messages that case 2
+//!   lists (ENV_DAEMON's wrapped daemons, COLOCATED_SERVICE's placement
+//!   messages), whose templates are not in the repository.
 
 use std::path::Path;
 
@@ -36,6 +38,8 @@ const EXTS: &[&str] = &[
     "ENV_PARAMS",
     "SERVICE",
     "WRAP_ACTIONS",
+    "ENV_DAEMON",
+    "COLOCATED_SERVICE",
     "FEATURE_BUNDLE_1",
     "TASK_CHUNKING",
     "REDACTED_ENV_VARS",
@@ -446,6 +450,16 @@ fn env(body: &str) -> serde_json::Value {
     .unwrap()
 }
 
+/// A Job Template that also lists ENV_DAEMON and COLOCATED_SERVICE (RFC 0014).
+fn job_rfc0014(body: &str) -> serde_json::Value {
+    serde_saphyr::from_str(&format!(
+        "specificationVersion: jobtemplate-2023-09\n\
+         extensions: [EXPR, ENV_PARAMS, SERVICE, WRAP_ACTIONS, ENV_DAEMON, COLOCATED_SERVICE]\n\
+         name: J\n{body}"
+    ))
+    .unwrap()
+}
+
 /// One row for each case of "Echoed names" 2 and 3 that no corpus template
 /// reaches, run as the corpus is: each Job Template validated as written,
 /// and checked and created with its attachments after [`lengthen`]. A row
@@ -671,6 +685,59 @@ fn case_table(dir: &str) -> Vec<String> {
                      [windows]}]}\n"
                 ),
                 step("  dependencies: [{service: C}]\n")
+            )),
+            vec![],
+        ),
+        (
+            "2: ENV_DAEMON §4.6.3, a Job Template wrapper before a Job and a Step \
+             Environment's daemons, at template validation",
+            job_rfc0014(
+                "jobEnvironments:\n- name: W\n  script: {actions: {onWrapEnvEnter: {command: c}, \
+                 onWrapEnvExit: {command: c}, onWrapTaskRun: {command: c}}}\n- name: D\n  \
+                 ports: [{name: main}]\n  healthCheck: {type: TCP_CONNECT, ports: [main]}\n  \
+                 script: {actions: {onDaemonRun: {command: d}}}\nsteps:\n- name: S\n  \
+                 stepEnvironments:\n  - name: T\n    healthCheck: {type: STDOUT}\n    script: \
+                 {actions: {onDaemonRun: {command: d}}}\n  script: {actions: {onRun: {command: \
+                 run}}}\n",
+            ),
+            vec![],
+        ),
+        (
+            "2: ENV_DAEMON §4.6.3, an attached wrapper before a Job and a Step Environment's \
+             daemons, at the check and job creation",
+            job_rfc0014(
+                "jobEnvironments:\n- name: D\n  ports: [{name: main}]\n  healthCheck: {type: \
+                 TCP_CONNECT, ports: [main]}\n  script: {actions: {onDaemonRun: {command: d}}}\n\
+                 steps:\n- name: S\n  stepEnvironments:\n  - name: T\n    healthCheck: {type: \
+                 STDOUT}\n    script: {actions: {onDaemonRun: {command: d}}}\n  script: \
+                 {actions: {onRun: {command: run}}}\n",
+            ),
+            vec![env(
+                "environment:\n  name: NW\n  script: {actions: {onWrapEnvEnter: {command: c}, \
+                 onWrapEnvExit: {command: c}, onWrapTaskRun: {command: c}}}\n",
+            )],
+        ),
+        (
+            "2: COLOCATED_SERVICE §9.10 constraint 1 through a Job Environment, at template \
+             validation",
+            job_rfc0014(&format!(
+                "jobEnvironments:\n- name: E\n  activation: BY_DEFAULT\n  dependencies: \
+                 [{{service: L}}]\n  variables: {{V: v}}\nservices:\n{}{}{}",
+                svc("A", ""),
+                svc("L", "  placement: WITH_CONSUMERS\n  dependencies: [{environment: E, enableIf: false}]\n"),
+                step("  dependencies: [{service: A}]\n")
+            )),
+            vec![],
+        ),
+        (
+            "2: COLOCATED_SERVICE §9.10 constraint 1 through a Job Environment, at job creation",
+            job_rfc0014(&format!(
+                "parameterDefinitions: [{{name: B, type: BOOL, default: true}}]\n\
+                 jobEnvironments:\n- name: E\n  activation: ON_REQUEST\n  dependencies: \
+                 [{{service: L}}]\n  variables: {{V: v}}\nservices:\n{}{}{}",
+                svc("A", "  dependencies: [{environment: E, enableIf: Param.B}]\n"),
+                svc("L", "  placement: WITH_CONSUMERS\n"),
+                step("  dependencies: [{service: A}]\n")
             )),
             vec![],
         ),

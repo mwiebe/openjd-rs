@@ -902,14 +902,14 @@ pub(super) fn check_wrapped_daemons(
                     label: format!(
                         "'{}' (stepEnvironments of {})",
                         crate::template::validate_v2023_09::service::shortened_name(&env.name),
-                        state.label
+                        state.shown_label()
                     ),
                     declares_env_daemon: job_declares,
                     key: (Some(t), j),
                 });
             }
         }
-        check.check(&state.label, &entered, errors);
+        check.check(&state.shown_label(), &entered, errors);
     }
     check.finish(errors);
 }
