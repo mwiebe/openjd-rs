@@ -1371,6 +1371,43 @@ services:
     assert_errors(&msg, "Submission", &expected);
     assert!(!msg.contains(&a) && !msg.contains(&b), "{msg}");
     assert_eq!(check(&jt, &attached).expect_err("expected errors"), msg);
+
+    // An attached Environment's long name is shortened and keeps its
+    // document after it.
+    let g = format!("G{}", "x".repeat(99));
+    let attached = [attachment(&g, &["W1".to_string()])];
+    let msg = create(&jt, &attached, &[]).expect_err("expected a constraint 1 error");
+    assert_errors(
+        &msg,
+        "Submission",
+        &[enters_message(
+            &from,
+            "Service W1 (env0.yaml)",
+            &format!("Job Environment '{}' (env0.yaml)", shown('G')),
+        )
+        .as_str()],
+    );
+    assert!(!msg.contains(&g), "{msg}");
+    assert_eq!(check(&jt, &attached).expect_err("expected errors"), msg);
+
+    // A cycle message keeps the whole Environment name: it is reported
+    // once, and names the Environment the cycle goes through.
+    let msg = decode_job(&job(
+        lists,
+        &[service("L", "dependencies: [{ dependsOn: A }]")],
+        &[step("A", &format!("dependencies: [{{ environment: {f} }}]"))],
+        &format!(
+            "jobEnvironments:\n- name: {f}\n  activation: ON_REQUEST\n  dependencies: [{{ service: L }}]\n  \
+             script: {{ actions: {{ onEnter: {{ command: c }} }} }}\n"
+        ),
+    ))
+    .expect_err("expected a cycle");
+    assert!(
+        msg.contains(&format!(
+            "the Sessions of Step A enter Job Environment '{f}', which lists"
+        )),
+        "{msg}"
+    );
 }
 
 // ── 6. job::Service::placement ──────────────────────────────────────
