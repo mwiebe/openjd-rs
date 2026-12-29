@@ -147,8 +147,9 @@ fn check_daemon_tcp_connect_has_tcp_port(
 ///    `<posinteger>`, a `TCP_CONNECT` check's own `ports`, and a `STDOUT`
 ///    `failureThreshold` only beside `healthIntervalSeconds`.
 ///
-/// Nothing for an Environment that defines no daemon, whose daemon fields
-/// constraint 2 reports apart. The one implementation of these rules:
+/// Nothing for an Environment that defines no daemon: pass 13 reports its
+/// daemon fields under constraint 2 instead, which job creation does not
+/// recheck. The one implementation of these rules:
 /// template validation ([`validate_environment`]) reports every finding,
 /// and job creation and `check_environment_templates` check them again,
 /// since a template edited after it was decoded can still break them, and

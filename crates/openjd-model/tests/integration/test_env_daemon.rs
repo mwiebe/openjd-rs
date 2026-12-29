@@ -3585,3 +3585,49 @@ fn job_creation_caps_the_edited_daemon_health_check_findings_of_each_document() 
         &err[err.len().saturating_sub(2000)..]
     );
 }
+
+/// The order of one daemon's health-check findings at job creation is
+/// pass 13's (`daemon_health_check_errors`): a `TCP_CONNECT` check with no
+/// TCP port, then its numbers, then its own `ports`.
+#[test]
+fn an_edited_daemons_health_check_findings_keep_pass_13s_order() {
+    let daemon = "ports: [{ name: main }]
+healthCheck: { type: TCP_CONNECT, healthIntervalSeconds: 5, ports: [main] }
+script:
+  actions:
+    onDaemonRun: { command: serve }";
+    let pass13 = job_result(&step_env_job(
+        "EXPR, ENV_DAEMON",
+        &daemon
+            .replace("{ name: main }", "{ name: main, protocol: UDP }")
+            .replace(
+                "healthIntervalSeconds: 5, ports: [main]",
+                "healthIntervalSeconds: 0, ports: []",
+            ),
+    ))
+    .expect_err("template validation rejects the same daemon");
+    let hc = "steps[0] -> stepEnvironments[0] -> healthCheck";
+    let expected = format!(
+        "Model validation error: 3 validation errors for JobTemplate\n{hc}:\n\ta TCP_CONNECT \
+         health check has no TCP port to probe: the Environment declares no port with protocol \
+         TCP, so a healthCheck of type STDOUT or COMMAND is required (Template Schemas §4 item \
+         13 constraint 1).\n{hc} -> healthIntervalSeconds:\n\tmust be > 0.\n{hc} -> ports:\n\t\
+         if provided, must not be empty."
+    );
+    let body = |e: &str| e.split_once('\n').map(|(_, b)| b.to_string()).unwrap();
+    assert_eq!(body(&pass13), body(&expected), "{pass13}");
+    let [in_step, _] = edited_daemon_results(daemon, |env| {
+        env.ports.as_mut().unwrap()[0].protocol = ServicePortProtocol::Udp;
+        let Some(ServiceHealthCheck::TcpConnect {
+            ports,
+            health_interval_seconds,
+            ..
+        }) = env.health_check.as_mut()
+        else {
+            panic!("a TCP_CONNECT health check");
+        };
+        *ports = Some(Vec::new());
+        *health_interval_seconds = Some(openjd_model::FormatString::new("0").unwrap());
+    });
+    assert_eq!(in_step, Err(expected));
+}

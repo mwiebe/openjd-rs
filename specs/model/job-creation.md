@@ -1754,9 +1754,13 @@ rest counted at the list (`and 989 more unused Services.`).
 
 Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, both
 functions recheck its `ports` and its health check (see "A daemon `ports` list or health check"
-below), but not the rest of Template Schemas §4.6: they accept an Environment edited to give a
-daemon's fields without `onDaemonRun` (constraint 2) and a literal `restartPolicy.maxRestarts`
-below 0 (constraint 5), which template validation rejects.
+below), but they accept these edits, which template validation rejects:
+
+1. an Environment that gives a daemon's fields without `onDaemonRun` (Template Schemas §4.6
+   constraint 2);
+2. a literal `restartPolicy.maxRestarts` below 0 (constraint 5);
+3. an Environment that defines one of `onWrapDaemonRun` and `onWrapDaemonHealthCheck` without the
+   other (constraint 7).
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
@@ -1972,7 +1976,8 @@ which pass 13 calls too), from `services::report_invalid_daemon_port_names`, cal
    nothing more of that daemon's health check; otherwise a `TCP_CONNECT` check with no TCP port to
    probe, at `healthCheck` (§4 item 13 constraint 1), then the Service rule's
    `service::check_declared_health_check` (§4.6 constraint 4 with §9.4 items 2 to 6): each literal
-   number that is not a `<posinteger>` (`must be > 0.` at its field), a `TCP_CONNECT` check's own
+   number that is not a `<posinteger>` (`must be > 0.`, `must be an integer.` or `must be at most
+   9223372036854775807.` at its field), a `TCP_CONNECT` check's own
    `ports`, and a `STDOUT` `failureThreshold` given without `healthIntervalSeconds` (`a STDOUT
    health check gives failureThreshold only together with healthIntervalSeconds; …`);
 2. `env_daemon::daemon_probe_action_errors`: an `onDaemonHealthCheck` missing beside a `COMMAND`
