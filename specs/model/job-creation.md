@@ -1753,26 +1753,8 @@ Both report them through `statuses::report_unused_services`: the first ten at th
 rest counted at the list (`and 989 more unused Services.`).
 
 Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, the two
-functions recheck the rules of Template Schemas §4 items 12 to 14 and §4.6 as follows, so they
-accept an edit that breaks a rule marked "not rechecked", which template validation rejects:
-
-1. §4 items 12 to 14, daemon fields only in a document that lists `ENV_DAEMON`: not rechecked. A
-   daemon in such a document that breaks a rule rechecked below gets that rule's error.
-2. §4.6 constraint 1, `EXPR` listed with `ENV_DAEMON`: not rechecked.
-3. Constraint 2, the daemon fields only with `onDaemonRun`: not rechecked; `healthCheck` required
-   there: rechecked (`env_daemon::daemon_health_check_errors`).
-4. Constraint 3, `ports`: rechecked (`env_daemon::check_daemon_ports`, under each document's own
-   limits).
-5. Constraint 4, the health check and `onDaemonHealthCheck`: rechecked
-   (`env_daemon::daemon_health_check_errors`, `env_daemon::daemon_probe_action_errors`).
-6. Constraint 5, a literal `maxRestarts` of 0 or greater: not rechecked; a `maxRestarts` or
-   health-check number given as a format string: rechecked (the resolved-value checks).
-7. Constraint 6, `Env.Port.*` references: rechecked (the resolved-value checks).
-8. Constraint 7, `onWrapDaemonRun` and `onWrapDaemonHealthCheck` together, and only with
-   `WRAP_ACTIONS` and `ENV_DAEMON` listed: not rechecked.
-9. Constraint 8, wrapped daemons: rechecked (`check_wrapped_daemons`).
-
-See "A daemon `ports` list or health check" below for items 3 to 5.
+functions recheck the rules that "A daemon `ports` list or health check" below lists, but not
+every other rule of Template Schemas §4.6 that template validation checks.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
@@ -1996,7 +1978,8 @@ which pass 13 calls too), from `services::report_invalid_daemon_port_names`, cal
    check (at `script -> actions`) or given beside one of another type (at its own path), §4.6
    constraint 4.
 
-Nothing for an Environment that defines no daemon. A number that reads an expression is the
+The health check is not rechecked for an Environment that defines no daemon; a `ports` list is
+checked on any Environment that gives one. A number that reads an expression is the
 resolved-value check's instead, so each field is reported once. It covers the Job Template's
 `jobEnvironments` and each Step's
 `stepEnvironments`, filed with the Job Template's definitions, and each attached Environment
