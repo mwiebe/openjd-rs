@@ -3630,4 +3630,34 @@ script:
         *health_interval_seconds = Some(openjd_model::FormatString::new("0").unwrap());
     });
     assert_eq!(in_step, Err(expected));
+
+    // The health check's findings, then the onDaemonHealthCheck rule's,
+    // after the daemon's `ports`, as pass 13 reports them.
+    let daemon = COMMAND_NUMBERS_DAEMON.replacen(
+        "healthCheck:",
+        "ports: [{ name: a }, { name: b }]\nhealthCheck:",
+        1,
+    );
+    let pass13 = job_result(&step_env_job(
+        "EXPR, ENV_DAEMON",
+        &daemon
+            .replace("{ name: b }", "{ name: a }")
+            .replace("failureThreshold: 5", "failureThreshold: 0")
+            .replace("\n    onDaemonHealthCheck: { command: probe }", ""),
+    ))
+    .expect_err("template validation rejects the same daemon");
+    let expected = format!(
+        "Model validation error: 3 validation errors for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> ports[1]:\n\tduplicate port name 'a'.\n\
+         {hc} -> failureThreshold:\n\tmust be > 0.\n\
+         steps[0] -> stepEnvironments[0] -> script -> actions:\n\tonDaemonHealthCheck must be \
+         defined when healthCheck.type is COMMAND (Template Schemas §4.6 constraint 4)."
+    );
+    assert_eq!(body(&pass13), body(&expected), "{pass13}");
+    let [in_step, _] = edited_daemon_results(&daemon, |env| {
+        env.ports.as_mut().unwrap()[1].name = "a".to_string();
+        set_health_number(env, "failureThreshold", "0");
+        env.script.as_mut().unwrap().actions.on_daemon_health_check = None;
+    });
+    assert_eq!(in_step, Err(expected));
 }

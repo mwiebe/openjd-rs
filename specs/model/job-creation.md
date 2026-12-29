@@ -1753,14 +1753,19 @@ Both report them through `statuses::report_unused_services`: the first ten at th
 rest counted at the list (`and 989 more unused Services.`).
 
 Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, both
-functions recheck its `ports` and its health check (see "A daemon `ports` list or health check"
-below), but they accept these edits, which template validation rejects:
+functions recheck only these rules of Template Schemas §4.6: constraint 3 (its `ports`), the
+`healthCheck` requirement of constraint 2 and all of constraint 4 (its health check; see "A daemon
+`ports` list or health check" below), constraint 6 (the resolved-value checks of its actions and
+numbers) and constraint 8 (`check_wrapped_daemons`). They recheck no rule that depends on a
+document's `extensions`. So they accept, among the edits template validation rejects:
 
-1. an Environment that gives a daemon's fields without `onDaemonRun` (Template Schemas §4.6
-   constraint 2);
-2. a literal `restartPolicy.maxRestarts` below 0 (constraint 5);
-3. an Environment that defines one of `onWrapDaemonRun` and `onWrapDaemonHealthCheck` without the
-   other (constraint 7).
+1. daemon fields in a document that does not list `ENV_DAEMON` (§4 items 12 to 14), or that lists
+   it without `EXPR` (§4.6 constraint 1); for a daemon in such a document whose health check breaks
+   a rule above, they report that rule's error instead of the extension's;
+2. daemon fields on an Environment without `onDaemonRun` (constraint 2);
+3. a literal `restartPolicy.maxRestarts` below 0 (constraint 5);
+4. one of `onWrapDaemonRun` and `onWrapDaemonHealthCheck` without the other, or both in a
+   document that does not list `ENV_DAEMON` (constraint 7).
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
