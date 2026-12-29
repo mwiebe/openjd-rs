@@ -1752,20 +1752,27 @@ know of. So wherever job creation computes the scopes, the check's are a subset 
 Both report them through `statuses::report_unused_services`: the first ten at their Services and the
 rest counted at the list (`and 989 more unused Services.`).
 
-Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, both
-functions recheck only these rules of Template Schemas §4.6: constraint 3 (its `ports`), the
-`healthCheck` requirement of constraint 2 and all of constraint 4 (its health check; see "A daemon
-`ports` list or health check" below), constraint 6 (the resolved-value checks of its actions and
-numbers) and constraint 8 (`check_wrapped_daemons`). They recheck no rule that depends on a
-document's `extensions`. So they accept, among the edits template validation rejects:
+Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, the two
+functions recheck the rules of Template Schemas §4 items 12 to 14 and §4.6 as follows, so they
+accept an edit that breaks a rule marked "not rechecked", which template validation rejects:
 
-1. daemon fields in a document that does not list `ENV_DAEMON` (§4 items 12 to 14), or that lists
-   it without `EXPR` (§4.6 constraint 1); for a daemon in such a document whose health check breaks
-   a rule above, they report that rule's error instead of the extension's;
-2. daemon fields on an Environment without `onDaemonRun` (constraint 2);
-3. a literal `restartPolicy.maxRestarts` below 0 (constraint 5);
-4. one of `onWrapDaemonRun` and `onWrapDaemonHealthCheck` without the other, or both in a
-   document that does not list `ENV_DAEMON` (constraint 7).
+1. §4 items 12 to 14, daemon fields only in a document that lists `ENV_DAEMON`: not rechecked. A
+   daemon in such a document that breaks a rule rechecked below gets that rule's error.
+2. §4.6 constraint 1, `EXPR` listed with `ENV_DAEMON`: not rechecked.
+3. Constraint 2, the daemon fields only with `onDaemonRun`: not rechecked; `healthCheck` required
+   there: rechecked (`env_daemon::daemon_health_check_errors`).
+4. Constraint 3, `ports`: rechecked (`env_daemon::check_daemon_ports`, under each document's own
+   limits).
+5. Constraint 4, the health check and `onDaemonHealthCheck`: rechecked
+   (`env_daemon::daemon_health_check_errors`, `env_daemon::daemon_probe_action_errors`).
+6. Constraint 5, a literal `maxRestarts` of 0 or greater: not rechecked; a `maxRestarts` or
+   health-check number given as a format string: rechecked (the resolved-value checks).
+7. Constraint 6, `Env.Port.*` references: rechecked (the resolved-value checks).
+8. Constraint 7, `onWrapDaemonRun` and `onWrapDaemonHealthCheck` together, and only with
+   `WRAP_ACTIONS` and `ENV_DAEMON` listed: not rechecked.
+9. Constraint 8, wrapped daemons: rechecked (`check_wrapped_daemons`).
+
+See "A daemon `ports` list or health check" below for items 3 to 5.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
