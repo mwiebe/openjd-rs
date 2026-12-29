@@ -1,0 +1,42 @@
+# Lifecycle constraint 10 at the gate before a Task: Task 1 makes X's onRun
+# leader exit while a descendant keeps writing to its output, so X's exit is
+# published only once the drain ends (about 3 s). The gate before Task 2
+# takes X as not READY from the process's exit, waits for the exit, and
+# relaunches X, so Task 2 runs against X's second launch.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: TaskWaitsWhileItsServiceExitDrains
+parameterDefinitions:
+- name: Dir
+  type: STRING
+services:
+- name: X
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 2
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, sys, time, subprocess\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'X_LAUNCH_{n}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'go')): time.sleep(0.02)\n    subprocess.Popen([sys.executable, '-c', 'import time\\nfor i in range(150):\\n    print(\"flood\", i, flush=True); time.sleep(0.02)'])\n    raise SystemExit(1)\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+steps:
+- name: A
+  parameterSpace:
+    taskParameterDefinitions: [{ name: I, type: INT, range: "1-2" }]
+  dependencies:
+  - service: X
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nif {{ Task.Param.I }} == 1:\n    open(os.path.join(d, 'go'), 'w').close()\n    time.sleep(0.5)\nn = open(os.path.join(d, 'x_launches')).read()\nprint(f'TASK_{{ Task.Param.I }} x_launches={n}', flush=True)"

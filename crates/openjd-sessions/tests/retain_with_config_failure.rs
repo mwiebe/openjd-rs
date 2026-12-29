@@ -56,6 +56,7 @@ fn with_config_failing_after_setting_up_its_directories_removes_them() {
             cancel_token: None,
             debug_collect_stdout: true,
             echo_openjd_directives: true,
+            log_tag: None,
             sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
         };
         let err = Session::with_config(config).err().map(|e| e.to_string());

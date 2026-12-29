@@ -1,0 +1,90 @@
+# Two completedTasks: RERUN Services (W: Steps A, B; V: Step B) fail during the
+# same Task of B. The in-Task watcher cancels the Task at the first failure;
+# the requeue gate observes the second. Their scopes are returned together:
+# one "Returning Step(s) 'A', 'B'" line, one new Task Session.
+#
+# The order does not depend on timing. W's first launch exits once B's first
+# Task has started, and V's once W has exited; that Task runs until it is
+# canceled. Each launch writes its process id to the trace. The Task of B is
+# canceled with NOTIFY_THEN_TERMINATE, and on the notice it waits until the run
+# has collected the exits of both first launches (their process ids are gone
+# from the process table: the run reaps an onRun's process when it collects
+# its exit), so the requeue gate, which follows the cancel, finds both. On
+# Windows, which has no zombie to wait for, the Task exits at once on the
+# notice. Each wait gives up after 60 s, so a run that never gets there ends
+# rather than hangs.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "A6B"
+parameterDefinitions:
+  - { name: Trace, type: STRING }
+services:
+  - name: W
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 10 }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os,time\nt=r'{{Param.Trace}}'\nopen(t,'a').write('W launch pid=%d\\n' % os.getpid())\nprint('openjd_service_ready: up', flush=True)\nend=time.time()+60\nwhile time.time()<end:\n    time.sleep(0.05)\n    s=open(t).read()\n    if 'B1 start' in s and 'W died' not in s:\n        open(t,'a').write('W died\\n'); raise SystemExit(1)\ntime.sleep(60)"]
+          cancelation: { mode: TERMINATE }
+  - name: V
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 10 }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os,time\nt=r'{{Param.Trace}}'\nopen(t,'a').write('V launch pid=%d\\n' % os.getpid())\nprint('openjd_service_ready: up', flush=True)\nend=time.time()+60\nwhile time.time()<end:\n    time.sleep(0.05)\n    s=open(t).read()\n    if 'W died' in s and 'V died' not in s:\n        open(t,'a').write('V died\\n'); raise SystemExit(1)\ntime.sleep(60)"]
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: A
+    dependencies: [{service: W}]
+    script: { actions: { onRun: { command: python, args: ["-c", "import time; open(r'{{Param.Trace}}','a').write('A1 start\\n'); time.sleep(0.0); open(r'{{Param.Trace}}','a').write('A1 done\\n')"] } } }
+  - name: B
+    dependencies: [{service: V}, {service: W}]
+    parameterSpace:
+      taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Task.File.Run }}"]
+          cancelation: { mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: 90 }
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, signal, time
+            t = r'{{Param.Trace}}'
+            def first_pid(service):
+                for line in open(t).read().splitlines():
+                    if line.startswith(service + ' launch pid='):
+                        return int(line.split('=')[1])
+            def reaped(pid):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return True
+                except OSError:
+                    pass
+                return False
+            def on_notice(signum, frame):
+                end = time.time() + 60
+                while os.name != 'nt' and time.time() < end:
+                    if all(p is not None and reaped(p) for p in map(first_pid, ('W', 'V'))):
+                        break
+                    time.sleep(0.05)
+                raise SystemExit(1)
+            signal.signal(signal.SIGTERM, on_notice)
+            first = 'B{{Task.Param.N}} start' not in open(t).read()
+            open(t, 'a').write('B{{Task.Param.N}} start\n')
+            # The first run of B's first Task is canceled; it does not end by itself.
+            end = time.time() + 60
+            while first and {{Task.Param.N}} == 1 and time.time() < end:
+                time.sleep(0.05)
+            open(t, 'a').write('B{{Task.Param.N}} done\n')
+  - name: C
+    script: { actions: { onRun: { command: python, args: ["-c", "import time; open(r'{{Param.Trace}}','a').write('C1 start\\n'); time.sleep(0.0); open(r'{{Param.Trace}}','a').write('C1 done\\n')"] } } }

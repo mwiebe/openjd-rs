@@ -1,0 +1,103 @@
+# A RERUN Service's scope with a Step that runs no Task. Run with
+# `--step C --run-dependencies --tasks '[]'`, so C, in R's scope, runs no
+# Task, and B, outside it, is the last Step that does. C has no Task that
+# could still run, so R's scope completes when A's Task returns (How Jobs Are
+# Run lifecycle constraint 6) and R is stopped before B runs, so the exit
+# its first instance would make while B's Task runs never happens, and A's
+# completed Task is not returned to the queue.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "RerunScopeWithAStepThatRunsNoTask"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: R
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 2
+      completedTasks: RERUN
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            counter = os.path.join(d, "r_launches")
+            n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+            with open(counter, "w") as f:
+                f.write(str(n))
+            print("openjd_service_ready: up", flush=True)
+            exists = lambda name: os.path.exists(os.path.join(d, name))
+            if n == 1:
+                for _ in range(600):
+                    if exists("b_running"):
+                        break
+                    time.sleep(0.05)
+                print(f"R_LAUNCH_1_EXITS_DURING_B", flush=True)
+                sys.exit(1)
+            if n == 2:
+                for _ in range(600):
+                    if exists("a_run_2"):
+                        break
+                    time.sleep(0.05)
+                time.sleep(0.3)
+                print(f"R_LAUNCH_2_EXITS_DURING_A_RERUN", flush=True)
+                sys.exit(1)
+            time.sleep(30)
+steps:
+  - name: A
+    dependencies:
+      - service: R
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Task.File.Run }}", "{{ Param.Dir }}"]
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            counter = os.path.join(d, "a_runs")
+            n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+            with open(counter, "w") as f:
+                f.write(str(n))
+            print(f"TASK_A_RUN_{n}", flush=True)
+            if n == 2:
+                open(os.path.join(d, "a_run_2"), "w").close()
+                time.sleep(3)
+  - name: B
+    dependencies:
+      - dependsOn: A
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, sys, time; open(os.path.join(sys.argv[1], 'b_running'), 'w').close(); time.sleep(3); print('TASK_B_DONE')", "{{ Param.Dir }}"]
+  - name: C
+    dependencies:
+      - dependsOn: B
+      - service: R
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: N
+          type: INT
+          range: "1-2"
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_C_MUST_NOT_RUN')"]

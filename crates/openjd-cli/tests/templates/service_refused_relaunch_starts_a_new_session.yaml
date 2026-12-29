@@ -1,0 +1,34 @@
+# Lifecycle constraint 2 and "Service failure and restart" step 8 (invariant
+# W in specs/sessions/service-session.md): D (lists X; KEEP, one relaunch)
+# kills X and exits while T's first Task runs. D's relaunch in its Service
+# Session is refused while X is not READY, so D starts again in a new
+# Service Session once X is READY; the refusal uses none of D's attempts (its
+# one relaunch is the one its own exit used), and E, which lists D, is
+# stopped and started again in a new Service Session of its own (step 8).
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RefusedRelaunchStartsANewSession
+parameterDefinitions: [{ name: Dir, type: STRING }]
+services:
+  - name: X
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 2, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'X_LAUNCH_{n}', flush=True)\nif n == 2:\n    time.sleep(2)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'x_exit')): time.sleep(0.05)\n    print('X_EXITS', flush=True)\n    raise SystemExit(1)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+  - name: D
+    dependencies: [{ service: X }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'd_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'D_LAUNCH_{n} port={{ Service.D.main.port }}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'task1')): time.sleep(0.05)\n    open(os.path.join(d, 'x_exit'), 'w').close()\n    time.sleep(0.5)\n    raise SystemExit(1)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+  - name: E
+    dependencies: [{ service: D }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    script: { actions: { onRun: { command: python, args: ["-c", "import time\nprint('E_LAUNCH D={{ Service.D.main.port }}', flush=True)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+steps:
+  - name: T
+    dependencies: [{ service: E }]
+    parameterSpace:
+      taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nif {{ Task.Param.N }} == 1:\n    open(os.path.join(d, 'task1'), 'w').close()\n    end = time.time() + 10\n    while not os.path.exists(os.path.join(d, 'x_exit')) and time.time() < end: time.sleep(0.05)\n    time.sleep(1)\nprint('TASK_{{ Task.Param.N }}_DONE D=' + open(os.path.join(d, 'd_launches')).read())"] } } }

@@ -104,8 +104,12 @@ pub fn enforce_environment_template_limits(
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
-    let env_path = vec![PathElement::Field("environment".into())];
-    enforce_environment_limits(&et.environment, &env_path, limits, errors);
+    // An Environment Template that defines only `services` (RFC 0009) has
+    // no Environment.
+    if let Some(env) = &et.environment {
+        let env_path = vec![PathElement::Field("environment".into())];
+        enforce_environment_limits(env, &env_path, limits, errors);
+    }
 }
 
 /// The limits of one Environment at `path`: its name, with all its §4.1

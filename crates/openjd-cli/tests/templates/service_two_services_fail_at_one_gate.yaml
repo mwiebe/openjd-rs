@@ -1,0 +1,41 @@
+# Every Service that becomes FAILED is named in the Results: X1 and X2, both
+# listed by Step A with no restarts, exit before they are READY, so one gate
+# collects both FAILED verdicts.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "TwoServicesFailAtOneGate"
+services:
+  - name: X1
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: 0
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "raise SystemExit(3)"]
+  - name: X2
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: 0
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "raise SystemExit(4)"]
+steps:
+  - name: A
+    dependencies:
+      - service: X1
+      - service: X2
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_MUST_NOT_RUN')"]

@@ -452,7 +452,12 @@ pub fn assert_statuses_agree_with(jt: &JobTemplate, envs: &[EnvironmentTemplate]
     let env_params = openjd_model::ModelExtension::EnvParams;
     let lists_env_params = jt.profile().has_extension(env_params)
         || envs.iter().any(|e| e.profile().has_extension(env_params));
-    assert_eq!(job.job_environment_documents.is_some(), !envs.is_empty());
+    // With `SERVICE`, an attached Environment Template may define only
+    // `services`, and then no Environment of the Job is its.
+    assert_eq!(
+        job.job_environment_documents.is_some(),
+        envs.iter().any(|e| e.environment().is_some())
+    );
     let every_job_environment: Vec<EnvironmentRef> = job
         .job_environments
         .iter()
@@ -546,6 +551,39 @@ pub fn assert_statuses_agree_with(jt: &JobTemplate, envs: &[EnvironmentTemplate]
             }
         }
     }
+    // A Service's statuses are read as a Step's (RFC 0009). `SERVICE`
+    // requires `ENV_PARAMS`, so a created Service always has them.
+    for svc in job.services.iter().flatten() {
+        let statuses = svc
+            .environment_statuses
+            .as_ref()
+            .unwrap_or_else(|| panic!("Service {} has no statuses", svc.name));
+        let by_status: Vec<EnvironmentRef> = statuses
+            .environments
+            .iter()
+            .filter(|s| s.scope != EnvironmentScope::Step && s.status == EnvironmentStatus::Entered)
+            .map(|s| EnvironmentRef {
+                document: s.document.clone(),
+                environment: s.environment.clone(),
+            })
+            .collect();
+        assert_eq!(
+            job.service_entered_job_environments(svc),
+            by_status,
+            "Service {}",
+            svc.name
+        );
+        for r in &every_job_environment {
+            assert_eq!(
+                svc.enters_job_environment(&r.document, &r.environment),
+                by_status.contains(r),
+                "Service {}, {}/{}",
+                svc.name,
+                r.document,
+                r.environment
+            );
+        }
+    }
 }
 
 /// That `check_environment_templates` accepts `jt` with `envs` attached,
@@ -560,16 +598,23 @@ pub fn assert_statuses_agree_with(jt: &JobTemplate, envs: &[EnvironmentTemplate]
 /// the Job was created with.
 pub fn assert_known_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
     use openjd_model::job::EnvironmentStatus;
+    // Each document names its attachment by index; with SERVICE an
+    // attachment that defines only `services` has no Environment of the Job,
+    // so documents are looked up by their index, not by position, among the
+    // Environments' and the Services' documents.
     let labels: Vec<Option<&str>> = (0..envs.len())
         .map(|i| {
-            match job
-                .job_environment_documents
-                .as_deref()
-                .and_then(|d| d.get(i))
-            {
-                Some(Document::EnvironmentTemplate { label, .. }) => label.as_deref(),
-                _ => None,
-            }
+            job.job_environment_documents
+                .iter()
+                .flatten()
+                .chain(job.services.iter().flatten().map(|svc| &svc.document))
+                .find_map(|d| match d {
+                    Document::EnvironmentTemplate { index, label } if *index == i => {
+                        Some(label.as_deref())
+                    }
+                    _ => None,
+                })
+                .flatten()
         })
         .collect();
     let attached: Vec<AttachedEnvironmentTemplate<'_>> = envs

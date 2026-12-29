@@ -1,0 +1,73 @@
+# "Service failure and restart" step 8 for a dependent's relaunch: X's launch
+# 1 exits after READY and launch 2 before READY, so X relaunches in a new
+# Service Session (new port) while Task A runs. D (lists X) then exits; a
+# relaunch in its own Session would still hold X's old endpoint, so D's onRun
+# is not launched there, and the gate before Step B starts D again in a new
+# Service Session, which reaches X's new port.
+# Only X's third launch binds its port, and only D's second launch connects,
+# so a port another process takes on a loaded host matters only there.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: DependentRelaunchAfterNewSession
+parameterDefinitions:
+- name: Dir
+  type: STRING
+services:
+- name: X
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 3
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'X_LAUNCH_{n}', flush=True)\nif n == 2:\n    raise SystemExit(1)\nif n >= 3:\n    import socket\n    sk = socket.socket(); sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); sk.bind(('127.0.0.1', {{ Service.X.main.port }})); sk.listen(5)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'go')): time.sleep(0.05)\n    raise SystemExit(1)\nopen(os.path.join(d, 'x_ready3'), 'w').write('1')\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+- name: D
+  dependencies:
+  - service: X
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 1
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'd_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'D_LAUNCH_{n} sees X port {{ Service.X.main.port }}', flush=True)\nimport socket\nif n >= 2:\n  try:\n    socket.create_connection(('127.0.0.1', {{ Service.X.main.port }}), 2).close(); print('D_CONNECTED', flush=True)\n  except OSError as e:\n    print(f'D_CANNOT_REACH_X {e}', flush=True); raise SystemExit(1)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'x_ready3')): time.sleep(0.05)\n    time.sleep(0.5)\n    raise SystemExit(1)\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+steps:
+- name: A
+  dependencies:
+  - service: D
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'go'), 'w').close()\nend = time.time() + 15\nwhile time.time() < end and not os.path.exists(os.path.join(d, 'x_ready3')): time.sleep(0.05)\ntime.sleep(2)\nprint('TASK_A_DONE', flush=True)"
+- name: B
+  dependencies:
+  - dependsOn: A
+  - service: D
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "print('TASK_B_DONE', flush=True)"

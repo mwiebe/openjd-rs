@@ -231,6 +231,33 @@ pub fn parse_extensions(arg: &Option<String>) -> Result<Vec<String>, String> {
     }
 }
 
+/// `e`, a job creation error, with a line telling the user how to supply
+/// the Job Template's `externalServices` (RFC 0009) when no Environment
+/// Template is attached: job creation then rejects every entry (Template
+/// Schemas §1.2.2 item 2), and the model's message cannot name the CLI's
+/// `--environment` option. Any other error is returned as its text.
+pub fn with_attachment_hint(
+    e: openjd_model::ModelError,
+    job_template: &openjd_model::template::JobTemplate,
+    attached: &[openjd_model::AttachedEnvironmentTemplate<'_>],
+) -> String {
+    let text = e.to_string();
+    let required = job_template.external_services();
+    // The matching failure is reported alone, at `externalServices[i]`.
+    if !attached.is_empty() || required.is_empty() || !text.contains("externalServices[") {
+        return text;
+    }
+    let names = required
+        .iter()
+        .map(|r| format!("'{}'", r.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{text}\nThe Job Template requires the external Service(s) {names}: attach an Environment \
+         Template that declares each with --environment."
+    )
+}
+
 /// The validation context for creating a Job from `job_template` and
 /// applying Environment Templates to it: the template's own profile and
 /// the CLI's caller limits.

@@ -32,8 +32,9 @@ pub use error::{PathElement, ValidationError, ValidationErrors};
 pub use job::create_job::{
     build_symbol_table, check_environment_templates, convert_environment,
     convert_environment_with_symtab, create_job, evaluate_let_bindings, known_environment_statuses,
-    merge_job_parameter_definitions, preprocess_job_parameters, AttachedEnvironmentTemplate,
-    MergedParameterDefinition, PathParameterOptions, SubmissionWarning,
+    known_service_environment_statuses, merge_job_parameter_definitions, preprocess_job_parameters,
+    AttachedEnvironmentTemplate, MergedParameterDefinition, PathParameterOptions,
+    SubmissionWarning,
 };
 pub use step_dependency_graph::StepDependencyGraph;
 pub use step_param_space::StepParameterSpaceIterator;

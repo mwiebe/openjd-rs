@@ -1,0 +1,42 @@
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR, WRAP_ACTIONS]
+name: FuzzServiceSeed
+externalServices:
+  - name: Queue
+    ports: [{name: amqp}]
+jobEnvironments:
+  - name: Wrap
+    script:
+      actions:
+        onWrapEnvEnter: {command: w}
+        onWrapEnvExit: {command: w}
+        onWrapTaskRun: {command: w}
+        onWrapServiceEnter: {command: w}
+        onWrapServiceRun: {command: w}
+        onWrapServiceHealthCheck: {command: w}
+        onWrapServiceExit: {command: w}
+  - name: Client
+    activation: ON_REQUEST
+    dependencies: [{service: Db}]
+    variables: {DB: "{{Service.Db.main.port}}"}
+services:
+  - name: Db
+    ports: [{name: main}, {name: stats, protocol: UDP}]
+    healthCheck: {type: TCP_CONNECT, ports: [main]}
+    restartPolicy: {maxRestarts: 2, completedTasks: KEEP}
+    script:
+      actions:
+        onEnter: {command: init}
+        onRun: {command: serve, args: ["{{Service.Db.main.port}}"]}
+        onExit: {command: stop}
+  - name: Cache
+    dependencies: [{service: Db}, {step: Prep}, {service: Queue}]
+    ports: [{name: main, port: 7000}]
+    healthCheck: {type: COMMAND, healthIntervalSeconds: 5}
+    script: {actions: {onRun: {command: cache, args: ["{{Service.Db.main.port}}"]}, onHealthCheck: {command: probe}}}
+steps:
+  - name: Prep
+    script: {actions: {onRun: {command: prep}}}
+  - name: Work
+    dependencies: [{step: Prep}, {service: Cache}, {environment: Client}]
+    script: {actions: {onRun: {command: work}}}

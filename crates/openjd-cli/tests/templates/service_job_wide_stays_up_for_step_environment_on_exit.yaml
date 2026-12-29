@@ -1,0 +1,85 @@
+# How Jobs Are Run lifecycle constraint 6 and "Service failure and restart"
+# for a Service whose scope is every Step: its scope completes when the run's
+# last Task returns, so its end is decided then, before the last Step's
+# Environments exit. JobClient, an ALWAYS Job Environment that S declines,
+# lists S, which makes S's scope every Step. Step A lists S, so its Step
+# Environment StepClient does too. S's onRun stops its heartbeats once Task A
+# has run; StepClient's onExit waits 3 s and then records whether S's onRun
+# is still alive, which it is only if no missed heartbeat stopped it.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "JobWideServiceStaysUpForStepEnvironmentOnExit"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: S
+    dependencies:
+      - environment: JobClient
+        enableIf: false
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      healthIntervalSeconds: 1
+      failureThreshold: 1
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            with open(os.path.join(d, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            print("openjd_service_ready: up", flush=True)
+            while not os.path.exists(os.path.join(d, "task_done")):
+                print("openjd_service_ready: beat", flush=True)
+                time.sleep(0.3)
+            time.sleep(60)
+jobEnvironments:
+  - name: JobClient
+    dependencies:
+      - service: S
+    variables:
+      S_PORT: "{{ Service.S.main.port }}"
+steps:
+  - name: A
+    dependencies:
+      - service: S
+    stepEnvironments:
+      - name: StepClient
+        script:
+          actions:
+            onExit:
+              command: python
+              args: ["{{ Env.File.Exit }}", "{{ Param.Dir }}"]
+          embeddedFiles:
+            - name: Exit
+              type: TEXT
+              data: |
+                import os, sys, time
+                d = sys.argv[1]
+                time.sleep(3)
+                pid = int(open(os.path.join(d, "pid")).read())
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except OSError:
+                    alive = False
+                stat = f"/proc/{pid}/stat"
+                if alive and os.path.exists(stat):
+                    # A killed process not yet reaped is a zombie.
+                    alive = open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+                print("SERVICE_ALIVE_AT_STEP_CLIENT_EXIT=" + ("yes" if alive else "no"), flush=True)
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os; open(os.path.join(r'{{ Param.Dir }}', 'task_done'), 'w').close(); print('TASK_A_DONE')"]

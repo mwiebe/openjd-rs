@@ -1,0 +1,124 @@
+# How Jobs Are Run lifecycle constraint 6 and "Service failure and restart":
+# a Service whose scope completes is not stopped while a Session is still
+# inside an Environment that lists it, and once its end is decided nothing
+# observed in its Service Session is a failure, and probing stops. Client, an
+# ON_REQUEST Job Environment that only Step A requests, lists S, so S's scope
+# is Step A, which completes before Step B runs. Client's onExit waits 3 s and
+# then records whether S's onRun is still alive. Meanwhile, by Mode, S's
+# onRun stops its heartbeats (heartbeat), reaches its own 3 s timeout
+# (timeout, with RunTimeout 3), or prints an openjd_fail line (fail); none
+# of these may stop S before Client's onExit has run. With Mode exit, S's
+# onRun exits with code 1 once Client's onExit has begun (it creates
+# '<Dir>/client_exit'), which is after S's scope has completed, and the
+# onExit waits until that exit has been collected (S's process id is gone
+# from the process table; on Windows it waits 3 s): an exit after the scope
+# has completed is not a failure, so S is not FAILED and the run succeeds.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]
+name: "ServiceStaysUpForClientOnExit"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+  - name: Mode
+    type: STRING
+    allowedValues: [heartbeat, timeout, fail, exit]
+  - name: RunTimeout
+    type: INT
+    default: 600
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      healthIntervalSeconds: 1
+      failureThreshold: 1
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}", "{{ Param.Mode }}"]
+          timeout: "{{ Param.RunTimeout }}"
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d, mode = sys.argv[1], sys.argv[2]
+            with open(os.path.join(d, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            print("openjd_service_ready: up", flush=True)
+            while not os.path.exists(os.path.join(d, "task_done")):
+                print("openjd_service_ready: beat", flush=True)
+                time.sleep(0.3)
+            if mode == "fail":
+                print("openjd_fail: S failed after its scope completed", flush=True)
+            if mode == "exit":
+                end = time.time() + 60
+                while not os.path.exists(os.path.join(d, "client_exit")) and time.time() < end:
+                    print("openjd_service_ready: beat", flush=True)
+                    time.sleep(0.3)
+                raise SystemExit(1)
+            while True:
+                if mode != "heartbeat":
+                    print("openjd_service_ready: beat", flush=True)
+                time.sleep(0.3)
+jobEnvironments:
+  - name: Client
+    activation: ON_REQUEST
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onExit:
+          command: python
+          args: ["{{ Env.File.Exit }}", "{{ Param.Dir }}", "{{ Param.Mode }}"]
+      embeddedFiles:
+        - name: Exit
+          type: TEXT
+          data: |
+            import os, sys, time
+            d, mode = sys.argv[1], sys.argv[2]
+            open(os.path.join(d, "client_exit"), "w").close()
+            pid = int(open(os.path.join(d, "pid")).read())
+            if mode == "exit" and os.name != "nt":
+                end = time.time() + 60
+                while time.time() < end:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    except OSError:
+                        pass
+                    time.sleep(0.05)
+            else:
+                time.sleep(3)
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+            stat = f"/proc/{pid}/stat"
+            if alive and os.path.exists(stat):
+                # A killed process not yet reaped is a zombie.
+                alive = open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+            print("SERVICE_ALIVE_AT_CLIENT_EXIT=" + ("yes" if alive else "no"), flush=True)
+steps:
+  - name: A
+    dependencies:
+      - environment: Client
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os; open(os.path.join(r'{{ Param.Dir }}', 'task_done'), 'w').close(); print('TASK_A_DONE')"]
+  - name: B
+    dependencies:
+      - dependsOn: A
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_B_DONE')"]

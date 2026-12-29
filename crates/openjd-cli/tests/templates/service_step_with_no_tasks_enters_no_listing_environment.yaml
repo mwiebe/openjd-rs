@@ -1,0 +1,92 @@
+# How Jobs Are Run "Service lifecycle" constraints 3 and 9: a Step that runs
+# no Task (`--tasks '[]'`) does not start the Service S scoped to it, so it
+# enters no Environment that lists S, no Step Environment of a Step that
+# lists S, and nothing after such an Environment; the Environments before
+# the first such one are entered, as for a Job without Services. Plain lists
+# no Service; Client lists S and reads its port; After follows Client. Step
+# A requests Client, so with no Task it enters only Plain. Step B lists S
+# itself, so with no Task it enters Plain and After but not its Step
+# Environment, which reads the port.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "StepWithNoTasksEntersNoListingEnvironment"
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(30)"]
+          cancelation:
+            mode: TERMINATE
+jobEnvironments:
+  - name: Plain
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "print('PLAIN_ENTER')"]
+  - name: Client
+    activation: ON_REQUEST
+    dependencies:
+      - service: S
+    variables:
+      S_PORT: "{{ Service.S.main.port }}"
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "print('CLIENT_ENTER')"]
+  - name: After
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "print('AFTER_ENTER')"]
+steps:
+  - name: A
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: N
+          type: INT
+          range: "1-2"
+    dependencies:
+      - environment: Client
+    stepEnvironments:
+      - name: AStep
+        script:
+          actions:
+            onEnter:
+              command: python
+              args: ["-c", "print('A_STEP_ENV_ENTER')"]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A')"]
+  - name: B
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: N
+          type: INT
+          range: "1-2"
+    dependencies:
+      - service: S
+    stepEnvironments:
+      - name: BStep
+        variables:
+          S_PORT: "{{ Service.S.main.port }}"
+        script:
+          actions:
+            onEnter:
+              command: python
+              args: ["-c", "print('B_STEP_ENV_ENTER')"]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_B')"]

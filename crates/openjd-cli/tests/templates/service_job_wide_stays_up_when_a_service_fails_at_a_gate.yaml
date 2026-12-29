@@ -1,0 +1,105 @@
+# How Jobs Are Run lifecycle constraint 6 and "Service failure and restart"
+# when a Service becomes FAILED at the gate before a Step: T, scoped to Step
+# B, exits before it is READY and has no restarts, so the run fails before
+# Step B and every scope is complete. Every Service's end is decided at that
+# failure, before JobClient, an ALWAYS Job Environment that lists S (which
+# declines it, so S's scope is every Step), exits. S's onRun beats until
+# JobClient's onExit begins; that onExit then waits 3 s and records whether
+# S's onRun is still alive, which it is only if no missed heartbeat stopped
+# it.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "JobWideServiceStaysUpWhenAServiceFailsAtAGate"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: S
+    dependencies:
+      - environment: JobClient
+        enableIf: false
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      healthIntervalSeconds: 1
+      failureThreshold: 1
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            with open(os.path.join(d, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            print("openjd_service_ready: up", flush=True)
+            while not os.path.exists(os.path.join(d, "stop_beats")):
+                print("openjd_service_ready: beat", flush=True)
+                time.sleep(0.3)
+            time.sleep(60)
+  - name: T
+    dependencies:
+      - environment: JobClient
+        enableIf: false
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('T_EXITS_BEFORE_READY'); raise SystemExit(3)"]
+jobEnvironments:
+  - name: JobClient
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onExit:
+          command: python
+          args: ["{{ Env.File.Exit }}", "{{ Param.Dir }}"]
+      embeddedFiles:
+        - name: Exit
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            open(os.path.join(d, "stop_beats"), "w").close()
+            time.sleep(3)
+            pid = int(open(os.path.join(d, "pid")).read())
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+            stat = f"/proc/{pid}/stat"
+            if alive and os.path.exists(stat):
+                # A killed process not yet reaped is a zombie.
+                alive = open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+            print("SERVICE_ALIVE_AT_JOB_CLIENT_EXIT=" + ("yes" if alive else "no"), flush=True)
+steps:
+  - name: A
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_DONE')"]
+  - name: B
+    dependencies:
+      - dependsOn: A
+      - service: T
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_B_MUST_NOT_RUN')"]

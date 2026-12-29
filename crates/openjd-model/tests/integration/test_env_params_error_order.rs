@@ -155,6 +155,7 @@ fn one() -> Option<EnvironmentParameterValue> {
         "name: O, envParameterDefinitions: [{name: N, type: INT, default: 1}]",
     ))
     .environment
+    .unwrap()
     .env_parameter_definitions
     .unwrap()[0]
         .default

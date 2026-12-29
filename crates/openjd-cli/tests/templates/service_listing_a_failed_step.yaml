@@ -1,0 +1,39 @@
+# How Jobs Are Run lifecycle constraints 2 and 6 for a failed Step: Step A
+# fails. Service S lists A, so it is never started; Step B lists S and Step C
+# requests Client, a Job Environment that lists S, so neither runs, and Client
+# is never entered. openjd run ends at the first failed Task, so it never
+# reaches them; each records that it ran in '<Dir>'.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: ServiceListingAFailedStep
+parameterDefinitions:
+  - { name: Dir, type: STRING }
+services:
+  - name: S
+    dependencies: [{ step: A }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nopen(os.path.join(r'{{ Param.Dir }}', 's_started'), 'w').close()\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(60)"]
+          cancelation: { mode: TERMINATE }
+jobEnvironments:
+  - name: Client
+    activation: ON_REQUEST
+    dependencies: [{ service: S }]
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "import os\nopen(os.path.join(r'{{ Param.Dir }}', 'client_entered'), 'w').close()"]
+steps:
+  - name: A
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, sys\nopen(os.path.join(r'{{ Param.Dir }}', 'a_ran'), 'w').close()\nsys.exit(1)"] } } }
+  - name: B
+    dependencies: [{ service: S }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nopen(os.path.join(r'{{ Param.Dir }}', 'b_ran'), 'w').close()"] } } }
+  - name: C
+    dependencies: [{ environment: Client }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nopen(os.path.join(r'{{ Param.Dir }}', 'c_ran'), 'w').close()"] } } }

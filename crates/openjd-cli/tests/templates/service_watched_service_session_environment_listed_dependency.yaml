@@ -1,0 +1,92 @@
+# Lifecycle constraint 2's one dependency set (invariant W in
+# specs/sessions/service-session.md): D lists nothing, and its Session enters
+# J, which lists X. J's onEnter kills X (job-wide, KEEP, two restarts; its
+# second launch takes 3 s to be READY). D's onRun depends on X through J and
+# is not launched while X is not READY: D starts again in a new Service
+# Session once X is READY, and its onRun finds X alive.
+specificationVersion: jobtemplate-2023-09
+extensions:
+- SERVICE
+- ENV_PARAMS
+- EXPR
+name: AuditR3P3
+parameterDefinitions:
+- name: Dir
+  type: STRING
+jobEnvironments:
+- name: J
+  script:
+    actions:
+      onEnter:
+        command: python
+        args:
+        - -c
+        - "import os, sys, time\nd = sys.argv[1]\nc = os.path.join(d, 'e1_enters')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'E1_ENTER_{n}', flush=True)\nif n == 1:\n    open(os.path.join(d, 'x_exit'), 'w').close()\n    time.sleep(1.5)"
+        - '{{ Param.Dir }}'
+  dependencies:
+  - service: X
+services:
+- name: X
+  dependencies:
+  - environment: J
+    enableIf: false
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 2
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'x_pid'), 'w').write(str(os.getpid()))\nprint(f'X_LAUNCH_{n}', flush=True)\nif n == 2:\n    time.sleep(3)\nprint('openjd_service_ready: up', flush=True)\nopen(os.path.join(d, 'x_ready'), 'w').write(str(n))\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'x_exit')): time.sleep(0.05)\n    print('X_EXITS', flush=True)\n    raise SystemExit(1)\ntime.sleep(60)"
+        cancelation:
+          mode: TERMINATE
+- name: D
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+  restartPolicy:
+    maxRestarts: 0
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - 'import os, sys, time
+
+          d = r''{{ Param.Dir }}''
+
+          pid = int(open(os.path.join(d, ''x_pid'')).read())
+
+          st = open(f''/proc/{pid}/stat'').read().rsplit('')'', 1)[1].split()[0] if os.path.exists(f''/proc/{pid}/stat'') else ''gone''
+
+          alive = st not in (''Z'', ''gone'') and open(os.path.join(d, ''x_ready'')).read() == open(os.path.join(d, ''x_launches'')).read()
+
+          print(f''AT_D_ONRUN x_alive={alive}'', flush=True)
+
+          if not alive: sys.exit(1)
+
+          print(''openjd_service_ready: up'', flush=True)
+
+          time.sleep(60)'
+        cancelation:
+          mode: TERMINATE
+steps:
+- name: A
+  dependencies:
+  - service: D
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - print('TASK_A_DONE')
+

@@ -13,10 +13,10 @@
 use openjd_model::job::Document;
 
 use crate::env_params_common::{
-    at, check_attached, check_attached_err_same_as_create, create_attached_ok, job_err, job_ok,
-    missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers, undeclared,
-    wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages, ValidationThenCreation,
-    HEAD, RUN, WRAP_HEAD,
+    at, check_attached, check_attached_err_same_as_create, create_attached_ok, create_ok, job_err,
+    job_ok, missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers,
+    undeclared, wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages,
+    ValidationThenCreation, HEAD, RUN, WRAP_HEAD,
 };
 
 /// The rest of a Job Template with one Job Environment `Lic` of
@@ -174,6 +174,28 @@ fn a_disabled_entrys_values_are_checked_only_if_enabled() {
 }
 
 // ── RFC 0008: a declined wrapper is not a layer ──────────────────────
+
+/// A Step's declining entry is found among its other dependencies: Step
+/// `B` lists Step `A` before declining `W1`, so each Step's Sessions enter
+/// one wrapping Environment and template validation accepts the Job.
+#[test]
+fn a_declining_entry_after_another_dependency_leaves_one_layer() {
+    let envs = [
+        wrap_env("W1", "activation: BY_DEFAULT"),
+        wrap_env("W2", "activation: BY_DEFAULT"),
+    ];
+    let src = wrap_job(
+        &envs,
+        "- name: A\n  dependencies: [{environment: W2, enableIf: false}]\n  \
+         script: {actions: {onRun: {command: x}}}\n\
+         - name: B\n  dependencies: [{step: A}, {environment: W1, enableIf: false}]\n  \
+         script: {actions: {onRun: {command: x}}}\n",
+    );
+    job_ok(&src);
+    let created = create_ok(&src, &[]);
+    assert!(!created.steps[1].enters_job_environment(&Document::JobTemplate, "W1"));
+    assert!(created.steps[1].enters_job_environment(&Document::JobTemplate, "W2"));
+}
 
 /// RFC 0008: a Step that declines a wrapping Environment does not count it
 /// as a layer. Every Step declining one leaves one layer each; a Step that

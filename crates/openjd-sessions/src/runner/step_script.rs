@@ -89,6 +89,24 @@ impl StepScriptRunner {
         self
     }
 
+    /// Share `set`, the Session's one redaction set when it has one
+    /// ([`crate::action_filter::SharedRedactions`]), with the filter of
+    /// every action this runner runs.
+    pub(crate) fn with_shared_redactions(
+        mut self,
+        set: Option<crate::action_filter::SharedRedactions>,
+    ) -> Self {
+        self.base.shared_redactions = set;
+        self
+    }
+
+    /// The Session-wide log tag every record of this runner's actions
+    /// carries. See [`crate::session::SessionConfig::log_tag`].
+    pub fn with_session_tag(mut self, tag: Option<String>) -> Self {
+        self.base.session_tag = tag;
+        self
+    }
+
     #[allow(
         missing_docs,
         reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"

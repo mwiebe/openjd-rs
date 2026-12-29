@@ -1,0 +1,116 @@
+# How Jobs Are Run "Service failure and restart": nothing observed after a
+# Service's scope completes is a failure, and its end is then decided wherever
+# its Service Session is held, here in a relaunch under way. S's first
+# instance exits while Task A runs (completedTasks KEEP, so the Task goes on)
+# and its relaunch, in the same Service Session, never becomes READY. Client,
+# an ON_REQUEST Job Environment that only Step A requests, lists S, so S's
+# scope is Step A. Once Task A has returned, the relaunch prints an
+# openjd_fail line; Client's onExit waits 2 s and then records whether the
+# relaunch's onRun is still alive, which it is only if that line did not
+# cancel it.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "RelaunchCutShortStaysUpForClientOnExit"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 1
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            counter = os.path.join(d, "launches")
+            n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+            with open(counter, "w") as f:
+                f.write(str(n))
+            exists = lambda name: os.path.exists(os.path.join(d, name))
+            if n == 1:
+                print("openjd_service_ready: up", flush=True)
+                while not exists("task_start"):
+                    time.sleep(0.05)
+                time.sleep(0.3)
+                sys.exit(1)
+            with open(os.path.join(d, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            while not exists("task_done"):
+                time.sleep(0.05)
+            time.sleep(0.5)
+            print("openjd_fail: the relaunch failed after its scope completed", flush=True)
+            time.sleep(60)
+jobEnvironments:
+  - name: Client
+    activation: ON_REQUEST
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onExit:
+          command: python
+          args: ["{{ Env.File.Exit }}", "{{ Param.Dir }}"]
+      embeddedFiles:
+        - name: Exit
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            time.sleep(2)
+            pid = int(open(os.path.join(d, "pid")).read())
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+            stat = f"/proc/{pid}/stat"
+            if alive and os.path.exists(stat):
+                # A killed process not yet reaped is a zombie.
+                alive = open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+            print("RELAUNCH_ALIVE_AT_CLIENT_EXIT=" + ("yes" if alive else "no"), flush=True)
+steps:
+  - name: A
+    dependencies:
+      - environment: Client
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Task.File.Run }}", "{{ Param.Dir }}"]
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            open(os.path.join(d, "task_start"), "w").close()
+            # Long enough for the first instance to exit and its relaunch to
+            # be launched.
+            while not os.path.exists(os.path.join(d, "pid")):
+                time.sleep(0.05)
+            time.sleep(0.3)
+            open(os.path.join(d, "task_done"), "w").close()
+            print("TASK_A_DONE", flush=True)
+  - name: B
+    dependencies:
+      - dependsOn: A
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_B_DONE')"]

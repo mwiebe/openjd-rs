@@ -513,10 +513,144 @@ fn env_template_files_x_and_x_dot_y_is_a_name_error() {
     }
 }
 
+/// RFC 0009: a Service or `externalServices` entry named `File`, which
+/// `Service.File.*` reserves, gives its name error, and nothing panics
+/// when a Service that lists it has an embedded file named like its port
+/// (`Service.File.main` and `Service.File.main.port` would nest). Its
+/// endpoints are not bound, so a reference to one is reported there.
+#[test]
+fn a_service_named_file_is_a_name_error_beside_embedded_files() {
+    let exts = Some(&["EXPR", "ENV_PARAMS", "SERVICE"][..]);
+    let lister = r#"{"name": "X", "ports": [{"name": "p"}], "healthCheck": {"type": "STDOUT"},
+        "dependencies": [{"service": "File"}],
+        "script": {"embeddedFiles": [{"name": "main", "type": "TEXT", "data": "a"}],
+            "actions": {"onRun": {"command": "{{Service.File.main}}"}}}}"#;
+    let file = r#"{"name": "File", "ports": [{"name": "main"}], "healthCheck": {"type": "STDOUT"},
+        "script": {"actions": {"onRun": {"command": "serve"}}}}"#;
+    let step = r#"[{"name": "A", "dependencies": [{"service": "X"}],
+        "script": {"actions": {"onRun": {"command": "x"}}}}]"#;
+    let name_error = "\tmust not be 'File'; it is reserved for Service.File.* references.";
+    let job = |body: String| {
+        decode_job_template(
+            yaml_val(&format!(
+                r#"{{"specificationVersion": "jobtemplate-2023-09",
+                    "extensions": ["EXPR", "ENV_PARAMS", "SERVICE"], "name": "J", {body},
+                    "steps": {step}}}"#
+            )),
+            exts,
+            &CallerLimits::default(),
+        )
+        .expect_err("a Service named File")
+        .to_string()
+    };
+    assert_eq!(
+        job(format!(r#""services": [{file}, {}]"#, lister)),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             services[0] -> name:\n{name_error}"
+        )
+    );
+    assert_eq!(
+        job(format!(
+            r#""externalServices": [{{"name": "File", "ports": [{{"name": "main"}}]}}],
+               "services": [{}]"#,
+            lister
+        )),
+        format!(
+            "Model validation error: 1 validation error for JobTemplate\n\
+             externalServices[0] -> name:\n{name_error}"
+        )
+    );
+    let err = decode_environment_template(
+        yaml_val(&format!(
+            r#"{{"specificationVersion": "environment-2023-09",
+                "extensions": ["EXPR", "ENV_PARAMS", "SERVICE"],
+                "services": [{file}, {}]}}"#,
+            lister
+        )),
+        exts,
+        &CallerLimits::default(),
+    )
+    .expect_err("a Service named File")
+    .to_string();
+    assert_eq!(
+        err,
+        format!(
+            "Model validation error: 1 validation error for EnvironmentTemplate\n\
+             services[0] -> name:\n{name_error}"
+        )
+    );
+}
+
 /// A lone `x.y` is still bound, so format string validation adds no
 /// "Undefined variable" error to the name's own. (In a step script the
 /// structural `Task.File.*` reference check, which reads `x` as the file
 /// name, reports the reference separately.)
+/// RFC 0009: a Service's script binds `Service.File.*` as a Step's binds
+/// `Task.File.*`, so files `x` and `x.y` give the name error and nothing
+/// else, in a Job Template's Service and an Environment Template's.
+#[test]
+fn service_files_x_and_x_dot_y_is_a_name_error() {
+    for (first, second) in DOTTED_PAIRS {
+        let files = files_json(first, second);
+        let service = format!(
+            r#"{{"name": "Svc", "ports": [{{"name": "main"}}],
+                "healthCheck": {{"type": "TCP_CONNECT"}},
+                "script": {{
+                    "embeddedFiles": {files},
+                    "actions": {{"onRun": {{"command": "{{{{Service.File.x}}}}"}}}}
+                }}}}"#
+        );
+        let err = decode_job_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "jobtemplate-2023-09",
+                "extensions": ["EXPR", "ENV_PARAMS", "SERVICE"],
+                "name": "J",
+                "services": [{service}],
+                "steps": [{{"name": "S", "dependencies": [{{"service": "Svc"}}],
+                    "script": {{"actions": {{"onRun": {{"command": "x"}}}}}}}}]
+            }}"#
+            )),
+            Some(&["EXPR", "ENV_PARAMS", "SERVICE"]),
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string();
+        assert_eq!(
+            err,
+            dotted_name_error(
+                "JobTemplate",
+                "services[0] -> script -> embeddedFiles",
+                first
+            ),
+            "job template, files {first}, {second}"
+        );
+        let err = decode_environment_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "environment-2023-09",
+                "extensions": ["EXPR", "ENV_PARAMS", "SERVICE"],
+                "services": [{service}]
+            }}"#
+            )),
+            Some(&["EXPR", "ENV_PARAMS", "SERVICE"]),
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string();
+        assert_eq!(
+            err,
+            dotted_name_error(
+                "EnvironmentTemplate",
+                "services[0] -> script -> embeddedFiles",
+                first
+            ),
+            "environment template, files {first}, {second}"
+        );
+    }
+}
+
 #[test]
 fn referenced_lone_dotted_file_name_is_one_name_error() {
     let step = decode_job_template(

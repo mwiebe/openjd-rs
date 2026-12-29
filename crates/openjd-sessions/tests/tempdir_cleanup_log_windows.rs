@@ -190,5 +190,6 @@ fn session_config(root: &Path, id: &str) -> SessionConfig {
         debug_collect_stdout: false,
         echo_openjd_directives: true,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+        log_tag: None,
     }
 }

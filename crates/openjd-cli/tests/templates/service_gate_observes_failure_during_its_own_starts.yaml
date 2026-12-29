@@ -1,0 +1,119 @@
+# The readiness gate keeps going after a failure during the starts it makes
+# itself: Back begins a new Service Session during Task 1, so the gate stops
+# Front, which lists Back, and starts it again. While Front's second onEnter
+# runs, Back's new instance exits; the gate observes that failure on its next
+# round, relaunches Back, and only then runs Task 2, which checks that Back
+# answers (lifecycle constraint 3). Back's fourth instance binds its port a
+# second late, so a Task run before it is READY would find nothing there.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "GateObservesFailureDuringItsOwnStarts"
+parameterDefinitions:
+  - name: TraceFile
+    type: STRING
+services:
+  - name: Back
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 3
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Service.Back.main.bindAddress }}", "{{ Service.Back.main.port }}", "{{ Param.TraceFile }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import socket, sys, threading, time
+            host, port, trace = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+            n = open(trace).read().count("back launch") + 1
+            with open(trace, "a") as f:
+                f.write(f"back launch {n}\n")
+            if n == 2:
+                # Exit before READY: the runner begins a new Service Session.
+                sys.exit(7)
+            if n == 4:
+                # Bind late, so a Task scheduled before this instance is
+                # READY finds nothing listening.
+                time.sleep(1.0)
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((host, port))
+            s.listen(16)
+            def serve():
+                while True:
+                    c, _ = s.accept()
+                    c.sendall(b"back")
+                    c.close()
+            threading.Thread(target=serve, daemon=True).start()
+            print("openjd_service_ready: back up", flush=True)
+            while True:
+                time.sleep(0.05)
+                t = open(trace).read()
+                if n == 1 and "task 1 start" in t:
+                    time.sleep(0.2)
+                    sys.exit(1)
+                if n == 3 and "front enter 2" in t:
+                    time.sleep(0.5)
+                    with open(trace, "a") as f:
+                        f.write("back 3 exits\n")
+                    sys.exit(1)
+  - name: Front
+    dependencies:
+      - service: Back
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      completedTasks: KEEP
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["-c", "import time; t = r'{{ Param.TraceFile }}'; n = open(t).read().count('front enter') + 1; open(t, 'a').write(f'front enter {n}\\n'); n == 2 and time.sleep(2)"]
+        onRun:
+          command: python
+          args: ["-c", "import time; print('openjd_service_ready: front up', flush=True); time.sleep(600)"]
+          cancelation:
+            mode: TERMINATE
+steps:
+  - name: Work
+    dependencies:
+      - service: Front
+      - service: Back
+    parameterSpace:
+      taskParameterDefinitions:
+        - name: N
+          type: INT
+          range: "1-2"
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Task.File.Run }}", "{{ Task.Param.N }}", "{{ Param.TraceFile }}", "{{ Service.Back.main.connectAddress }}", "{{ Service.Back.main.port }}"]
+      embeddedFiles:
+        - name: Run
+          type: TEXT
+          data: |
+            import socket, sys, time
+            n, trace, host, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+            try:
+                c = socket.create_connection((host, port), timeout=5)
+                up = c.recv(64) == b"back"
+                c.close()
+            except OSError:
+                up = False
+            with open(trace, "a") as f:
+                f.write(f"task {n} start back {up}\n")
+            time.sleep(1.0)
+            with open(trace, "a") as f:
+                f.write(f"task {n} done\n")

@@ -1,0 +1,44 @@
+# A Service scoped to Steps A and B through two ON_REQUEST Job Environments
+# (Client1, Client2) that both list it and both Steps request. Coord's first
+# instance exits after A's Task, while A's Step Environment exits; B's gate
+# relaunches it in a new Session (its second launch exits before READY). The
+# Task Session kept both Environments across the Steps, so the gate ends it,
+# naming both, and B runs in a new Task Session.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: StaleTwo
+parameterDefinitions:
+  - name: Counter
+    type: STRING
+jobEnvironments:
+  - name: Client1
+    activation: ON_REQUEST
+    dependencies: [{ service: Coord }]
+    variables: { CPORT1: "{{ Service.Coord.main.port }}" }
+  - name: Client2
+    activation: ON_REQUEST
+    dependencies: [{ service: Coord }]
+    variables: { CPORT2: "{{ Service.Coord.main.port }}" }
+services:
+  - name: Coord
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 10 }
+    restartPolicy: { maxRestarts: 3, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nc = r'{{ Param.Counter }}'\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nif n == 2:\n    raise SystemExit(7)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    time.sleep(1.0); raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: A
+    dependencies: [{ environment: Client1 }, { environment: Client2 }]
+    stepEnvironments:
+      - name: SlowExit
+        script:
+          actions:
+            onExit: { command: python, args: ["-c", "import time; time.sleep(2.5); print('A_ENV_EXIT')"] }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os; print('A_CPORT=' + os.environ['CPORT1'] + ' ' + os.environ['CPORT2'])"] } } }
+  - name: B
+    dependencies: [{ dependsOn: A }, { environment: Client1 }, { environment: Client2 }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os; print('B_CPORT=' + os.environ['CPORT1'] + ' ' + os.environ['CPORT2'])"] } } }

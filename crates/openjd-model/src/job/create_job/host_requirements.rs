@@ -31,14 +31,16 @@ use crate::error::{
 };
 use crate::job;
 use crate::template;
+use crate::template::validate_v2023_09::env_params::RequesterKind;
 use crate::template::validate_v2023_09::helpers::{
     check_capability_name, is_single_valued_attribute as is_single_valued, name_list,
-    single_value_element_count, steps_phrase, ByValues, CapabilityKind,
+    single_value_element_count, single_valued_host_count, ByValues, CapabilityKind,
 };
 use crate::types::ValidationContext;
 
 use super::env_params::with_note;
 use super::ranges;
+use super::services::{job_object, job_order, JobObject};
 
 /// Where one `hostRequirements` object being resolved is, which decides
 /// how its errors are reported.
@@ -59,6 +61,11 @@ pub(super) struct Site {
     /// the messages of the other errors stay relative to the Job Template.
     /// Not read for an Environment's, whose errors join the submission's.
     step_model: (&'static str, Vec<PathElement>),
+    /// Whether a resolution failure (a `FormatStringError` or an
+    /// `Expression` error) names its path ([`Site::err`]): for
+    /// an owner other than a Step (a Service), whose failure would
+    /// otherwise name neither it nor its field's path.
+    names_path: bool,
 }
 
 impl Site {
@@ -80,12 +87,34 @@ impl Site {
             owner: format!("Step '{step_name}'"),
             resolved_for: None,
             step_model: (model, job_path.to_vec()),
+            names_path: false,
+        }
+    }
+
+    /// The own `hostRequirements` of the object at `owner_path` (a Service
+    /// under RFC 0009, `services[k]`, relative to its document), named
+    /// `owner` in messages (`Service 'C'`), with the error forms of
+    /// [`step`](Self::step): a rule broken once they resolve is for `model`,
+    /// with its paths starting with `prefix`; but a resolution failure
+    /// names its path, as an `anyOf` or `allOf` expression's does.
+    pub(super) fn owner(
+        owner_path: &[PathElement],
+        owner: &str,
+        model: &'static str,
+        prefix: &[PathElement],
+    ) -> Self {
+        Self {
+            path: path_field(owner_path, "hostRequirements"),
+            owner: owner.to_string(),
+            resolved_for: None,
+            step_model: (model, prefix.to_vec()),
+            names_path: true,
         }
     }
 
     /// The `hostRequirements` of Environment `env_name` at `path`
     /// (`jobEnvironments[k] -> hostRequirements`, or an attachment's,
-    /// starting with its document), resolved for the Steps named in
+    /// starting with its document), resolved for the entities named in
     /// `resolved_for`.
     fn environment(path: Vec<PathElement>, env_name: &str, resolved_for: String) -> Self {
         Self {
@@ -93,6 +122,7 @@ impl Site {
             owner: format!("Environment '{env_name}'"),
             resolved_for: Some(resolved_for),
             step_model: ("Submission", Vec::new()),
+            names_path: false,
         }
     }
 
@@ -120,7 +150,8 @@ impl Site {
     /// a violation is a `DecodeValidation` error naming the path, and a
     /// resolution failure is returned as it is, with the path added to the
     /// message of an `anyOf` or `allOf` expression's failure, which does not
-    /// name its field. An Environment's is an error of the submission at `path`.
+    /// name its field, and to every one of a Service's ([`Site::owner`]).
+    /// An Environment's is an error of the submission at `path`.
     fn err(&self, path: &[PathElement], failure: Failure) -> ModelError {
         if self.resolved_for.is_none() {
             return match failure {
@@ -133,7 +164,26 @@ impl Site {
                     }
                     e
                 }
-                Failure::Resolution(e) => e,
+                Failure::Resolution(mut e) => {
+                    if !self.names_path {
+                        return e;
+                    }
+                    match &mut e {
+                        ModelError::FormatStringError { message, .. } => {
+                            *message = format!("{}: {message}", path_to_string(path));
+                        }
+                        // A bound whose text is not a number, as
+                        // `in_document` names a document.
+                        ModelError::Expression(inner) => {
+                            e = ModelError::Expression(openjd_expr::ExpressionError::new(format!(
+                                "{}: {inner}",
+                                path_to_string(path)
+                            )));
+                        }
+                        _ => {}
+                    }
+                    e
+                }
             };
         }
         let message = match failure {
@@ -751,19 +801,33 @@ struct Source {
 }
 
 /// The note on an error of an Environment's `hostRequirements` resolved
-/// once for the Job (Template Schemas §4 item 5).
-pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Job, since no \
-     Step resolved them, with every Env.Param.* and Env.RawParam.* unresolved.";
+/// once for the Job (Template Schemas §4 item 5), in a Job with Services
+/// (`services`, RFC 0009), whose resolution for a Service counts as one for
+/// a Step (§3.2, the paragraph before constraint 10), or without.
+fn requirements_for_the_job_note(services: bool) -> String {
+    format!(
+        "Resolved once for the Job, since no {} resolved them, with every Env.Param.* and \
+         Env.RawParam.* unresolved.",
+        if services { "Step or Service" } else { "Step" }
+    )
+}
 
-/// §7.4.1 step 8: give every Step of `job` its combined host requirements
-/// (§3.3.3), in place of its own.
+/// §7.4.1 step 8: give every Step of `job`, and every Service whose scope
+/// is not empty (`used`, index for index with `states`; Template Schemas §9
+/// item 5), its combined host requirements (§3.3.3), in place of its own.
 ///
-/// Each Environment of the Job (`sub.candidates`, `envs`) whose document
-/// lists `ENV_PARAMS` and that has requirements is resolved once
-/// for each distinct set of values among the Steps that `states` says enter
-/// it, or for which it is superseded with an `enableIf` that is not
-/// `false` ([`resolve_for_group`]), skipping a Step whose values for an
-/// entered one were rejected (already reported). Requirements resolved for
+/// `states` holds the Steps, index for index with `job.steps`, then the
+/// Services: the Job Template's, then the attached ones
+/// ([`JobObject`]). Each Environment of the Job (`sub.candidates`, `envs`)
+/// whose document lists `ENV_PARAMS` and that has requirements is resolved
+/// once for each distinct set of values among the entities that `states`
+/// says enter it, or for which it is superseded with an `enableIf` that is
+/// not `false` ([`resolve_for_group`]), in the Job's order (the Steps, then
+/// `job.services`), skipping an entity whose values for an entered one were
+/// rejected (already reported). A resolution for a Service counts as one
+/// for a Step (Template Schemas §3.2, the paragraph before constraint 10),
+/// and in a Job with Services the note on a resolution for the Job names
+/// Services too. Requirements resolved for
 /// a superseded one only report their errors (§4 item 7): they are not
 /// combined, and their discards are not recorded. Where some of a
 /// superseded one's values do not convert, they are `unresolved[T]` and
@@ -783,15 +847,27 @@ pub(super) fn combine_step_host_requirements(
     job: &mut job::Job,
     sub: &super::Submission<'_>,
     envs: &super::env_params::Environments<'_>,
-    states: &mut [super::env_params::StepState<'_>],
+    states: &mut [super::env_params::EntityState<'_>],
+    used: &[bool],
     staged: &mut super::staged::StagedErrors,
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
     let environments = &sub.candidates;
-    // resolved[s][e]: Environment e's requirements for Step s, when Step s
+    let order = job_order(job.steps.len(), states);
+    let for_the_job = requirements_for_the_job_note(job.services.is_some());
+    // The effective values of the entity of each state.
+    let values_of = |job: &job::Job, t: usize| -> Option<Vec<job::EnvironmentParameterValues>> {
+        match job_object(job.steps.len(), states, t) {
+            JobObject::Step(s) => job.steps[s].environment_parameters.clone(),
+            JobObject::Service(k) => job.services.as_ref()?[k].environment_parameters.clone(),
+        }
+    };
+    let all_values: Vec<Option<Vec<job::EnvironmentParameterValues>>> =
+        (0..states.len()).map(|t| values_of(job, t)).collect();
+    // resolved[t][e]: Environment e's requirements for entity t, when t
     // enters it, it has requirements, and they resolved.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
-        vec![vec![None; environments.len()]; job.steps.len()];
+        vec![vec![None; environments.len()]; states.len()];
     for (e, source) in environments.iter().enumerate() {
         // Without ENV_PARAMS in its document an Environment has no
         // `hostRequirements` (§4), so one that a template built or edited in
@@ -809,17 +885,20 @@ pub(super) fn combine_step_host_requirements(
             .env_parameter_definitions
             .as_ref()
             .is_some_and(|d| !d.is_empty());
-        // The Steps, grouped by their values for this Environment (§3.2.2
-        // equality), in Step order: those that enter it, and those for
-        // which it is superseded and every value converts.
+        // The entities, grouped by their values for this Environment
+        // (§3.2.2 equality), in the Job's order: those that enter it, and
+        // those for which it is superseded and every value converts.
         let mut groups: ByValues<Option<job::EnvironmentParameterValues>, usize> =
             ByValues::default();
         // Those for which it is superseded and some value does not convert.
         let mut partial: ByValues<super::env_params::SupersededValues<'_>, usize> =
             ByValues::default();
-        for (s, step) in job.steps.iter().enumerate() {
-            if !states[s].enters_job_environment(e) {
-                let Some(sv) = states[s].values_for_superseded_environment(e, envs.get(e)) else {
+        for &t in &order {
+            if !used[t] {
+                continue;
+            }
+            if !states[t].enters_job_environment(e) {
+                let Some(sv) = states[t].values_for_superseded_environment(e, envs.get(e)) else {
                     continue;
                 };
                 let key = sv
@@ -829,52 +908,54 @@ pub(super) fn combine_step_host_requirements(
                 // The values hold every parameter that converts, so they
                 // also say which are unresolved.
                 if sv.unresolved.is_empty() {
-                    groups.add(key, s, || sv.values);
+                    groups.add(key, t, || sv.values);
                 } else {
-                    partial.add(key, s, || sv);
+                    partial.add(key, t, || sv);
                 }
                 continue;
             }
-            let values =
-                step.environment_parameters_for(&source.document, &source.environment.name);
+            let values = all_values[t].iter().flatten().find(|v| {
+                v.document == source.document && v.environment == source.environment.name
+            });
             // An Environment that declares parameters but has no values for
-            // this Step had them rejected (a failed or missing value, or an
-            // ambiguous entry), which is already reported; resolving without
-            // them would only add an "Undefined variable" error.
+            // this entity had them rejected (a failed or missing value, or
+            // an ambiguous entry), which is already reported; resolving
+            // without them would only add an "Undefined variable" error.
             if declares && values.is_none() {
                 continue;
             }
             // `None` (no values) keys apart from every table, which is an
             // array.
             let key = values.map_or_else(String::new, |v| v.equality_key());
-            groups.add(key, s, || values.cloned());
+            groups.add(key, t, || values.cloned());
         }
         let hr_path = path_field(&source.path, "hostRequirements");
-        for (values, steps) in groups.groups() {
-            let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
-            match resolve_for_group(sub, source, hr, values.as_ref(), &names) {
+        for (values, members) in groups.groups() {
+            let labels: Vec<&str> = members.iter().map(|t| states[*t].label.as_str()).collect();
+            match resolve_for_group(sub, source, hr, values.as_ref(), &labels) {
                 Ok((requirements, discarded)) => {
-                    for &s in steps {
+                    for &t in members {
                         // A superseded Environment's are not combined.
-                        if !states[s].enters_job_environment(e) {
+                        if !states[t].enters_job_environment(e) {
                             continue;
                         }
-                        resolved[s][e] = requirements.clone();
-                        states[s]
+                        resolved[t][e] = requirements.clone();
+                        states[t]
                             .discarded_host_requirements
                             .extend(discarded.iter().cloned());
                     }
                 }
-                // §7.4.1 step 8, filed under the first Step it was resolved
-                // for, at the Environment's place in the Job's order.
+                // §7.4.1 step 8, filed under the first entity it was
+                // resolved for, at the Environment's place in the Job's
+                // order.
                 Err(ve) => staged
-                    .at(Stage::Step8, steps[0], e)
+                    .at(Stage::Step8, states[members[0]].index, e)
                     .errors
                     .extend(ve.errors),
             }
         }
-        for (sv, steps) in partial.groups() {
-            let names: Vec<&str> = steps.iter().map(|s| job.steps[*s].name.as_str()).collect();
+        for (sv, members) in partial.groups() {
+            let labels: Vec<&str> = members.iter().map(|t| states[*t].label.as_str()).collect();
             check_partially_resolved(
                 sub,
                 source,
@@ -882,12 +963,12 @@ pub(super) fn combine_step_host_requirements(
                 sv.values.as_ref(),
                 &sv.unresolved,
                 &hr_path,
-                &resolved_for_steps_note(&names),
-                staged.at(Stage::Step8, steps[0], e),
+                &resolved_for_entities_note(&labels),
+                staged.at(Stage::Step8, states[members[0]].index, e),
             );
         }
-        // §4 item 5: resolved for no Step, whatever the reason, so checked
-        // once for the Job, after every Step's errors.
+        // §4 item 5: resolved for no entity, whatever the reason, so
+        // checked once for the Job, after every entity's errors.
         if groups.groups().is_empty() && partial.groups().is_empty() {
             let every: Vec<_> =
                 crate::template::validate_v2023_09::format_strings::env_param_names_and_types(
@@ -901,31 +982,42 @@ pub(super) fn combine_step_host_requirements(
                 None,
                 &every,
                 &hr_path,
-                REQUIREMENTS_FOR_THE_JOB_NOTE,
+                &for_the_job,
                 staged.at(Stage::Step8, NO_SINGLE_INDEX, e),
             );
         }
     }
 
-    for (s, step) in job.steps.iter_mut().enumerate() {
+    for &t in &order {
         let mut sources = Vec::new();
-        for (e, requirements) in resolved[s].iter_mut().enumerate() {
+        for (e, requirements) in resolved[t].iter_mut().enumerate() {
             if let Some(requirements) = requirements.take() {
-                sources.push(environment_source(&environments[e], requirements));
+                sources.push(environment_source(
+                    &environments[e],
+                    states[t].requester.kind(),
+                    requirements,
+                ));
             }
         }
         if sources.is_empty() {
             continue;
         }
-        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
-        if let Some(own) = step.host_requirements.take() {
-            sources.insert(0, step_source(&step_path, own));
+        let state = &states[t];
+        let own = match job_object(job.steps.len(), states, t) {
+            JobObject::Step(s) => &mut job.steps[s].host_requirements,
+            JobObject::Service(k) => match job.services.as_mut() {
+                Some(services) => &mut services[k].host_requirements,
+                None => continue,
+            },
+        };
+        if let Some(own) = own.take() {
+            sources.insert(0, step_source(&state.path, own));
         }
-        step.host_requirements = Some(combine(
-            &step.name,
-            &step_path,
+        *own = Some(combine(
+            &state.label,
+            &state.path,
             &sources,
-            staged.at(Stage::Step8, s, NO_SINGLE_INDEX),
+            staged.at(Stage::Step8, state.index, NO_SINGLE_INDEX),
         ));
     }
 }
@@ -964,6 +1056,25 @@ pub(super) fn all_known(hr: &template::HostRequirements, symtab: &SymbolTable, e
         })
 }
 
+/// One entity whose combination [`check_known_combined_host_requirements`]
+/// checks: a Step, or a Service known to be used (Template Schemas §9 item
+/// 5).
+pub(super) struct KnownTarget<'t> {
+    /// `Step 'X'` or `Service 'X'`, with its document for an Environment
+    /// Template's Service.
+    pub(super) label: &'t str,
+    /// Its full path, starting with its document's when Environment
+    /// Templates are attached.
+    pub(super) path: &'t [PathElement],
+    /// The index its errors are filed under.
+    pub(super) index: usize,
+    /// A Step or a Service.
+    pub(super) kind: RequesterKind,
+    /// Its own requirements, where they are known before the Job is
+    /// created.
+    pub(super) own: Option<job::HostRequirements>,
+}
+
 /// What `check_environment_templates` knows of one Step's relation to one
 /// Environment of the Job at §7.4.1 step 8, for
 /// [`check_known_combined_host_requirements`].
@@ -994,25 +1105,29 @@ pub(super) enum KnownUse<'v, 'd> {
 /// where no Step can resolve them at job creation, they are checked once
 /// for the Job, as job creation checks them, when they read nothing but
 /// `Job.EnvNames` and the Environment's own `Env.*` values. A superseded
-/// Environment's are only checked (§4 item 7). Then, per Step, its own
-/// known requirements, `own[s]`, resolved when its known scope was built,
-/// and those of each Environment it certainly enters are [`combine`]d. Each
+/// Environment's are only checked (§4 item 7). Then, per target (each Step,
+/// then each Service known to be used, in the Job's order, `targets`, which
+/// `use_of(t, c)` indexes), its own known requirements, resolved when its
+/// known scope was built, and those of each Environment it certainly enters
+/// are [`combine`]d. `services` is whether the Job has a Service, which the
+/// note on a resolution for the Job then names. Each
 /// error is filed in `staged` under step 8. More sources can only raise a
 /// `min`, lower a `max` or narrow the common values, so each conflict found
 /// is one job creation finds too. See `specs/model/job-creation.md`,
 /// "check_environment_templates".
 pub(super) fn check_known_combined_host_requirements<'v, 'd>(
     sub: &super::Submission<'_>,
-    own: &[Option<job::HostRequirements>],
+    targets: &[KnownTarget<'_>],
     use_of: impl Fn(usize, usize) -> KnownUse<'v, 'd>,
+    services: bool,
     staged: &mut super::staged::StagedErrors,
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
-    let steps = &sub.job_template.steps;
-    // resolved[s][c]: Environment c's known requirements for Step s, which
-    // it enters.
+    let for_the_job = requirements_for_the_job_note(services);
+    // resolved[t][c]: Environment c's known requirements for target t,
+    // which it enters.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
-        vec![vec![None; sub.candidates.len()]; steps.len()];
+        vec![vec![None; sub.candidates.len()]; targets.len()];
     for (c, source) in sub.candidates.iter().enumerate() {
         let Some(hr) = source
             .environment
@@ -1036,7 +1151,7 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
             ByValues::default();
         let mut any = false;
         let mut known = true;
-        for s in 0..steps.len() {
+        for s in 0..targets.len() {
             let (values, enters) = match use_of(s, c) {
                 KnownUse::No => continue,
                 KnownUse::Maybe => {
@@ -1082,7 +1197,7 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
                     None,
                     &every,
                     &hr_path,
-                    REQUIREMENTS_FOR_THE_JOB_NOTE,
+                    &for_the_job,
                     staged.at(Stage::Step8, NO_SINGLE_INDEX, c),
                 );
             }
@@ -1092,8 +1207,8 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
             continue;
         }
         for (values, group) in groups.groups() {
-            let names: Vec<&str> = group.iter().map(|(s, _)| steps[*s].name.as_str()).collect();
-            match resolve_for_group(sub, source, hr, values.as_ref(), &names) {
+            let labels: Vec<&str> = group.iter().map(|(s, _)| targets[*s].label).collect();
+            match resolve_for_group(sub, source, hr, values.as_ref(), &labels) {
                 Ok((requirements, _)) => {
                     for &(s, enters) in group {
                         if enters {
@@ -1102,30 +1217,32 @@ pub(super) fn check_known_combined_host_requirements<'v, 'd>(
                     }
                 }
                 Err(ve) => staged
-                    .at(Stage::Step8, group[0].0, c)
+                    .at(Stage::Step8, targets[group[0].0].index, c)
                     .errors
                     .extend(ve.errors),
             }
         }
     }
-    for (s, step) in steps.iter().enumerate() {
+    for (s, target) in targets.iter().enumerate() {
         let mut sources: Vec<Source> = resolved[s]
             .iter_mut()
             .enumerate()
-            .filter_map(|(c, r)| r.take().map(|r| environment_source(&sub.candidates[c], r)))
+            .filter_map(|(c, r)| {
+                r.take()
+                    .map(|r| environment_source(&sub.candidates[c], target.kind, r))
+            })
             .collect();
         if sources.is_empty() {
             continue;
         }
-        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
-        if let Some(own) = own.get(s).cloned().flatten() {
-            sources.insert(0, step_source(&step_path, own));
+        if let Some(own) = target.own.clone() {
+            sources.insert(0, step_source(target.path, own));
         }
         combine(
-            &step.name,
-            &step_path,
+            target.label,
+            target.path,
             &sources,
-            staged.at(Stage::Step8, s, NO_SINGLE_INDEX),
+            staged.at(Stage::Step8, target.index, NO_SINGLE_INDEX),
         );
     }
 }
@@ -1440,20 +1557,21 @@ fn count_list_values(
     }
 }
 
-/// Environment `source`'s requirements `hr` resolved for the Steps named
-/// `steps`, which share the values `values`, in the scope §7.3.2 gives,
-/// with the requirements discarded; or the errors, each naming the Steps.
+/// Environment `source`'s requirements `hr` resolved for the entities
+/// labelled `entities`, which share the values `values`, in the scope
+/// §7.3.2 gives, with the requirements discarded; or the errors, each
+/// naming the entities.
 fn resolve_for_group(
     sub: &super::Submission<'_>,
     source: &super::Candidate<'_>,
     hr: &template::HostRequirements,
     values: Option<&job::EnvironmentParameterValues>,
-    steps: &[&str],
+    entities: &[&str],
 ) -> Result<(Option<job::HostRequirements>, Discards), ValidationErrors> {
     let site = Site::environment(
         path_field(&source.path, "hostRequirements"),
         &source.environment.name,
-        resolved_for_steps_note(steps),
+        resolved_for_entities_note(entities),
     );
     // Resolved first with only the entries of the scope it reads
     // (`super::in_entries_read`); every error of the resolution is returned.
@@ -1489,13 +1607,19 @@ fn resolve_for_group(
     Ok((resolved.requirements, discarded.collect()))
 }
 
-/// An Environment's resolved requirements as a source of a combination.
-fn environment_source(env: &super::Candidate<'_>, requirements: job::HostRequirements) -> Source {
+/// An Environment's resolved requirements as a source of a combination
+/// for an entity of `kind`, whose messages show the Environment's name as
+/// [`RequesterKind::shown_name`] does.
+fn environment_source(
+    env: &super::Candidate<'_>,
+    kind: RequesterKind,
+    requirements: job::HostRequirements,
+) -> Source {
     Source {
         label: format!(
             "{} -> hostRequirements (Environment '{}')",
             path_to_string(&env.path),
-            env.environment.name
+            kind.shown_name(&env.environment.name)
         ),
         requirements,
     }
@@ -1577,10 +1701,41 @@ fn accessed_symbols(hr: &template::HostRequirements) -> std::collections::HashSe
     symbols
 }
 
-/// The note an error resolved for the Steps `names` carries: `Resolved for
-/// Step 'A'.` or `Resolved for Steps 'A' and 'B'.`.
-pub(super) fn resolved_for_steps_note<S: AsRef<str>>(names: &[S]) -> String {
-    format!("Resolved for {}.", steps_phrase(names))
+/// Entity labels (`Step 'A'`, `Service 'C'`) for a message, grouped by
+/// kind in order of first appearance: `Step 'A'`, `Steps 'A' and 'B'`, or
+/// `Steps 'A' and 'B' and Service 'C'`, each group's names listed by
+/// [`name_list`]. For labels that all name Steps it is
+/// [`steps_phrase`](crate::template::validate_v2023_09::helpers::steps_phrase)
+/// of their names.
+pub(crate) fn entity_list<S: AsRef<str>>(labels: &[S]) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for label in labels {
+        let label = label.as_ref();
+        let (noun, name) = label.split_once(' ').unwrap_or(("", label));
+        match groups.iter_mut().find(|(n, _)| *n == noun) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((noun, vec![name])),
+        }
+    }
+    groups
+        .iter()
+        .map(|(noun, names)| {
+            let plural = if names.len() == 1 { "" } else { "s" };
+            if noun.is_empty() {
+                name_list(names)
+            } else {
+                format!("{noun}{plural} {}", name_list(names))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// The note an error resolved for the entities labelled `labels` carries:
+/// `Resolved for Step 'A'.`, `Resolved for Steps 'A' and 'B'.`, or
+/// `Resolved for Step 'A' and Service 'C'.`.
+pub(super) fn resolved_for_entities_note<S: AsRef<str>>(labels: &[S]) -> String {
+    format!("Resolved for {}.", entity_list(labels))
 }
 
 /// Every source's requirements on one capability, each with its source's
@@ -1683,8 +1838,8 @@ fn multi_valued_conjunction(
     combined
 }
 
-/// The combined host requirements of Step `step_name` from `sources`
-/// (§3.3.3): per capability, over all the sources at once, item 1 for
+/// The combined host requirements of `who` (`Step 'X'` or `Service 'X'`)
+/// from `sources` (§3.3.3): per capability, over all the sources at once, item 1 for
 /// amounts and items 2.1 and 2.2 for attributes. A capability that one
 /// source names keeps its requirement as written. Requirements keep the
 /// order in which their capability first appears, with the name spelling
@@ -1693,7 +1848,7 @@ fn multi_valued_conjunction(
 /// and the first with the least `max`; for an attribute, every source that
 /// names it.
 fn combine(
-    step_name: &str,
+    who: &str,
     step_path: &[PathElement],
     sources: &[Source],
     errors: &mut ValidationErrors,
@@ -1702,8 +1857,8 @@ fn combine(
         errors.add(
             step_path,
             format!(
-                "Step '{step_name}': no host can satisfy the combined host requirements for \
-                 {what}: {detail}. Template Schemas §3.3.3."
+                "{who}: no host can satisfy the combined host requirements for {what}: \
+                 {detail}. Template Schemas §3.3.3."
             ),
         );
     };
@@ -1746,33 +1901,35 @@ fn combine(
     let attributes: Vec<job::AttributeRequirement> =
         group_by_capability(sources, |hr| hr.attributes.as_ref(), |a| &a.name)
             .into_iter()
-            .flat_map(|(name, group)| match group.as_slice() {
-                [(_, a)] => vec![(*a).clone()],
-                // Item 2.1.
-                _ if is_single_valued(&name) => match common_values(&group) {
-                    Some(values) => vec![job::AttributeRequirement {
-                        name,
-                        any_of: Some(values),
-                        all_of: None,
-                    }],
-                    None => {
-                        let labels: Vec<&str> = group
-                            .iter()
-                            .map(|(k, _)| sources[*k].label.as_str())
-                            .collect();
-                        conflict(
-                            format!("attribute '{name}', of which a host has exactly one value"),
-                            format!(
-                                "the anyOf and allOf values of {} have no value in common",
-                                name_list(&labels)
-                            ),
-                        );
-                        Vec::new()
-                    }
+            .flat_map(
+                |(name, group)| match (group.as_slice(), single_valued_host_count(&name)) {
+                    ([(_, a)], _) => vec![(*a).clone()],
+                    // Item 2.1.
+                    (_, Some(count)) => match common_values(&group) {
+                        Some(values) => vec![job::AttributeRequirement {
+                            name,
+                            any_of: Some(values),
+                            all_of: None,
+                        }],
+                        None => {
+                            let labels: Vec<&str> = group
+                                .iter()
+                                .map(|(k, _)| sources[*k].label.as_str())
+                                .collect();
+                            conflict(
+                                format!("attribute '{name}', of which a host has {count} value"),
+                                format!(
+                                    "the anyOf and allOf values of {} have no value in common",
+                                    name_list(&labels)
+                                ),
+                            );
+                            Vec::new()
+                        }
+                    },
+                    // Item 2.2.
+                    (_, None) => multi_valued_conjunction(&name, &group),
                 },
-                // Item 2.2.
-                _ => multi_valued_conjunction(&name, &group),
-            })
+            )
             .collect();
     job::HostRequirements {
         amounts: (!amounts.is_empty()).then_some(amounts),
@@ -1782,8 +1939,9 @@ fn combine(
 
 #[cfg(test)]
 mod tests {
-    use super::{count_wording, resolved_for_steps_note, steps_phrase};
+    use super::{count_wording, entity_list, resolved_for_entities_note};
     use crate::error::PathElement;
+    use crate::template::validate_v2023_09::helpers::steps_phrase;
 
     /// Only a count message at an attribute's `anyOf` or `allOf` is
     /// reworded.
@@ -1824,16 +1982,38 @@ mod tests {
     }
 
     #[test]
-    fn resolved_for_steps_note_names_one_two_or_many_steps() {
-        assert_eq!(resolved_for_steps_note(&["A"]), "Resolved for Step 'A'.");
+    fn resolved_for_entities_note_names_one_two_or_many_steps() {
         assert_eq!(
-            resolved_for_steps_note(&["A", "B"]),
+            resolved_for_entities_note(&["Step 'A'"]),
+            "Resolved for Step 'A'."
+        );
+        assert_eq!(
+            resolved_for_entities_note(&["Step 'A'", "Step 'B'"]),
             "Resolved for Steps 'A' and 'B'."
         );
         assert_eq!(
-            resolved_for_steps_note(&["A", "B", "C"]),
+            resolved_for_entities_note(&["Step 'A'", "Step 'B'", "Step 'C'"]),
             "Resolved for Steps 'A', 'B', 'C'."
         );
         assert_eq!(steps_phrase(&["A".to_string()]), "Step 'A'");
+    }
+
+    /// Labels that all name Steps read as `steps_phrase` of the names, and
+    /// Services form a group of their own, in order of first appearance.
+    #[test]
+    fn entity_list_groups_steps_and_services() {
+        let names = ["A", "B", "C"];
+        let labels: Vec<String> = names.iter().map(|n| format!("Step '{n}'")).collect();
+        for n in 1..=names.len() {
+            assert_eq!(entity_list(&labels[..n]), steps_phrase(&names[..n]));
+        }
+        assert_eq!(
+            entity_list(&["Step 'A'", "Service 'C'", "Step 'B'"]),
+            "Steps 'A' and 'B' and Service 'C'"
+        );
+        assert_eq!(
+            entity_list(&["Service 'C'", "Service 'D' (e.yaml)"]),
+            "Services 'C' and 'D' (e.yaml)"
+        );
     }
 }

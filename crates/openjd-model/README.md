@@ -25,7 +25,10 @@ validation, and job creation for OpenJD templates. Part of the
   runtime capabilities.
 - **Extensions** — the `EXPR`, `FEATURE_BUNDLE_1`, `TASK_CHUNKING`,
   `REDACTED_ENV_VARS`, `WRAP_ACTIONS` and `ENV_PARAMS` extensions from the
-  2023-09 specification.
+  2023-09 specification, and the unreleased `SERVICE` (RFC 0009) extension.
+  `SERVICE` requires `ENV_PARAMS` (and so `EXPR`) in every document that
+  lists it; a Service enters Environments, supplies their parameters with
+  `environment:` entries, and gets combined host requirements as a Step does.
 
 The crate passes 100% of the upstream [OpenJD conformance test suite] —
 over 700 template validation and environment-template tests on Linux,

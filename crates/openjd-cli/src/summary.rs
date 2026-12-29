@@ -106,11 +106,26 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
     // does.
     let ctx = crate::common::submission_context(&job_template);
 
-    let combined = openjd_model::create_job(&job_template, &attached, &param_values, &ctx)?;
+    let combined = openjd_model::create_job(&job_template, &attached, &param_values, &ctx)
+        .map_err(|e| crate::common::with_attachment_hint(e, &job_template, &attached))?;
     // With `ENV_PARAMS`, each Step's Environment statuses and discarded
     // host requirements (Template Schemas §3.3, §4 items 4, 6 and 7), from
     // the combined Job, whose Steps carry them.
     let details = lists_env_params(&combined, &env_templates);
+    // Each Service's Environment statuses and discarded host requirements
+    // (Template Schemas §4 item 8), likewise from the combined Job, whose
+    // Services carry them: a Service selects Environments exactly as a
+    // Step does, so they are shown as a Step's are. `SERVICE` requires
+    // `ENV_PARAMS`, so a Job with Services always has them.
+    let service_details = StepDetails { job: &combined };
+    // Each `externalServices` entry is bound to the attachment that
+    // satisfies it (Template Schemas §1.2.2 item 2): job creation rejects a
+    // requirement no attachment satisfies, with the error `run` reports.
+    let bindings: Vec<(String, String)> = combined
+        .requirement_bindings
+        .iter()
+        .map(|b| (b.requirement.clone(), b.document.to_string()))
+        .collect();
     let mut the_job = combined.clone();
     let documents = the_job.job_environment_documents.take();
     let own: Vec<_> = the_job
@@ -135,8 +150,10 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
         output_job_summary(
             &the_job,
             details,
+            service_details,
             &param_order,
             &param_descriptions,
+            &bindings,
             &args.output,
         )
     }
@@ -163,7 +180,8 @@ fn lists_env_params(
 }
 
 /// The combined Job, whose Steps carry the per-Step results the summary
-/// shows with `ENV_PARAMS`, index for index with the Job's Steps.
+/// shows with `ENV_PARAMS`, index for index with the Job's Steps, and
+/// whose Services (`SERVICE`) carry the same per Service.
 #[derive(Clone, Copy)]
 struct StepDetails<'a> {
     job: &'a job::Job,
@@ -186,6 +204,21 @@ impl<'a> StepDetails<'a> {
                 .unwrap_or(&NO_STATUSES),
             host_requirements: step.host_requirements.as_ref(),
             discarded: &combined.discarded_host_requirements,
+            owner: "Step",
+        }
+    }
+
+    /// The details of `service`, a Service of the combined Job, which
+    /// carries its own results as a Step does.
+    fn of_service(self, service: &'a job::Service) -> EnvParamsDetails<'a> {
+        EnvParamsDetails {
+            statuses: service
+                .environment_statuses
+                .as_ref()
+                .unwrap_or(&NO_STATUSES),
+            host_requirements: service.host_requirements.as_ref(),
+            discarded: &service.discarded_host_requirements,
+            owner: "Service",
         }
     }
 }
@@ -213,11 +246,104 @@ fn step_total_tasks(step: &job::Step) -> Result<u64, String> {
     }
 }
 
+/// A `dependencies` list as written, each entry a Step (`dependsOn`) or,
+/// with `SERVICE`, a Service (`service`).
+fn dependency_infos(deps: Option<&[job::StepDependency]>) -> Vec<DepInfo> {
+    deps.into_iter()
+        .flatten()
+        .filter_map(|d| match d.target()? {
+            job::DependencyTarget::Step(name, _) => Some(DepInfo {
+                name: name.to_string(),
+                is_service: false,
+            }),
+            job::DependencyTarget::Service(name) => Some(DepInfo {
+                name: name.to_string(),
+                is_service: true,
+            }),
+            // A Job's dependencies hold no `environment:` entry (job
+            // creation resolves those into the Step's Environments).
+            job::DependencyTarget::Environment(_) => None,
+        })
+        .collect()
+}
+
+/// `main (TCP), ingest (UDP)` / `main (TCP, port 6379)` — a Service's or a
+/// requirement's ports for display.
+fn describe_ports<'a>(
+    ports: impl Iterator<Item = (&'a str, job::ServicePortProtocol, Option<u16>)>,
+) -> Vec<PortInfo> {
+    ports
+        .map(|(name, protocol, port)| PortInfo {
+            name: name.to_string(),
+            protocol: protocol.to_string(),
+            port,
+        })
+        .collect()
+}
+
+/// The Job's Services (RFC 0009), each with its scope, ports, health check
+/// type, restart policy, its Environment statuses, its combined host
+/// requirements (Template Schemas §9 item 5), and the ones discarded
+/// (§3.3), from `details`, in `job.services` order.
+fn service_summaries<'a>(job: &'a job::Job, details: StepDetails<'a>) -> Vec<ServiceInfo<'a>> {
+    job.services
+        .iter()
+        .flatten()
+        .map(|svc| ServiceInfo {
+            name: svc.name.clone(),
+            description: svc.description.clone(),
+            document: (!matches!(svc.document, job::Document::JobTemplate))
+                .then(|| svc.document.to_string()),
+            scope: svc.scope.to_string(),
+            ports: describe_ports(
+                svc.ports
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.protocol, p.port)),
+            ),
+            health_check: svc.health_check.type_name().to_string(),
+            max_restarts: svc.restart_policy.max_restarts,
+            completed_tasks: svc
+                .restart_policy
+                .completed_tasks
+                .map(|p| p.as_str().to_string()),
+            deps: dependency_infos(svc.dependencies.as_deref()),
+            env_params: svc.environment_parameters.as_deref().unwrap_or_default(),
+            env_params_details: details.of_service(svc),
+        })
+        .collect()
+}
+
+/// The Job Template's `externalServices` (Template Schemas §9.8), each with
+/// its ports and, when an attached Environment Template (`--environment`)
+/// declares the Service, the document that satisfies it.
+fn requirement_summaries(job: &job::Job, bindings: &[(String, String)]) -> Vec<RequirementInfo> {
+    job.external_services
+        .iter()
+        .flatten()
+        .map(|req| RequirementInfo {
+            name: req.name.clone(),
+            ports: describe_ports(
+                req.ports
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.protocol, None)),
+            ),
+            // Job creation binds every entry, or fails.
+            satisfied_by: bindings
+                .iter()
+                .find(|(name, _)| *name == req.name)
+                .map(|(_, doc)| doc.clone())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
 fn output_job_summary(
     job: &job::Job,
     details: Option<StepDetails<'_>>,
+    service_details: StepDetails<'_>,
     param_order: &[String],
     param_descriptions: &std::collections::HashMap<&str, &str>,
+    bindings: &[(String, String)],
     output_format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Collect step summaries
@@ -255,18 +381,13 @@ fn output_job_summary(
                     });
                 }
             }
-            let deps: Vec<String> = s
-                .dependencies
-                .as_ref()
-                .map(|deps| deps.iter().map(|d| d.depends_on.clone()).collect())
-                .unwrap_or_default();
             Ok(StepInfo {
                 name: s.name.clone(),
                 description: s.description.clone(),
                 total_tasks,
                 task_params,
                 envs,
-                deps,
+                deps: dependency_infos(s.dependencies.as_deref()),
                 env_params: s.environment_parameters.as_deref().unwrap_or_default(),
                 env_params_details: details.map(|d| d.of(i, s)),
             })
@@ -322,6 +443,8 @@ fn output_job_summary(
         step_envs: step_envs_info,
         total_tasks,
         total_envs,
+        services: service_summaries(job, service_details),
+        requirements: requirement_summaries(job, bindings),
     };
     crate::common::print_cli_result(&result, output_format);
     Ok(())
@@ -367,11 +490,22 @@ fn output_step_summary(
                 .collect()
         })
         .unwrap_or_default();
-    let deps: Vec<String> = step
-        .dependencies
-        .as_ref()
-        .map(|deps| deps.iter().map(|d| d.depends_on.clone()).collect())
-        .unwrap_or_default();
+    let deps = dependency_infos(step.dependencies.as_deref());
+    // The Services whose scope includes this Step: those it lists, those
+    // reached through them, and every Job-wide one (Template Schemas §9.1).
+    // An attached Service is labeled with its document, as in the job
+    // summary, since its name may be another document's too.
+    let services: Vec<StepServiceInfo> = job
+        .services
+        .iter()
+        .flatten()
+        .filter(|svc| svc.scope.contains(step_name))
+        .map(|svc| StepServiceInfo {
+            name: svc.name.clone(),
+            document: (!matches!(svc.document, job::Document::JobTemplate))
+                .then(|| svc.document.to_string()),
+        })
+        .collect();
 
     let result = StepSummaryResult {
         job_name: job.name.clone(),
@@ -382,6 +516,7 @@ fn output_step_summary(
         deps,
         env_params: step.environment_parameters.as_deref().unwrap_or_default(),
         env_params_details: details.map(|d| d.of(step_index, step)),
+        services,
     };
     crate::common::print_cli_result(&result, output_format);
     Ok(())
@@ -400,6 +535,63 @@ struct JobSummaryResult<'a> {
     step_envs: Vec<EnvInfo>,
     total_tasks: u64,
     total_envs: usize,
+    services: Vec<ServiceInfo<'a>>,
+    requirements: Vec<RequirementInfo>,
+}
+
+impl DepInfo {
+    /// `{"step_name": …}` or `{"service_name": …}`.
+    fn to_json(&self) -> serde_json::Value {
+        if self.is_service {
+            serde_json::json!({"service_name": self.name})
+        } else {
+            serde_json::json!({"step_name": self.name})
+        }
+    }
+
+    /// `'Prepare'` / `Service 'Cache'`, for human-readable lists.
+    fn display(&self) -> String {
+        if self.is_service {
+            format!("Service '{}'", self.name)
+        } else {
+            format!("'{}'", self.name)
+        }
+    }
+}
+
+impl PortInfo {
+    fn to_json(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        m.insert("name".into(), self.name.clone().into());
+        m.insert("protocol".into(), self.protocol.clone().into());
+        if let Some(port) = self.port {
+            m.insert("port".into(), port.into());
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// `main (TCP)` / `main (TCP, port 6379)`.
+    fn display(&self) -> String {
+        match self.port {
+            Some(port) => format!("{} ({}, port {port})", self.name, self.protocol),
+            None => format!("{} ({})", self.name, self.protocol),
+        }
+    }
+}
+
+/// `n dependencies`, and — when any names a Service — `(k Step, m
+/// Service)` or `(all Services)`, for a Step's line in the Job summary.
+fn describe_dependency_counts(deps: &[DepInfo]) -> String {
+    let services = deps.iter().filter(|d| d.is_service).count();
+    let steps = deps.len() - services;
+    match (steps, services) {
+        (_, 0) => format!("{} dependencies", deps.len()),
+        (0, _) => format!("{} dependencies (all Services)", deps.len()),
+        _ => format!(
+            "{} dependencies ({steps} Step, {services} Service)",
+            deps.len()
+        ),
+    }
 }
 
 impl CliResult for JobSummaryResult<'_> {
@@ -473,6 +665,15 @@ impl CliResult for JobSummaryResult<'_> {
                 }
                 if !s.deps.is_empty() {
                     m.insert("dependencies".into(), s.deps.len().into());
+                    let services: Vec<&str> = s
+                        .deps
+                        .iter()
+                        .filter(|d| d.is_service)
+                        .map(|d| d.name.as_str())
+                        .collect();
+                    if !services.is_empty() {
+                        m.insert("service_dependencies".into(), serde_json::json!(services));
+                    }
                 }
                 if !s.env_params.is_empty() {
                     m.insert(
@@ -487,7 +688,122 @@ impl CliResult for JobSummaryResult<'_> {
             })
             .collect();
         obj.insert("steps".into(), steps_json.into());
+        if !self.services.is_empty() {
+            obj.insert(
+                "services".into(),
+                serde_json::json!(self
+                    .services
+                    .iter()
+                    .map(ServiceInfo::to_json)
+                    .collect::<Vec<_>>()),
+            );
+        }
+        if !self.requirements.is_empty() {
+            obj.insert(
+                "external_services".into(),
+                serde_json::json!(self
+                    .requirements
+                    .iter()
+                    .map(|r| {
+                        let mut m = serde_json::Map::new();
+                        m.insert("name".into(), r.name.clone().into());
+                        m.insert(
+                            "ports".into(),
+                            serde_json::json!(r
+                                .ports
+                                .iter()
+                                .map(PortInfo::to_json)
+                                .collect::<Vec<_>>()),
+                        );
+                        m.insert("satisfied_by".into(), r.satisfied_by.clone().into());
+                        serde_json::Value::Object(m)
+                    })
+                    .collect::<Vec<_>>()),
+            );
+        }
         serde_json::Value::Object(obj)
+    }
+}
+
+impl ServiceInfo<'_> {
+    fn to_json(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        m.insert("name".into(), self.name.clone().into());
+        if let Some(d) = &self.description {
+            m.insert("description".into(), d.clone().into());
+        }
+        if let Some(doc) = &self.document {
+            m.insert("document".into(), doc.clone().into());
+        }
+        m.insert("scope".into(), self.scope.clone().into());
+        m.insert(
+            "ports".into(),
+            serde_json::json!(self.ports.iter().map(PortInfo::to_json).collect::<Vec<_>>()),
+        );
+        m.insert("health_check".into(), self.health_check.clone().into());
+        m.insert(
+            "restart_policy".into(),
+            serde_json::json!({
+                "max_restarts": self.max_restarts,
+                "completed_tasks": self.completed_tasks,
+            }),
+        );
+        if !self.deps.is_empty() {
+            m.insert(
+                "dependencies".into(),
+                serde_json::json!(self.deps.iter().map(DepInfo::to_json).collect::<Vec<_>>()),
+            );
+        }
+        self.env_params_details.insert_json(&mut m);
+        if !self.env_params.is_empty() {
+            m.insert(
+                "environment_parameters".into(),
+                env_params_json(self.env_params),
+            );
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// The lines under `--- Services in '<job>' ---`.
+    fn write_human(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let origin = self
+            .document
+            .as_deref()
+            .map(|d| format!(" (from {d})"))
+            .unwrap_or_default();
+        writeln!(f, "  - {}{origin} (scope: {})", self.name, self.scope)?;
+        if let Some(d) = &self.description {
+            writeln!(f, "    {d}")?;
+        }
+        writeln!(
+            f,
+            "    Ports: {}",
+            self.ports
+                .iter()
+                .map(PortInfo::display)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )?;
+        writeln!(f, "    Health check: {}", self.health_check)?;
+        writeln!(
+            f,
+            "    Restart policy: maxRestarts {}, completedTasks {}",
+            self.max_restarts,
+            self.completed_tasks.as_deref().unwrap_or("none")
+        )?;
+        if !self.deps.is_empty() {
+            writeln!(
+                f,
+                "    Dependencies: {}",
+                self.deps
+                    .iter()
+                    .map(DepInfo::display)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
+        self.env_params_details.write(f, "    ")?;
+        write_env_params(f, self.env_params, "    ")
     }
 }
 
@@ -525,13 +841,46 @@ impl fmt::Display for JobSummaryResult<'_> {
                 writeln!(f, "  {} environments", s.envs.len())?;
             }
             if !s.deps.is_empty() {
-                writeln!(f, "  {} dependencies", s.deps.len())?;
+                writeln!(f, "  {}", describe_dependency_counts(&s.deps))?;
+                let services: Vec<String> = s
+                    .deps
+                    .iter()
+                    .filter(|d| d.is_service)
+                    .map(|d| format!("'{}'", d.name))
+                    .collect();
+                if !services.is_empty() {
+                    writeln!(f, "    Services: {}", services.join(", "))?;
+                }
             }
             if let Some(d) = &s.env_params_details {
                 d.write(f, "  ")?;
             }
             write_env_params(f, s.env_params, "  ")?;
             writeln!(f)?;
+        }
+        if !self.services.is_empty() {
+            writeln!(f)?;
+            writeln!(f, "--- Services in '{}' ---", self.name)?;
+            for svc in &self.services {
+                svc.write_human(f)?;
+            }
+        }
+        if !self.requirements.is_empty() {
+            writeln!(f)?;
+            writeln!(f, "--- Required Services in '{}' ---", self.name)?;
+            for req in &self.requirements {
+                write!(
+                    f,
+                    "  - {} (ports: {})",
+                    req.name,
+                    req.ports
+                        .iter()
+                        .map(PortInfo::display)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )?;
+                writeln!(f, " — satisfied by {}", req.satisfied_by)?;
+            }
         }
         if self.total_envs > 0 {
             writeln!(f)?;
@@ -561,9 +910,32 @@ struct StepSummaryResult<'a> {
     total_tasks: u64,
     task_params: Vec<(String, String)>,
     envs: Vec<EnvInfo>,
-    deps: Vec<String>,
+    deps: Vec<DepInfo>,
     env_params: &'a [job::EnvironmentParameterValues],
     env_params_details: Option<EnvParamsDetails<'a>>,
+    /// The Services whose scope includes the Step (Template Schemas §9.1).
+    services: Vec<StepServiceInfo>,
+}
+
+/// One Service of a Step summary's "Services in scope".
+struct StepServiceInfo {
+    name: String,
+    /// `Some(<document>)` for an external Service from an attached
+    /// Environment Template; `None` for one of the Job Template's.
+    document: Option<String>,
+}
+
+impl StepServiceInfo {
+    /// `{"name", "document"?}`, the keys of a job summary `services` entry
+    /// that name the Service.
+    fn to_json(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        m.insert("name".into(), self.name.clone().into());
+        if let Some(doc) = &self.document {
+            m.insert("document".into(), doc.clone().into());
+        }
+        serde_json::Value::Object(m)
+    }
 }
 
 impl CliResult for StepSummaryResult<'_> {
@@ -586,10 +958,18 @@ impl CliResult for StepSummaryResult<'_> {
         if !self.deps.is_empty() {
             obj.insert(
                 "dependencies".into(),
+                serde_json::json!(self.deps.iter().map(DepInfo::to_json).collect::<Vec<_>>()),
+            );
+        }
+        if !self.services.is_empty() {
+            let names: Vec<&str> = self.services.iter().map(|s| s.name.as_str()).collect();
+            obj.insert("services".into(), serde_json::json!(names));
+            obj.insert(
+                "services_in_scope".into(),
                 serde_json::json!(self
-                    .deps
+                    .services
                     .iter()
-                    .map(|d| serde_json::json!({"step_name": d}))
+                    .map(StepServiceInfo::to_json)
                     .collect::<Vec<_>>()),
             );
         }
@@ -632,7 +1012,17 @@ impl fmt::Display for StepSummaryResult<'_> {
             writeln!(f)?;
             writeln!(f, "Dependencies ({}):", self.deps.len())?;
             for d in &self.deps {
-                writeln!(f, "- '{d}'")?;
+                writeln!(f, "- {}", d.display())?;
+            }
+        }
+        if !self.services.is_empty() {
+            writeln!(f)?;
+            writeln!(f, "Services in scope ({}):", self.services.len())?;
+            for s in &self.services {
+                match &s.document {
+                    Some(d) => writeln!(f, "- '{}' (from {d})", s.name)?,
+                    None => writeln!(f, "- '{}'", s.name)?,
+                }
             }
         }
         if !self.task_params.is_empty() {
@@ -673,7 +1063,7 @@ struct StepInfo<'a> {
     total_tasks: u64,
     task_params: Vec<(String, String)>,
     envs: Vec<String>,
-    deps: Vec<String>,
+    deps: Vec<DepInfo>,
     env_params: &'a [job::EnvironmentParameterValues],
     /// `Some` when the Job Template or an attached Environment Template
     /// lists `ENV_PARAMS`.
@@ -681,7 +1071,8 @@ struct StepInfo<'a> {
 }
 
 /// What the summary adds for a Step when the Job Template or an attached
-/// Environment Template lists `ENV_PARAMS`: the Environments its Sessions
+/// Environment Template lists `ENV_PARAMS`, and for every Service (RFC
+/// 0009): the Environments its Sessions
 /// enter, the ones an `enableIf` disabled or an `exclusiveGroup`
 /// superseded for it (Template Schemas §4 items 6 and 7), the ones it
 /// declined (§3.2 item 3.2), its `required: false` entries that named
@@ -691,6 +1082,9 @@ struct EnvParamsDetails<'a> {
     statuses: &'a job::StepEnvironmentStatuses,
     host_requirements: Option<&'a job::HostRequirements>,
     discarded: &'a [job::DiscardedHostRequirement],
+    /// `Step` or `Service`: what the text form calls the entity whose own
+    /// requirement was discarded.
+    owner: &'static str,
 }
 
 /// One section of [`EnvParamsDetails`]: its JSON key and value, and its
@@ -725,8 +1119,8 @@ fn named(name: &str, source: String) -> (serde_json::Value, String) {
     (serde_json::json!({"name": name, "source": source}), line)
 }
 
-/// The source of a Step's status item: its declaring document, or
-/// `stepEnvironments` for the Step's own.
+/// The source of a Step's (or Service's) status item: its declaring
+/// document, or `stepEnvironments` for the Step's own.
 fn status_source(s: &job::StepEnvironmentStatus) -> String {
     match s.scope {
         job::EnvironmentScope::Step => "stepEnvironments".to_string(),
@@ -789,7 +1183,7 @@ impl EnvParamsDetails<'_> {
             };
             let mut json = serde_json::json!({"kind": kind, "name": d.name});
             let line = match &d.environment {
-                None => format!("{kind} {} (Step)", d.name),
+                None => format!("{kind} {} ({})", d.name, self.owner),
                 Some(e) => {
                     let (env, _) = named(&e.environment, e.document.to_string());
                     json["environment"] = env;
@@ -921,8 +1315,9 @@ fn host_requirements_json(hr: &job::HostRequirements) -> serde_json::Value {
     serde_json::Value::Object(m)
 }
 
-/// A Step's effective Environment parameter values (`ENV_PARAMS`), in the
-/// order its Sessions enter the Environments, as `[{environment, document,
+/// A Step's or (Template Schemas §9 item 4) a Service's effective
+/// Environment parameter values (`ENV_PARAMS`), in the order its Sessions
+/// enter the Environments, as `[{environment, document,
 /// values: [{name, type, value}]}]`.
 fn env_params_json(values: &[job::EnvironmentParameterValues]) -> serde_json::Value {
     serde_json::json!(values
@@ -956,6 +1351,52 @@ fn write_env_params(
         }
     }
     Ok(())
+}
+
+/// One `dependencies` entry: a Step, or (RFC 0009) a Service.
+struct DepInfo {
+    name: String,
+    is_service: bool,
+}
+
+/// One port of a Service or a requirement.
+struct PortInfo {
+    name: String,
+    protocol: String,
+    /// The pinned number, when the template gives one.
+    port: Option<u16>,
+}
+
+/// One Service of the Job (Template Schemas §9).
+struct ServiceInfo<'a> {
+    name: String,
+    description: Option<String>,
+    /// `Some(<document>)` for an external Service from an attached
+    /// Environment Template.
+    document: Option<String>,
+    scope: String,
+    ports: Vec<PortInfo>,
+    health_check: String,
+    max_restarts: u64,
+    /// `KEEP` / `RERUN`, or `None` when the template gave none (allowed
+    /// only with `maxRestarts` 0).
+    completed_tasks: Option<String>,
+    deps: Vec<DepInfo>,
+    /// Its effective Environment parameter values (Template Schemas §9 item
+    /// 4), shown as for a Step.
+    env_params: &'a [job::EnvironmentParameterValues],
+    /// Its Environment statuses, its combined host requirements (Template
+    /// Schemas §9 item 5), and the ones discarded (§3.3), shown as for a
+    /// Step.
+    env_params_details: EnvParamsDetails<'a>,
+}
+
+/// One `externalServices` entry (Template Schemas §9.8).
+struct RequirementInfo {
+    name: String,
+    ports: Vec<PortInfo>,
+    /// The attached Environment Template whose Service satisfies it.
+    satisfied_by: String,
 }
 
 struct ParamInfo {

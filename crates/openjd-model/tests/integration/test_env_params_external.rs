@@ -1538,10 +1538,17 @@ fn errors_with_attachments_follow_the_steps_of_job_creation() {
         "name: Bad, envParameterDefinitions: [{name: N, type: INT, default: 1}]",
     ));
     let mut bad = bad;
-    bad.environment.env_parameter_definitions.as_mut().unwrap()[0].default = env_ok(&env(
+    bad.environment
+        .as_mut()
+        .unwrap()
+        .env_parameter_definitions
+        .as_mut()
+        .unwrap()[0]
+        .default = env_ok(&env(
         "name: T, envParameterDefinitions: [{name: N, type: STRING, default: abc}]",
     ))
     .environment
+    .unwrap()
     .env_parameter_definitions
     .unwrap()[0]
         .default
@@ -3004,8 +3011,9 @@ fn a_plain_attachments_exclusive_group_set_in_code_is_not_recorded() {
     let mut plain = env_ok(
         "specificationVersion: environment-2023-09\nenvironment: {name: E, variables: {V: x}}\n",
     );
-    plain.environment.activation = Some(openjd_model::template::EnvironmentActivation::ByDefault);
-    plain.environment.exclusive_group = Some("g".to_string());
+    let env = plain.environment.as_mut().unwrap();
+    env.activation = Some(openjd_model::template::EnvironmentActivation::ByDefault);
+    env.exclusive_group = Some("g".to_string());
     let job =
         crate::env_params_common::Attached::of(job_ok(&jt_step("")), vec![plain], &[]).create_ok();
     assert_eq!(statuses_json(&job, 0), attached_e("ENTERED"));

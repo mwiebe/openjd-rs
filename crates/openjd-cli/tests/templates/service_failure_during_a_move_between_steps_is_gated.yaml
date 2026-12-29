@@ -1,0 +1,105 @@
+# How Jobs Are Run lifecycle constraint 3: no Session enters an Environment
+# that lists a Service until that Service is READY. S (Steps A and B, KEEP,
+# two restarts) fails while the Task Session moves from Step A's Job
+# Environments to Step B's: OnReqA, requested by A only, exits, and its
+# onExit makes S's first instance exit. That failure is seen by the exit
+# watcher after B's gate has run, so a gate runs again before B's Job
+# Environments are entered: S is relaunched, and SClient, requested by B and
+# listing S, is entered only once S is READY again. SClient's onEnter records
+# S's launch count and whether S's onRun is alive, and fails if it is not.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "ServiceFailureDuringAMoveBetweenStepsIsGated"
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    restartPolicy:
+      maxRestarts: 2
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["{{ Service.File.Serve }}", "{{ Param.Dir }}"]
+          cancelation:
+            mode: TERMINATE
+      embeddedFiles:
+        - name: Serve
+          type: TEXT
+          data: |
+            import os, sys, time
+            d = sys.argv[1]
+            counter = os.path.join(d, "s_launches")
+            n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+            with open(counter, "w") as f:
+                f.write(str(n))
+            with open(os.path.join(d, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            print("openjd_service_ready: up", flush=True)
+            if n == 1:
+                while not os.path.exists(os.path.join(d, "s_exit")):
+                    time.sleep(0.05)
+                print("S_EXITS", flush=True)
+                sys.exit(1)
+            time.sleep(60)
+jobEnvironments:
+  - name: OnReqA
+    activation: ON_REQUEST
+    script:
+      actions:
+        onExit:
+          command: python
+          args: ["-c", "import os, sys, time; open(os.path.join(sys.argv[1], 's_exit'), 'w').close(); time.sleep(1)", "{{ Param.Dir }}"]
+  - name: SClient
+    activation: ON_REQUEST
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onEnter:
+          command: python
+          args: ["{{ Env.File.Enter }}", "{{ Param.Dir }}"]
+      embeddedFiles:
+        - name: Enter
+          type: TEXT
+          data: |
+            import os, sys
+            d = sys.argv[1]
+            n = open(os.path.join(d, "s_launches")).read()
+            pid = int(open(os.path.join(d, "pid")).read())
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+            stat = f"/proc/{pid}/stat"
+            if alive and os.path.exists(stat):
+                alive = open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+            print(f"AT_SCLIENT_ENTER launches={n} alive={alive}", flush=True)
+            sys.exit(0 if alive else 1)
+steps:
+  - name: A
+    dependencies:
+      - service: S
+      - environment: OnReqA
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_DONE')"]
+  - name: B
+    dependencies:
+      - dependsOn: A
+      - service: S
+      - environment: SClient
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_B_DONE')"]

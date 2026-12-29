@@ -1,0 +1,25 @@
+# Invariant W (specs/sessions/service-session.md), stretch "Environment
+# enter": X (job-wide, no relaunch) dies while E1's onEnter runs (E1 lists X). The enter
+# watcher sees the failure that uses X's last attempt, and X's FAILED fails
+# the run before the next Environment, E2, which does not list X, is entered;
+# the Results name X.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: WatchedEnterLastAttempt
+parameterDefinitions: [{ name: Dir, type: STRING }]
+jobEnvironments:
+  - name: E1
+    dependencies: [{ service: X }]
+    script: { actions: { onEnter: { command: python, args: ["-c", "import os, sys, time; open(os.path.join(sys.argv[1], 'x_exit'), 'w').close(); time.sleep(1.5); print('E1_ENTERED')", "{{ Param.Dir }}"] } } }
+  - name: E2
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('E2_ENTERED')"] } } }
+services:
+  - name: X
+    dependencies: [{ environment: E1, enableIf: false }, { environment: E2, enableIf: false }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 0 }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nprint('openjd_service_ready: up', flush=True)\nwhile not os.path.exists(os.path.join(d, 'x_exit')): time.sleep(0.05)\nprint('X_EXITS', flush=True)\nraise SystemExit(1)"], cancelation: { mode: TERMINATE } } } }
+steps:
+  - name: A
+    script: { actions: { onRun: { command: python, args: ["-c", "print('TASK_A_DONE')"] } } }

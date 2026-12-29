@@ -6,8 +6,10 @@
 //! string, held as a [`FormatString`].
 //!
 //! These fields are an action `timeout` (Template Schemas §5, and a
-//! SimpleAction's in §8), `notifyPeriodInSeconds` (§5.3.2), and an amount
-//! requirement's `min` and `max` (§3.3.1) on the template types, and
+//! SimpleAction's in §8), `notifyPeriodInSeconds` (§5.3.2), an amount
+//! requirement's `min` and `max` (§3.3.1), and the `SERVICE` numeric fields
+//! (`<ServicePort>.port`, the four numeric `<ServiceHealthCheck>` fields and
+//! `<ServiceRestartPolicy>.maxRestarts`, §9.3–§9.5) on the template types, and
 //! `timeout` and `notifyPeriodInSeconds` on the instantiated job types,
 //! whose amounts hold resolved `f64` values. [`FormatString`]'s own
 //! `Deserialize` takes only a string, because every other format-string

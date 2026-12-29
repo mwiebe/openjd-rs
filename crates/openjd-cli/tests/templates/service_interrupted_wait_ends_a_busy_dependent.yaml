@@ -1,0 +1,124 @@
+# A Service whose start is under way when a gate's wait is interrupted is
+# not dropped: Y (KEEP) fails and relaunches in a new Service Session while
+# D's first start (D lists X, X lists Y) waits for READY, so D is a step 8
+# dependent to stop; then Z fails, which interrupts the gate's wait on D.
+# D's start in the background is awaited and its Session ended (its onExit
+# runs, its onRun is stopped) before D starts again in a new Session.
+specificationVersion: jobtemplate-2023-09
+extensions:
+- SERVICE
+- ENV_PARAMS
+- EXPR
+name: AuditR3P2
+parameterDefinitions:
+- name: Dir
+  type: STRING
+services:
+- name: Y
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+    readinessTimeoutSeconds: 30
+  restartPolicy:
+    maxRestarts: 3
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'y_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'Y_LAUNCH_{n} port={{ Service.Y.main.port }}', flush=True)\nif n == 2:\n    raise SystemExit(3)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'y_fail')): time.sleep(0.05)\n    print('Y_EXITS', flush=True)\n    raise SystemExit(1)\ntime.sleep(120)"
+        cancelation:
+          mode: NOTIFY_THEN_TERMINATE
+          notifyPeriodInSeconds: 8
+- name: X
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+    readinessTimeoutSeconds: 30
+  restartPolicy:
+    maxRestarts: 3
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time, signal\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\ndef h(*a):\n    open(os.path.join(d, f'x_term_{n}'), 'w').close()\n    print(f'X_LAUNCH_{n}_GOT_TERM', flush=True)\n    time.sleep(4)\n    print(f'X_LAUNCH_{n}_EXITING', flush=True)\n    raise SystemExit(0)\nsignal.signal(signal.SIGTERM, h)\nprint(f'X_LAUNCH_{n} port={{ Service.X.main.port }} Y={{ Service.Y.main.port }}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nwhile True: time.sleep(0.1)"
+        cancelation:
+          mode: NOTIFY_THEN_TERMINATE
+          notifyPeriodInSeconds: 8
+  dependencies:
+  - service: Y
+- name: D
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+    readinessTimeoutSeconds: 30
+  restartPolicy:
+    maxRestarts: 3
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'd_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, f'd_pid_{n}'), 'w').write(str(os.getpid()))\nprint(f'D_LAUNCH_{n} pid={os.getpid()}', flush=True)\nif n == 1:\n    open(os.path.join(d, 'y_fail'), 'w').close()\n    end = time.time() + 20\n    while time.time() < end and not os.path.exists(os.path.join(d, 'y_launches')): time.sleep(0.05)\n    while time.time() < end and open(os.path.join(d, 'y_launches')).read() != '3': time.sleep(0.05)\n    time.sleep(1.5)\n    open(os.path.join(d, 'z_fail'), 'w').close()\n    for i in range(40):\n        time.sleep(0.5)\n        open(os.path.join(d, 'd1_alive'), 'w').write(str(i))\n    raise SystemExit(0)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(120)"
+        cancelation:
+          mode: NOTIFY_THEN_TERMINATE
+          notifyPeriodInSeconds: 8
+      onExit:
+        command: python
+        args:
+        - -c
+        - 'import os
+
+          d = r''{{ Param.Dir }}''
+
+          open(os.path.join(d, ''d_onexit''), ''a'').write(''x'')
+
+          '
+  dependencies:
+  - service: X
+- name: Z
+  ports:
+  - name: main
+  healthCheck:
+    type: STDOUT
+    readinessTimeoutSeconds: 30
+  restartPolicy:
+    maxRestarts: 3
+    completedTasks: KEEP
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'z_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'Z_LAUNCH_{n}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'z_fail')): time.sleep(0.05)\n    print('Z_EXITS', flush=True)\n    raise SystemExit(1)\ntime.sleep(120)"
+        cancelation:
+          mode: NOTIFY_THEN_TERMINATE
+          notifyPeriodInSeconds: 8
+steps:
+- name: T
+  dependencies:
+  - service: D
+  - service: Z
+  script:
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - 'import os
+
+          d = r''{{ Param.Dir }}''
+
+          print(''TASK D_launches='' + open(os.path.join(d, ''d_launches'')).read() + '' X_launches='' + open(os.path.join(d, ''x_launches'')).read() + '' D_sees_X={{ Service.D.main.port }}'')'
+

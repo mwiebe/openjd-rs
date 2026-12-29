@@ -215,3 +215,26 @@ fn literal_path_contributes_no_resolved_length_before_the_host() {
         .unwrap();
     assert_eq!(sr.min_resolved_string_len, 9);
 }
+
+#[test]
+fn service_extension_host_library_leaves_literal_paths_unresolved() {
+    // A Service's host-scope fields (RFC 0009) are checked with the
+    // `SERVICE` profile's library, which adds the host and port functions
+    // to the same skeleton; the literal-path rule holds there as well.
+    let profile = ExprProfile::current()
+        .with_extensions([ExprExtension::Service].into())
+        .with_host_context(HostContext::Unresolved);
+    let lib = FunctionLibrary::for_profile(&profile);
+    assert!(!lib.get_signatures("join_host_port").is_empty());
+    let runtime = FunctionLibrary::for_profile(
+        &ExprProfile::current()
+            .with_extensions([ExprExtension::Service].into())
+            .with_host_context(HostContext::with_rules(Vec::new()).unwrap()),
+    );
+    for (expr, windows_value) in WINDOWS_RUNS {
+        let v = eval_in(expr, &lib, PathFormat::Posix).unwrap_or_else(|e| panic!("{expr}: {e}"));
+        assert!(v.is_unresolved(), "{expr} folded to {v:?}");
+        let win = eval_in(expr, &runtime, PathFormat::Windows).unwrap();
+        assert_eq!(win.to_display_string(), *windows_value, "{expr}");
+    }
+}

@@ -224,6 +224,7 @@ fn make_session(user: Arc<WindowsSessionUser>) -> Session {
         cancel_token: None,
         debug_collect_stdout: true,
         echo_openjd_directives: true,
+        log_tag: None,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
     };
     Session::with_config(config).unwrap()
@@ -1082,6 +1083,7 @@ async fn test_cross_user_session_cleanup_retains_working_dir() {
         cancel_token: None,
         debug_collect_stdout: true,
         echo_openjd_directives: true,
+        log_tag: None,
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
     };
     let mut session = Session::with_config(config).unwrap();

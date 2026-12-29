@@ -84,6 +84,15 @@ fn generate_template_help(
     Ok(format_help(&template, path))
 }
 
+/// What `openjd run` guarantees about who can reach a Service (RFC 0009
+/// §Security Considerations asks a scheduler to document it), printed by
+/// `openjd run --help` and by `openjd run <template> --help` for a template
+/// with `services` or `externalServices`.
+pub(crate) const SERVICE_ACCESS_NOTE: &str = "Services (SERVICE extension): openjd run gives each \
+Service the loopback address (127.0.0.1) to bind and adds no authentication, so any user or \
+process on this host can connect to a Service's ports while it runs, and a Service that binds \
+another address may be reachable from other hosts.";
+
 pub fn format_help(template: &JobTemplate, path: &Path) -> String {
     let mut out = String::new();
 
@@ -114,12 +123,20 @@ pub fn format_help(template: &JobTemplate, path: &Path) -> String {
         out.push('\n');
     }
 
+    // RFC 0009 §Security Considerations: say who can reach the Services.
+    if !template.services().is_empty() || !template.external_services().is_empty() {
+        out.push_str(SERVICE_ACCESS_NOTE);
+        out.push_str("\n\n");
+    }
+
     // Standard options
     out.push_str("Standard Options:\n");
     out.push_str(
         "  -p, --job-param <KEY=VALUE>  Job parameters (Key=Value, file://path, or inline JSON)\n",
     );
-    out.push_str("  --environment <PATH>       Environment template files\n");
+    out.push_str(
+        "  --environment <PATH>       Environment template files (Environments and Services)\n",
+    );
     out.push_str("  --verbose                  Enable verbose logging\n");
     out.push_str(
         "  -h, --help                 Print help (leave out template to list all options)\n",

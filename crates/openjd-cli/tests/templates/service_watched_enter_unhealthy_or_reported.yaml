@@ -1,0 +1,28 @@
+# Invariant W (specs/sessions/service-session.md): a Service that becomes
+# UNHEALTHY, or reports openjd_fail, while an Environment is entered is not
+# READY to be relied on. X (job-wide, KEEP, two restarts; a heartbeat every
+# second) stops its heartbeat (Kind=unhealthy) or prints openjd_fail
+# (Kind=fail) once E1's onEnter has started; XClient, which lists X, is
+# entered only after a gate has relaunched X, so it finds X's second launch.
+# X ignores the notify of its cancel, so its exit comes 5 s after the
+# verdict: until then the verdict alone says X is not READY.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: WatchedEnterUnhealthyOrReported
+parameterDefinitions: [{ name: Dir, type: STRING }, { name: Kind, type: STRING }]
+jobEnvironments:
+  - name: E1
+    script: { actions: { onEnter: { command: python, args: ["-c", "import os, sys, time; open(os.path.join(sys.argv[1], 'x_exit'), 'w').close(); time.sleep(3); print('E1_ENTERED')", "{{ Param.Dir }}"] } } }
+  - name: XClient
+    dependencies: [{ service: X }]
+    script: { actions: { onEnter: { command: python, args: ["-c", "import os, sys\nn = open(os.path.join(sys.argv[1], 'x_launches')).read()\nprint(f'AT_XCLIENT_ENTER launches={n}', flush=True)\nsys.exit(0 if n == '2' else 1)", "{{ Param.Dir }}"] } } }
+services:
+  - name: X
+    dependencies: [{ environment: E1, enableIf: false }, { environment: XClient, enableIf: false }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, healthIntervalSeconds: 1, failureThreshold: 1 }
+    restartPolicy: { maxRestarts: 2, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, signal, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nwhile True:\n    if n == 1 and os.path.exists(os.path.join(d, 'x_exit')):\n        break\n    print('openjd_service_ready: up', flush=True)\n    time.sleep(0.2)\nif n == 1:\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\nif n == 1 and '{{ Param.Kind }}' == 'fail':\n    print('openjd_fail: X_REPORTS', flush=True)\ntime.sleep(60)"], cancelation: { mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: 5 } } } }
+steps:
+  - name: A
+    script: { actions: { onRun: { command: python, args: ["-c", "print('TASK_A_DONE')"] } } }

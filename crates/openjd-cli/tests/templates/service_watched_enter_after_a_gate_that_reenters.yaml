@@ -1,0 +1,36 @@
+# Invariant W (specs/sessions/service-session.md): an Environment entered
+# after a gate is checked again when that gate entered the earlier ones
+# again. C fails during P's first enter, so YC (which lists C and Y) waits for
+# a gate; that gate relaunches C in a new Service Session, which ends the
+# Task Session, and H and P are entered again; Y dies during P's second enter.
+# YC is entered only after another gate has relaunched Y: the run succeeds
+# and YC never finds Y dead.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: GatedHandoff
+parameterDefinitions: [{ name: Dir, type: STRING }]
+jobEnvironments:
+  - name: H
+    dependencies: [{ service: C }]
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('H_ENTER')"] } } }
+  - name: P
+    script: { actions: { onEnter: { command: python, args: ["-c", "import os, sys, time\nd = sys.argv[1]\nc = os.path.join(d, 'p_enters')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'P_ENTER_{n}', flush=True)\nopen(os.path.join(d, 'c_exit' if n == 1 else 'y_exit'), 'w').close()\ntime.sleep(1.5)", "{{ Param.Dir }}"] } } }
+  - name: YC
+    dependencies: [{ service: C }, { service: Y }]
+    script: { actions: { onEnter: { command: python, args: ["-c", "import os, sys\nd = sys.argv[1]\npid = int(open(os.path.join(d, 'y_pid')).read())\nst = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[0] if os.path.exists(f'/proc/{pid}/stat') else 'gone'\nalive = st not in ('Z', 'gone')\nprint(f'AT_YC_ENTER y_alive={alive}', flush=True)\nsys.exit(0 if alive else 1)", "{{ Param.Dir }}"] } } }
+services:
+  - name: C
+    dependencies: [{ environment: H, enableIf: false }, { environment: P, enableIf: false }, { environment: YC, enableIf: false }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 10 }
+    restartPolicy: { maxRestarts: 3, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'c_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'C_LAUNCH_{n}', flush=True)\nif n == 2:\n    raise SystemExit(7)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'c_exit')): time.sleep(0.05)\n    raise SystemExit(1)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+  - name: Y
+    dependencies: [{ environment: H, enableIf: false }, { environment: P, enableIf: false }, { environment: YC, enableIf: false }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 2, completedTasks: KEEP }
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'y_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'y_pid'), 'w').write(str(os.getpid()))\nprint(f'Y_LAUNCH_{n}', flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    while not os.path.exists(os.path.join(d, 'y_exit')): time.sleep(0.05)\n    print('Y_EXITS', flush=True)\n    raise SystemExit(1)\ntime.sleep(60)"], cancelation: { mode: TERMINATE } } } }
+steps:
+  - name: A
+    script: { actions: { onRun: { command: python, args: ["-c", "print('TASK_A_DONE')"] } } }

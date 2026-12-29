@@ -404,6 +404,35 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#;
 
+    /// RFC 0009: `createJob` takes no Environment Templates, so no attached
+    /// Service can satisfy an `externalServices` entry, and job creation
+    /// rejects it (Template Schemas §1.2.2 item 2).
+    #[test]
+    fn create_job_rejects_an_external_service() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, SERVICE]
+name: J
+externalServices:
+- name: Cache
+  ports: [{name: main}]
+steps:
+- name: S
+  dependencies: [{service: Cache}]
+  script: {actions: {onRun: {command: "{{ Service.Cache.main.port }}"}}}
+"#;
+        let template =
+            decode_job_template_str(template, None, None, None).expect("template decodes");
+        assert_eq!(
+            create_job_with_map(&template, Default::default(), &posix(), None)
+                .map(|_| ())
+                .expect_err("an external Service"),
+            "Model validation error: 1 validation error for JobTemplate\n\
+             externalServices[0]:\n\
+             \trequired Service 'Cache' is not provided: no Environment Template is attached \
+             (Template Schemas §1.2.2 item 2)."
+        );
+    }
+
     /// Each row's template, with its placeholder replaced by the row's
     /// first value, fails `createJob` with the row's message, and with the
     /// placeholder replaced by its second value, succeeds.

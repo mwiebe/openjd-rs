@@ -222,6 +222,31 @@ pub(super) fn validate_fs_with(
     }
 }
 
+/// Report at `path` why `fs`, a field job creation resolves in TEMPLATE
+/// scope under `ctx` with `target`, failed to resolve with `symtab`:
+/// with the error [`validate_fs_with`] reports for it, so job creation
+/// locates it as pass 8 does, and as `check_environment_templates`,
+/// which runs pass 8 again with `Job.EnvNames` known, reports it. The
+/// field is evaluated again with pass 8's evaluator, on this one failure
+/// only. `failure` is the resolution's own error, reported at `path` in
+/// its place should that evaluation succeed, so the failure is never
+/// lost.
+pub(crate) fn report_resolution_failure(
+    fs: &FormatString,
+    symtab: &SymbolTable,
+    ctx: &ValidationContext,
+    target: &openjd_expr::ExprType,
+    path: &[PathElement],
+    failure: &openjd_expr::ExpressionError,
+    errors: &mut ValidationErrors,
+) {
+    let ev = FsEval::new(ctx, openjd_expr::HostContext::None);
+    match fs.validate_expressions(symtab, &ev.options(Some(target))) {
+        Err(e) => add_fs_validation_error(&e, path, errors),
+        Ok(_) => errors.add(path, failure.to_string()),
+    }
+}
+
 /// The start of the message [`add_fs_validation_error`] reports, which the
 /// position, `s, e]. `, and the error follow. Two places reword the
 /// messages that start with it, and read it from here: job creation's
@@ -276,4 +301,69 @@ pub(super) fn add_fs_validation_error(
         format!("{FS_ERROR_PREFIX}{}, {}]. {}", e.start, e.end, e.message),
         detail,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn int_or_null() -> openjd_expr::ExprType {
+        crate::types::fixed_type(openjd_expr::ExprType::union(vec![
+            openjd_expr::ExprType::INT,
+            openjd_expr::ExprType::NULLTYPE,
+        ]))
+    }
+
+    fn ctx() -> ValidationContext {
+        ValidationContext::new(crate::types::SpecificationRevision::V2023_09)
+    }
+
+    /// A field that fails to evaluate is reported with pass 8's error.
+    #[test]
+    fn a_resolution_failure_is_reported_with_pass_8s_error() {
+        let fs = FormatString::new("{{ 1 // 0 }}").unwrap();
+        let mut errors = ValidationErrors::default();
+        let failure = openjd_expr::ExpressionError::new("unused");
+        report_resolution_failure(
+            &fs,
+            &SymbolTable::new(),
+            &ctx(),
+            &int_or_null(),
+            &[PathElement::Field("port".to_string())],
+            &failure,
+            &mut errors,
+        );
+        assert_eq!(errors.errors.len(), 1);
+        assert!(
+            errors.errors[0].message.starts_with(
+                "Failed to parse interpolation expression at [0, 12]. Division by zero"
+            ),
+            "{}",
+            errors.errors[0].message
+        );
+    }
+
+    /// Where pass 8's evaluation succeeds, the resolution's own error is
+    /// reported in its place, so the failure is never lost.
+    #[test]
+    fn a_resolution_failure_pass_8_does_not_reproduce_keeps_its_own_error() {
+        let fs = FormatString::new("{{ 1 + 1 }}").unwrap();
+        let mut errors = ValidationErrors::default();
+        let failure = openjd_expr::ExpressionError::new("the resolution's error");
+        report_resolution_failure(
+            &fs,
+            &SymbolTable::new(),
+            &ctx(),
+            &int_or_null(),
+            &[PathElement::Field("port".to_string())],
+            &failure,
+            &mut errors,
+        );
+        assert_eq!(errors.errors.len(), 1);
+        assert_eq!(
+            errors.errors[0].path,
+            vec![PathElement::Field("port".to_string())]
+        );
+        assert_eq!(errors.errors[0].message, failure.to_string());
+    }
 }

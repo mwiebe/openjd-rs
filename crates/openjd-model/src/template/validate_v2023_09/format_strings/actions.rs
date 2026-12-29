@@ -10,9 +10,7 @@ use crate::template::*;
 use super::constraints::{ResolvedConstraint, NOTIFY_PERIOD_CONSTRAINT, TIMEOUT_CONSTRAINT};
 use super::eval::{validate_fs_with, FsEval};
 use super::lets::let_names;
-use super::scope::{
-    add_wrapped_action_scope, add_wrapped_env_name_scope, add_wrapped_step_name_scope, FsCtx,
-};
+use super::scope::{add_wrap_hook_scope, add_wrapped_action_scope, FsCtx};
 
 /// Pass-8 checks for one step script (§3.5), rooted at `script_path`:
 /// script-level `let` bindings (evaluated into `task_symtab`, the Step's
@@ -186,7 +184,11 @@ fn validate_action_timing_fs(
 /// variables seeded — that is what makes round-trip forwarding
 /// (`timeout: "{{WrappedAction.Timeout}}"`,
 /// `mode: "{{WrappedAction.Cancelation.Mode}}"`) possible — so they see
-/// that scope too, unresolved.
+/// that scope too, unresolved, with the hook's companion group
+/// (`WrappedEnv.Name`, `WrappedStep.Name`, or the RFC 0009
+/// `WrappedService.*`): the runtime resolves a hook's timing fields
+/// against the same symbol table as its command and args, so the two
+/// scopes must agree.
 fn validate_env_actions_timing_fs(
     script: &EnvironmentScript,
     template_symtab: &SymbolTable,
@@ -194,18 +196,25 @@ fn validate_env_actions_timing_fs(
     actions_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let wrap_hook_names: [&str; 3] = ["onWrapEnvEnter", "onWrapTaskRun", "onWrapEnvExit"];
+    let wrap_hook_scopes: Vec<(&str, WrapHookScope)> = script
+        .actions
+        .wrap_hooks()
+        .iter()
+        .map(|(name, _, extra)| (*name, *extra))
+        .collect();
     for (name, action) in script.actions.iter_named() {
         let action_path = path_field(actions_path, name);
         let scoped_symtab: SymbolTable;
-        let field_symtab: &SymbolTable = if wrap_hook_names.contains(&name) {
-            let mut st = template_symtab.clone();
-            add_wrapped_action_scope(&mut st);
-            scoped_symtab = st;
-            &scoped_symtab
-        } else {
-            template_symtab
-        };
+        let field_symtab: &SymbolTable =
+            if let Some((_, extra)) = wrap_hook_scopes.iter().find(|(hook, _)| *hook == name) {
+                let mut st = template_symtab.clone();
+                add_wrapped_action_scope(&mut st);
+                add_wrap_hook_scope(&mut st, *extra);
+                scoped_symtab = st;
+                &scoped_symtab
+            } else {
+                template_symtab
+            };
         validate_action_timing_fs(action, field_symtab, template_ev, &action_path, errors);
     }
 }
@@ -322,18 +331,16 @@ pub(super) fn validate_env_body(
         let action_path = path_field(&actions_path, "onEnter");
         validate_action_fs(action, symtab, &f.host, &action_path, max_arg_len, errors);
     }
-    // RFC 0008: all three wrap hooks see `WrappedAction.*`. `onWrapEnvEnter`
-    // and `onWrapEnvExit` also see `WrappedEnv.Name`, and `onWrapTaskRun`
-    // `WrappedStep.Name`. A reference outside the hooks that have it is an
+    // RFC 0008: every wrap hook sees `WrappedAction.*`. `onWrapEnvEnter`
+    // and `onWrapEnvExit` also see `WrappedEnv.Name`, `onWrapTaskRun`
+    // `WrappedStep.Name`, and the four RFC 0009 `onWrapService*` hooks
+    // `WrappedService.*`. A reference outside the hooks that have it is an
     // undefined variable.
     for (hook_name, action_opt, extra) in script.actions.wrap_hooks() {
         if let Some(action) = action_opt {
             let mut st = symtab.clone();
             add_wrapped_action_scope(&mut st);
-            match extra {
-                WrapHookScope::EnvName => add_wrapped_env_name_scope(&mut st),
-                WrapHookScope::StepName => add_wrapped_step_name_scope(&mut st),
-            }
+            add_wrap_hook_scope(&mut st, extra);
             let action_path = path_field(&actions_path, hook_name);
             validate_action_fs(action, &st, &f.host, &action_path, max_arg_len, errors);
         }
@@ -346,6 +353,57 @@ pub(super) fn validate_env_body(
     check_embedded_files_data(
         f,
         script.embedded_files.as_deref(),
+        symtab,
+        &script_path,
+        errors,
+    );
+}
+
+/// The format strings of a Service's body at `path`: its `variables`
+/// values and every action's `command` and `args` in `symtab`, its
+/// service-execution scope; every action's `timeout` and `cancelation` in
+/// `template_symtab`, its job-creation scope; each embedded file's `data`
+/// in `symtab`. Pass 8 and job creation's re-check
+/// ([`check_carried_forward_service`](super::carried_forward::check_carried_forward_service)) both run it.
+pub(super) fn validate_service_body(
+    f: &FsCtx<'_>,
+    svc: &Service,
+    symtab: &SymbolTable,
+    template_symtab: &SymbolTable,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let vars_path = path_field(path, "variables");
+    for (name, value) in svc.variables.iter().flatten() {
+        let var_path = path_field(&vars_path, name);
+        // §4.4.2 applies through §9 item 9 (same schema as
+        // `<Environment>.variables`).
+        validate_fs_with(
+            value,
+            symtab,
+            &f.host,
+            &var_path,
+            Some(&ResolvedConstraint::Text {
+                max_len: f.limits.max_env_var_value_len,
+                forbid_control_chars: false,
+                forbid_empty: false,
+            }),
+            errors,
+        );
+    }
+    let script_path = path_field(path, "script");
+    let actions_path = path_field(&script_path, "actions");
+    let max_arg_len = f.ctx.caller_limits.max_resolved_arg_len;
+    for (name, action) in svc.script.actions.iter_named() {
+        let action_path = path_field(&actions_path, name);
+        validate_action_fs(action, symtab, &f.host, &action_path, max_arg_len, errors);
+        // `timeout` and the cancelation fields are plain @fmtstring:
+        // resolved at job creation in the <Service>.let scope.
+        validate_action_timing_fs(action, template_symtab, &f.template, &action_path, errors);
+    }
+    check_embedded_files_data(
+        f,
+        svc.script.embedded_files.as_deref(),
         symtab,
         &script_path,
         errors,

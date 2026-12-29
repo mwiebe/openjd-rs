@@ -1,0 +1,31 @@
+# A failed Service onExit fails openjd run (specs/cli/run.md "Error
+# Handling": exit code 1 when any action failed), though it is not a failure
+# of the Service. S's onExit exits 3 when S is stopped after Step A.
+specificationVersion: "jobtemplate-2023-09"
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: "ServiceOnExitFails"
+services:
+  - name: S
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(30)"]
+          cancelation:
+            mode: TERMINATE
+        onExit:
+          command: python
+          args: ["-c", "import sys; print('S_ON_EXIT_FAILS', flush=True); sys.exit(3)"]
+steps:
+  - name: A
+    dependencies:
+      - service: S
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_DONE')"]

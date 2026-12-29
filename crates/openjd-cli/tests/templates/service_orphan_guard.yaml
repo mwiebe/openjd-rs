@@ -1,0 +1,25 @@
+# A Service that is READY and keeps running, and a Task that prints
+# READY_FOR_KILL and keeps running: the state in which a test that kills
+# `openjd run` must still end every process the run started (T6). Each wait
+# ends by itself after 120 s, so nothing this run starts outlives it by more.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: OrphanGuard
+services:
+  - name: S
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 0, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(120)"]
+steps:
+  - name: A
+    dependencies: [{ service: S }]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time\nprint('READY_FOR_KILL', flush=True)\ntime.sleep(120)"]

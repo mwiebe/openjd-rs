@@ -393,12 +393,15 @@ fn validation_peak_memory_stays_within_its_bounds() {
             ),
             20.5,
         ),
-        // 1.10, decoding the 0.7 MB template included (main: 1.07). Naming
-        // the 1,000 Job Environments for each of the 1,000 Steps: 258.
+        // 1.64, decoding the 0.7 MB template included (ENV_PARAMS: 1.11;
+        // main: 1.07). With SERVICE an `Environment` is 888 bytes larger
+        // (2,240 against 1,352), mostly the four `onWrapService*` hooks held
+        // inline in `EnvironmentActions`. Naming the 1,000 Job Environments
+        // for each of the 1,000 Steps: 258.
         (
             "1000 steps under 1000 wrapping job environments, 500-character names",
             wrap_template(1000, 1000, 500),
-            1.6,
+            1.8,
         ),
         // 0.61. Keeping each step's whole symtab (Param.* entries
         // included) for its body: 3.57.

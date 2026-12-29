@@ -2121,7 +2121,7 @@ fn test_create_job_dependencies_preserved() {
     assert_eq!(job.steps.len(), 2);
     let deps = job.steps[1].dependencies.as_ref().unwrap();
     assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0].depends_on, "Build");
+    assert_eq!(deps[0].step(), Some("Build"));
 }
 
 #[test]
@@ -7808,25 +7808,30 @@ fn test_create_job_single_valued_attr_flatten_past_one_rejected() {
     // Decode's single-valued rule counts template elements, but a
     // flattening expression makes the resolved count unrelated to the
     // decode-time count: allOf with one template element resolving to two
-    // values must be rejected after resolution.
-    let err = parse_and_create_err(
-        r#"{
-        "specificationVersion": "jobtemplate-2023-09",
-        "extensions": ["EXPR"],
-        "name": "Test",
-        "parameterDefinitions": [{"name": "Arches", "type": "LIST[STRING]", "default": ["x86_64", "arm64"]}],
-        "steps": [{
-            "name": "S",
-            "hostRequirements": {"attributes": [{"name": "attr.worker.cpu.arch", "allOf": ["{{ RawParam.Arches }}"]}]},
-            "script": {"actions": {"onRun": {"command": "echo"}}}
-        }]
-    }"#,
-        &[],
-    );
-    assert_eq!(
-        err,
-        "Validation error: steps[0] -> hostRequirements -> attributes[0] -> allOf: single-valued attribute cannot have more than 1 element after resolution"
-    );
+    // values must be rejected after resolution. RFC 0009's
+    // `attr.worker.preemptible` is single-valued too.
+    for name in ["attr.worker.cpu.arch", "attr.worker.preemptible"] {
+        let err = parse_and_create_err(
+            &r#"{
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["EXPR"],
+            "name": "Test",
+            "parameterDefinitions": [{"name": "Arches", "type": "LIST[STRING]", "default": ["x86_64", "arm64"]}],
+            "steps": [{
+                "name": "S",
+                "hostRequirements": {"attributes": [{"name": "NAME", "allOf": ["{{ RawParam.Arches }}"]}]},
+                "script": {"actions": {"onRun": {"command": "echo"}}}
+            }]
+        }"#
+            .replace("NAME", name),
+            &[],
+        );
+        assert_eq!(
+            err,
+            "Validation error: steps[0] -> hostRequirements -> attributes[0] -> allOf: single-valued attribute cannot have more than 1 element after resolution",
+            "{name}"
+        );
+    }
 }
 
 /// The 50-value maximum counts the values every element of `anyOf` or

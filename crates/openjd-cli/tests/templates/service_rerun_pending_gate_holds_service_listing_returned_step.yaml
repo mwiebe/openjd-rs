@@ -1,0 +1,59 @@
+# Service A (completedTasks: RERUN, maxRestarts: 2) fails while the first
+# Task of Step Sout runs. Sout is outside A's scope (Steps S1, S1b, S2), so
+# that Task is not canceled and the RERUN is pending until Sout completes;
+# Sout depends on S1b, so the RERUN returns it too. A's first launch exits
+# once Sout's first Task has started (it creates '<Dir>/sout_started'), its
+# second exits before it is READY (a suspected port conflict), so the
+# relaunch begins a new Service Session, and its third stays READY. Service B
+# lists both Service A and Step S1, and is scoped to Steps S1b and S2. The
+# gate before Sout's second Task awaits A's relaunch and stops B, which
+# depends on A (How Jobs Are Run "Service failure and restart" step 8); S1
+# is among the Steps the pending RERUN returns (step 3), so B is not started
+# again until S1 has completed again (lifecycle constraint 2). Each launch of
+# B prints how many times S1 has run. Sout's first Task finishes only once A
+# has been launched again ('<Dir>/a' reads 2 or more), so A's failure is
+# observed while it runs whatever the host's load. Each wait gives up after
+# 60 s, so a run that never gets there ends rather than hangs.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RerunPendingGateListedStep
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: A
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 2, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'a')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('A_LAUNCH ' + str(n), flush=True)\nif n == 2:\n    raise SystemExit(1)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    end = time.time() + 60\n    while not os.path.exists(os.path.join(d, 'sout_started')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+  - name: B
+    dependencies: [{ service: A }, { step: S1 }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 0, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'b')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\ns = os.path.join(d, 's1')\nruns = open(s).read() if os.path.exists(s) else '0'\nprint('B_LAUNCH ' + str(n) + ' s1runs=' + runs, flush=True)\nprint('openjd_service_ready: up', flush=True)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+steps:
+  - name: S1
+    dependencies: [{ service: A }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os\nc = os.path.join(r'{{ Param.Dir }}', 's1')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('S1_RAN ' + str(n))"] } } }
+  - name: S1b
+    dependencies: [{ service: B }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S1b_RAN')"] } } }
+  - name: Sout
+    dependencies: [{ step: S1b }]
+    parameterSpace:
+      taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'sout_started'), 'w').close()\nc = os.path.join(d, 'a')\nend = time.time() + 60\nwhile {{ Task.Param.N }} == 1 and int((open(c).read() if os.path.exists(c) else '') or 0) < 2 and time.time() < end: time.sleep(0.05)\nprint('Sout_RAN {{ Task.Param.N }}')"] } } }
+  - name: S2
+    dependencies: [{ service: B }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S2_RAN')"] } } }

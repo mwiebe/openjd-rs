@@ -37,6 +37,8 @@ mod test_function_context;
 mod test_function_library;
 #[path = "integration/test_host_context_paths.rs"]
 mod test_host_context_paths;
+#[path = "integration/test_host_port.rs"]
+mod test_host_port;
 #[path = "integration/test_int64_bounds.rs"]
 mod test_int64_bounds;
 #[path = "integration/test_list_json_display.rs"]
