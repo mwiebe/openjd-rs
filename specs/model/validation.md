@@ -1836,7 +1836,9 @@ Job Environment, Step Environment and Environment Template `environment`:
   fields is `<field> is permitted only on an Environment whose script defines onDaemonRun
   (Template Schemas §4.6 constraint 2).`, and nothing else is checked. With `onDaemonRun`,
   `healthCheck` is required (`must be provided on an Environment whose script defines
-  onDaemonRun; a daemon's health check has no default …` at `healthCheck`).
+  onDaemonRun; a daemon's health check has no default …` at `healthCheck`), in
+  `env_daemon::daemon_health_check_errors`, which job creation also calls for a template edited
+  after decoding (job-creation.md "A daemon `ports` list or health check").
 - **Constraint 3.** `ports` has 1 to 10 elements with distinct names, each an identifier
   (`if provided, must not be empty.`, since a daemon's `ports` is optional, `duplicate port name
   '<name>'.` on the repeat, with the name shortened to 64 characters, through the Service rule's
@@ -1863,7 +1865,10 @@ Job Environment, Step Environment and Environment Template `environment`:
   pre-revision field name gets its rename hint, as for a Service's
   (`decode_errors::within_health_check_owner` admits `jobEnvironments[k]`,
   `stepEnvironments[k]` and an Environment Template's `environment` as owners).
-  `onDaemonHealthCheck` is defined exactly when the type is `COMMAND`.
+  `onDaemonHealthCheck` is defined exactly when the type is `COMMAND`
+  (`env_daemon::daemon_probe_action_errors`). Job creation rechecks all of constraint 4 for a
+  template edited after decoding, through the same two functions,
+  `env_daemon::daemon_health_check_errors` and `env_daemon::daemon_probe_action_errors`.
 - **Constraint 5.** A literal `maxRestarts` is `>= 0`; a format string is checked at job
   creation. `completedTasks` is a decode error.
 - **§4.6.3 (constraint 8).** `env_daemon::WrappedDaemonCheck` is the one implementation, here

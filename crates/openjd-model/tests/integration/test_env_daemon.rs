@@ -424,17 +424,22 @@ script:
 
 #[test]
 fn a_daemon_needs_a_health_check() {
-    expect_job_errors(
-        &step_env_job(
-            "EXPR, ENV_DAEMON",
-            "script: { actions: { onDaemonRun: { command: serve } } }",
-        ),
-        &[
-            "steps[0] -> stepEnvironments[0] -> healthCheck:\n\tmust be provided on an \
-           Environment whose script defines onDaemonRun; a daemon's health check has no \
-           default (Template Schemas §4 item 13, §4.6 constraint 2).",
-        ],
-    );
+    // Without one, nothing after it is checked: not the `COMMAND` probe rule
+    // (constraint 4), nor a literal `maxRestarts` (constraint 5).
+    for daemon in [
+        "script: { actions: { onDaemonRun: { command: serve } } }",
+        "restartPolicy: { maxRestarts: -1 }\n\
+         script: { actions: { onDaemonRun: { command: serve }, onDaemonHealthCheck: { command: p } } }",
+    ] {
+        expect_job_errors(
+            &step_env_job("EXPR, ENV_DAEMON", daemon),
+            &[
+                "steps[0] -> stepEnvironments[0] -> healthCheck:\n\tmust be provided on an \
+               Environment whose script defines onDaemonRun; a daemon's health check has no \
+               default (Template Schemas §4 item 13, §4.6 constraint 2).",
+            ],
+        );
+    }
 }
 
 #[test]
@@ -3128,7 +3133,7 @@ script:
         err.ends_with(
             "JobTemplate -> steps[9] -> stepEnvironments[0] -> healthCheck -> ports:\n\tif \
              provided, must not be empty.\nJobTemplate:\n\tand 2 more daemons with invalid \
-             health check ports.\nEnvironmentTemplate[0] -> environment -> healthCheck -> \
+             health checks.\nEnvironmentTemplate[0] -> environment -> healthCheck -> \
              ports:\n\tif provided, must not be empty."
         ),
         "{err}"
@@ -3151,7 +3156,7 @@ script:
     assert!(
         err.ends_with(
             "JobTemplate: and 1 more invalid daemon ports or port lists.\nJobTemplate: and 1 \
-             more daemons with invalid health check ports."
+             more daemons with invalid health checks."
         ),
         "{}",
         &err[err.len().saturating_sub(2000)..]
@@ -3243,5 +3248,340 @@ fn a_repeated_daemon_port_name_is_echoed_shortened() {
             "Model validation error: 1 validation error for JobTemplate\n\
              steps[0] -> stepEnvironments[0] -> ports[1]:\n\tduplicate port name '{shortened}'."
         )
+    );
+}
+
+// ── Job creation's recheck of an edited daemon's health check ───────
+
+/// The daemon body `daemon`, as a `stepEnvironments` entry of a Job
+/// Template and as an Environment Template's `environment`, both decoded,
+/// so a test can edit either.
+fn decoded_daemon_documents(
+    daemon: &str,
+) -> (
+    openjd_model::template::JobTemplate,
+    openjd_model::template::EnvironmentTemplate,
+) {
+    let jt = expect_job_ok(&step_env_job("EXPR, ENV_DAEMON", daemon));
+    let body = daemon
+        .lines()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let et = decode_environment_template(
+        yaml_val(&format!(
+            "specificationVersion: environment-2023-09\nextensions: [EXPR, ENV_DAEMON]\n\
+             environment:\n  name: A\n{body}\n"
+        )),
+        Some(DAEMON_EXTS),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    (jt, et)
+}
+
+/// What job creation and `check_environment_templates` (which
+/// [`edited_creation_result`] requires to agree) give for the daemon
+/// `daemon` edited by `edit`: once in the Job Template's
+/// `stepEnvironments`, once in an attached Environment Template. Each is
+/// `Ok(())` or the whole error text.
+fn edited_daemon_results(
+    daemon: &str,
+    edit: impl Fn(&mut openjd_model::template::Environment),
+) -> [Result<(), String>; 2] {
+    let (jt, et) = decoded_daemon_documents(daemon);
+    let mut in_step = jt.clone();
+    edit(&mut in_step.steps[0].step_environments.as_mut().unwrap()[0]);
+    let mut attached = et.clone();
+    edit(attached.environment.as_mut().unwrap());
+    [
+        edited_creation_result(&in_step, &[]),
+        edited_creation_result(&jt, &[attached]),
+    ]
+}
+
+/// The errors [`edited_daemon_results`] must give when the edit breaks one
+/// rule, reported as `message` at `field` (a path under the Environment,
+/// such as `healthCheck`, or empty for the Environment itself), with pass
+/// 13's message.
+fn one_edited_daemon_error(field: &str, message: &str) -> [Result<(), String>; 2] {
+    let at = |env: &str| {
+        if field.is_empty() {
+            env.to_string()
+        } else {
+            format!("{env} -> {field}")
+        }
+    };
+    [
+        Err(format!(
+            "Model validation error: 1 validation error for JobTemplate\n{}:\n\t{message}",
+            at("steps[0] -> stepEnvironments[0]")
+        )),
+        Err(format!(
+            "Model validation error: 1 validation error for Submission\n{}:\n\t{message}",
+            at("EnvironmentTemplate[0] -> environment")
+        )),
+    ]
+}
+
+const COMMAND_DAEMON: &str = "healthCheck: { type: COMMAND }
+script:
+  actions:
+    onDaemonRun: { command: serve }
+    onDaemonHealthCheck: { command: probe }";
+
+const NO_HEALTH_CHECK_MESSAGE: &str = "must be provided on an Environment whose script defines \
+     onDaemonRun; a daemon's health check has no default (Template Schemas §4 item 13, §4.6 \
+     constraint 2).";
+
+/// Template Schemas §4.6 constraint 2: a daemon edited to have no
+/// `healthCheck` is rejected by job creation and by
+/// `check_environment_templates`, with pass 13's message, in a Job
+/// Template and in an Environment Template. As in pass 13, nothing else of
+/// the health check is checked then: a `COMMAND` daemon's
+/// `onDaemonHealthCheck` left behind is not reported as well.
+#[test]
+fn job_creation_rejects_an_edited_daemon_with_no_health_check() {
+    for daemon in [STDOUT_DAEMON, COMMAND_DAEMON] {
+        assert_eq!(
+            edited_daemon_results(daemon, |env| env.health_check = None),
+            one_edited_daemon_error("healthCheck", NO_HEALTH_CHECK_MESSAGE),
+            "{daemon}"
+        );
+    }
+    // An Environment edited to define no daemon is not rechecked, with no
+    // health check, or with a COMMAND check and no onDaemonHealthCheck.
+    assert_eq!(
+        edited_daemon_results(STDOUT_DAEMON, |env| {
+            env.health_check = None;
+            let actions = &mut env.script.as_mut().unwrap().actions;
+            actions.on_enter = actions.on_daemon_run.take();
+        }),
+        [Ok(()), Ok(())]
+    );
+    assert_eq!(
+        edited_daemon_results(COMMAND_DAEMON, |env| {
+            let actions = &mut env.script.as_mut().unwrap().actions;
+            actions.on_enter = actions.on_daemon_run.take();
+            actions.on_daemon_health_check = None;
+        }),
+        [Ok(()), Ok(())]
+    );
+}
+
+/// Template Schemas §4.6 constraint 4: a daemon edited to have a `COMMAND`
+/// health check and no `onDaemonHealthCheck`, or an `onDaemonHealthCheck`
+/// beside a check of another type, is rejected by job creation and by
+/// `check_environment_templates`, with pass 13's messages.
+#[test]
+fn job_creation_rejects_an_edited_daemon_probe_that_does_not_match_its_check() {
+    assert_eq!(
+        edited_daemon_results(COMMAND_DAEMON, |env| {
+            env.script.as_mut().unwrap().actions.on_daemon_health_check = None;
+        }),
+        one_edited_daemon_error(
+            "script -> actions",
+            "onDaemonHealthCheck must be defined when healthCheck.type is COMMAND (Template \
+             Schemas §4.6 constraint 4)."
+        )
+    );
+    assert_eq!(
+        edited_daemon_results(STDOUT_DAEMON, |env| {
+            let actions = &mut env.script.as_mut().unwrap().actions;
+            actions.on_daemon_health_check = actions.on_daemon_run.clone();
+        }),
+        one_edited_daemon_error(
+            "script -> actions -> onDaemonHealthCheck",
+            "onDaemonHealthCheck must not be defined when healthCheck.type is STDOUT (Template \
+             Schemas §4.6 constraint 4)."
+        )
+    );
+}
+
+/// The four numbers of a decoded `COMMAND` health check, each `5`.
+const COMMAND_NUMBERS_DAEMON: &str = "healthCheck:
+  type: COMMAND
+  readinessIntervalSeconds: 5
+  readinessTimeoutSeconds: 5
+  healthIntervalSeconds: 5
+  failureThreshold: 5
+script:
+  actions:
+    onDaemonRun: { command: serve }
+    onDaemonHealthCheck: { command: probe }";
+
+/// Set the numeric field `field` of `env`'s health check to `text`.
+fn set_health_number(env: &mut openjd_model::template::Environment, field: &str, text: &str) {
+    let value = Some(openjd_model::FormatString::new(text).unwrap());
+    let Some(ServiceHealthCheck::Command {
+        readiness_interval_seconds,
+        readiness_timeout_seconds,
+        health_interval_seconds,
+        failure_threshold,
+    }) = env.health_check.as_mut()
+    else {
+        panic!("a COMMAND health check");
+    };
+    match field {
+        "readinessIntervalSeconds" => *readiness_interval_seconds = value,
+        "readinessTimeoutSeconds" => *readiness_timeout_seconds = value,
+        "healthIntervalSeconds" => *health_interval_seconds = value,
+        _ => *failure_threshold = value,
+    }
+}
+
+/// Template Schemas §4.6 constraint 4 with §9.4 items 3 to 6: a daemon's
+/// health-check number edited to a literal that is not a `<posinteger>`
+/// is rejected by job creation and by `check_environment_templates`, with
+/// pass 13's messages, each field on its own; one that reads an
+/// expression is the resolved-value check's, which reports it once.
+#[test]
+fn job_creation_rejects_an_edited_daemon_health_check_number() {
+    for field in [
+        "readinessIntervalSeconds",
+        "readinessTimeoutSeconds",
+        "healthIntervalSeconds",
+        "failureThreshold",
+    ] {
+        for (text, message) in [
+            ("0", "must be > 0."),
+            ("-3", "must be > 0."),
+            ("x", "must be an integer."),
+            (
+                "99999999999999999999",
+                "must be at most 9223372036854775807.",
+            ),
+        ] {
+            assert_eq!(
+                edited_daemon_results(COMMAND_NUMBERS_DAEMON, |env| {
+                    set_health_number(env, field, text)
+                }),
+                one_edited_daemon_error(&format!("healthCheck -> {field}"), message),
+                "{field}: {text}"
+            );
+        }
+    }
+    assert_eq!(
+        edited_daemon_results(COMMAND_NUMBERS_DAEMON, |env| {
+            set_health_number(env, "failureThreshold", "{{ 0 }}")
+        }),
+        one_edited_daemon_error("healthCheck -> failureThreshold", "must be > 0.")
+    );
+}
+
+/// Template Schemas §9.4 item 6, which §4.6 constraint 4 applies to a
+/// daemon: a `STDOUT` check edited to drop `healthIntervalSeconds` beside a
+/// literal `failureThreshold` is rejected by job creation and by
+/// `check_environment_templates`, with pass 13's message; dropping both is
+/// accepted.
+#[test]
+fn job_creation_rejects_an_edited_stdout_threshold_without_an_interval() {
+    let daemon = "healthCheck: { type: STDOUT, healthIntervalSeconds: 5, failureThreshold: 2 }
+script:
+  actions:
+    onDaemonRun: { command: serve }";
+    let drop_interval = |also_threshold: bool| {
+        move |env: &mut openjd_model::template::Environment| {
+            let Some(ServiceHealthCheck::Stdout {
+                health_interval_seconds,
+                failure_threshold,
+                ..
+            }) = env.health_check.as_mut()
+            else {
+                panic!("a STDOUT health check");
+            };
+            *health_interval_seconds = None;
+            if also_threshold {
+                *failure_threshold = None;
+            }
+        }
+    };
+    assert_eq!(
+        edited_daemon_results(daemon, drop_interval(false)),
+        one_edited_daemon_error(
+            "healthCheck -> failureThreshold",
+            "a STDOUT health check gives failureThreshold only together with \
+             healthIntervalSeconds; without a heartbeat interval there is no probe for it to \
+             count."
+        )
+    );
+    assert_eq!(
+        edited_daemon_results(daemon, drop_interval(true)),
+        [Ok(()), Ok(())]
+    );
+}
+
+/// The edited health-check findings of one document share a cap of ten
+/// daemons per kind, the health check's own rules and the
+/// `onDaemonHealthCheck` rule each, counted after the `ports` and
+/// health-check port counts at the Job Template; an attachment's cap is its
+/// own (Q14).
+#[test]
+fn job_creation_caps_the_edited_daemon_health_check_findings_of_each_document() {
+    let (base, et) = decoded_daemon_documents(COMMAND_DAEMON);
+    let steps = |n: usize, edit: &dyn Fn(&mut openjd_model::template::Environment)| {
+        let mut jt = base.clone();
+        let mut step = jt.steps[0].clone();
+        edit(&mut step.step_environments.as_mut().unwrap()[0]);
+        jt.steps = (0..n)
+            .map(|i| {
+                let mut s = step.clone();
+                s.name = format!("S{i}");
+                s
+            })
+            .collect();
+        jt
+    };
+    // Twelve daemons with no health check: ten reported, two counted; the
+    // attachment's own finding follows.
+    let mut attached = et.clone();
+    attached.environment.as_mut().unwrap().health_check = None;
+    let err = edited_creation_err(&steps(12, &|env| env.health_check = None), &[attached]);
+    assert!(
+        err.starts_with("Model validation error: 12 validation errors for Submission\n"),
+        "{err}"
+    );
+    assert!(
+        err.ends_with(&format!(
+            "JobTemplate -> steps[9] -> stepEnvironments[0] -> healthCheck:\n\t\
+             {NO_HEALTH_CHECK_MESSAGE}\nJobTemplate:\n\tand 2 more daemons with invalid health \
+             checks.\nEnvironmentTemplate[0] -> environment -> healthCheck:\n\t\
+             {NO_HEALTH_CHECK_MESSAGE}"
+        )),
+        "{err}"
+    );
+    // Ten reported, none counted.
+    let err = edited_creation_err(&steps(10, &|env| env.health_check = None), &[]);
+    assert!(
+        err.starts_with("Model validation error: 10 validation errors for JobTemplate\n"),
+        "{err}"
+    );
+    assert!(!err.contains("more daemons"), "{err}");
+    // Eleven daemons, each with an empty `ports` list, a literal 0 and no
+    // `onDaemonHealthCheck`: each cap counts one, in that order.
+    let jt = steps(11, &|env| {
+        env.ports = Some(Vec::new());
+        if let Some(ServiceHealthCheck::Command {
+            failure_threshold, ..
+        }) = env.health_check.as_mut()
+        {
+            *failure_threshold = Some(openjd_model::FormatString::new("0").unwrap());
+        }
+        env.script.as_mut().unwrap().actions.on_daemon_health_check = None;
+    });
+    let err = edited_creation_err(&jt, &[]);
+    assert!(
+        err.starts_with("Model validation error: 33 validation errors for JobTemplate\n"),
+        "{}",
+        &err[..err.len().min(300)]
+    );
+    assert!(
+        err.ends_with(
+            "JobTemplate: and 1 more invalid daemon ports or port lists.\nJobTemplate: and 1 \
+             more daemons with invalid health checks.\nJobTemplate: and 1 more daemons whose \
+             onDaemonHealthCheck does not match their health check."
+        ),
+        "{}",
+        &err[err.len().saturating_sub(2000)..]
     );
 }

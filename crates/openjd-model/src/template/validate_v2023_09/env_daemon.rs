@@ -22,8 +22,8 @@
 use super::format_strings::KnownEnableIfs;
 use super::helpers::validate_identifier;
 use super::service::{
-    check_declared_health_check, check_literal_int, check_tcp_connect_ports, duplicate_port_name,
-    repeated_names, shortened_name, CappedReports, MAX_PORTS,
+    check_declared_health_check, check_literal_int, duplicate_port_name, repeated_names,
+    shortened_name, CappedReports, MAX_PORTS,
 };
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
@@ -100,7 +100,8 @@ pub(crate) fn check_daemon_ports(
 
 /// Each of `env`'s daemon `ports` (none when it gives no `ports`), as its
 /// name and protocol, in written order: what a health check is checked
-/// against ([`check_declared_health_check`], [`check_tcp_connect_ports`]).
+/// against ([`check_declared_health_check`],
+/// [`check_tcp_connect_ports`](super::service::check_tcp_connect_ports)).
 fn daemon_port_protocols(env: &Environment) -> Vec<(&str, ServicePortProtocol)> {
     env.ports
         .iter()
@@ -134,17 +135,57 @@ fn check_daemon_tcp_connect_has_tcp_port(
     }
 }
 
-/// §4 item 13 constraint 1 and §4.6 constraint 4 with §9.4 item 2, for a
-/// template edited after it was decoded: the errors of the ports the
-/// health check of `env`'s daemon, at `env_path`, probes, with template
-/// validation's messages and in its order ([`validate_environment`]): a
-/// `TCP_CONNECT` check with no TCP port to probe, then its own `ports`,
-/// when given, through the rule's one implementation
-/// ([`check_tcp_connect_ports`]). Nothing for an Environment that defines
-/// no daemon or gives no health check, which pass 13 reports instead. Job
-/// creation and `check_environment_templates` call it and cap its findings
+/// The health-check rules of §4.6 constraints 2 and 4 for `env`'s daemon,
+/// at `env_path`, in this order:
+///
+/// 1. constraint 2: a `healthCheck` is given, else `must be provided …` at
+///    `healthCheck`, and nothing more is checked;
+/// 2. §4 item 13 constraint 1: a `TCP_CONNECT` check has a TCP port to
+///    probe;
+/// 3. constraint 4 with §9.4 items 2 to 6, through the Service rule's
+///    [`check_declared_health_check`]: each literal number a
+///    `<posinteger>`, a `TCP_CONNECT` check's own `ports`, and a `STDOUT`
+///    `failureThreshold` only beside `healthIntervalSeconds`.
+///
+/// Nothing for an Environment that defines no daemon, whose daemon fields
+/// constraint 2 reports apart. The one implementation of these rules:
+/// template validation ([`validate_environment`]) reports every finding,
+/// and job creation and `check_environment_templates` check them again,
+/// since a template edited after it was decoded can still break them, and
+/// cap the findings, each daemon's one finding
 /// (`report_invalid_daemon_port_names` in `job/create_job/services.rs`).
-pub(crate) fn daemon_health_check_port_errors(
+pub(crate) fn daemon_health_check_errors(
+    env: &Environment,
+    env_path: &[PathElement],
+) -> ValidationErrors {
+    let mut found = ValidationErrors::default();
+    if !env.defines_daemon() {
+        return found;
+    }
+    let hc_path = path_field(env_path, "healthCheck");
+    let Some(health) = &env.health_check else {
+        found.add(
+            &hc_path,
+            "must be provided on an Environment whose script defines onDaemonRun; a \
+             daemon's health check has no default (Template Schemas §4 item 13, §4.6 \
+             constraint 2).",
+        );
+        return found;
+    };
+    check_daemon_tcp_connect_has_tcp_port(env, health, &hc_path, &mut found);
+    check_declared_health_check(health, &daemon_port_protocols(env), &hc_path, &mut found);
+    found
+}
+
+/// §4.6 constraint 4 for `env`'s daemon, at `env_path`: its script defines
+/// `onDaemonHealthCheck` exactly when its health check is `COMMAND`.
+/// Nothing for an Environment that defines no daemon or gives no health
+/// check, which [`daemon_health_check_errors`] reports. The one
+/// implementation of the rule, which template validation
+/// ([`validate_environment`]) and, for a template edited after it was
+/// decoded, job creation and `check_environment_templates`
+/// (`report_invalid_daemon_port_names`) call.
+pub(crate) fn daemon_probe_action_errors(
     env: &Environment,
     env_path: &[PathElement],
 ) -> ValidationErrors {
@@ -152,19 +193,27 @@ pub(crate) fn daemon_health_check_port_errors(
     let Some(health) = env.health_check.as_ref().filter(|_| env.defines_daemon()) else {
         return found;
     };
-    let hc_path = path_field(env_path, "healthCheck");
-    check_daemon_tcp_connect_has_tcp_port(env, health, &hc_path, &mut found);
-    if let ServiceHealthCheck::TcpConnect {
-        ports: Some(probed),
-        ..
-    } = health
-    {
-        check_tcp_connect_ports(
-            probed,
-            &daemon_port_protocols(env),
-            &path_field(&hc_path, "ports"),
-            &mut found,
-        );
+    let actions_path = path_field(&path_field(env_path, "script"), "actions");
+    let is_command = matches!(health, ServiceHealthCheck::Command { .. });
+    let probe = env
+        .script
+        .as_ref()
+        .and_then(|s| s.actions.on_daemon_health_check.as_ref());
+    match (probe, is_command) {
+        (None, true) => found.add(
+            &actions_path,
+            "onDaemonHealthCheck must be defined when healthCheck.type is COMMAND \
+             (Template Schemas §4.6 constraint 4).",
+        ),
+        (Some(_), false) => found.add(
+            &path_field(&actions_path, "onDaemonHealthCheck"),
+            format!(
+                "onDaemonHealthCheck must not be defined when healthCheck.type is {} \
+                 (Template Schemas §4.6 constraint 4).",
+                health.type_name()
+            ),
+        ),
+        _ => {}
     }
     found
 }
@@ -241,7 +290,6 @@ fn validate_environment(
     limits: &super::EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
-    let actions_path = path_field(&path_field(env_path, "script"), "actions");
     // Constraint 2: the daemon's fields only with onDaemonRun.
     if !env.defines_daemon() {
         for (name, path) in written_daemon_fields(env, env_path) {
@@ -266,42 +314,17 @@ fn validate_environment(
         );
     }
 
-    // Constraint 2: healthCheck is required, with no default (§4 item 13).
-    let Some(health) = &env.health_check else {
-        errors.add(
-            &path_field(env_path, "healthCheck"),
-            "must be provided on an Environment whose script defines onDaemonRun; a \
-             daemon's health check has no default (Template Schemas §4 item 13, §4.6 \
-             constraint 2).",
-        );
+    // Constraints 2 and 4: the health check, given (§4 item 13: it has no
+    // default) and against the ports, then the action it probes with.
+    errors
+        .errors
+        .extend(daemon_health_check_errors(env, env_path).errors);
+    if env.health_check.is_none() {
         return;
-    };
-
-    // Constraint 4: the health check against the ports.
-    let hc_path = path_field(env_path, "healthCheck");
-    check_daemon_tcp_connect_has_tcp_port(env, health, &hc_path, errors);
-    check_declared_health_check(health, &daemon_port_protocols(env), &hc_path, errors);
-    let is_command = matches!(health, ServiceHealthCheck::Command { .. });
-    let probe = env
-        .script
-        .as_ref()
-        .and_then(|s| s.actions.on_daemon_health_check.as_ref());
-    match (probe, is_command) {
-        (None, true) => errors.add(
-            &actions_path,
-            "onDaemonHealthCheck must be defined when healthCheck.type is COMMAND \
-             (Template Schemas §4.6 constraint 4).",
-        ),
-        (Some(_), false) => errors.add(
-            &path_field(&actions_path, "onDaemonHealthCheck"),
-            format!(
-                "onDaemonHealthCheck must not be defined when healthCheck.type is {} \
-                 (Template Schemas §4.6 constraint 4).",
-                health.type_name()
-            ),
-        ),
-        _ => {}
     }
+    errors
+        .errors
+        .extend(daemon_probe_action_errors(env, env_path).errors);
 
     // Constraint 5 (§4.6.2): a literal maxRestarts is 0 or greater; a
     // format string is checked when it is resolved, at job creation.

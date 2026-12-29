@@ -1734,7 +1734,10 @@ Service's fields the two are compared over generated submissions by
 numeric fields (ENV_DAEMON), in a `jobEnvironments` entry, a `stepEnvironments` entry or an
 attached Environment Template, by `tests/integration/test_daemon_check_create_agreement.rs`: the
 same result where every field reads only `Job.EnvNames`, and no rejection by the check of what job
-creation accepts where a field reads a Job Parameter. The Service comparison's submissions include
+creation accepts where a field reads a Job Parameter. The daemon comparison's submissions include
+a daemon edited after decoding to break a health-check rule (no `healthCheck`, an
+`onDaemonHealthCheck` that does not match its check, a literal `0`, or a `STDOUT` threshold without
+an interval), which both must reject. The Service comparison's submissions include
 a `ports`, `services` or health-check `ports` list edited after decoding to one job creation must
 reject (an empty, long or repeating list, unused Services, or an `onHealthCheck` beside a health
 check that is not `COMMAND`), which it checks too.
@@ -1749,12 +1752,11 @@ know of. So wherever job creation computes the scopes, the check's are a subset 
 Both report them through `statuses::report_unused_services`: the first ten at their Services and the
 rest counted at the list (`and 989 more unused Services.`).
 
-Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, only its
-`ports` and its health check's ports are rechecked (see "A daemon `ports` list or health check"
-below): both functions accept a daemon edited to have no `healthCheck`, a `COMMAND` check with no
-`onDaemonHealthCheck`, a literal health-check number of `0`, or a `STDOUT` check whose
-`healthIntervalSeconds` is removed beside a literal `failureThreshold`, which template validation
-rejects.
+Known gap: for an Environment's daemon (ENV_DAEMON) in a template edited after decoding, both
+functions recheck its `ports` and its health check (see "A daemon `ports` list or health check"
+below), but not the rest of Template Schemas §4.6: they accept an Environment edited to give a
+daemon's fields without `onDaemonRun` (constraint 2) and a literal `restartPolicy.maxRestarts`
+below 0 (constraint 5), which template validation rejects.
 
 One known gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding or a Job Template Service field (each of which leaves its Step or Service uninstantiable)
@@ -1952,7 +1954,7 @@ that list (`and 5 more invalid Service names.`, `invalid requirement names`), an
 the ports of all of its entries together (`and 19990 more invalid port names.`, at the same list),
 with `CappedReports`, which template validation counts a `ports` list's errors of one kind with.
 
-**A daemon `ports` list or health check that breaks Template Schemas §4.6 constraint 3 or 4
+**A daemon `ports` list or health check that breaks Template Schemas §4.6 constraint 2, 3 or 4
 (ENV_DAEMON).** Only a template edited after it was decoded has one, since template validation
 rejects each of these.
 Job creation reports, with template validation's messages and in its order, an empty list (`if
@@ -1962,21 +1964,35 @@ name 'main'.` at the later entry), and a name that is not an `<Identifier>` with
 identifier length limit (`'p.port' is not a valid port name: it must match …` at its `name`),
 through the one implementation of the rule (`template::validate_v2023_09::env_daemon::check_daemon_ports`,
 which pass 13 calls too), from `services::report_invalid_daemon_port_names`, called beside
-`report_invalid_service_names`. The same function rechecks a daemon's health check against its
-ports (Template Schemas §4 item 13 constraint 1, §4.6 constraint 4, §9.4 item 2), with pass 13's
-messages and in its order (`env_daemon::daemon_health_check_port_errors`): a `TCP_CONNECT` check
-with no TCP port to probe, at `healthCheck`, then its own `ports`, through the Service rule's
-`service::check_tcp_connect_ports`; nothing for an Environment that defines no daemon or gives
-no health check. It covers the Job Template's `jobEnvironments` and each Step's
+`report_invalid_service_names`. The same function rechecks each daemon's health check, after its
+`ports`, through the functions pass 13 calls, with its messages and in its order:
+
+1. `env_daemon::daemon_health_check_errors`: a missing `healthCheck` (`must be provided on an
+   Environment whose script defines onDaemonRun; …` at `healthCheck`, §4.6 constraint 2), and
+   nothing more of that daemon's health check; otherwise a `TCP_CONNECT` check with no TCP port to
+   probe, at `healthCheck` (§4 item 13 constraint 1), then the Service rule's
+   `service::check_declared_health_check` (§4.6 constraint 4 with §9.4 items 2 to 6): each literal
+   number that is not a `<posinteger>` (`must be > 0.` at its field), a `TCP_CONNECT` check's own
+   `ports`, and a `STDOUT` `failureThreshold` given without `healthIntervalSeconds` (`a STDOUT
+   health check gives failureThreshold only together with healthIntervalSeconds; …`);
+2. `env_daemon::daemon_probe_action_errors`: an `onDaemonHealthCheck` missing beside a `COMMAND`
+   check (at `script -> actions`) or given beside one of another type (at its own path), §4.6
+   constraint 4.
+
+Nothing for an Environment that defines no daemon. A number that reads an expression is the
+resolved-value check's instead, so each field is reported once. It covers the Job Template's
+`jobEnvironments` and each Step's
 `stepEnvironments`, filed with the Job Template's definitions, and each attached Environment
 Template's Environment, filed with that attachment's check failures. The lists of one document
 share one cap (`CappedReports`): the findings of the first ten lists or entries that have any are
 reported, and the rest counted in one error, `and 4990 more invalid daemon ports or port lists.`,
-at the Job Template, or at an attachment's `environment`. The daemons whose health check's ports
-are in error share a second such cap (`and 2 more daemons with invalid health check ports.`, after
-the first count), each daemon's errors one finding. So the errors stay bounded however many
-Environments an edited template has. The check tables add `Env.Port.<name>` only for a name that
-is an identifier (`add_unresolved_daemon_ports`), so a name's error is the one it causes.
+at the Job Template, or at an attachment's `environment`. The daemons whose health check is in
+error share a second such cap (`and 2 more daemons with invalid health checks.`, after the first
+count), each daemon's errors one finding, and those whose `onDaemonHealthCheck` is in error a
+third (`and 1 more daemons whose onDaemonHealthCheck does not match their health check.`). So the
+errors stay bounded however many Environments an edited template has. The check tables add
+`Env.Port.<name>` only for a name that is an identifier (`add_unresolved_daemon_ports`), so a
+name's error is the one it causes.
 `check_environment_templates` reports all of it the same way.
 
 **An Environment Template's Service** (`services::AttachedServices`). Each attachment's

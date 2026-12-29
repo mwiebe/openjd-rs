@@ -21,11 +21,17 @@
 //! every value of every dimension is taken and so are the pairs whose
 //! agreement depends on more than one field: each health check beside each
 //! restart policy, and a failing Step `let` beside each numeric field.
+//!
+//! Some submissions are edited after decoding ([`EDITS`]) to break a
+//! health-check rule template validation checks (Template Schemas §4.6
+//! constraints 2 and 4), which both functions must then reject, still
+//! agreeing.
 
+use openjd_model::template::{Environment, ServiceHealthCheck};
 use openjd_model::{
     check_environment_templates, create_job, decode_environment_template, decode_job_template,
-    preprocess_job_parameters, AttachedEnvironmentTemplate, CallerLimits, JobParameterInputValues,
-    PathParameterOptions,
+    preprocess_job_parameters, AttachedEnvironmentTemplate, CallerLimits, FormatString,
+    JobParameterInputValues, PathParameterOptions,
 };
 
 const EXTS: &[&str] = &["EXPR", "ENV_PARAMS", "ENV_DAEMON"];
@@ -47,7 +53,17 @@ struct Case {
     timeout: usize,
     /// 0: none; 1: a Step `let` binding of `A` that fails.
     let_: usize,
+    /// An edit after decoding ([`EDITS`]).
+    edit: usize,
 }
+
+/// The edits of the decoded daemon, each breaking a rule template
+/// validation checks: 0 none; 1 its `healthCheck` removed; 2 its
+/// `onDaemonHealthCheck` removed, or added beside a check that is not
+/// `COMMAND`; 3 its `readinessTimeoutSeconds` set to a literal `0`; 4 a
+/// `STDOUT` check's `healthIntervalSeconds` removed beside its
+/// `failureThreshold` (no change for any other check).
+const EDITS: usize = 5;
 
 const PORTS: [&str; 2] = ["", "ports: [{name: main}]"];
 
@@ -84,7 +100,7 @@ const TIMEOUTS: [&str; 3] = [
 ];
 
 /// The number of values of each dimension, in [`Case`] field order.
-fn sizes() -> [usize; 7] {
+fn sizes() -> [usize; 8] {
     [
         3,
         2,
@@ -93,6 +109,7 @@ fn sizes() -> [usize; 7] {
         restart_policies().len(),
         TIMEOUTS.len(),
         2,
+        EDITS,
     ]
 }
 
@@ -104,7 +121,8 @@ fn set(case: &mut Case, dim: usize, v: usize) {
         3 => case.hc = v,
         4 => case.rp = v,
         5 => case.timeout = v,
-        _ => case.let_ = v,
+        6 => case.let_ = v,
+        _ => case.edit = v,
     }
 }
 
@@ -136,6 +154,7 @@ fn cases() -> Vec<Case> {
     const RP: usize = 4;
     const TIMEOUT: usize = 5;
     const LET: usize = 6;
+    const EDIT: usize = 7;
     [
         // Each numeric field's values, where the daemon is.
         &[PLACE, ENVS, PORTS_, HC, RP][..],
@@ -144,6 +163,8 @@ fn cases() -> Vec<Case> {
         &[PLACE, RP, TIMEOUT],
         // A failing Step `let` beside each numeric field.
         &[PLACE, LET, HC, RP],
+        // Each edit beside each health check.
+        &[PLACE, ENVS, HC, EDIT],
     ]
     .iter()
     .flat_map(|dims| product(dims))
@@ -213,16 +234,71 @@ fn submission(case: &Case) -> (String, Vec<String>) {
     (jt, atts)
 }
 
-/// What each function gives for `case`, or `None` when a document does not
-/// decode (template validation rejects it, so neither function sees it).
-fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>)> {
+/// What one function gives for a submission: `Ok(())` or the error text.
+type Outcome = Result<(), String>;
+
+/// Apply `case`'s edit ([`EDITS`]) to the daemon `env`, and whether it
+/// made a change.
+fn edit_daemon(case: &Case, env: &mut Environment) -> bool {
+    match case.edit {
+        1 => env.health_check.take().is_some(),
+        2 => {
+            let is_command = matches!(env.health_check, Some(ServiceHealthCheck::Command { .. }));
+            let actions = &mut env.script.as_mut().unwrap().actions;
+            if is_command {
+                actions.on_daemon_health_check = None;
+            } else {
+                actions.on_daemon_health_check = actions.on_daemon_run.clone();
+            }
+            true
+        }
+        3 => {
+            let zero = Some(FormatString::new("0").unwrap());
+            match env.health_check.as_mut().unwrap() {
+                ServiceHealthCheck::TcpConnect {
+                    readiness_timeout_seconds,
+                    ..
+                }
+                | ServiceHealthCheck::Command {
+                    readiness_timeout_seconds,
+                    ..
+                }
+                | ServiceHealthCheck::Stdout {
+                    readiness_timeout_seconds,
+                    ..
+                } => *readiness_timeout_seconds = zero,
+            }
+            true
+        }
+        4 => match env.health_check.as_mut().unwrap() {
+            ServiceHealthCheck::Stdout {
+                health_interval_seconds,
+                failure_threshold: Some(_),
+                ..
+            } => health_interval_seconds.take().is_some(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// What each function gives for `case`, and whether its edit made a
+/// change, or `None` when a document does not decode (template validation
+/// rejects it, so neither function sees it).
+fn run(case: &Case, dir: &str) -> Option<(Outcome, Outcome, bool)> {
     let (jt, atts) = submission(case);
     let yaml = |s: &str| -> serde_json::Value { serde_saphyr::from_str(s).unwrap() };
-    let jt = decode_job_template(yaml(&jt), Some(EXTS), &CallerLimits::default()).ok()?;
-    let ets = atts
+    let mut jt = decode_job_template(yaml(&jt), Some(EXTS), &CallerLimits::default()).ok()?;
+    let mut ets = atts
         .iter()
         .map(|a| decode_environment_template(yaml(a), Some(EXTS), &CallerLimits::default()).ok())
         .collect::<Option<Vec<_>>>()?;
+    let daemon = match case.place {
+        0 => &mut jt.job_environments.as_mut().unwrap()[0],
+        1 => &mut jt.steps[0].step_environments.as_mut().unwrap()[0],
+        _ => ets.last_mut().unwrap().environment.as_mut().unwrap(),
+    };
+    let edited = edit_daemon(case, daemon);
     let attached: Vec<AttachedEnvironmentTemplate<'_>> = ets.iter().map(Into::into).collect();
     let ctx = jt.default_validation_context();
     let checked = check_environment_templates(&jt, &attached, &ctx)
@@ -240,7 +316,7 @@ fn run(case: &Case, dir: &str) -> Option<(Result<(), String>, Result<(), String>
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    Some((checked, created))
+    Some((checked, created, edited))
 }
 
 #[test]
@@ -250,18 +326,23 @@ fn check_and_create_agree_on_generated_daemon_submissions() {
     let cases = cases();
     let mut decoded = 0;
     let mut rejected = 0;
+    let mut edits = [0; EDITS];
     let mut disagree = Vec::new();
     for case in &cases {
-        let Some((checked, created)) = run(case, &dir) else {
+        let Some((checked, created, edited)) = run(case, &dir) else {
             continue;
         };
         decoded += 1;
         rejected += usize::from(created.is_err());
-        let wrong = if reads_param(case) {
-            checked.is_err() && created.is_ok()
-        } else {
-            checked != created
-        };
+        edits[case.edit] += usize::from(edited);
+        // An edited daemon breaks a rule template validation checks, so
+        // job creation must reject it.
+        let wrong = (edited && created.is_ok())
+            || if reads_param(case) {
+                checked.is_err() && created.is_ok()
+            } else {
+                checked != created
+            };
         if wrong && disagree.len() < 5 {
             disagree.push(format!(
                 "{case:?}\n{}\ncheck:  {checked:?}\ncreate: {created:?}",
@@ -271,8 +352,9 @@ fn check_and_create_agree_on_generated_daemon_submissions() {
             disagree.push(String::new());
         }
     }
-    // Most generated submissions decode, and both outcomes occur, so the
-    // test is not vacuous.
+    // Most generated submissions decode, both outcomes occur, and every
+    // edit is made, so the test is not vacuous.
+    assert!(edits[1..].iter().all(|&n| n > 0), "edits made: {edits:?}");
     assert!(
         decoded * 10 >= cases.len() * 7,
         "{decoded} of {}",

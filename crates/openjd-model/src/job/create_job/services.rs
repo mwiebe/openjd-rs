@@ -1361,24 +1361,31 @@ fn shortened_port_list<'n>(names: impl Iterator<Item = &'n str>, total: usize) -
 /// whole document, since its lists are in its `jobEnvironments` and in each
 /// Step) or at an attachment's `environment`.
 ///
-/// It also rechecks each daemon's health check against its ports (§4 item
-/// 13 constraint 1, §4.6 constraint 4, §9.4 item 2), with pass 13's
-/// messages ([`daemon_health_check_port_errors`]), after that daemon's
-/// `ports`. Each daemon's errors there are one finding, and the daemons of
-/// one document share a second cap of ten, then `and N more daemons with
-/// invalid health check ports.` at the same place. So the errors stay
-/// bounded however many Environments or ports an edited template has
-/// (Q14).
+/// It also rechecks each daemon's health check, after that daemon's
+/// `ports`, with pass 13's findings and messages and in its order: §4.6
+/// constraint 2 (a `healthCheck` is given), §4 item 13 constraint 1 and
+/// §4.6 constraint 4 with §9.4 items 2 to 6 (a TCP port to probe, the
+/// check's own `ports`, each literal number a `<posinteger>`, a `STDOUT`
+/// `failureThreshold` only beside `healthIntervalSeconds`:
+/// [`daemon_health_check_errors`]), then constraint 4's
+/// `onDaemonHealthCheck` exactly with a `COMMAND` check
+/// ([`daemon_probe_action_errors`]). Each daemon's errors of each of the
+/// two are one finding, and the daemons of one document share a cap of
+/// ten for each, then `and N more daemons with invalid health checks.` and
+/// `and N more daemons whose onDaemonHealthCheck does not match their
+/// health check.` at the same place. So the errors stay bounded however
+/// many Environments or ports an edited template has (Q14).
 ///
 /// [`check_environment_templates`]: super::check_environment_templates
 /// [`check_daemon_ports`]: crate::template::validate_v2023_09::env_daemon::check_daemon_ports
-/// [`daemon_health_check_port_errors`]: crate::template::validate_v2023_09::env_daemon::daemon_health_check_port_errors
+/// [`daemon_health_check_errors`]: crate::template::validate_v2023_09::env_daemon::daemon_health_check_errors
+/// [`daemon_probe_action_errors`]: crate::template::validate_v2023_09::env_daemon::daemon_probe_action_errors
 pub(super) fn report_invalid_daemon_port_names(
     sub: &super::Submission<'_>,
     staged: &mut StagedErrors,
 ) {
     use crate::template::validate_v2023_09::env_daemon::{
-        check_daemon_ports, daemon_health_check_port_errors,
+        check_daemon_ports, daemon_health_check_errors, daemon_probe_action_errors,
     };
     use crate::template::validate_v2023_09::service::CappedReports;
     use crate::template::validate_v2023_09::EffectiveLimits;
@@ -1387,6 +1394,7 @@ pub(super) fn report_invalid_daemon_port_names(
     struct DaemonCounts {
         ports: CappedReports,
         health: CappedReports,
+        probe: CappedReports,
     }
     impl DaemonCounts {
         /// `and N more ...` at `path` for each kind counted.
@@ -1394,7 +1402,12 @@ pub(super) fn report_invalid_daemon_port_names(
             self.ports
                 .finish(errors, path, "invalid daemon ports or port lists");
             self.health
-                .finish(errors, path, "daemons with invalid health check ports");
+                .finish(errors, path, "daemons with invalid health checks");
+            self.probe.finish(
+                errors,
+                path,
+                "daemons whose onDaemonHealthCheck does not match their health check",
+            );
         }
     }
     let report = |env: &crate::template::Environment,
@@ -1414,7 +1427,10 @@ pub(super) fn report_invalid_daemon_port_names(
         }
         counts
             .health
-            .add_entry(errors, daemon_health_check_port_errors(env, env_path));
+            .add_entry(errors, daemon_health_check_errors(env, env_path));
+        counts
+            .probe
+            .add_entry(errors, daemon_probe_action_errors(env, env_path));
     };
     let errors = staged.at(Stage::Validation, 0, 0);
     let mut counts = DaemonCounts::default();
