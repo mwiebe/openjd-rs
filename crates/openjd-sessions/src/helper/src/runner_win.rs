@@ -18,7 +18,7 @@
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
 use super::runner_common::{OUTPUT_DRAIN_AFTER_COMMAND_EXIT, READ_AT_EXIT_MIN_BYTES};
-use crate::counted_pipe::{take_at_exit, CountedPipe, Frame, CHUNK};
+use crate::counted_pipe::{take_at_exit, CountedPipe, Frame, CHUNK, STDOUT};
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -212,6 +212,11 @@ pub fn run_command(
                             stdout.exit_count(READ_AT_EXIT_MIN_BYTES),
                             stderr.exit_count(READ_AT_EXIT_MIN_BYTES),
                         ];
+                        // The bytes queued at the count are in hand (case
+                        // 1), so the line cap is those plus the minimum,
+                        // which no count can pass.
+                        let lines = counts[STDOUT].queued.saturating_add(READ_AT_EXIT_MIN_BYTES);
+                        let counts = counts.map(|c| c.total());
                         let pipes = [stdout, stderr];
                         take_at_exit(
                             counts,
@@ -222,7 +227,7 @@ pub fn run_command(
                                 })
                             },
                             &mut framers,
-                            READ_AT_EXIT_MIN_BYTES.saturating_add(READ_AT_EXIT_HELD_BYTES),
+                            lines,
                             send_line,
                         );
                         finish_framers(&mut framers);
@@ -313,10 +318,6 @@ impl Frame for LineFramer {
         self.push(chunk, &mut |line| emit(line));
     }
 }
-
-/// The bytes the Unix runner's reader can hold besides the pipe's, which
-/// its exit read's line cap adds to the minimum: one 8 KiB read.
-const READ_AT_EXIT_HELD_BYTES: usize = 8 * 1024;
 
 /// Which child pipe a chunk came from; indexes the runner's per-stream framers.
 #[derive(Clone, Copy)]

@@ -293,10 +293,12 @@ loop (at most 50 ms apart while the parent reads the helper's output promptly):
    more, queues them, and returns the bytes queued and not yet framed. So
    every byte counted is already queued, and `take_at_exit` (in
    `counted_pipe.rs`, tested on every platform) frames them without waiting
-   for anything. A byte past a count is not framed, and at most 65,536 plus
-   8,192 stdout lines are sent as the daemon's own, the cap of the Unix
-   runner (`READ_AT_EXIT_MIN_BYTES`, shared with it in `runner_common.rs`,
-   plus what its reader holds). Past that cap the lines of the chunk it
+   for anything. A byte past a count is not framed. The bytes queued at the
+   count are in hand (Template Schemas §4.6 item 4 case 1), so at most those
+   plus 65,536 stdout lines are sent as the daemon's own
+   (`READ_AT_EXIT_MIN_BYTES`, shared with the Unix runner in
+   `runner_common.rs`), which no count can pass, since each line takes at
+   least its newline. Past that cap the lines of the chunk it
    falls in are not sent, no later stdout chunk is framed, and the counted
    stderr still is. Each count reads at most `READ_AT_EXIT_MIN_BYTES` of its
    pipe, so the bytes past that are not read, whatever `PeekNamedPipe`

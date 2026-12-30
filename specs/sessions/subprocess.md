@@ -630,7 +630,9 @@ takes at least its newline:
   takes the lock, reads the pipe dry once (the bytes `PeekNamedPipe` reports then, and no
   more, and at most `READ_AT_EXIT_MIN_BYTES` of them, the rest left for the drain) into the
   channel, and returns the bytes not yet given to the reader, so every byte counted is
-  already queued and none is waited for. The count waits for the lock only while
+  already queued and none is waited for. The bytes queued before the count are in hand (case
+  1): `read_at_exit_after` reads them whole, as the reader's buffer, and counts the minimum
+  and the line cap past them. The count waits for the lock only while
   the thread finishes the look it is in, a read of bytes the pipe reported waiting; the thread
   takes the lock again only after the count. Where `PeekNamedPipe` fails, the bytes still in
   the pipe are not counted. Taking bytes (`handed_on`) never waits for the lock. The thread
