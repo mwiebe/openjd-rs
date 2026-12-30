@@ -417,8 +417,10 @@ with `"daemon": true`: it ends the run at the process's exit, ends the process g
 it reads what is left, and keeps reading cancel commands once the output has closed, so a
 daemon that redirects its output stays cancelable (tested against the helper run as the
 current user, `test_helper_daemon_*`). The Windows helper does the same with its process
-tree, counting the bytes waiting with `PeekNamedPipe`, and sends each line of the daemon's
-separate stderr pipe as a `late` line; that path is not tested on a Windows host.
+tree, counting the bytes waiting with `PeekNamedPipe` and reading them without waiting, and
+sends each line of the daemon's separate stderr pipe as a `late` line; its exit read
+(`counted_pipe::take_at_exit`) is tested on every platform, and the whole path is not tested
+on a Windows host.
 
 ## Ports and `HostPorts`
 

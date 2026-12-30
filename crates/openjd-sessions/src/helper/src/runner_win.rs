@@ -18,7 +18,7 @@
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
 use super::runner_common::{OUTPUT_DRAIN_AFTER_COMMAND_EXIT, READ_AT_EXIT_MIN_BYTES};
-use crate::counted_pipe::CountedPipe;
+use crate::counted_pipe::{take_at_exit, CountedPipe, Frame, CHUNK};
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -43,9 +43,9 @@ const OUT_QUEUE_CHUNKS: usize = 256;
 /// A `daemon` command (RFC 0014) ends at its process's exit, as on Unix
 /// (`runner::run_command`) and in the session's same-user `run_subprocess`:
 /// its stdout and stderr are read through a [`CountedPipe`] each, and at the
-/// exit the runner ends what is left of its process tree, reads the bytes
-/// the counts give ([`read_at_exit`]), and returns the exit code, whatever
-/// still holds the output. Its stderr, a pipe of its own here, carries no message (Template
+/// exit the runner ends what is left of its process tree, takes the bytes
+/// each pipe's exit count queues ([`take_at_exit`]), without waiting, and
+/// returns the exit code, whatever still holds the output. Its stderr, a pipe of its own here, carries no message (Template
 /// Schemas §4.6 items 4 and 7), so each of its lines is sent as
 /// [`Response::Late`], as is a part of a stdout line that no newline ends at
 /// the end of the output or at the exit.
@@ -99,24 +99,38 @@ pub fn run_command(
     let child_stderr = child.stderr.take().unwrap();
 
     // Background threads read raw chunks of child output and send them over a
-    // bounded channel; this thread frames them into lines. Framing here, rather
+    // channel; this thread frames them into lines. Framing here, rather
     // than in the reader threads, lets a trailing newline-less line be flushed
-    // when the action ends while a descendant still holds the pipe open. The
-    // bound restores the backpressure the Unix runner gets for free (frame +
-    // emit in one loop): when the parent drains our stdout slowly, the queue
-    // fills, the reader threads park in `send`, and the child blocks on its
-    // full pipe instead of growing host memory.
-    let (out_tx, out_rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
-
-    let tx1 = out_tx.clone();
-    // A daemon's stdout goes through a CountedPipe, so its exit read can
-    // count what the pipe and the queue still hold.
-    let (stdout_thread, stdout_count) = if cmd.daemon {
-        let file = std::fs::File::from(std::os::windows::io::OwnedHandle::from(child_stdout));
-        match CountedPipe::spawn(file, move |chunk| tx1.send((Stream::Stdout, chunk)).is_ok()) {
-            Ok(counted) => (None, Some(counted)),
+    // when the action ends while a descendant still holds the pipe open.
+    //
+    // For any command but a daemon's the channel is bounded, which restores the
+    // backpressure the Unix runner gets for free (frame + emit in one loop): when
+    // the parent drains our stdout slowly, the queue fills, the reader threads
+    // park in `send`, and the child blocks on its full pipe instead of growing
+    // host memory.
+    //
+    // A daemon's stdout and stderr go through a CountedPipe each, so that at
+    // its exit each count can queue what its pipe holds. A CountedPipe hands
+    // its chunks on under its count's lock, so its sink must never wait: the
+    // channel is unbounded, and each CountedPipe's cap gives the backpressure.
+    let (out_rx, stdout_thread, stderr_thread, daemon_counts) = if cmd.daemon {
+        let (tx, rx) = mpsc::channel::<(Stream, Vec<u8>)>();
+        let stdout = std::fs::File::from(std::os::windows::io::OwnedHandle::from(child_stdout));
+        let stderr = std::fs::File::from(std::os::windows::io::OwnedHandle::from(child_stderr));
+        let tx1 = tx.clone();
+        let counts = CountedPipe::spawn(stdout, DAEMON_QUEUE_BYTES, move |chunk| {
+            tx1.send((Stream::Stdout, chunk)).is_ok()
+        })
+        .and_then(|stdout| {
+            CountedPipe::spawn(stderr, DAEMON_QUEUE_BYTES, move |chunk| {
+                tx.send((Stream::Stderr, chunk)).is_ok()
+            })
+            .map(|stderr| (stdout, stderr))
+        });
+        match counts {
+            Ok(counts) => (rx, None, None, Some(counts)),
             Err(e) => {
-                // Without the count the exit could not be read as item 4
+                // Without the counts the exit could not be read as item 4
                 // says: end the command rather than run it another way.
                 kill_process_tree(child_pid, process_creation_time(child_pid));
                 let _ = child.wait();
@@ -124,38 +138,15 @@ pub fn run_command(
             }
         }
     } else {
-        (
-            Some(std::thread::spawn(move || {
-                forward_child_output(child_stdout, Stream::Stdout, tx1)
-            })),
-            None,
-        )
+        let (tx, rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
+        let tx1 = tx.clone();
+        let stdout_thread =
+            std::thread::spawn(move || forward_child_output(child_stdout, Stream::Stdout, tx1));
+        let stderr_thread =
+            std::thread::spawn(move || forward_child_output(child_stderr, Stream::Stderr, tx));
+        (rx, Some(stdout_thread), Some(stderr_thread), None)
     };
-    let daemon = stdout_count.is_some();
-
-    let tx2 = out_tx.clone();
-    // A daemon's stderr is counted too, so its exit read takes what that
-    // pipe held as well (as late lines).
-    let (stderr_thread, daemon_counts) = if let Some(stdout_count) = &stdout_count {
-        let file = std::fs::File::from(std::os::windows::io::OwnedHandle::from(child_stderr));
-        match CountedPipe::spawn(file, move |chunk| tx2.send((Stream::Stderr, chunk)).is_ok()) {
-            Ok(counted) => (None, Some((stdout_count.clone(), counted))),
-            Err(e) => {
-                kill_process_tree(child_pid, process_creation_time(child_pid));
-                let _ = child.wait();
-                return Err(format!("could not start the daemon's output reader: {e}"));
-            }
-        }
-    } else {
-        (
-            Some(std::thread::spawn(move || {
-                forward_child_output(child_stderr, Stream::Stderr, tx2)
-            })),
-            None,
-        )
-    };
-
-    drop(out_tx);
+    let daemon = daemon_counts.is_some();
 
     let mut framers = [LineFramer::new(), LineFramer::new()];
     let emit_chunk = |framers: &mut [LineFramer; 2], stream: Stream, chunk: &[u8]| {
@@ -214,7 +205,23 @@ pub fn run_command(
                         // Template Schemas §4.6 item 4 case 5: what is left
                         // of the daemon's tree is ended before the read.
                         kill_process_tree(child_pid, root_identity);
-                        read_at_exit(&out_rx, [stdout, stderr], &mut framers);
+                        // Case 2: each count reads its pipe dry once and
+                        // queues what it read, so the bytes counted are all
+                        // queued, and none is waited for.
+                        let counts = [stdout.exit_count(), stderr.exit_count()];
+                        let pipes = [stdout, stderr];
+                        take_at_exit(
+                            counts,
+                            || {
+                                out_rx.try_recv().ok().map(|(stream, chunk)| {
+                                    pipes[stream as usize].handed_on(chunk.len());
+                                    (stream as usize, chunk)
+                                })
+                            },
+                            &mut framers,
+                            READ_AT_EXIT_MIN_BYTES.saturating_add(READ_AT_EXIT_HELD_BYTES),
+                            send_line,
+                        );
                         finish_framers(&mut framers);
                         // The reader threads are left: they end when the
                         // pipes close or at their next send.
@@ -279,11 +286,6 @@ pub fn run_command(
     Ok(exit_code)
 }
 
-/// How long a daemon's exit read waits for the next chunk when the pipe
-/// could not be counted: the pause after which the session's same-user read
-/// takes the output as read (`subprocess::EXIT_DRAIN_IDLE`).
-const EXIT_READ_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// Send one framed line: as [`Response::Late`] when it is not the
 /// command's own output (a daemon's, see [`run_command`]), else as
 /// [`Response::Out`].
@@ -296,69 +298,16 @@ fn send_line(line: &str, late: bool) {
     }
 }
 
-/// The longest a daemon's exit read waits for a pipe's count
-/// ([`CountedPipe::count_within`]): past it that pipe is read uncounted.
-const COUNT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+/// The bytes each of a daemon's reader threads may hand on before the
+/// runner takes them: half of [`OUT_QUEUE_CHUNKS`] chunks of 8 KiB, so the
+/// two pipes together hold back as much as the bounded channel of any other
+/// command. The exit counts read past it.
+const DAEMON_QUEUE_BYTES: usize = OUT_QUEUE_CHUNKS / 2 * CHUNK;
 
-/// A daemon's exit read (Template Schemas §4.6 item 4 case 2), once what is
-/// left of its process tree is ended. For each of stdout and stderr it
-/// takes the bytes `counted` gives (those queued and not yet framed, and
-/// those waiting in the pipe) or, when the pipe cannot be counted, the
-/// first [`READ_AT_EXIT_MIN_BYTES`] that come without a pause of
-/// [`EXIT_READ_PAUSE`]. Each stdout line their newlines end is sent as the
-/// daemon's own output, at most [`READ_AT_EXIT_MIN_BYTES`] plus one queued
-/// chunk's worth of lines, the cap the Unix runner and the session apply
-/// (bytes held plus the minimum); each stderr line is sent as late. A part
-/// after the last newline stays in its framer for the caller, and a byte
-/// past a count is not framed. The counted bytes reach it through the
-/// reader threads, so it waits for them for at most
-/// [`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`].
-fn read_at_exit(
-    out_rx: &mpsc::Receiver<(Stream, Vec<u8>)>,
-    counted: [&CountedPipe<std::fs::File>; 2],
-    framers: &mut [LineFramer; 2],
-) {
-    let counts = counted.map(|c| c.count_within(COUNT_LOCK_WAIT));
-    let mut remaining = counts.map(|c| c.unwrap_or(READ_AT_EXIT_MIN_BYTES));
-    let uncounted = counts.iter().any(Option::is_none);
-    let mut lines = READ_AT_EXIT_MIN_BYTES.saturating_add(READ_AT_EXIT_HELD_BYTES);
-    let until = std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
-    while remaining.iter().any(|&r| r > 0) {
-        let left = until.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        let wait = if uncounted {
-            left.min(EXIT_READ_PAUSE)
-        } else {
-            left
-        };
-        let Ok((stream, chunk)) = out_rx.recv_timeout(wait) else {
-            return;
-        };
-        let i = stream as usize;
-        counted[i].handed_on(chunk.len());
-        let take = chunk.len().min(remaining[i]);
-        remaining[i] -= take;
-        match stream {
-            Stream::Stderr => framers[i].push(&chunk[..take], &mut |line| send_line(&line, true)),
-            Stream::Stdout => {
-                let mut stop = false;
-                framers[i].push(&chunk[..take], &mut |line| {
-                    if lines > 0 {
-                        lines -= 1;
-                        send_line(&line, false);
-                    } else {
-                        stop = true;
-                    }
-                });
-                if stop {
-                    // No more of stdout is the daemon's own; its counted
-                    // stderr is still read, as late lines.
-                    remaining[i] = 0;
-                }
-            }
-        }
+/// The helper's framer, as [`take_at_exit`] frames a daemon's exit read.
+impl Frame for LineFramer {
+    fn push_chunk(&mut self, chunk: &[u8], emit: &mut dyn FnMut(String)) {
+        self.push(chunk, &mut |line| emit(line));
     }
 }
 

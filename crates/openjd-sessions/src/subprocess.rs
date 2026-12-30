@@ -224,18 +224,16 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
 /// the first [`READ_AT_EXIT_MIN_BYTES`] of the pipe's are read.
 ///
 /// - With `in_pipe` (the bytes counted waiting in the pipe: POSIX
-///   `FIONREAD`, or on Windows a daemon's [`CountedPipe`](crate::counted_pipe::CountedPipe)),
-///   it reads the bytes the reader holds and those counted, no more. Without
-///   `wait_until` (POSIX) each read must complete at once; with it (Windows,
-///   where the counted bytes reach the reader through a thread) each read
-///   may wait until `wait_until`, and the read stops there, or, past the
-///   minimum, once `end` says so. A line those bytes end inside is
+///   `FIONREAD`, or on Windows a daemon's [`CountedPipe::exit_count`](crate::counted_pipe::CountedPipe::exit_count),
+///   which has already queued every byte it counts), it reads the bytes
+///   the reader holds and those counted, no more, each read completing at
+///   once; a line those bytes end inside is
 ///   left in `line`, unfinished, for [`drain_after_exit`], so it is never
 ///   filtered as two lines (a value to redact split in two would leak its
 ///   second part).
-/// - Without a count (`None`: a failed `FIONREAD` or `PeekNamedPipe`, a
-///   Windows count whose lock was not free in time, or a Windows pipe that
-///   `CreatePipe` could not make), what can be read
+/// - Without a count (`None`: a failed `FIONREAD`, or on Windows a pipe
+///   that could not be merged, read through the runtime's blocking pool),
+///   what can be read
 ///   at once is what comes without a pause: each line is waited for at most
 ///   [`EXIT_DRAIN_IDLE`], and the whole read for at most
 ///   [`STDOUT_GRACE_TIME`], the bounds a Service's `onRun` uses after its
@@ -256,7 +254,6 @@ async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     line: &mut BoundedLine,
     in_pipe: Option<usize>,
-    wait_until: Option<tokio::time::Instant>,
     end: Option<&ExitRead>,
     emit: &mut impl FnMut(&mut BoundedLine),
 ) -> bool {
@@ -271,44 +268,12 @@ async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
                 if read_bytes >= minimum && end.is_some_and(ExitRead::ended) {
                     return false;
                 }
-                // On POSIX the bytes counted are already there, so each read
+                // The bytes counted are already there, so each read
                 // completes at once; `unconstrained` keeps the task's
-                // cooperative budget from cutting it short. A read that may
-                // wait (Windows) stops at the minimum, so that a line that
-                // crosses it is read on past the minimum, where an end
-                // stops the wait.
-                let below_minimum = minimum.saturating_sub(read_bytes);
-                let cap = match wait_until {
-                    Some(_) if below_minimum > 0 => budget.min(below_minimum),
-                    _ => budget,
-                };
-                let read = tokio::task::unconstrained(read_line_capped_upto(reader, line, cap));
-                let result = match wait_until {
-                    None => futures_util::FutureExt::now_or_never(read),
-                    Some(deadline) => {
-                        let past_minimum = below_minimum == 0;
-                        let ended = async {
-                            loop {
-                                if past_minimum && end.is_some_and(ExitRead::ended) {
-                                    return;
-                                }
-                                tokio::time::sleep(EXIT_READ_END_RECHECK).await;
-                            }
-                        };
-                        tokio::select! {
-                            read = tokio::time::timeout_at(deadline, read) => read.ok(),
-                            () = ended => None,
-                        }
-                    }
-                };
-                match result {
+                // cooperative budget from cutting it short.
+                let read = tokio::task::unconstrained(read_line_capped_upto(reader, line, budget));
+                match futures_util::FutureExt::now_or_never(read) {
                     Some(Ok(ReadUpTo::Eof | ReadUpTo::Tail(_))) | Some(Err(_)) => return true,
-                    // A waiting read reached the minimum inside a line: the
-                    // line goes on, read past the minimum.
-                    Some(Ok(ReadUpTo::Limit)) if cap < budget => {
-                        budget -= cap;
-                        read_bytes = read_bytes.saturating_add(cap);
-                    }
                     Some(Ok(ReadUpTo::Limit)) | None => return false,
                     Some(Ok(ReadUpTo::Line(n))) => {
                         budget = budget.saturating_sub(n);
@@ -348,34 +313,39 @@ async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
 /// A daemon's merged output pipe on Windows (RFC 0014), as an async reader:
 /// a [`CountedPipe`](crate::counted_pipe::CountedPipe) reads it on a thread
 /// and hands its chunks over a channel, and each byte this reader gives out
-/// is marked handed on, so the `CountedPipe` counts, with the bytes still in
-/// the pipe, exactly those not yet given out. With the bytes its
+/// is marked handed on, so the `CountedPipe`'s exit count is exactly the
+/// bytes not yet given out, all of them queued. With the bytes its
 /// `BufReader` holds, those are what [`read_at_exit`] reads as the bytes
-/// counted. Generic over the pipe so its tests run on every platform.
+/// counted, without waiting. Generic over the pipe so its tests run on
+/// every platform.
 #[cfg(any(windows, test))]
 struct CountedPipeReader<P> {
-    rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
     chunk: Vec<u8>,
     pos: usize,
     pipe: crate::counted_pipe::CountedPipe<P>,
 }
 
-/// Chunks the reader thread may queue before it waits for this side: 16 of
-/// at most 8 KiB, 128 KiB, so a slow reader holds the child back at its
-/// pipe rather than growing memory.
+/// The bytes the reader thread may hand on before this side takes them:
+/// 16 chunks of 8 KiB, 128 KiB, so a slow reader holds the child back at
+/// its pipe rather than growing memory. The exit count reads past it
+/// ([`CountedPipe::exit_count`](crate::counted_pipe::CountedPipe::exit_count)).
 #[cfg(any(windows, test))]
-const COUNTED_PIPE_QUEUE_CHUNKS: usize = 16;
+const COUNTED_PIPE_QUEUE_BYTES: usize = 16 * crate::counted_pipe::CHUNK;
 
 #[cfg(any(windows, test))]
 impl<P: crate::counted_pipe::PipeEnd> CountedPipeReader<P> {
     /// Start reading `pipe`; returns the reader and the pipe's count.
     fn spawn(pipe: P) -> std::io::Result<(Self, crate::counted_pipe::CountedPipe<P>)> {
-        let (tx, rx) = tokio::sync::mpsc::channel(COUNTED_PIPE_QUEUE_CHUNKS);
-        // The reader thread is not a runtime thread, so it may block in
-        // `blocking_send`; a closed channel (this reader dropped) ends it.
-        let counted = crate::counted_pipe::CountedPipe::spawn(pipe, move |chunk| {
-            tx.blocking_send(chunk).is_ok()
-        })?;
+        // The sink runs under the count's lock, so it must never wait: the
+        // channel is unbounded, and the `CountedPipe`'s cap bounds it. A
+        // closed channel (this reader dropped) ends the thread.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let counted = crate::counted_pipe::CountedPipe::spawn(
+            pipe,
+            COUNTED_PIPE_QUEUE_BYTES,
+            move |chunk| tx.send(chunk).is_ok(),
+        )?;
         Ok((
             Self {
                 rx,
@@ -418,16 +388,6 @@ impl<P: crate::counted_pipe::PipeEnd> tokio::io::AsyncRead for CountedPipeReader
         Poll::Ready(Ok(()))
     }
 }
-
-/// The longest a daemon's exit read on Windows waits for its pipe's count
-/// ([`CountedPipe::count_within`](crate::counted_pipe::CountedPipe::count_within)):
-/// past it the read goes on uncounted.
-#[cfg(windows)]
-const COUNT_LOCK_WAIT: Duration = Duration::from_millis(100);
-
-/// How often a counted exit read that waits ([`read_at_exit`] with
-/// `wait_until`) looks whether its end has come.
-const EXIT_READ_END_RECHECK: Duration = Duration::from_millis(10);
 
 /// Truncate a line to at most `LOG_LINE_MAX_LENGTH` bytes on a valid UTF-8 char boundary.
 pub(crate) fn truncate_line(line: &str) -> &str {
@@ -1891,17 +1851,14 @@ pub async fn run_subprocess(
                                 // case 2); what a child writes later goes to the
                                 // drain task.
                                 #[cfg(unix)]
-                                let (in_pipe, wait_until) = (pipe_bytes_waiting(stdout_fd), None);
-                                // On Windows the counted bytes reach the reader
-                                // through its thread, so the read waits for them,
-                                // for as long as an uncounted read may take.
+                                let in_pipe = pipe_bytes_waiting(stdout_fd);
+                                // On Windows the count reads the pipe dry once and
+                                // queues what it read, so every counted byte is
+                                // already with the reader: none is waited for.
                                 #[cfg(windows)]
-                                let (in_pipe, wait_until) = {
-                                    let n = exit_count.as_ref().and_then(|c| c.count_within(COUNT_LOCK_WAIT));
-                                    (n, n.map(|_| tokio::time::Instant::now() + STDOUT_GRACE_TIME))
-                                };
+                                let in_pipe = exit_count.as_ref().map(|c| c.exit_count());
                                 #[cfg(not(any(unix, windows)))]
-                                let (in_pipe, wait_until): (Option<usize>, Option<tokio::time::Instant>) = (None, None);
+                                let in_pipe: Option<usize> = None;
                                 let mut emit = |line: &mut BoundedLine| {
                                     emit_line(line, filter, session_id, tag, &message_tx, &mut saw_fail, collect.then_some(&mut stdout_collected));
                                 };
@@ -1909,7 +1866,7 @@ pub async fn run_subprocess(
                                 if let Some(r) = exit_read {
                                     let _ = r.collected_at.set(tokio::time::Instant::now());
                                 }
-                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, wait_until, exit_read, &mut emit).await;
+                                stdout_done |= read_at_exit(&mut reader, &mut pending_line, in_pipe, exit_read, &mut emit).await;
                                 if let Some(r) = exit_read {
                                     let _ = r.over_at.set(tokio::time::Instant::now());
                                 }
@@ -2408,7 +2365,7 @@ mod tests {
     ) -> (Vec<Vec<u8>>, bool, Vec<u8>) {
         let mut line = BoundedLine::default();
         let mut lines = Vec::new();
-        let closed = read_at_exit(reader, &mut line, in_pipe, None, None, &mut |l| {
+        let closed = read_at_exit(reader, &mut line, in_pipe, None, &mut |l| {
             lines.push(taken(l))
         })
         .await;
@@ -2416,11 +2373,11 @@ mod tests {
     }
 
     /// The Windows exit read of a daemon, driven here through a POSIX pipe:
-    /// a [`CountedPipeReader`] counts the bytes its `BufReader` has not
-    /// framed, and `read_at_exit`, waiting for them with `wait_until`,
-    /// reads those and no byte written after the count. With "a\nb" read
-    /// into the `BufReader` and "c\nd\n" waiting, then "e\n" written after
-    /// the count, the lines are `a`, `bc` and `d`, and `e` stays unread.
+    /// a [`CountedPipeReader`]'s exit count covers the bytes its
+    /// `BufReader` has not framed, and `read_at_exit` reads those and no
+    /// byte written after the count, without waiting. With "a\nb" read into
+    /// the `BufReader` and "c\nd\n" waiting, then "e\n" written after the
+    /// count, the lines are `a`, `bc` and `d`, and `e` stays unread.
     #[tokio::test]
     async fn a_counted_pipe_exit_read_takes_the_counted_bytes_only() {
         use std::io::Write;
@@ -2438,21 +2395,14 @@ mod tests {
         );
         assert_eq!(taken(&mut line), b"a");
         writer.write_all(b"c\nd\n").unwrap();
-        let in_pipe = counted.count().unwrap();
+        let in_pipe = counted.exit_count();
         let held = reader.buffer().len();
         assert_eq!(held + in_pipe, 5, "held {held}, counted {in_pipe}");
         writer.write_all(b"e\n").unwrap();
         let mut lines = Vec::new();
-        let wait_until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        let closed = read_at_exit(
-            &mut reader,
-            &mut line,
-            Some(in_pipe),
-            Some(wait_until),
-            None,
-            &mut |l| lines.push(taken(l)),
-        )
-        .await;
+        let mut emit = |l: &mut BoundedLine| lines.push(taken(l));
+        let read = read_at_exit(&mut reader, &mut line, Some(in_pipe), None, &mut emit);
+        let closed = futures_util::FutureExt::now_or_never(read).expect("the exit read waited");
         assert_eq!(lines, [b"bc".to_vec(), b"d".to_vec()]);
         assert!(!closed);
         assert!(!line.is_started());
@@ -2460,198 +2410,80 @@ mod tests {
         assert_eq!(counted.count().unwrap() + reader.buffer().len(), 2);
     }
 
-    /// Past the minimum, an end that comes while a counted read waits stops
-    /// the wait: with the minimum and 7 more bytes counted, 100 more that
-    /// never come, and `due` 200 ms in, the read returns at `due`, not at
-    /// `wait_until` 30 s in.
-    #[tokio::test(start_paused = true)]
-    async fn a_counted_exit_read_that_waits_stops_when_its_end_comes() {
-        use std::io::Write;
-        let (pipe_reader, mut writer) = crate::counted_pipe::test_pipe();
-        let (reader, counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
-        let mut reader = BufReader::new(reader);
-        let input = b"x\n".repeat(READ_AT_EXIT_MIN_BYTES / 2 + 3);
-        let writing = std::thread::spawn(move || {
-            writer.write_all(&input).unwrap();
-            writer
-        });
-        let started = tokio::time::Instant::now();
-        // Wait for the writer in real time: paused tokio time does not move.
-        let writer = writing.join().unwrap();
-        let in_pipe = counted.count().unwrap() + 100;
-        let end = ExitRead::default();
-        end.due
-            .set(started + std::time::Duration::from_millis(200))
-            .unwrap();
-        let mut line = BoundedLine::default();
-        let mut lines = 0;
-        let wait_until = started + std::time::Duration::from_secs(30);
-        let closed = read_at_exit(
-            &mut reader,
-            &mut line,
-            Some(in_pipe),
-            Some(wait_until),
-            Some(&end),
-            &mut |l| {
-                taken(l);
-                lines += 1;
-            },
-        )
-        .await;
-        assert!(!closed);
-        assert!(lines >= READ_AT_EXIT_MIN_BYTES / 2, "{lines}");
-        let took = tokio::time::Instant::now() - started;
-        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
-        drop(writer);
-    }
-
-    /// Below the minimum, an end that has come does not stop a counted read
-    /// that waits: with the end already canceled and the minimum's lines
-    /// counted, half of them written 300 ms later, all of them are read.
+    /// The exit count takes what the pipe holds though the reader thread
+    /// has not read it yet, and the read takes it all without waiting: with
+    /// the minimum in two-byte lines written at once, every line is read in
+    /// one poll, and the run returns with none left.
     #[tokio::test]
-    async fn a_counted_exit_read_below_its_minimum_waits_though_its_end_came() {
+    async fn a_counted_pipe_exit_read_takes_the_pipe_without_waiting() {
         use std::io::Write;
-        let (pipe_reader, mut writer) = crate::counted_pipe::test_pipe();
-        let (reader, _counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
-        let mut reader = BufReader::new(reader);
-        let half = b"x\n".repeat(READ_AT_EXIT_MIN_BYTES / 4);
-        writer.write_all(&half).unwrap();
-        let second = half.clone();
-        let writing = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            writer.write_all(&second).unwrap();
-            writer
-        });
-        let end = ExitRead::default();
-        end.end.cancel();
-        let mut line = BoundedLine::default();
-        let mut lines = 0;
-        let wait_until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        let closed = read_at_exit(
-            &mut reader,
-            &mut line,
-            Some(READ_AT_EXIT_MIN_BYTES),
-            Some(wait_until),
-            Some(&end),
-            &mut |l| {
+        for _ in 0..10 {
+            let (pipe_reader, mut writer) = crate::counted_pipe::test_pipe();
+            let (reader, counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
+            let mut reader = BufReader::new(reader);
+            let input = b"x\n".repeat(READ_AT_EXIT_MIN_BYTES / 2);
+            let writing = std::thread::spawn(move || {
+                writer.write_all(&input).unwrap();
+                writer
+            });
+            let writer = writing.join().unwrap();
+            let in_pipe = counted.exit_count();
+            assert_eq!(in_pipe, READ_AT_EXIT_MIN_BYTES);
+            let mut line = BoundedLine::default();
+            let mut lines = 0;
+            let mut emit = |l: &mut BoundedLine| {
                 taken(l);
                 lines += 1;
-            },
-        )
-        .await;
-        assert!(!closed);
-        assert_eq!(lines, READ_AT_EXIT_MIN_BYTES / 2);
-        drop(writing.join().unwrap());
+            };
+            let read = read_at_exit(&mut reader, &mut line, Some(in_pipe), None, &mut emit);
+            let closed = futures_util::FutureExt::now_or_never(read).expect("the exit read waited");
+            assert!(!closed);
+            assert_eq!(lines, READ_AT_EXIT_MIN_BYTES / 2);
+            assert_eq!(counted.count().unwrap() + reader.buffer().len(), 0);
+            drop(writer);
+        }
     }
 
-    /// A line that crosses the minimum is read on past it, where an end
-    /// stops the wait: one line of the minimum plus 50 bytes with no
-    /// newline, 100 more counted that never come, and `due` 200 ms in: the
-    /// read returns at `due` with the line still open, not at `wait_until`.
-    #[tokio::test(start_paused = true)]
-    async fn a_line_that_crosses_the_minimum_stops_when_its_end_comes() {
-        use std::io::Write;
-        let (pipe_reader, mut writer) = crate::counted_pipe::test_pipe();
-        let (reader, counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
-        let mut reader = BufReader::new(reader);
-        let input = vec![b'x'; READ_AT_EXIT_MIN_BYTES + 50];
-        let writing = std::thread::spawn(move || {
-            writer.write_all(&input).unwrap();
-            writer
-        });
-        let started = tokio::time::Instant::now();
-        let writer = writing.join().unwrap();
-        let end = ExitRead::default();
-        end.due
-            .set(started + std::time::Duration::from_millis(200))
-            .unwrap();
-        let mut line = BoundedLine::default();
-        let wait_until = started + std::time::Duration::from_secs(30);
-        let closed = read_at_exit(
-            &mut reader,
-            &mut line,
-            Some(READ_AT_EXIT_MIN_BYTES + 150),
-            Some(wait_until),
-            Some(&end),
-            &mut |l| {
-                taken(l);
-            },
-        )
-        .await;
-        assert!(!closed);
-        assert!(line.is_started());
-        // The line was read on past the minimum: none of it is left.
-        assert_eq!(counted.count().unwrap() + reader.buffer().len(), 0);
-        let took = tokio::time::Instant::now() - started;
-        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
-        drop(writer);
-    }
-
-    /// A line that crosses the minimum is still bounded by the count: with
-    /// the minimum plus 50 bytes and a newline counted, and "after\n" past
-    /// the count, the long line is read and `after` is not.
+    /// While a child keeps writing, the exit count is a snapshot: the read
+    /// takes exactly the bytes counted, in whole lines, without waiting,
+    /// and leaves the rest for the drain.
     #[tokio::test]
-    async fn a_line_that_crosses_the_minimum_ends_at_the_count() {
+    async fn a_counted_pipe_exit_read_during_a_flood_takes_the_count() {
         use std::io::Write;
         let (pipe_reader, mut writer) = crate::counted_pipe::test_pipe();
         let (reader, counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
         let mut reader = BufReader::new(reader);
-        let mut input = vec![b'x'; READ_AT_EXIT_MIN_BYTES + 50];
-        input.extend_from_slice(b"\nafter\n");
-        let writing = std::thread::spawn(move || {
-            writer.write_all(&input).unwrap();
-            writer
-        });
-        let writer = writing.join().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writing = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    if writer.write_all(b"0123456789\n").is_err() {
+                        return;
+                    }
+                }
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let held = reader.buffer().len();
+        let in_pipe = counted.exit_count();
         let mut line = BoundedLine::default();
-        let mut lines = 0;
-        let wait_until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        let closed = read_at_exit(
-            &mut reader,
-            &mut line,
-            Some(READ_AT_EXIT_MIN_BYTES + 51),
-            Some(wait_until),
-            None,
-            &mut |l| {
-                taken(l);
-                lines += 1;
-            },
-        )
-        .await;
+        let mut read_lines = Vec::new();
+        let mut emit = |l: &mut BoundedLine| read_lines.push(taken(l));
+        let read = read_at_exit(&mut reader, &mut line, Some(in_pipe), None, &mut emit);
+        let closed = futures_util::FutureExt::now_or_never(read).expect("the exit read waited");
         assert!(!closed);
-        assert_eq!(lines, 1);
-        assert!(!line.is_started());
-        assert_eq!(counted.count().unwrap() + reader.buffer().len(), 6);
-        drop(writer);
-    }
-
-    /// When the counted bytes do not arrive by `wait_until`, the read stops
-    /// there: a count larger than the pipe gives ends at the deadline with
-    /// the lines it has.
-    #[tokio::test(start_paused = true)]
-    async fn a_counted_exit_read_that_waits_stops_at_its_deadline() {
-        let (pipe_reader, writer) = crate::counted_pipe::test_pipe();
-        let (reader, _counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
-        let mut reader = BufReader::new(reader);
-        let mut line = BoundedLine::default();
-        let mut lines = 0;
-        let wait_until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let closed = read_at_exit(
-            &mut reader,
-            &mut line,
-            Some(100),
-            Some(wait_until),
-            None,
-            &mut |l| {
-                taken(l);
-                lines += 1;
-            },
-        )
-        .await;
-        assert_eq!(lines, 0);
-        assert!(!closed);
-        assert!(tokio::time::Instant::now() >= wait_until);
-        drop(writer);
+        let read_bytes: usize =
+            read_lines.iter().map(|l| l.len() + 1).sum::<usize>() + line.bytes().len();
+        // Lines of 11 bytes: the line cap is far past the count.
+        assert_eq!(read_bytes, held + in_pipe);
+        assert!(read_lines.iter().all(|l| l == b"0123456789"));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // With every handle gone the reader thread ends and closes the
+        // pipe, so the writer's next write fails.
+        drop(reader);
+        drop(counted);
+        writing.join().unwrap();
     }
 
     /// A read smaller than a chunk takes the chunk in parts, in order, and
@@ -2719,7 +2551,6 @@ mod tests {
                 &mut reader,
                 &mut line,
                 Some(input.len()),
-                None,
                 Some(&end),
                 &mut |l| {
                     taken(l);

@@ -621,21 +621,22 @@ takes at least its newline:
   read completing at once, and none past them, so a child that keeps writing cannot add to it;
   a line the counted bytes end inside goes to the drain whole;
 - on Windows, the bytes in the reader's buffer and those a `CountedPipe`
-  (`helper/src/counted_pipe.rs`, shared with the helper's Windows runner) counts: the merged
-  pipe of a daemon's `onDaemonRun` is read on a thread that reads only the bytes
-  `PeekNamedPipe` reports waiting, under the lock its count takes, and hands them over a
-  channel (`CountedPipeReader`), so the count is exactly the bytes not yet given to the reader
-  plus those still in the pipe. Those bytes reach the reader through the thread, so each read
-  may wait, for at most `STDOUT_GRACE_TIME` (5 s) in all. When nothing is waiting the thread
-  sleeps, 1 ms at first and doubling to at most 16 ms (`MAX_IDLE`). A count waits at most
-  100 ms for the thread's lock (`count_within`), which the thread holds across one read.
-  Such a read stops at the minimum inside a line and reads the line on from there, so past
-  the minimum an end (`ExitRead::ended`) that comes while a read waits stops it. Taking
-  bytes (`handed_on`) never waits for the thread's lock. Every
-  other action's pipe is read through tokio's blocking pool;
-- where the pipe's bytes cannot be counted (a failed `FIONREAD` or `PeekNamedPipe`, a count
-  whose lock is not free within 100 ms, or a Windows pipe that `CreatePipe` could not make),
-  the lines that come without a pause: each is waited
+  (`helper/src/counted_pipe.rs`, shared with the helper's Windows runner) counts, each read
+  completing at once, as on POSIX. The merged pipe of a daemon's `onDaemonRun` is read on a
+  thread that reads only the bytes `PeekNamedPipe` reports waiting and hands each chunk over
+  an unbounded channel (`CountedPipeReader`) under the lock its count takes; it reads no more
+  while 128 KiB it handed on are not yet taken. When nothing is waiting it sleeps, 1 ms at
+  first and doubling to at most 16 ms (`MAX_IDLE`). At the exit, `CountedPipe::exit_count`
+  takes the lock, reads the pipe dry once (the bytes `PeekNamedPipe` reports then, and no
+  more) into the channel, and returns the bytes not yet given to the reader, so every byte
+  counted is already queued and none is waited for. The count waits for the lock only while
+  the thread finishes the look it is in, a read of bytes the pipe reported waiting; the thread
+  takes the lock again only after the count. Where `PeekNamedPipe` fails, the bytes still in
+  the pipe are not counted. Taking bytes (`handed_on`) never waits for the lock. The thread
+  ends once its pipe ends, its receiver has gone, or every handle to it has been dropped.
+  Every other action's pipe is read through tokio's blocking pool;
+- where the pipe's bytes cannot be counted (a failed `FIONREAD`, or a Windows pipe that could
+  not be merged), the lines that come without a pause: each is waited
   for at most `EXIT_DRAIN_IDLE` (50 ms) and the whole read for at most `STDOUT_GRACE_TIME`
   (5 s), the bounds of a Service's `onRun` after its exit, which case 2 allows past the
   minimum; it stops at the first newline past the minimum.

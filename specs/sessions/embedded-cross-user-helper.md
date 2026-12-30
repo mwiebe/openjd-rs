@@ -278,26 +278,30 @@ loop (at most 50 ms apart while the parent reads the helper's output promptly):
 1. The daemon's stdout, and its stderr, are each read through a `CountedPipe`
    (`helper/src/counted_pipe.rs`, shared with the session's same-user
    Windows path): a thread that reads only the bytes `PeekNamedPipe` reports
-   waiting, under the lock its count takes, so a count is exactly the bytes
-   queued and not yet framed plus those still in the pipe. When nothing is
-   waiting it sleeps, 1 ms at first and doubling to at most 16 ms
-   (`MAX_IDLE`), so output reaches the runner at most that much later.
+   waiting and queues each chunk, on a channel with no bound, under the lock
+   its count takes. It reads no more while 1 MiB it queued is not yet framed,
+   so the two pipes hold back what the bounded channel of any other command
+   does. When nothing is waiting it sleeps, 1 ms at first and doubling to at
+   most 16 ms (`MAX_IDLE`), so output reaches the runner at most that much
+   later.
 2. Its stderr, a pipe of its own on this runner, carries no message
    (Template Schemas §4.6 items 4 and 7): each of its lines is sent as
    `{"late": ...}`.
-3. At the exit it kills what is left of the process tree, then reads the
-   bytes the two counts give (`read_at_exit`), waiting for them, since they
-   reach it through the reader threads, for at most 5 s
-   (`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`). A byte past a count is not framed,
-   and at most 65,536 plus 8,192 stdout lines are sent as the daemon's own,
-   the cap of the Unix runner (the minimum plus what its reader holds); past
-   it the rest of stdout is not read, and the counted stderr still is. A
-   count waits at most 100 ms for the reader thread's lock; where it cannot
-   be had, or `PeekNamedPipe` fails, it reads the first 65,536 bytes
-   (`READ_AT_EXIT_MIN_BYTES`, shared with the Unix runner in
-   `runner_common.rs`) that come without a 50 ms pause. It sends `exited`
-   without waiting for the reader threads, which end when their pipes close
-   or at their next send.
+3. At the exit it kills what is left of the process tree, then takes each
+   pipe's exit count (`CountedPipe::exit_count`): under the count's lock it
+   reads the pipe dry once, the bytes `PeekNamedPipe` reports then and no
+   more, queues them, and returns the bytes queued and not yet framed. So
+   every byte counted is already queued, and `take_at_exit` (in
+   `counted_pipe.rs`, tested on every platform) frames them without waiting
+   for anything. A byte past a count is not framed, and at most 65,536 plus
+   8,192 stdout lines are sent as the daemon's own, the cap of the Unix
+   runner (`READ_AT_EXIT_MIN_BYTES`, shared with it in `runner_common.rs`,
+   plus what its reader holds); past it the rest of stdout is not framed,
+   and the counted stderr still is. A count waits for the lock only while
+   the reader thread finishes the look it is in; where `PeekNamedPipe`
+   fails, what is left in that pipe is not counted. It sends `exited`
+   without waiting for the reader threads, which end when their pipes close,
+   at their next send, or once the runner has dropped its counts.
 4. A part of a line that no newline ends is sent as `late`, as on Unix.
 
 Tests: `test_helper_daemon_*` in `helper/tests/test_helper_protocol.rs`
