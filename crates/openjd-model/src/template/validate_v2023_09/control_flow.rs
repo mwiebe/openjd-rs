@@ -30,9 +30,10 @@
 //!   list, distinct values in that list.
 //! - **`jobOutputDefinitions` structure.** 1 to 50 elements, or 200 with
 //!   `FEATURE_BUNDLE_1` (the job parameter limit,
-//!   [`EffectiveLimits::max_job_output_count`]), with unique names; no `collect`, `default`, `userInterface`, or `dataFlow`;
-//!   constraint properties valid for the type; a `unit` as for an output
-//!   variable. `LIST[LIST[INT]]` is allowed.
+//!   [`EffectiveLimits::max_job_output_count`]), with unique names; no
+//!   `collect`, `default`, `userInterface`, or `dataFlow`; constraint
+//!   properties valid for the type; a `unit` as for an output variable.
+//!   `LIST[LIST[INT]]` is allowed.
 //! - **Environment Templates.** `CONTROL_FLOW` applies to Job Templates only:
 //!   an Environment Template may not list it.
 //! - **Loops** (RFC 0013 §Validation items 1, 4, 5, 6, and 7's literal

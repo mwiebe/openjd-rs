@@ -142,7 +142,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 
 **Parameter definitions** (through `validate_parameter_definitions`):
 - Non-empty if present, at most `max_param_count` (`check_list_length`, which also checks
-  `jobOutputDefinitions` against the same limit; see [Pass 12](#pass-12-control_flow))
+  `jobOutputDefinitions` against the same limit; see [Pass 12](#pass-12-control_flow-gating-and-structure))
 - No duplicate names (case-sensitive)
 - Per definition, `validate_job_parameter_definition`, which an Environment Template with
   `ENV_PARAMS` shares (see [Environment template pipeline](#environment-template-pipeline)):
