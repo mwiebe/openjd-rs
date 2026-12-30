@@ -353,7 +353,9 @@ fn read_at_exit(
                     }
                 });
                 if stop {
-                    return;
+                    // No more of stdout is the daemon's own; its counted
+                    // stderr is still read, as late lines.
+                    remaining[i] = 0;
                 }
             }
         }

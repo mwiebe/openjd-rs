@@ -21,6 +21,7 @@
 //! same-user `run_subprocess` (`subprocess.rs`, through `#[path]`) read a
 //! daemon's output through it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -56,8 +57,12 @@ pub trait PipeEnd: Send + Sync + 'static {
 
 struct Shared<P> {
     pipe: P,
-    /// Bytes the thread has read from the pipe and not yet handed on.
-    pending: Mutex<usize>,
+    /// Bytes the thread has read from the pipe, in all. The thread holds
+    /// this lock across each read, and a count takes it.
+    read: Mutex<usize>,
+    /// Bytes the receiver has taken, in all. An atomic, so that taking
+    /// bytes never waits behind the thread's read.
+    handed: AtomicUsize,
 }
 
 /// A pipe read on a thread of its own (see the module docs). Clones share
@@ -86,7 +91,8 @@ impl<P: PipeEnd> CountedPipe<P> {
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             pipe,
-            pending: Mutex::new(0),
+            read: Mutex::new(0),
+            handed: AtomicUsize::new(0),
         });
         let thread_shared = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -119,8 +125,8 @@ impl<P: PipeEnd> CountedPipe<P> {
     /// [`CountedPipe::count_within`], which never waits behind a read.
     #[cfg(test)]
     pub fn count(&self) -> Option<usize> {
-        let pending = self.shared.lock_pending();
-        self.shared.count_locked(*pending)
+        let read = self.shared.lock_read();
+        self.shared.count_locked(*read)
     }
 
     /// [`CountedPipe::count`], waiting at most `wait` for the lock. The
@@ -132,8 +138,8 @@ impl<P: PipeEnd> CountedPipe<P> {
     pub fn count_within(&self, wait: Duration) -> Option<usize> {
         let until = std::time::Instant::now() + wait;
         loop {
-            match self.shared.pending.try_lock() {
-                Ok(pending) => return self.shared.count_locked(*pending),
+            match self.shared.read.try_lock() {
+                Ok(read) => return self.shared.count_locked(*read),
                 Err(std::sync::TryLockError::Poisoned(e)) => {
                     return self.shared.count_locked(*e.into_inner());
                 }
@@ -147,22 +153,25 @@ impl<P: PipeEnd> CountedPipe<P> {
         }
     }
 
-    /// The receiver has taken `n` bytes of what the thread handed on.
+    /// The receiver has taken `n` bytes of what the thread handed on. It
+    /// never waits, even while the thread is in a read.
     pub fn handed_on(&self, n: usize) {
-        let mut pending = self.shared.lock_pending();
-        *pending = pending.saturating_sub(n);
+        self.shared.handed.fetch_add(n, Ordering::SeqCst);
     }
 }
 
 impl<P: PipeEnd> Shared<P> {
-    fn lock_pending(&self) -> std::sync::MutexGuard<'_, usize> {
+    fn lock_read(&self) -> std::sync::MutexGuard<'_, usize> {
         // A poisoned lock holds a count that is still right: nothing panics
         // between reading the pipe and adding to it.
-        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+        self.read.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The count, given `pending` read under the lock the caller holds.
-    fn count_locked(&self, pending: usize) -> Option<usize> {
+    /// The count, given the bytes `read` in all, under the lock the caller
+    /// holds. A byte taken while this runs is no longer the receiver's to
+    /// take, so the count leaves it out either way.
+    fn count_locked(&self, read: usize) -> Option<usize> {
+        let pending = read.saturating_sub(self.handed.load(Ordering::SeqCst));
         match self.pipe.waiting() {
             Ok(Waiting::Bytes(n)) => Some(pending.saturating_add(n)),
             Ok(Waiting::Closed) => Some(pending),
@@ -175,7 +184,7 @@ impl<P: PipeEnd> Shared<P> {
     /// signal interrupted the read), `None` at the end of the pipe or on an
     /// error.
     fn read_some(&self, buf: &mut [u8]) -> Option<usize> {
-        let mut pending = self.lock_pending();
+        let mut read = self.lock_read();
         let waiting = match self.pipe.waiting() {
             Ok(Waiting::Bytes(n)) => n,
             Ok(Waiting::Closed) | Err(_) => return None,
@@ -187,7 +196,7 @@ impl<P: PipeEnd> Shared<P> {
         match self.pipe.read_waiting(&mut buf[..want]) {
             Ok(0) => None,
             Ok(n) => {
-                *pending = pending.saturating_add(n);
+                *read = read.saturating_add(n);
                 Some(n)
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Some(0),
@@ -470,6 +479,58 @@ mod tests {
         assert_eq!(counted.count_within(Duration::from_secs(5)), Some(5));
         drop(rx);
         drop(release_tx);
+    }
+
+    /// `count_within` waits for a lock held briefly, and reads a poisoned
+    /// lock's count, which is still right.
+    #[test]
+    fn count_within_waits_for_a_brief_lock_and_reads_a_poisoned_one() {
+        let (pipe, _rx, mut writer) = spawn_pipe();
+        writer.write_all(b"abc").unwrap();
+        let shared = Arc::clone(&pipe.shared);
+        let (held_tx, held_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _read = shared.read.lock().unwrap();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        });
+        held_rx.recv().unwrap();
+        assert_eq!(pipe.count_within(Duration::from_secs(5)), Some(3));
+        holder.join().unwrap();
+
+        let shared = Arc::clone(&pipe.shared);
+        let poisoner = std::thread::spawn(move || {
+            let _read = shared.read.lock().unwrap();
+            panic!("poison the count's lock");
+        });
+        assert!(poisoner.join().is_err());
+        assert!(pipe.shared.read.is_poisoned());
+        assert_eq!(pipe.count_within(Duration::from_millis(50)), Some(3));
+        assert_eq!(pipe.count(), Some(3));
+    }
+
+    /// Taking bytes never waits behind the thread's read: `handed_on`
+    /// returns while the thread is stuck in a read.
+    #[test]
+    fn handed_on_does_not_wait_for_a_read() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let pipe = BlockingRead {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(release_rx),
+            taken: std::sync::atomic::AtomicBool::new(false),
+        };
+        let (tx, _rx) = mpsc::channel();
+        let counted = CountedPipe::spawn(pipe, move |chunk| tx.send(chunk).is_ok()).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let taking = {
+            let counted = counted.clone();
+            std::thread::spawn(move || counted.handed_on(1))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(taking.is_finished(), "handed_on waited for the read");
+        release_tx.send(()).unwrap();
+        taking.join().unwrap();
     }
 
     /// A sink whose receiver has gone ends the thread at its next chunk.

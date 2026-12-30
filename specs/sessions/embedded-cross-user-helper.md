@@ -290,7 +290,8 @@ loop (at most 50 ms apart while the parent reads the helper's output promptly):
    reach it through the reader threads, for at most 5 s
    (`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`). A byte past a count is not framed,
    and at most 65,536 plus 8,192 stdout lines are sent as the daemon's own,
-   the cap of the Unix runner (the minimum plus what its reader holds). A
+   the cap of the Unix runner (the minimum plus what its reader holds); past
+   it the rest of stdout is not read, and the counted stderr still is. A
    count waits at most 100 ms for the reader thread's lock; where it cannot
    be had, or `PeekNamedPipe` fails, it reads the first 65,536 bytes
    (`READ_AT_EXIT_MIN_BYTES`, shared with the Unix runner in

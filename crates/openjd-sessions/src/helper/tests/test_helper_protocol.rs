@@ -714,7 +714,7 @@ fn test_helper_daemon_ends_at_its_exit_on_windows() {
         "cmd",
         &[
             "/C",
-            "(start /b ping -n 7 127.0.0.1 >nul)&(echo before)&(echo noted 1>&2)&exit 3",
+            "(start /b ping -n 7 127.0.0.1 >nul)&(echo before)&(echo noted)1>&2&exit 3",
         ],
         true,
         None,
@@ -741,7 +741,7 @@ fn test_helper_command_without_daemon_keeps_its_drain_on_windows() {
         "cmd",
         &[
             "/C",
-            "(start /b ping -n 7 127.0.0.1 >nul)&(echo noted 1>&2)&exit 0",
+            "(start /b ping -n 7 127.0.0.1 >nul)&(echo noted)1>&2&exit 0",
         ],
         false,
         None,

@@ -629,7 +629,9 @@ takes at least its newline:
   may wait, for at most `STDOUT_GRACE_TIME` (5 s) in all. When nothing is waiting the thread
   sleeps, 1 ms at first and doubling to at most 16 ms (`MAX_IDLE`). A count waits at most
   100 ms for the thread's lock (`count_within`), which the thread holds across one read.
-  Past the minimum, an end (`ExitRead::ended`) that comes while a read waits stops it. Every
+  Such a read stops at the minimum inside a line and reads the line on from there, so past
+  the minimum an end (`ExitRead::ended`) that comes while a read waits stops it. Taking
+  bytes (`handed_on`) never waits for the thread's lock. Every
   other action's pipe is read through tokio's blocking pool;
 - where the pipe's bytes cannot be counted (a failed `FIONREAD` or `PeekNamedPipe`, a count
   whose lock is not free within 100 ms, or a Windows pipe that `CreatePipe` could not make),
