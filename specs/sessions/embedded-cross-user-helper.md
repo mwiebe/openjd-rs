@@ -273,9 +273,9 @@ with the drain after the exit every other command gets:
 
 The Windows runner, `runner_win::run_command`, also ends a daemon's run at
 its process's exit, which it learns of with `try_wait` on each pass of its
-loop (at most 50 ms apart):
+loop (at most 50 ms apart while the parent reads the helper's output promptly):
 
-1. The daemon's stdout is read through a `CountedPipe`
+1. The daemon's stdout, and its stderr, are each read through a `CountedPipe`
    (`helper/src/counted_pipe.rs`, shared with the session's same-user
    Windows path): a thread that reads only the bytes `PeekNamedPipe` reports
    waiting, under the lock its count takes, so a count is exactly the bytes
@@ -286,19 +286,22 @@ loop (at most 50 ms apart):
    (Template Schemas §4.6 items 4 and 7): each of its lines is sent as
    `{"late": ...}`.
 3. At the exit it kills what is left of the process tree, then reads the
-   bytes the count gives (`read_at_exit`), waiting for them, since they reach
-   it through the reader thread, for at most 5 s
-   (`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`). A byte past the count is not framed.
-   Where `PeekNamedPipe` fails it reads the first 65,536 bytes
+   bytes the two counts give (`read_at_exit`), waiting for them, since they
+   reach it through the reader threads, for at most 5 s
+   (`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`). A byte past a count is not framed,
+   and at most 65,536 plus 8,192 stdout lines are sent as the daemon's own,
+   the cap of the Unix runner (the minimum plus what its reader holds). A
+   count waits at most 100 ms for the reader thread's lock; where it cannot
+   be had, or `PeekNamedPipe` fails, it reads the first 65,536 bytes
    (`READ_AT_EXIT_MIN_BYTES`, shared with the Unix runner in
    `runner_common.rs`) that come without a 50 ms pause. It sends `exited`
-   without waiting for the reader threads.
+   without waiting for the reader threads, which end when their pipes close
+   or at their next send.
 4. A part of a line that no newline ends is sent as `late`, as on Unix.
 
 Tests: `test_helper_daemon_*` in `helper/tests/test_helper_protocol.rs`
-(Unix), and the `counted_pipe` unit tests, which run on every platform. The
-Windows runner's daemon path has no test of its own: it needs a Windows
-host, and is checked there only by CI's build and clippy.
+(the `_on_windows` ones on Windows, the others on Unix), and the
+`counted_pipe` unit tests, which run on every platform.
 
 ## Helper Implementation
 
@@ -472,9 +475,12 @@ thread frames them into lines, so a trailing newline-less line can be flushed wh
 action ends while a descendant still holds a pipe open. Its loop uses short receive
 and sleep intervals while it checks output and command exit, services `cancel_rx` on
 every iteration, and ends the action by the rules below. Rules 1 to 4 are also the Unix
-runner's.
+runner's. A daemon's command (`"daemon": true`) instead ends at the first `try_wait` that
+reports its exit, by the daemon rules in "Wire Protocol": the loop returns there, with no
+drain deadline, and no escalation moves to a detached thread, since its process tree is
+killed first.
 
-1. The loop's one `break` is taken after `child.try_wait()` has reported the direct
+1. Except for a daemon's command, the loop's one `break` is taken after `child.try_wait()` has reported the direct
    command's exit, so the action ends with the command's exit code.
 2. Both pipes reach EOF while the command is still running: the loop has nothing left
    to read and keeps polling the command and `cancel_rx`. EOF alone neither ends the

@@ -228,12 +228,14 @@ async fn read_line_capped_upto<R: tokio::io::AsyncBufRead + Unpin>(
 ///   it reads the bytes the reader holds and those counted, no more. Without
 ///   `wait_until` (POSIX) each read must complete at once; with it (Windows,
 ///   where the counted bytes reach the reader through a thread) each read
-///   may wait until `wait_until`, and the read stops there. A line those bytes end inside is
+///   may wait until `wait_until`, and the read stops there, or, past the
+///   minimum, once `end` says so. A line those bytes end inside is
 ///   left in `line`, unfinished, for [`drain_after_exit`], so it is never
 ///   filtered as two lines (a value to redact split in two would leak its
 ///   second part).
-/// - Without a count (`None`: a failed `FIONREAD` or `PeekNamedPipe`, or a
-///   Windows pipe that could not be merged), what can be read
+/// - Without a count (`None`: a failed `FIONREAD` or `PeekNamedPipe`, a
+///   Windows count whose lock was not free in time, or a Windows pipe that
+///   `CreatePipe` could not make), what can be read
 ///   at once is what comes without a pause: each line is waited for at most
 ///   [`EXIT_DRAIN_IDLE`], and the whole read for at most
 ///   [`STDOUT_GRACE_TIME`], the bounds a Service's `onRun` uses after its
@@ -275,7 +277,23 @@ async fn read_at_exit<R: tokio::io::AsyncRead + Unpin>(
                 let read = tokio::task::unconstrained(read_line_capped_upto(reader, line, budget));
                 let result = match wait_until {
                     None => futures_util::FutureExt::now_or_never(read),
-                    Some(deadline) => tokio::time::timeout_at(deadline, read).await.ok(),
+                    Some(deadline) => {
+                        // Past the minimum, an end that comes during the
+                        // wait stops it, as it stops the read between lines.
+                        let past_minimum = read_bytes >= minimum;
+                        let ended = async {
+                            loop {
+                                if past_minimum && end.is_some_and(ExitRead::ended) {
+                                    return;
+                                }
+                                tokio::time::sleep(EXIT_READ_END_RECHECK).await;
+                            }
+                        };
+                        tokio::select! {
+                            read = tokio::time::timeout_at(deadline, read) => read.ok(),
+                            () = ended => None,
+                        }
+                    }
                 };
                 match result {
                     Some(Ok(ReadUpTo::Eof | ReadUpTo::Tail(_))) | Some(Err(_)) => return true,
@@ -388,6 +406,16 @@ impl<P: crate::counted_pipe::PipeEnd> tokio::io::AsyncRead for CountedPipeReader
         Poll::Ready(Ok(()))
     }
 }
+
+/// The longest a daemon's exit read on Windows waits for its pipe's count
+/// ([`CountedPipe::count_within`](crate::counted_pipe::CountedPipe::count_within)):
+/// past it the read goes on uncounted.
+#[cfg(windows)]
+const COUNT_LOCK_WAIT: Duration = Duration::from_millis(100);
+
+/// How often a counted exit read that waits ([`read_at_exit`] with
+/// `wait_until`) looks whether its end has come.
+const EXIT_READ_END_RECHECK: Duration = Duration::from_millis(10);
 
 /// Truncate a line to at most `LOG_LINE_MAX_LENGTH` bytes on a valid UTF-8 char boundary.
 pub(crate) fn truncate_line(line: &str) -> &str {
@@ -1857,7 +1885,7 @@ pub async fn run_subprocess(
                                 // for as long as an uncounted read may take.
                                 #[cfg(windows)]
                                 let (in_pipe, wait_until) = {
-                                    let n = exit_count.as_ref().and_then(|c| c.count());
+                                    let n = exit_count.as_ref().and_then(|c| c.count_within(COUNT_LOCK_WAIT));
                                     (n, n.map(|_| tokio::time::Instant::now() + STDOUT_GRACE_TIME))
                                 };
                                 #[cfg(not(any(unix, windows)))]
@@ -2418,6 +2446,51 @@ mod tests {
         assert!(!line.is_started());
         // "e\n" is left for the drain.
         assert_eq!(counted.count().unwrap() + reader.buffer().len(), 2);
+    }
+
+    /// Past the minimum, an end that comes while a counted read waits stops
+    /// the wait: with the minimum and 7 more bytes counted, 100 more that
+    /// never come, and `due` 200 ms in, the read returns at `due`, not at
+    /// `wait_until` 30 s in.
+    #[tokio::test(start_paused = true)]
+    async fn a_counted_exit_read_that_waits_stops_when_its_end_comes() {
+        use std::io::Write;
+        let (pipe_reader, mut writer) = crate::counted_pipe::test_pipe();
+        let (reader, counted) = CountedPipeReader::spawn(pipe_reader).unwrap();
+        let mut reader = BufReader::new(reader);
+        let input = b"x\n".repeat(READ_AT_EXIT_MIN_BYTES / 2 + 3);
+        let writing = std::thread::spawn(move || {
+            writer.write_all(&input).unwrap();
+            writer
+        });
+        let started = tokio::time::Instant::now();
+        // Wait for the writer in real time: paused tokio time does not move.
+        let writer = writing.join().unwrap();
+        let in_pipe = counted.count().unwrap() + 100;
+        let end = ExitRead::default();
+        end.due
+            .set(started + std::time::Duration::from_millis(200))
+            .unwrap();
+        let mut line = BoundedLine::default();
+        let mut lines = 0;
+        let wait_until = started + std::time::Duration::from_secs(30);
+        let closed = read_at_exit(
+            &mut reader,
+            &mut line,
+            Some(in_pipe),
+            Some(wait_until),
+            Some(&end),
+            &mut |l| {
+                taken(l);
+                lines += 1;
+            },
+        )
+        .await;
+        assert!(!closed);
+        assert!(lines >= READ_AT_EXIT_MIN_BYTES / 2, "{lines}");
+        let took = tokio::time::Instant::now() - started;
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        drop(writer);
     }
 
     /// When the counted bytes do not arrive by `wait_until`, the read stops
@@ -3338,7 +3411,6 @@ mod tests {
         })
     }
 
-    #[cfg(unix)]
     fn run_with_config(config: SubprocessConfig) -> (SubprocessResult, Vec<ActionMessage>) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4488,6 +4560,50 @@ mod tests {
                 "{collected:?} {over:?}"
             );
         }
+    }
+
+    /// On Windows a daemon's run ends at its process's exit, though a child
+    /// in its tree holds the merged pipe open: the tree is ended and the
+    /// lines its counted exit read takes are its output, well before the
+    /// 5 s drain every other action gets.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_daemon_ends_at_its_exit_with_its_counted_output() {
+        let exit_read = std::sync::Arc::new(ExitRead::default());
+        let started = std::time::Instant::now();
+        let r = run_with_config(SubprocessConfig {
+            args: vec![
+                "cmd".into(),
+                "/C".into(),
+                "(start /b ping -n 7 127.0.0.1 >nul)&(echo first)&(echo second)&exit 3".into(),
+            ],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: None,
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: true,
+            write_cancel_info: false,
+            pid_slot: None,
+            timeout_disarm: None,
+            end_at_exit: false,
+            daemon_process: true,
+            after_exit_drain: None,
+            exit_read: Some(exit_read.clone()),
+        })
+        .0;
+        assert_eq!(r.exit_code, Some(3));
+        assert_eq!(
+            r.stdout.lines().map(str::trim_end).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(exit_read.collected_at.get().is_some() && exit_read.over_at.get().is_some());
     }
 
     /// A daemon that closed its output before its exit reads nothing at the

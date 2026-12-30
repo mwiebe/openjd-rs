@@ -644,9 +644,9 @@ pub(crate) async fn run_via_helper(
         "env": env,
         "cwd": config.working_dir,
     });
-    // A daemon's action (RFC 0014): on Unix the helper ends its run at its
+    // A daemon's action (RFC 0014): the helper ends its run at its
     // process's exit and reads what is left as Template Schemas §4.6 item 4
-    // says (helper/src/runner.rs `run_command`). Sent only for a daemon, so
+    // says (helper/src/runner.rs and runner_win.rs `run_command`). Sent only for a daemon, so
     // every other action's command is unchanged.
     // A daemon's `onDaemonHealthCheck` also sets `end_at_exit`, which ends
     // its invocation as a Service's `onHealthCheck` ends, with the second

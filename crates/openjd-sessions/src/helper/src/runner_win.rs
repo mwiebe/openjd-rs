@@ -42,10 +42,10 @@ const OUT_QUEUE_CHUNKS: usize = 256;
 ///
 /// A `daemon` command (RFC 0014) ends at its process's exit, as on Unix
 /// (`runner::run_command`) and in the session's same-user `run_subprocess`:
-/// its stdout is read through a [`CountedPipe`], and at the exit the runner
-/// ends what is left of its process tree, reads the bytes the count gives
-/// ([`read_at_exit`]), and returns the exit code, whatever still holds the
-/// output. Its stderr, a pipe of its own here, carries no message (Template
+/// its stdout and stderr are read through a [`CountedPipe`] each, and at the
+/// exit the runner ends what is left of its process tree, reads the bytes
+/// the counts give ([`read_at_exit`]), and returns the exit code, whatever
+/// still holds the output. Its stderr, a pipe of its own here, carries no message (Template
 /// Schemas §4.6 items 4 and 7), so each of its lines is sent as
 /// [`Response::Late`], as is a part of a stdout line that no newline ends at
 /// the end of the output or at the exit.
@@ -134,15 +134,36 @@ pub fn run_command(
     let daemon = stdout_count.is_some();
 
     let tx2 = out_tx.clone();
-    let stderr_thread =
-        std::thread::spawn(move || forward_child_output(child_stderr, Stream::Stderr, tx2));
+    // A daemon's stderr is counted too, so its exit read takes what that
+    // pipe held as well (as late lines).
+    let (stderr_thread, daemon_counts) = if let Some(stdout_count) = &stdout_count {
+        let file = std::fs::File::from(std::os::windows::io::OwnedHandle::from(child_stderr));
+        match CountedPipe::spawn(file, move |chunk| tx2.send((Stream::Stderr, chunk)).is_ok()) {
+            Ok(counted) => (None, Some((stdout_count.clone(), counted))),
+            Err(e) => {
+                kill_process_tree(child_pid, process_creation_time(child_pid));
+                let _ = child.wait();
+                return Err(format!("could not start the daemon's output reader: {e}"));
+            }
+        }
+    } else {
+        (
+            Some(std::thread::spawn(move || {
+                forward_child_output(child_stderr, Stream::Stderr, tx2)
+            })),
+            None,
+        )
+    };
 
     drop(out_tx);
 
     let mut framers = [LineFramer::new(), LineFramer::new()];
     let emit_chunk = |framers: &mut [LineFramer; 2], stream: Stream, chunk: &[u8]| {
-        if let (Stream::Stdout, Some(counted)) = (stream, &stdout_count) {
-            counted.handed_on(chunk.len());
+        if let Some((stdout, stderr)) = &daemon_counts {
+            match stream {
+                Stream::Stdout => stdout.handed_on(chunk.len()),
+                Stream::Stderr => stderr.handed_on(chunk.len()),
+            }
         }
         // A daemon's stderr carries no message.
         let late = daemon && matches!(stream, Stream::Stderr);
@@ -189,11 +210,11 @@ pub fn run_command(
         if command_exit_status.is_none() {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    if let Some(counted) = &stdout_count {
+                    if let Some((stdout, stderr)) = &daemon_counts {
                         // Template Schemas §4.6 item 4 case 5: what is left
                         // of the daemon's tree is ended before the read.
                         kill_process_tree(child_pid, root_identity);
-                        read_at_exit(&out_rx, counted, &mut framers);
+                        read_at_exit(&out_rx, [stdout, stderr], &mut framers);
                         finish_framers(&mut framers);
                         // The reader threads are left: they end when the
                         // pipes close or at their next send.
@@ -250,10 +271,9 @@ pub fn run_command(
     let exit_code = status.code().unwrap_or(-1);
 
     if readers_finished {
-        if let Some(thread) = stdout_thread {
+        for thread in [stdout_thread, stderr_thread].into_iter().flatten() {
             let _ = thread.join();
         }
-        let _ = stderr_thread.join();
     }
 
     Ok(exit_code)
@@ -276,52 +296,73 @@ fn send_line(line: &str, late: bool) {
     }
 }
 
+/// The longest a daemon's exit read waits for a pipe's count
+/// ([`CountedPipe::count_within`]): past it that pipe is read uncounted.
+const COUNT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// A daemon's exit read (Template Schemas §4.6 item 4 case 2), once what is
-/// left of its process tree is ended: the bytes `counted` gives (those
-/// queued from its stdout and not yet framed, and those waiting in the
-/// pipe), or, when the pipe cannot be asked, the first
-/// [`READ_AT_EXIT_MIN_BYTES`] that come without a pause of
-/// [`EXIT_READ_PAUSE`], go through the stdout framer, which sends each line
-/// their newlines end as the daemon's own output. A part after the last
-/// newline stays in the framer for the caller, and a byte past the count
-/// is not framed. Stderr chunks that come meanwhile are framed as late
-/// lines. The read waits for the counted bytes, which reach it through the
-/// reader thread, for at most [`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`].
+/// left of its process tree is ended. For each of stdout and stderr it
+/// takes the bytes `counted` gives (those queued and not yet framed, and
+/// those waiting in the pipe) or, when the pipe cannot be counted, the
+/// first [`READ_AT_EXIT_MIN_BYTES`] that come without a pause of
+/// [`EXIT_READ_PAUSE`]. Each stdout line their newlines end is sent as the
+/// daemon's own output, at most [`READ_AT_EXIT_MIN_BYTES`] plus one queued
+/// chunk's worth of lines, the cap the Unix runner and the session apply
+/// (bytes held plus the minimum); each stderr line is sent as late. A part
+/// after the last newline stays in its framer for the caller, and a byte
+/// past a count is not framed. The counted bytes reach it through the
+/// reader threads, so it waits for them for at most
+/// [`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`].
 fn read_at_exit(
     out_rx: &mpsc::Receiver<(Stream, Vec<u8>)>,
-    counted: &CountedPipe<std::fs::File>,
+    counted: [&CountedPipe<std::fs::File>; 2],
     framers: &mut [LineFramer; 2],
 ) {
-    let count = counted.count();
-    let mut remaining = count.unwrap_or(READ_AT_EXIT_MIN_BYTES);
+    let counts = counted.map(|c| c.count_within(COUNT_LOCK_WAIT));
+    let mut remaining = counts.map(|c| c.unwrap_or(READ_AT_EXIT_MIN_BYTES));
+    let uncounted = counts.iter().any(Option::is_none);
+    let mut lines = READ_AT_EXIT_MIN_BYTES.saturating_add(READ_AT_EXIT_HELD_BYTES);
     let until = std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
-    while remaining > 0 {
+    while remaining.iter().any(|&r| r > 0) {
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             return;
         }
-        let wait = if count.is_some() {
-            left
-        } else {
+        let wait = if uncounted {
             left.min(EXIT_READ_PAUSE)
+        } else {
+            left
         };
         let Ok((stream, chunk)) = out_rx.recv_timeout(wait) else {
             return;
         };
+        let i = stream as usize;
+        counted[i].handed_on(chunk.len());
+        let take = chunk.len().min(remaining[i]);
+        remaining[i] -= take;
         match stream {
-            Stream::Stderr => {
-                framers[Stream::Stderr as usize].push(&chunk, &mut |line| send_line(&line, true))
-            }
+            Stream::Stderr => framers[i].push(&chunk[..take], &mut |line| send_line(&line, true)),
             Stream::Stdout => {
-                counted.handed_on(chunk.len());
-                let take = chunk.len().min(remaining);
-                framers[Stream::Stdout as usize]
-                    .push(&chunk[..take], &mut |line| send_line(&line, false));
-                remaining -= take;
+                let mut stop = false;
+                framers[i].push(&chunk[..take], &mut |line| {
+                    if lines > 0 {
+                        lines -= 1;
+                        send_line(&line, false);
+                    } else {
+                        stop = true;
+                    }
+                });
+                if stop {
+                    return;
+                }
             }
         }
     }
 }
+
+/// The bytes the Unix runner's reader can hold besides the pipe's, which
+/// its exit read's line cap adds to the minimum: one 8 KiB read.
+const READ_AT_EXIT_HELD_BYTES: usize = 8 * 1024;
 
 /// Which child pipe a chunk came from; indexes the runner's per-stream framers.
 #[derive(Clone, Copy)]

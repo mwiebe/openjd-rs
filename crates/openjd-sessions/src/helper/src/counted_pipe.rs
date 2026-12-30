@@ -115,13 +115,35 @@ impl<P: PipeEnd> CountedPipe<P> {
 
     /// The bytes of the pipe's output the receiver has not yet taken: those
     /// the thread has read and not handed on, and those waiting in the pipe.
-    /// `None` when the pipe cannot be asked.
+    /// `None` when the pipe cannot be asked. Callers outside the tests use
+    /// [`CountedPipe::count_within`], which never waits behind a read.
+    #[cfg(test)]
     pub fn count(&self) -> Option<usize> {
         let pending = self.shared.lock_pending();
-        match self.shared.pipe.waiting() {
-            Ok(Waiting::Bytes(n)) => Some(pending.saturating_add(n)),
-            Ok(Waiting::Closed) => Some(*pending),
-            Err(_) => None,
+        self.shared.count_locked(*pending)
+    }
+
+    /// [`CountedPipe::count`], waiting at most `wait` for the lock. The
+    /// thread holds the lock across one read of bytes the pipe reported
+    /// waiting, which returns at once unless those bytes went away in
+    /// between (on Windows, the data of a writer's pending write when the
+    /// writer is ended), and then the read waits for new output. `None`
+    /// when the lock is not free by then, as when the pipe cannot be asked.
+    pub fn count_within(&self, wait: Duration) -> Option<usize> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            match self.shared.pending.try_lock() {
+                Ok(pending) => return self.shared.count_locked(*pending),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    return self.shared.count_locked(*e.into_inner());
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= until {
+                        return None;
+                    }
+                    std::thread::sleep(MIN_IDLE);
+                }
+            }
         }
     }
 
@@ -137,6 +159,15 @@ impl<P: PipeEnd> Shared<P> {
         // A poisoned lock holds a count that is still right: nothing panics
         // between reading the pipe and adding to it.
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The count, given `pending` read under the lock the caller holds.
+    fn count_locked(&self, pending: usize) -> Option<usize> {
+        match self.pipe.waiting() {
+            Ok(Waiting::Bytes(n)) => Some(pending.saturating_add(n)),
+            Ok(Waiting::Closed) => Some(pending),
+            Err(_) => None,
+        }
     }
 
     /// One look at the pipe and, when bytes are waiting, one read of them,
@@ -378,6 +409,67 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    /// A pipe that reports 5 bytes waiting, and whose read takes them out of
+    /// the pipe when it starts, as a Windows `ReadFile` in progress does,
+    /// then blocks until released.
+    struct BlockingRead {
+        started: Mutex<Option<mpsc::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+        taken: std::sync::atomic::AtomicBool,
+    }
+
+    impl PipeEnd for BlockingRead {
+        fn waiting(&self) -> std::io::Result<Waiting> {
+            if self.taken.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(Waiting::Bytes(0))
+            } else {
+                Ok(Waiting::Bytes(5))
+            }
+        }
+        fn read_waiting(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.taken.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(started) = self.started.lock().unwrap().take() {
+                started.send(()).unwrap();
+            }
+            let _ = self.release.lock().unwrap().recv();
+            buf[..5].copy_from_slice(b"12345");
+            Ok(5)
+        }
+    }
+
+    /// A count made while the thread is in a read waits for it and counts
+    /// its bytes, which are then in neither the pipe nor the queue;
+    /// `count_within` gives up when the read takes too long.
+    #[test]
+    fn a_count_during_a_read_waits_for_it_and_includes_it() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let pipe = BlockingRead {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(release_rx),
+            taken: std::sync::atomic::AtomicBool::new(false),
+        };
+        let (tx, rx) = mpsc::channel();
+        let counted = CountedPipe::spawn(pipe, move |chunk| tx.send(chunk).is_ok()).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(counted.count_within(Duration::from_millis(50)), None);
+        let counting = {
+            let counted = counted.clone();
+            std::thread::spawn(move || counted.count())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !counting.is_finished(),
+            "the count did not wait for the read"
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(counting.join().unwrap(), Some(5));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"12345");
+        assert_eq!(counted.count_within(Duration::from_secs(5)), Some(5));
+        drop(rx);
+        drop(release_tx);
     }
 
     /// A sink whose receiver has gone ends the thread at its next chunk.
