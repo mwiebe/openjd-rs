@@ -4,6 +4,11 @@
 
 // The line both the framer and openjd-sessions' same-user reader keep.
 mod bounded_line;
+// The pipe reader that counts what a daemon's output pipe still holds, shared
+// with openjd-sessions' subprocess.rs. Under `test` it also compiles on Unix
+// for its unit tests.
+#[cfg(any(windows, test))]
+mod counted_pipe;
 // Cross-platform: both runners frame child output through it.
 mod framer;
 #[cfg(windows)]

@@ -295,10 +295,9 @@ sometimes earlier (an exit just after the Session began to exit the Environment 
 failure, and one just after the readiness deadline may be a re-entry). On the cross-user path,
 which records no process id, and where the kernel cannot be asked, the reader's end is the
 exit, and two events closer together than the runtime's latency are taken in the order the
-owner sees them. On POSIX the cross-user helper ends the reader at the daemon's process's
-exit, not at the end of its output ([embedded-cross-user-helper.md](embedded-cross-user-helper.md)
-"Wire Protocol", `"daemon": true`); on Windows the helper ends it as it ends every command,
-at the process's exit after a drain of at most 5 s. Template Schemas §4.6 items 2, 3, 5, 6 and 11 state this rule.
+owner sees them. The cross-user helper ends the reader at the daemon's process's exit, not at
+the end of its output ([embedded-cross-user-helper.md](embedded-cross-user-helper.md)
+"Wire Protocol", `"daemon": true`). Template Schemas §4.6 items 2, 3, 5, 6 and 11 state this rule.
 
 Every published change bumps the Session's `daemon_changes` counter, which the Session waits
 on.
@@ -417,9 +416,9 @@ cross-user test user on the development host). On POSIX the helper runs a daemon
 with `"daemon": true`: it ends the run at the process's exit, ends the process group before
 it reads what is left, and keeps reading cancel commands once the output has closed, so a
 daemon that redirects its output stays cancelable (tested against the helper run as the
-current user, `test_helper_daemon_*`). The Windows helper ignores the flag: there a
-daemon's run ends as every command's does, at its process's exit after a drain of at most 5 s,
-and its process tree is not ended.
+current user, `test_helper_daemon_*`). The Windows helper does the same with its process
+tree, counting the bytes waiting with `PeekNamedPipe`, and sends each line of the daemon's
+separate stderr pipe as a `late` line; that path is not tested on a Windows host.
 
 ## Ports and `HostPorts`
 

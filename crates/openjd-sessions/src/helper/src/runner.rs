@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 use super::protocol::{constant_time_eq, send, Command as HelperCommand, Response, RunCommand};
-use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
+use super::runner_common::{OUTPUT_DRAIN_AFTER_COMMAND_EXIT, READ_AT_EXIT_MIN_BYTES};
 use crate::framer::{fit_out_payload, LineFramer};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{killpg, Signal};
@@ -378,13 +378,6 @@ fn spawn_detached_escalation(child_pid: Pid, deadline: std::time::Instant) {
         let _ = killpg(child_pid, Signal::SIGKILL);
     });
 }
-
-/// The least a daemon's exit read takes of what the pipe gives at once
-/// (Template Schemas §4.6 item 4 case 2), and, with the bytes the reader
-/// holds, its line cap: a line takes at least its newline, so that many
-/// lines cover them. The session's same-user read applies the same rule
-/// (`subprocess::read_at_exit`).
-const READ_AT_EXIT_MIN_BYTES: usize = 65_536;
 
 /// A daemon's exit read (Template Schemas §4.6 item 4 case 2), once what is
 /// left of its process group is ended: the bytes the reader holds and those

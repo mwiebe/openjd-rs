@@ -245,7 +245,7 @@ send a command, read responses until `exited` or `error`, then send the next.
 `"daemon": true` (omitted, it is `false`) marks a daemon's action (RFC 0014;
 the session sends it for a daemon's `onDaemonRun`:
 `SubprocessConfig::daemon_process` set and `end_at_exit` not; an
-`onDaemonHealthCheck` ends as a Service's `onHealthCheck` does). The Unix
+`onDaemonHealthCheck` ends as a Service's `onHealthCheck` does). Each
 runner then ends the run at the process's exit, as the session's same-user
 loop does ([subprocess.md](subprocess.md) "Daemon processes"), rather than
 with the drain after the exit every other command gets:
@@ -271,10 +271,34 @@ with the drain after the exit every other command gets:
    §4.6 item 4 case 2 says a daemon's line ends at its newline. The session
    logs and redacts a `late` line and honors no message in it.
 
-The Windows runner ignores `daemon`: a daemon's run there ends as every
-command's does, at the process's exit after a drain of at most 5 s, and its
-process tree is not ended. Tests: `test_helper_daemon_*` in
-`helper/tests/test_helper_protocol.rs`.
+The Windows runner, `runner_win::run_command`, also ends a daemon's run at
+its process's exit, which it learns of with `try_wait` on each pass of its
+loop (at most 50 ms apart):
+
+1. The daemon's stdout is read through a `CountedPipe`
+   (`helper/src/counted_pipe.rs`, shared with the session's same-user
+   Windows path): a thread that reads only the bytes `PeekNamedPipe` reports
+   waiting, under the lock its count takes, so a count is exactly the bytes
+   queued and not yet framed plus those still in the pipe. When nothing is
+   waiting it sleeps, 1 ms at first and doubling to at most 16 ms
+   (`MAX_IDLE`), so output reaches the runner at most that much later.
+2. Its stderr, a pipe of its own on this runner, carries no message
+   (Template Schemas §4.6 items 4 and 7): each of its lines is sent as
+   `{"late": ...}`.
+3. At the exit it kills what is left of the process tree, then reads the
+   bytes the count gives (`read_at_exit`), waiting for them, since they reach
+   it through the reader thread, for at most 5 s
+   (`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`). A byte past the count is not framed.
+   Where `PeekNamedPipe` fails it reads the first 65,536 bytes
+   (`READ_AT_EXIT_MIN_BYTES`, shared with the Unix runner in
+   `runner_common.rs`) that come without a 50 ms pause. It sends `exited`
+   without waiting for the reader threads.
+4. A part of a line that no newline ends is sent as `late`, as on Unix.
+
+Tests: `test_helper_daemon_*` in `helper/tests/test_helper_protocol.rs`
+(Unix), and the `counted_pipe` unit tests, which run on every platform. The
+Windows runner's daemon path has no test of its own: it needs a Windows
+host, and is checked there only by CI's build and clippy.
 
 ## Helper Implementation
 

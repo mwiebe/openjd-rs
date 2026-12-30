@@ -17,7 +17,8 @@
 
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
-use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
+use super::runner_common::{OUTPUT_DRAIN_AFTER_COMMAND_EXIT, READ_AT_EXIT_MIN_BYTES};
+use crate::counted_pipe::CountedPipe;
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -38,6 +39,16 @@ const OUT_QUEUE_CHUNKS: usize = 256;
 /// - Background threads read child stdout + stderr and send raw chunks via channel
 /// - Main thread frames the chunks into lines and sends them as `Out` responses
 /// - Cancel signals arrive via `cancel_rx` from the stdin reader in main.rs
+///
+/// A `daemon` command (RFC 0014) ends at its process's exit, as on Unix
+/// (`runner::run_command`) and in the session's same-user `run_subprocess`:
+/// its stdout is read through a [`CountedPipe`], and at the exit the runner
+/// ends what is left of its process tree, reads the bytes the count gives
+/// ([`read_at_exit`]), and returns the exit code, whatever still holds the
+/// output. Its stderr, a pipe of its own here, carries no message (Template
+/// Schemas §4.6 items 4 and 7), so each of its lines is sent as
+/// [`Response::Late`], as is a part of a stdout line that no newline ends at
+/// the end of the output or at the exit.
 ///
 /// If `job` is `Some`, the spawned workload is explicitly assigned to it.
 /// In practice the workload would already inherit the helper's job, but
@@ -98,8 +109,29 @@ pub fn run_command(
     let (out_tx, out_rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
 
     let tx1 = out_tx.clone();
-    let stdout_thread =
-        std::thread::spawn(move || forward_child_output(child_stdout, Stream::Stdout, tx1));
+    // A daemon's stdout goes through a CountedPipe, so its exit read can
+    // count what the pipe and the queue still hold.
+    let (stdout_thread, stdout_count) = if cmd.daemon {
+        let file = std::fs::File::from(std::os::windows::io::OwnedHandle::from(child_stdout));
+        match CountedPipe::spawn(file, move |chunk| tx1.send((Stream::Stdout, chunk)).is_ok()) {
+            Ok(counted) => (None, Some(counted)),
+            Err(e) => {
+                // Without the count the exit could not be read as item 4
+                // says: end the command rather than run it another way.
+                kill_process_tree(child_pid, process_creation_time(child_pid));
+                let _ = child.wait();
+                return Err(format!("could not start the daemon's output reader: {e}"));
+            }
+        }
+    } else {
+        (
+            Some(std::thread::spawn(move || {
+                forward_child_output(child_stdout, Stream::Stdout, tx1)
+            })),
+            None,
+        )
+    };
+    let daemon = stdout_count.is_some();
 
     let tx2 = out_tx.clone();
     let stderr_thread =
@@ -109,19 +141,17 @@ pub fn run_command(
 
     let mut framers = [LineFramer::new(), LineFramer::new()];
     let emit_chunk = |framers: &mut [LineFramer; 2], stream: Stream, chunk: &[u8]| {
-        framers[stream as usize].push(chunk, &mut |line| {
-            send(&Response::Out {
-                out: to_payload(&line),
-            })
-        });
+        if let (Stream::Stdout, Some(counted)) = (stream, &stdout_count) {
+            counted.handed_on(chunk.len());
+        }
+        // A daemon's stderr carries no message.
+        let late = daemon && matches!(stream, Stream::Stderr);
+        framers[stream as usize].push(chunk, &mut |line| send_line(&line, late));
     };
+    // A part no newline ended: a daemon's is not its own output.
     let finish_framers = |framers: &mut [LineFramer; 2]| {
         for framer in framers.iter_mut() {
-            framer.finish(&mut |line| {
-                send(&Response::Out {
-                    out: to_payload(&line),
-                })
-            });
+            framer.finish(&mut |line| send_line(&line, daemon));
         }
     };
 
@@ -159,6 +189,16 @@ pub fn run_command(
         if command_exit_status.is_none() {
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    if let Some(counted) = &stdout_count {
+                        // Template Schemas §4.6 item 4 case 5: what is left
+                        // of the daemon's tree is ended before the read.
+                        kill_process_tree(child_pid, root_identity);
+                        read_at_exit(&out_rx, counted, &mut framers);
+                        finish_framers(&mut framers);
+                        // The reader threads are left: they end when the
+                        // pipes close or at their next send.
+                        return Ok(status.code().unwrap_or(-1));
+                    }
                     command_exit_status = Some(status);
                     command_exit_deadline =
                         Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
@@ -210,11 +250,77 @@ pub fn run_command(
     let exit_code = status.code().unwrap_or(-1);
 
     if readers_finished {
-        let _ = stdout_thread.join();
+        if let Some(thread) = stdout_thread {
+            let _ = thread.join();
+        }
         let _ = stderr_thread.join();
     }
 
     Ok(exit_code)
+}
+
+/// How long a daemon's exit read waits for the next chunk when the pipe
+/// could not be counted: the pause after which the session's same-user read
+/// takes the output as read (`subprocess::EXIT_DRAIN_IDLE`).
+const EXIT_READ_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Send one framed line: as [`Response::Late`] when it is not the
+/// command's own output (a daemon's, see [`run_command`]), else as
+/// [`Response::Out`].
+fn send_line(line: &str, late: bool) {
+    let payload = to_payload(line);
+    if late {
+        send(&Response::Late { late: payload });
+    } else {
+        send(&Response::Out { out: payload });
+    }
+}
+
+/// A daemon's exit read (Template Schemas §4.6 item 4 case 2), once what is
+/// left of its process tree is ended: the bytes `counted` gives (those
+/// queued from its stdout and not yet framed, and those waiting in the
+/// pipe), or, when the pipe cannot be asked, the first
+/// [`READ_AT_EXIT_MIN_BYTES`] that come without a pause of
+/// [`EXIT_READ_PAUSE`], go through the stdout framer, which sends each line
+/// their newlines end as the daemon's own output. A part after the last
+/// newline stays in the framer for the caller, and a byte past the count
+/// is not framed. Stderr chunks that come meanwhile are framed as late
+/// lines. The read waits for the counted bytes, which reach it through the
+/// reader thread, for at most [`OUTPUT_DRAIN_AFTER_COMMAND_EXIT`].
+fn read_at_exit(
+    out_rx: &mpsc::Receiver<(Stream, Vec<u8>)>,
+    counted: &CountedPipe<std::fs::File>,
+    framers: &mut [LineFramer; 2],
+) {
+    let count = counted.count();
+    let mut remaining = count.unwrap_or(READ_AT_EXIT_MIN_BYTES);
+    let until = std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
+    while remaining > 0 {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        let wait = if count.is_some() {
+            left
+        } else {
+            left.min(EXIT_READ_PAUSE)
+        };
+        let Ok((stream, chunk)) = out_rx.recv_timeout(wait) else {
+            return;
+        };
+        match stream {
+            Stream::Stderr => {
+                framers[Stream::Stderr as usize].push(&chunk, &mut |line| send_line(&line, true))
+            }
+            Stream::Stdout => {
+                counted.handed_on(chunk.len());
+                let take = chunk.len().min(remaining);
+                framers[Stream::Stdout as usize]
+                    .push(&chunk[..take], &mut |line| send_line(&line, false));
+                remaining -= take;
+            }
+        }
+    }
 }
 
 /// Which child pipe a chunk came from; indexes the runner's per-stream framers.

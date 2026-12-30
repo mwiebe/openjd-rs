@@ -566,14 +566,24 @@ fn run_daemon_command(
     daemon: bool,
     after_pid: Option<&str>,
 ) -> (Vec<serde_json::Value>, Duration) {
+    run_daemon_argv("sh", &["-c", script], daemon, after_pid)
+}
+
+/// [`run_daemon_command`] for `command` with `args`, on every platform.
+fn run_daemon_argv(
+    command: &str,
+    args: &[&str],
+    daemon: bool,
+    after_pid: Option<&str>,
+) -> (Vec<serde_json::Value>, Duration) {
     let mut child = spawn_helper_with_token(TEST_TOKEN);
     let mut stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
     let cwd = std::env::current_dir().unwrap();
     let cmd = serde_json::json!({
         "token": TEST_TOKEN,
-        "command": "sh",
-        "args": ["-c", script],
+        "command": command,
+        "args": args,
         "cwd": cwd,
         "daemon": daemon,
     });
@@ -637,7 +647,6 @@ fn gone_or_kill(file: &std::path::Path) -> bool {
 }
 
 /// The kinds and texts of the responses between the pid and the exit.
-#[cfg(unix)]
 fn output_of(responses: &[serde_json::Value]) -> Vec<(String, String)> {
     responses
         .iter()
@@ -682,6 +691,66 @@ fn test_helper_daemon_ends_at_its_exit_and_ends_its_group() {
     );
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
     assert!(gone, "the child in the group still runs");
+}
+
+/// The exit code `responses` end with.
+fn exit_code_of(responses: &[serde_json::Value]) -> Option<i64> {
+    responses
+        .last()
+        .and_then(|r| r.get("exited"))
+        .and_then(|v| v.as_i64())
+}
+
+/// On Windows a daemon command ends at its process's exit, though a child
+/// in its process tree holds its output open: the tree is ended, so the run
+/// ends well before the 5 s drain every other command gets. A line of its
+/// stdout is its own output (`out`); a line of its stderr, a pipe of its
+/// own here, carries no message (`late`).
+#[cfg(windows)]
+#[test]
+fn test_helper_daemon_ends_at_its_exit_on_windows() {
+    let (responses, elapsed) = run_daemon_argv(
+        "cmd",
+        &[
+            "/C",
+            "(start /b ping -n 7 127.0.0.1 >nul)&(echo before)&(echo noted 1>&2)&exit 3",
+        ],
+        true,
+        None,
+    );
+    let mut output = output_of(&responses);
+    output.sort();
+    assert_eq!(
+        output,
+        vec![
+            ("late".to_string(), "noted".to_string()),
+            ("out".to_string(), "before".to_string()),
+        ]
+    );
+    assert_eq!(exit_code_of(&responses), Some(3));
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
+/// On Windows a command that is not a daemon's still reads its output for
+/// the drain after its exit, and its stderr lines are its own output.
+#[cfg(windows)]
+#[test]
+fn test_helper_command_without_daemon_keeps_its_drain_on_windows() {
+    let (responses, elapsed) = run_daemon_argv(
+        "cmd",
+        &[
+            "/C",
+            "(start /b ping -n 7 127.0.0.1 >nul)&(echo noted 1>&2)&exit 0",
+        ],
+        false,
+        None,
+    );
+    assert_eq!(
+        output_of(&responses),
+        vec![("out".to_string(), "noted".to_string())]
+    );
+    assert_eq!(exit_code_of(&responses), Some(0));
+    assert!(elapsed >= Duration::from_secs(4), "{elapsed:?}");
 }
 
 /// A command that is not a daemon's still ends only once its output has

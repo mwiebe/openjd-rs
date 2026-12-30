@@ -24,19 +24,10 @@ pub struct RunCommand {
     pub cwd: String,
     /// The command is a daemon's `onDaemonRun` (RFC 0014; the session sets
     /// it for `SubprocessConfig::daemon_process` without `end_at_exit`, wire
-    /// `"daemon": true`): on Unix its run ends at its process's exit, whatever still holds its output,
+    /// `"daemon": true`): its run ends at its process's exit, whatever still holds its output,
     /// and what is left of its output is read as Template Schemas §4.6 item
-    /// 4 says (`runner::run_command`). The Windows runner does not act on
-    /// it: there a daemon's run ends as every run does, at the process's
-    /// exit after a drain of at most 5 s.
+    /// 4 says (`runner::run_command`, `runner_win::run_command`).
     #[serde(default)]
-    #[cfg_attr(
-        windows,
-        allow(
-            dead_code,
-            reason = "the Windows runner ends a daemon's run as any other"
-        )
-    )]
     pub daemon: bool,
 }
 
@@ -93,10 +84,6 @@ pub enum Response {
     /// Schemas §4.6 item 4 cases 2 and 4): the session logs and redacts it
     /// but honors no message in it. Sent only for a `daemon` command, before
     /// its `Exited`.
-    #[cfg_attr(
-        windows,
-        allow(dead_code, reason = "only the Unix runner acts on a daemon command")
-    )]
     Late {
         late: String,
     },

@@ -1,0 +1,412 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! A pipe read on a thread of its own that can say, at any moment, how many
+//! bytes of the pipe's output the reader has not yet been given.
+//!
+//! A daemon's exit read (RFC 0014, Template Schemas §4.6 item 4 case 2)
+//! takes the bytes waiting in its output pipe when its process group has
+//! been ended, and no byte written after that. POSIX counts them with
+//! `FIONREAD`. On Windows an anonymous pipe is read with blocking
+//! `ReadFile` calls, and a read in progress takes bytes out of the pipe
+//! that `PeekNamedPipe` no longer counts and the reader has not yet been
+//! given. So this reader never blocks in a read: its thread reads only
+//! bytes the pipe reports waiting, under the same lock as [`CountedPipe::count`],
+//! and otherwise sleeps for at most [`MAX_IDLE`] before it looks again. A
+//! count is then the bytes the thread has read and not yet handed on plus
+//! the bytes waiting in the pipe, with nothing in between.
+//!
+//! Both the Windows cross-user helper (`runner_win.rs`) and openjd-sessions'
+//! same-user `run_subprocess` (`subprocess.rs`, through `#[path]`) read a
+//! daemon's output through it.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The first wait after the pipe was found empty. Each further empty look
+/// doubles it, up to [`MAX_IDLE`], and output resets it.
+const MIN_IDLE: Duration = Duration::from_millis(1);
+
+/// The longest the thread sleeps between two looks at an empty pipe, so
+/// output reaches the reader at most this much later than a blocking read
+/// would give it.
+pub const MAX_IDLE: Duration = Duration::from_millis(16);
+
+/// The most the thread reads at once: the size of the chunks it hands on.
+const CHUNK: usize = 8 * 1024;
+
+/// What a look at the pipe found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    /// This many bytes can be read at once.
+    Bytes(usize),
+    /// Every write end has closed and nothing is left to read.
+    Closed,
+}
+
+/// The read end of a pipe, as [`CountedPipe`] uses it.
+pub trait PipeEnd: Send + Sync + 'static {
+    /// The bytes waiting in the pipe, or that it has closed.
+    fn waiting(&self) -> std::io::Result<Waiting>;
+    /// Read at most `buf.len()` bytes. Called only for bytes
+    /// [`PipeEnd::waiting`] just reported, so it returns at once.
+    fn read_waiting(&self, buf: &mut [u8]) -> std::io::Result<usize>;
+}
+
+struct Shared<P> {
+    pipe: P,
+    /// Bytes the thread has read from the pipe and not yet handed on.
+    pending: Mutex<usize>,
+}
+
+/// A pipe read on a thread of its own (see the module docs). Clones share
+/// the pipe and the count.
+pub struct CountedPipe<P> {
+    shared: Arc<Shared<P>>,
+}
+
+impl<P> Clone for CountedPipe<P> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl<P: PipeEnd> CountedPipe<P> {
+    /// Start a thread that reads `pipe` and gives each chunk it reads to
+    /// `sink`, in order, until the pipe closes, a read fails, or `sink`
+    /// returns `false` (its receiver has gone). The thread ends then and
+    /// drops `sink`, which is how the receiver learns of the end. The
+    /// receiver calls [`CountedPipe::handed_on`] for each byte it takes.
+    pub fn spawn(
+        pipe: P,
+        mut sink: impl FnMut(Vec<u8>) -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            pipe,
+            pending: Mutex::new(0),
+        });
+        let thread_shared = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("counted-pipe-reader".into())
+            .spawn(move || {
+                let mut buf = vec![0u8; CHUNK];
+                let mut idle = MIN_IDLE;
+                loop {
+                    let n = match thread_shared.read_some(&mut buf) {
+                        Some(n) => n,
+                        None => return,
+                    };
+                    if n == 0 {
+                        std::thread::sleep(idle);
+                        idle = (idle * 2).min(MAX_IDLE);
+                        continue;
+                    }
+                    idle = MIN_IDLE;
+                    if !sink(buf[..n].to_vec()) {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self { shared })
+    }
+
+    /// The bytes of the pipe's output the receiver has not yet taken: those
+    /// the thread has read and not handed on, and those waiting in the pipe.
+    /// `None` when the pipe cannot be asked.
+    pub fn count(&self) -> Option<usize> {
+        let pending = self.shared.lock_pending();
+        match self.shared.pipe.waiting() {
+            Ok(Waiting::Bytes(n)) => Some(pending.saturating_add(n)),
+            Ok(Waiting::Closed) => Some(*pending),
+            Err(_) => None,
+        }
+    }
+
+    /// The receiver has taken `n` bytes of what the thread handed on.
+    pub fn handed_on(&self, n: usize) {
+        let mut pending = self.shared.lock_pending();
+        *pending = pending.saturating_sub(n);
+    }
+}
+
+impl<P: PipeEnd> Shared<P> {
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, usize> {
+        // A poisoned lock holds a count that is still right: nothing panics
+        // between reading the pipe and adding to it.
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One look at the pipe and, when bytes are waiting, one read of them,
+    /// under the count's lock. `Some(0)` when nothing is waiting (or a
+    /// signal interrupted the read), `None` at the end of the pipe or on an
+    /// error.
+    fn read_some(&self, buf: &mut [u8]) -> Option<usize> {
+        let mut pending = self.lock_pending();
+        let waiting = match self.pipe.waiting() {
+            Ok(Waiting::Bytes(n)) => n,
+            Ok(Waiting::Closed) | Err(_) => return None,
+        };
+        if waiting == 0 {
+            return Some(0);
+        }
+        let want = waiting.min(buf.len());
+        match self.pipe.read_waiting(&mut buf[..want]) {
+            Ok(0) => None,
+            Ok(n) => {
+                *pending = pending.saturating_add(n);
+                Some(n)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Some(0),
+            Err(_) => None,
+        }
+    }
+}
+
+/// An anonymous pipe's read end on Windows: `PeekNamedPipe` counts what is
+/// waiting, and reports `ERROR_BROKEN_PIPE` once every write end has closed.
+#[cfg(windows)]
+impl PipeEnd for std::fs::File {
+    fn waiting(&self) -> std::io::Result<Waiting> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{ERROR_BROKEN_PIPE, HANDLE};
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+        let mut available: u32 = 0;
+        // SAFETY: the handle is this file's, open for the call; only the
+        // count of available bytes is asked for, written to a local.
+        let result = unsafe {
+            PeekNamedPipe(
+                HANDLE(self.as_raw_handle()),
+                None,
+                0,
+                None,
+                Some(&mut available as *mut u32),
+                None,
+            )
+        };
+        match result {
+            Ok(()) => Ok(Waiting::Bytes(
+                usize::try_from(available).unwrap_or(usize::MAX),
+            )),
+            Err(e) if e.code() == ERROR_BROKEN_PIPE.to_hresult() => Ok(Waiting::Closed),
+            Err(e) => Err(std::io::Error::other(e)),
+        }
+    }
+
+    fn read_waiting(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+        let mut file: &std::fs::File = self;
+        file.read(buf)
+    }
+}
+
+/// A POSIX pipe, for the tests of the reader on every platform: `FIONREAD`
+/// counts what is waiting, and a zero-timeout `poll` that reports `POLLHUP`
+/// with nothing waiting is the end.
+#[cfg(all(test, unix))]
+impl PipeEnd for std::io::PipeReader {
+    fn waiting(&self) -> std::io::Result<Waiting> {
+        use std::os::fd::AsRawFd;
+        let fd = self.as_raw_fd();
+        let mut n: nix::libc::c_int = 0;
+        // SAFETY: FIONREAD writes one c_int to a valid local.
+        if unsafe { nix::libc::ioctl(fd, nix::libc::FIONREAD, &mut n) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let n = usize::try_from(n).map_err(std::io::Error::other)?;
+        if n > 0 {
+            return Ok(Waiting::Bytes(n));
+        }
+        let mut fds = [nix::libc::pollfd {
+            fd,
+            events: nix::libc::POLLIN,
+            revents: 0,
+        }];
+        // SAFETY: one valid pollfd, zero timeout.
+        let r = unsafe { nix::libc::poll(fds.as_mut_ptr(), 1, 0) };
+        if r > 0 && fds[0].revents & nix::libc::POLLHUP != 0 {
+            Ok(Waiting::Closed)
+        } else {
+            Ok(Waiting::Bytes(0))
+        }
+    }
+
+    fn read_waiting(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+        let mut reader: &std::io::PipeReader = self;
+        reader.read(buf)
+    }
+}
+
+/// The read end of a new anonymous pipe as a [`PipeEnd`], for tests on
+/// every platform: a POSIX pipe, or on Windows the `File` of the anonymous
+/// pipe `PeekNamedPipe` reads, as a daemon's output is.
+#[cfg(all(test, unix))]
+pub(crate) type TestPipe = std::io::PipeReader;
+/// See the Unix definition.
+#[cfg(all(test, windows))]
+pub(crate) type TestPipe = std::fs::File;
+
+/// A new pipe's read end, as a [`TestPipe`], and its write end.
+#[cfg(test)]
+pub(crate) fn test_pipe() -> (TestPipe, std::io::PipeWriter) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    #[cfg(windows)]
+    let reader = std::fs::File::from(std::os::windows::io::OwnedHandle::from(reader));
+    (reader, writer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    fn spawn_pipe() -> (
+        CountedPipe<TestPipe>,
+        mpsc::Receiver<Vec<u8>>,
+        std::io::PipeWriter,
+    ) {
+        let (reader, writer) = test_pipe();
+        let (tx, rx) = mpsc::channel();
+        let pipe = CountedPipe::spawn(reader, move |chunk| tx.send(chunk).is_ok()).unwrap();
+        (pipe, rx, writer)
+    }
+
+    /// The count covers bytes still in the pipe and bytes the thread has
+    /// handed on that the receiver has not taken, and only those.
+    #[test]
+    fn the_count_is_what_the_receiver_has_not_taken() {
+        let (pipe, rx, mut writer) = spawn_pipe();
+        assert_eq!(pipe.count(), Some(0));
+        writer.write_all(&[b'x'; 100]).unwrap();
+        // Whether or not the thread has read them yet, all 100 are counted.
+        assert_eq!(pipe.count(), Some(100));
+        let mut got = 0;
+        while got < 100 {
+            let chunk = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            got += chunk.len();
+        }
+        assert_eq!(got, 100);
+        // Handed on but not yet taken.
+        assert_eq!(pipe.count(), Some(100));
+        pipe.handed_on(60);
+        assert_eq!(pipe.count(), Some(40));
+        pipe.handed_on(40);
+        assert_eq!(pipe.count(), Some(0));
+        pipe.handed_on(1);
+        assert_eq!(
+            pipe.count(),
+            Some(0),
+            "taking more than was counted saturates"
+        );
+    }
+
+    /// Output arrives in order, in chunks of at most 8 KiB, and the thread
+    /// ends, dropping the sink, when the write end closes.
+    #[test]
+    fn output_arrives_in_order_and_the_end_drops_the_sink() {
+        let (pipe, rx, mut writer) = spawn_pipe();
+        let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        writer.write_all(&data).unwrap();
+        drop(writer);
+        let mut got = Vec::new();
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_secs(5)) {
+            assert!(chunk.len() <= CHUNK, "a chunk of {} bytes", chunk.len());
+            got.extend_from_slice(&chunk);
+        }
+        assert_eq!(got, data);
+        assert_eq!(pipe.count(), Some(got.len()));
+    }
+
+    /// The thread reads at most a chunk at once, and a whole one when that
+    /// much is waiting: with 20,000 bytes waiting before it starts, the
+    /// first chunk is 8 KiB.
+    #[test]
+    fn a_chunk_is_8_kib_when_that_much_is_waiting() {
+        let (reader, mut writer) = test_pipe();
+        writer.write_all(&[b'y'; 20_000]).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _pipe = CountedPipe::spawn(reader, move |chunk| tx.send(chunk).is_ok()).unwrap();
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(first.len(), 8 * 1024);
+    }
+
+    /// A pipe whose reads fail as `errors` says, in turn, then give `b"z"`
+    /// once; it always reports one byte waiting.
+    struct FailingReads {
+        errors: Mutex<Vec<std::io::ErrorKind>>,
+    }
+
+    impl PipeEnd for FailingReads {
+        fn waiting(&self) -> std::io::Result<Waiting> {
+            Ok(Waiting::Bytes(1))
+        }
+        fn read_waiting(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.errors.lock().unwrap().pop() {
+                Some(kind) => Err(kind.into()),
+                None => {
+                    buf[0] = b'z';
+                    Ok(1)
+                }
+            }
+        }
+    }
+
+    /// A read a signal interrupts is tried again; any other read error ends
+    /// the thread, which drops the sink.
+    #[test]
+    fn an_interrupted_read_is_retried_and_another_error_ends_the_thread() {
+        let (tx, rx) = mpsc::channel();
+        let pipe = FailingReads {
+            errors: Mutex::new(vec![std::io::ErrorKind::Interrupted]),
+        };
+        let counted = CountedPipe::spawn(pipe, move |chunk| tx.send(chunk).is_ok()).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"z");
+        // The fake gives "z" for ever: the thread ends at its next send.
+        drop(rx);
+        drop(counted);
+
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let pipe = FailingReads {
+            errors: Mutex::new(vec![std::io::ErrorKind::BrokenPipe]),
+        };
+        let _counted = CountedPipe::spawn(pipe, move |chunk| tx.send(chunk).is_ok()).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    /// A sink whose receiver has gone ends the thread at its next chunk.
+    #[test]
+    fn a_refused_chunk_ends_the_thread() {
+        let (reader, mut writer) = test_pipe();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let mut calls = 0;
+        let _pipe = CountedPipe::spawn(reader, move |_| {
+            calls += 1;
+            let _keep = &done_tx;
+            calls < 1
+        })
+        .unwrap();
+        writer.write_all(b"one").unwrap();
+        // The sink (and its `done_tx`) is dropped when the thread ends.
+        assert!(matches!(
+            done_rx.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    /// Output written after a count is not in it.
+    #[test]
+    fn bytes_written_after_a_count_are_not_in_it() {
+        let (pipe, _rx, mut writer) = spawn_pipe();
+        writer.write_all(b"before\n").unwrap();
+        let counted = pipe.count();
+        writer.write_all(b"after\n").unwrap();
+        assert_eq!(counted, Some(7));
+    }
+}

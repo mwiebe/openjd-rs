@@ -48,6 +48,14 @@ pub mod win32_permissions;
 #[path = "helper/src/bounded_line.rs"]
 mod bounded_line;
 
+// The pipe reader that counts what a daemon's output pipe still holds,
+// shared with the helper's Windows runner (see the module docs). The
+// same-user Windows `run_subprocess` reads a daemon's output through it;
+// under `test` it compiles on Unix for its unit tests.
+#[cfg(any(windows, test))]
+#[path = "helper/src/counted_pipe.rs"]
+mod counted_pipe;
+
 // The bounded line framer lives in the helper's source tree (std-only) and
 // compiles into both runners. Included here under test so this crate can
 // unit-test it and pin its `decode_backslashreplace` byte-for-byte to
