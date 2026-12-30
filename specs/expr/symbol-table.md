@@ -215,13 +215,19 @@ The error, `SymbolTableLoadError`, names the entry (its index when it has no
 `to_symtab` over each type and value kind.
 
 `validate` does not normalize. The transport form of a number is the text
-`to_json_transport` writes, so a symbol table openjd-rs writes always
-validates, and a value such as `" 1_000 "` for an `int`, which no openjd-rs
-input path accepts, is refused rather than rewritten.
+`to_json_transport` writes, which `to_symtab` reads back, so a value such as
+the `int` text `" 1_000 "`, which `to_json_transport` never writes, is refused
+rather than rewritten. Every symbol table job creation writes for the
+repository's templates and, when `OPENJD_CONFORMANCE_TESTS` names them, the
+specification's conformance cases validates and is in canonical form
+(`crates/openjd-model/tests/integration/test_written_symbol_tables_validate.rs`).
+One value `to_json_transport` writes does not read back: an empty `range_expr`
+is written as `""`, which `to_symtab` refuses and so does `validate` (the fuzz
+crate's known issue `expr-empty-range-transport`).
 
 An Environment's symbol table also carries `Env.Param.*` and `Env.RawParam.*`
-entries, which openjd-sessions reads by its own rules besides `to_symtab`'s
-(one entry each per parameter, a parameter name that is an identifier).
+entries, which a Session reads by further rules of its own
+([session.md](../sessions/session.md#enter-with-environment-parameter-values-env_params)).
 `validate` checks only `to_symtab`'s.
 
 ### Defensive Caps

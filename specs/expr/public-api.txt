@@ -973,6 +973,7 @@ pub openjd_expr::value::TransportValueProblem::NotARangeExpr
 pub openjd_expr::value::TransportValueProblem::NotAString
 pub openjd_expr::value::TransportValueProblem::NotAnInt
 pub openjd_expr::value::TransportValueProblem::NotNull
+pub openjd_expr::value::TransportValueProblem::NullInList
 impl core::clone::Clone for openjd_expr::value::TransportValueProblem
 pub fn openjd_expr::value::TransportValueProblem::clone(&self) -> openjd_expr::value::TransportValueProblem
 impl core::cmp::Eq for openjd_expr::value::TransportValueProblem
@@ -1262,6 +1263,7 @@ pub openjd_expr::TransportValueProblem::NotARangeExpr
 pub openjd_expr::TransportValueProblem::NotAString
 pub openjd_expr::TransportValueProblem::NotAnInt
 pub openjd_expr::TransportValueProblem::NotNull
+pub openjd_expr::TransportValueProblem::NullInList
 impl core::clone::Clone for openjd_expr::value::TransportValueProblem
 pub fn openjd_expr::value::TransportValueProblem::clone(&self) -> openjd_expr::value::TransportValueProblem
 impl core::cmp::Eq for openjd_expr::value::TransportValueProblem

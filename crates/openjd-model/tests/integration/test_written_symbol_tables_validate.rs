@@ -2,8 +2,8 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! Every symbol table job creation writes passes
-//! `SerializedSymbolTable::validate`, and is already in the canonical form a
+//! The symbol tables job creation writes pass
+//! `SerializedSymbolTable::validate`, and are already in the canonical form a
 //! loaded symbol table serializes back to: each Step's and each
 //! Environment's `resolved_symtab`, and the symbol table each Step enters an
 //! Environment with parameters with

@@ -547,7 +547,7 @@ impl SerializedSymbolTable {
         let mut names = SymbolTable::new();
         for entry in self.entries().map_err(SymbolTableLoadError::Structure)? {
             let entry = entry.map_err(SymbolTableLoadError::Structure)?;
-            crate::value::ExprValue::from_transport_value_checked(
+            crate::value::ExprValue::from_transport_value_with_problem(
                 entry.value,
                 &entry.ty,
                 crate::path_mapping::PathFormat::Posix,

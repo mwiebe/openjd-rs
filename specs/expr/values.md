@@ -669,10 +669,12 @@ it. `{"type": "int", "value": " 42 "}` is an error
 `SymbolTable` entry too.
 
 Each decoding error is one of the kinds `TransportValueProblem` lists: the value is not
-a JSON array for a list type, or not a JSON string otherwise; an `int` that is not an
-integer, or is outside the 64-bit signed range; a `float` that is not a number, or is not
-finite; a `bool`, `range_expr` or `nulltype` value that is not one; a type with no
-transport form (`any`, a union, `unresolved[...]`); or a value nested too deeply.
+a JSON array for a list type, or not a JSON string otherwise; an `int` that is not a
+base-10 integer, or is one outside the 64-bit signed range; a `float` that is not a
+number, or is not finite; a `bool`, `range_expr` or `nulltype` value that is not one; a
+type with no transport form (`any`, `noreturn`, a union, a type variable, a signature,
+`unresolved[...]`); a list nested more than 2 levels deep; or a `list[nulltype]` that
+holds an element, since no list holds `null`.
 `SerializedSymbolTable::validate` reports the kind, since the message quotes the value.
 
 ### Shared Format with SerializedSymbolTable

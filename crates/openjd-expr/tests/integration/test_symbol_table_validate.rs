@@ -116,6 +116,9 @@ fn value_problems_by_type() {
         ("int", json!("\u{0665}"), Some(P::NotAnInt)),
         ("int", json!("1.0"), Some(P::NotAnInt)),
         ("int", json!(""), Some(P::NotAnInt)),
+        // Text that overflows before it stops being digits is not an int.
+        ("int", json!("99999999999999999999x"), Some(P::NotAnInt)),
+        ("int", json!("-99999999999999999999 "), Some(P::NotAnInt)),
         ("int", json!(42), Some(P::NotAString)),
         // float: Rust's f64 text, finite, no white space.
         ("float", json!("1.50"), None),
@@ -147,6 +150,14 @@ fn value_problems_by_type() {
         // nulltype
         ("nulltype", json!("null"), None),
         ("nulltype", json!("None"), Some(P::NotNull)),
+        ("list[nulltype]", json!([]), None),
+        ("list[nulltype]", json!(["null"]), Some(P::NullInList)),
+        (
+            "list[list[nulltype]]",
+            json!([["null"]]),
+            Some(P::NullInList),
+        ),
+        ("noreturn", json!("x"), Some(P::NoTransportForm)),
         // Types with no transport form.
         ("any", json!("x"), Some(P::NoTransportForm)),
         ("int | string", json!("1"), Some(P::NoTransportForm)),
@@ -260,6 +271,64 @@ fn value_messages_name_symbol_type_and_problem() {
     ];
     for (ty, value, expected) in cases {
         assert_eq!(message(&one(ty, value.clone())), *expected);
+    }
+}
+
+/// Every problem's message, each through `validate`'s error.
+#[test]
+fn every_problem_message() {
+    use serde_json::json;
+    let cases: &[(&str, serde_json::Value, &str)] = &[
+        ("list[int]", json!("1"), "a list value must be a JSON array"),
+        (
+            "int",
+            json!(1),
+            "a value that is not a list must be a JSON string",
+        ),
+        ("int", json!("x"), "an int value must be a base-10 integer"),
+        (
+            "int",
+            json!("9223372036854775808"),
+            "an int value must be within the 64-bit signed integer range",
+        ),
+        (
+            "float",
+            json!("x"),
+            "a float value must be a decimal number",
+        ),
+        (
+            "float",
+            json!("inf"),
+            "a float value must be a finite number",
+        ),
+        (
+            "bool",
+            json!("x"),
+            "a bool value must be true, false, yes, no, on, off, 1 or 0",
+        ),
+        (
+            "range_expr",
+            json!("x"),
+            "a range_expr value must be a range expression",
+        ),
+        ("nulltype", json!("x"), "a nulltype value must be null"),
+        ("any", json!("x"), "the type has no transport form"),
+        (
+            "list[list[list[int]]]",
+            json!([[["1"]]]),
+            "the value is nested too deeply",
+        ),
+        (
+            "list[nulltype]",
+            json!(["null"]),
+            "a list value must not hold null",
+        ),
+    ];
+    for (ty, value, problem) in cases {
+        assert_eq!(
+            message(&one(ty, value.clone())),
+            format!("symbol 'A.V' of type {ty} has a value that does not load: {problem}")
+        );
     }
 }
 
@@ -380,11 +449,12 @@ fn entry_cap() {
 }
 
 // ══════════════════════════════════════════════════════════════
-// What openjd-expr writes always validates
+// What openjd-expr writes validates
 // ══════════════════════════════════════════════════════════════
 
 /// `from_symtab` writes a symbol table `validate` accepts, for every kind of
-/// value, so a symbol table openjd-rs writes needs no rewriting to load.
+/// value but an empty `range_expr` (`""`, which `to_symtab` refuses too: the
+/// fuzz crate's known issue `expr-empty-range-transport`).
 #[test]
 fn written_symbol_tables_validate() {
     let mut st = SymbolTable::new();
@@ -496,7 +566,10 @@ fn nesting_cap_is_beyond_the_deepest_type() {
     let ten = nested(10);
     assert_eq!(problem(&ten), TransportValueProblem::NestedTooDeeply);
     let e = ten.to_symtab(PathFormat::Posix).unwrap_err();
-    assert!(e.contains("Lists may be nested at most 2 levels deep"), "{e}");
+    assert!(
+        e.contains("Lists may be nested at most 2 levels deep"),
+        "{e}"
+    );
     assert!(matches!(
         nested(11).validate(),
         Err(SymbolTableLoadError::Structure(

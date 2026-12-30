@@ -120,8 +120,15 @@ pub fn intstring_as_i64(s: &str) -> Result<i64, String> {
 /// the message quoting `s`, the string the caller was given.
 fn i64_from_number_text(text: &str, s: &str) -> Result<i64, TransportValueError> {
     text.parse::<i64>().map_err(|e| {
+        // `parse` reports an overflow as soon as the digits so far
+        // overflow, before it reads a later character that is not a digit,
+        // so the text must be an integer for the problem to be its range.
+        let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+        let is_integer = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
         let problem = match e.kind() {
-            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow
+                if is_integer =>
+            {
                 TransportValueProblem::IntOutOfRange
             }
             _ => TransportValueProblem::NotAnInt,
@@ -157,12 +164,17 @@ pub enum TransportValueProblem {
     NotARangeExpr,
     /// A `nulltype` value is not `null`.
     NotNull,
-    /// The type has no transport form, so no value decodes to it: `any`, a
-    /// union, a type variable or an `unresolved` type.
+    /// The type has no transport form, so no value decodes to it: `any`,
+    /// `noreturn`, a union, a type variable, a function signature or an
+    /// `unresolved` type.
     NoTransportForm,
-    /// The value is a list nested more than 2 levels deep, or nested more
-    /// than 10 levels deep in the JSON.
+    /// The value is a list nested more than 2 levels deep. (The decoder also
+    /// stops at 10 levels of list types, a depth the type parser's own cap
+    /// keeps a type from reaching.)
     NestedTooDeeply,
+    /// A `list[nulltype]` value holds an element, which can only be `null`:
+    /// no list holds `null`.
+    NullInList,
 }
 
 impl std::fmt::Display for TransportValueProblem {
@@ -174,11 +186,12 @@ impl std::fmt::Display for TransportValueProblem {
             Self::IntOutOfRange => "an int value must be within the 64-bit signed integer range",
             Self::NotAFloat => "a float value must be a decimal number",
             Self::FloatNotFinite => "a float value must be a finite number",
-            Self::NotABool => "a bool value must be true or false",
+            Self::NotABool => "a bool value must be true, false, yes, no, on, off, 1 or 0",
             Self::NotARangeExpr => "a range_expr value must be a range expression",
             Self::NotNull => "a nulltype value must be null",
             Self::NoTransportForm => "the type has no transport form",
             Self::NestedTooDeeply => "the value is nested too deeply",
+            Self::NullInList => "a list value must not hold null",
         })
     }
 }
@@ -1716,12 +1729,12 @@ impl ExprValue {
         target: &ExprType,
         path_format: PathFormat,
     ) -> Result<Self, String> {
-        Self::from_transport_value_checked(value, target, path_format).map_err(|e| e.message)
+        Self::from_transport_value_with_problem(value, target, path_format).map_err(|e| e.message)
     }
 
     /// [`Self::from_transport_value`], with the error's
     /// [`TransportValueProblem`] beside its message.
-    pub(crate) fn from_transport_value_checked(
+    pub(crate) fn from_transport_value_with_problem(
         value: &serde_json::Value,
         target: &ExprType,
         path_format: PathFormat,
@@ -1757,10 +1770,16 @@ impl ExprValue {
                 .iter()
                 .map(|v| Self::from_transport_value_inner(v, elem_type, path_format, depth + 1))
                 .collect();
-            // The elements all decoded to `elem_type`, so the only list
-            // `make_list` refuses is one nested more than 2 levels deep.
+            // The elements all decoded to `elem_type`, so `make_list`
+            // refuses only a list of `null` elements (`list[nulltype]`) and
+            // a list nested more than 2 levels deep.
+            let problem = if *elem_type == ExprType::NULLTYPE {
+                P::NullInList
+            } else {
+                P::NestedTooDeeply
+            };
             return ExprValue::make_list(elements?, elem_type.clone())
-                .map_err(|e| err(P::NestedTooDeeply, e.to_string()));
+                .map_err(|e| err(problem, e.to_string()));
         }
         let s = value
             .as_str()
