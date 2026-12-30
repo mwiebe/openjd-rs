@@ -208,7 +208,10 @@ pub fn run_command(
                         // Case 2: each count reads its pipe dry once and
                         // queues what it read, so the bytes counted are all
                         // queued, and none is waited for.
-                        let counts = [stdout.exit_count(), stderr.exit_count()];
+                        let counts = [
+                            stdout.exit_count(READ_AT_EXIT_MIN_BYTES),
+                            stderr.exit_count(READ_AT_EXIT_MIN_BYTES),
+                        ];
                         let pipes = [stdout, stderr];
                         take_at_exit(
                             counts,

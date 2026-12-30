@@ -176,18 +176,20 @@ impl<P: PipeEnd> CountedPipe<P> {
     /// already handed to the sink, for a daemon's exit read (see the module
     /// docs). Under the count's lock it reads the pipe dry once: the bytes
     /// [`PipeEnd::waiting`] reports then, and no more, handed to the sink
-    /// in order after everything the thread handed on. It looks again before
-    /// each read and reads no more than the pipe then reports. Where the
-    /// pipe cannot be asked, or a read of it fails, the bytes left in it are
-    /// not read and not counted. It never waits for output; it waits for the
-    /// lock only while the thread finishes the look it is in.
-    pub fn exit_count(&self) -> usize {
+    /// in order after everything the thread handed on, and at most `max_read`
+    /// of them: the rest stays in the pipe, not counted, so the work and the
+    /// memory a count costs are bounded whatever the pipe reports. It looks
+    /// again before each read and reads no more than the pipe then reports.
+    /// Where the pipe cannot be asked, or a read of it fails, the bytes left
+    /// in it are not read and not counted. It never waits for output; it
+    /// waits for the lock only while the thread finishes the look it is in.
+    pub fn exit_count(&self, max_read: usize) -> usize {
         self.shared.count_wanted.store(true, Ordering::SeqCst);
         let mut guard = self.shared.lock_state();
         self.shared.count_wanted.store(false, Ordering::SeqCst);
         let state = &mut *guard;
         let mut left = match self.shared.pipe.waiting() {
-            Ok(Waiting::Bytes(n)) => n,
+            Ok(Waiting::Bytes(n)) => n.min(max_read),
             Ok(Waiting::Closed) | Err(_) => 0,
         };
         while left > 0 {
@@ -315,9 +317,10 @@ pub const STDERR: usize = 1;
 /// when the queue is empty. For each stream it frames the first bytes up to
 /// its count and no byte past it: each [`STDERR`] line is sent as late
 /// (`send(line, true)`), and each [`STDOUT`] line as the daemon's own
-/// (`send(line, false)`), at most `lines` of them; past that cap the rest
-/// of stdout is not framed, and stderr still is. A part after the last
-/// newline stays in its framer for the caller. Nothing here waits.
+/// (`send(line, false)`), at most `lines` of them. Past that cap the lines
+/// of the chunk the cap falls in are not sent, no later chunk of stdout is
+/// framed, and stderr still is. A part after the last newline stays in its
+/// framer for the caller. Nothing here waits.
 #[cfg_attr(
     not(test),
     allow(
@@ -527,7 +530,7 @@ mod tests {
         assert_eq!(got, data);
         assert_eq!(pipe.count(), Some(got.len()));
         // At the end of the pipe the exit count reads nothing more.
-        assert_eq!(pipe.exit_count(), got.len());
+        assert_eq!(pipe.exit_count(NO_CAP), got.len());
     }
 
     /// The thread reads at most a chunk at once, and a whole one when that
@@ -554,7 +557,7 @@ mod tests {
             let (pipe, rx, mut writer) = spawn_pipe(NO_CAP);
             let data: Vec<u8> = (0..30_000u32).map(|i| (i % 249) as u8).collect();
             writer.write_all(&data).unwrap();
-            assert_eq!(pipe.exit_count(), data.len());
+            assert_eq!(pipe.exit_count(NO_CAP), data.len());
             assert_eq!(queued(&rx), data);
         }
     }
@@ -565,7 +568,7 @@ mod tests {
     fn bytes_written_after_the_exit_count_are_not_in_it() {
         let (pipe, rx, mut writer) = spawn_pipe(NO_CAP);
         writer.write_all(b"before\n").unwrap();
-        let counted = pipe.exit_count();
+        let counted = pipe.exit_count(NO_CAP);
         writer.write_all(b"after\n").unwrap();
         assert_eq!(counted, 7);
         let got = queued(&rx);
@@ -586,7 +589,7 @@ mod tests {
         // Let the thread look several times: it reads nothing.
         std::thread::sleep(MAX_IDLE * 4);
         assert!(rx.try_recv().is_err(), "the thread read past its cap");
-        assert_eq!(pipe.exit_count(), 200);
+        assert_eq!(pipe.exit_count(NO_CAP), 200);
         assert_eq!(queued(&rx), vec![b'b'; 100]);
         // Once the receiver takes what was handed on, the thread reads again.
         pipe.handed_on(200);
@@ -611,6 +614,50 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    /// A pipe that reports 1,000,000 bytes waiting, less what it has given,
+    /// and gives each read what it asks: more than any pipe the thread is
+    /// let read before the count.
+    struct Big {
+        given: AtomicUsize,
+    }
+
+    impl PipeEnd for Big {
+        fn waiting(&self) -> std::io::Result<Waiting> {
+            Ok(Waiting::Bytes(
+                1_000_000 - self.given.load(Ordering::SeqCst),
+            ))
+        }
+        fn read_waiting(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            buf.fill(b'g');
+            self.given.fetch_add(buf.len(), Ordering::SeqCst);
+            Ok(buf.len())
+        }
+    }
+
+    /// The exit count reads at most its bound of the pipe: with 1,000,000
+    /// bytes reported and a bound of 70,000, it queues exactly 70,000 and
+    /// returns that count, and the rest stays in the pipe.
+    #[test]
+    fn the_exit_count_reads_at_most_its_bound() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        // A cap of 0 keeps the thread from reading at all.
+        let counted = CountedPipe::spawn(
+            Big {
+                given: AtomicUsize::new(0),
+            },
+            0,
+            move |c| tx.send(c).is_ok(),
+        )
+        .unwrap();
+        assert_eq!(counted.exit_count(70_000), 70_000);
+        assert_eq!(queued(&rx).len(), 70_000);
+        assert_eq!(
+            counted.shared.pipe.given.load(Ordering::SeqCst),
+            70_000,
+            "the count read past its bound"
+        );
     }
 
     /// A pipe that reports `n` bytes waiting on every look and gives them at
@@ -644,7 +691,7 @@ mod tests {
         pipe.handed_on(first.len());
         for _ in 0..50 {
             let started = std::time::Instant::now();
-            let counted = pipe.exit_count();
+            let counted = pipe.exit_count(NO_CAP);
             assert!(started.elapsed() < Duration::from_secs(2));
             assert!(counted >= 100);
             let got = queued(&rx);
@@ -730,7 +777,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         for _ in 0..50 {
             let before = pipe.thread_reads.load(Ordering::SeqCst);
-            counted.exit_count();
+            counted.exit_count(NO_CAP);
             let during = pipe.thread_reads.load(Ordering::SeqCst) - before;
             assert!(
                 during <= 2,
@@ -842,7 +889,7 @@ mod tests {
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let counting = {
             let counted = counted.clone();
-            std::thread::spawn(move || counted.exit_count())
+            std::thread::spawn(move || counted.exit_count(NO_CAP))
         };
         std::thread::sleep(Duration::from_millis(100));
         assert!(
@@ -867,7 +914,7 @@ mod tests {
         });
         assert!(poisoner.join().is_err());
         assert!(pipe.shared.state.is_poisoned());
-        assert_eq!(pipe.exit_count(), 3);
+        assert_eq!(pipe.exit_count(NO_CAP), 3);
         assert_eq!(queued(&rx), b"abc");
     }
 
@@ -915,7 +962,11 @@ mod tests {
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
         writer.write_all(b"two").unwrap();
-        assert_eq!(pipe.exit_count(), 3, "only the refused chunk is counted");
+        assert_eq!(
+            pipe.exit_count(NO_CAP),
+            3,
+            "only the refused chunk is counted"
+        );
     }
 
     /// The exit count, when its own hand-off is refused, stops reading.
@@ -927,8 +978,8 @@ mod tests {
         let pipe = CountedPipe::spawn(reader, 0, move |chunk| tx.send(chunk).is_ok()).unwrap();
         drop(rx);
         writer.write_all(&vec![b'q'; CHUNK + 10]).unwrap();
-        assert_eq!(pipe.exit_count(), CHUNK);
-        assert_eq!(pipe.exit_count(), CHUNK, "nothing more is read");
+        assert_eq!(pipe.exit_count(NO_CAP), CHUNK);
+        assert_eq!(pipe.exit_count(NO_CAP), CHUNK, "nothing more is read");
     }
 
     /// A pipe whose first look reports 300 bytes and every later look 100:
@@ -966,7 +1017,7 @@ mod tests {
         };
         // A cap of 0 keeps the thread from looking at the pipe at all.
         let counted = CountedPipe::spawn(pipe, 0, move |c| tx.send(c).is_ok()).unwrap();
-        assert_eq!(counted.exit_count(), 100);
+        assert_eq!(counted.exit_count(NO_CAP), 100);
         assert_eq!(queued(&rx), vec![b's'; 100]);
     }
 
@@ -1048,6 +1099,22 @@ mod tests {
         assert_eq!(left, 0);
     }
 
+    /// Once the cap is reached no later stdout chunk is framed: with a cap
+    /// of one line, "1\n2\n" then "3" counted on stdout and "e\n" on stderr
+    /// queued after them, only `1` is sent of stdout, stderr's `e` is still
+    /// sent, and "3" never reaches the framer.
+    #[test]
+    fn take_at_exit_frames_no_stdout_chunk_after_its_line_cap() {
+        let (sent, framers, left) = take(
+            [5, 2],
+            &[(STDOUT, "1\n2\n"), (STDOUT, "3"), (STDERR, "e\n")],
+            1,
+        );
+        assert_eq!(sent, [own("1"), late("e")]);
+        assert!(framers[STDOUT].0.is_empty(), "{:?}", framers[STDOUT].0);
+        assert_eq!(left, 0);
+    }
+
     /// With less queued than counted it takes what is queued and returns,
     /// without waiting; with nothing counted it takes nothing.
     #[test]
@@ -1077,7 +1144,7 @@ mod tests {
             CountedPipe::spawn(err_reader, NO_CAP, move |c| tx.send((STDERR, c)).is_ok()).unwrap();
         out.write_all(b"one\ntwo\nthr").unwrap();
         err.write_all(b"warn\n").unwrap();
-        let counts = [out_count.exit_count(), err_count.exit_count()];
+        let counts = [out_count.exit_count(NO_CAP), err_count.exit_count(NO_CAP)];
         assert_eq!(counts, [11, 5]);
         out.write_all(b"ee\nlate\n").unwrap();
         err.write_all(b"later\n").unwrap();

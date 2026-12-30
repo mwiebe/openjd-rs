@@ -1856,7 +1856,7 @@ pub async fn run_subprocess(
                                 // queues what it read, so every counted byte is
                                 // already with the reader: none is waited for.
                                 #[cfg(windows)]
-                                let in_pipe = exit_count.as_ref().map(|c| c.exit_count());
+                                let in_pipe = exit_count.as_ref().map(|c| c.exit_count(READ_AT_EXIT_MIN_BYTES));
                                 #[cfg(not(any(unix, windows)))]
                                 let in_pipe: Option<usize> = None;
                                 let mut emit = |line: &mut BoundedLine| {
@@ -2395,7 +2395,7 @@ mod tests {
         );
         assert_eq!(taken(&mut line), b"a");
         writer.write_all(b"c\nd\n").unwrap();
-        let in_pipe = counted.exit_count();
+        let in_pipe = counted.exit_count(READ_AT_EXIT_MIN_BYTES);
         let held = reader.buffer().len();
         assert_eq!(held + in_pipe, 5, "held {held}, counted {in_pipe}");
         writer.write_all(b"e\n").unwrap();
@@ -2427,7 +2427,7 @@ mod tests {
                 writer
             });
             let writer = writing.join().unwrap();
-            let in_pipe = counted.exit_count();
+            let in_pipe = counted.exit_count(READ_AT_EXIT_MIN_BYTES);
             assert_eq!(in_pipe, READ_AT_EXIT_MIN_BYTES);
             let mut line = BoundedLine::default();
             let mut lines = 0;
@@ -2466,7 +2466,7 @@ mod tests {
         };
         std::thread::sleep(std::time::Duration::from_millis(50));
         let held = reader.buffer().len();
-        let in_pipe = counted.exit_count();
+        let in_pipe = counted.exit_count(READ_AT_EXIT_MIN_BYTES);
         let mut line = BoundedLine::default();
         let mut read_lines = Vec::new();
         let mut emit = |l: &mut BoundedLine| read_lines.push(taken(l));

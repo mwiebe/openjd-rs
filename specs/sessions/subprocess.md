@@ -628,12 +628,15 @@ takes at least its newline:
   while 128 KiB it handed on are not yet taken. When nothing is waiting it sleeps, 1 ms at
   first and doubling to at most 16 ms (`MAX_IDLE`). At the exit, `CountedPipe::exit_count`
   takes the lock, reads the pipe dry once (the bytes `PeekNamedPipe` reports then, and no
-  more) into the channel, and returns the bytes not yet given to the reader, so every byte
-  counted is already queued and none is waited for. The count waits for the lock only while
+  more, and at most `READ_AT_EXIT_MIN_BYTES` of them, the rest left for the drain) into the
+  channel, and returns the bytes not yet given to the reader, so every byte counted is
+  already queued and none is waited for. The count waits for the lock only while
   the thread finishes the look it is in, a read of bytes the pipe reported waiting; the thread
   takes the lock again only after the count. Where `PeekNamedPipe` fails, the bytes still in
   the pipe are not counted. Taking bytes (`handed_on`) never waits for the lock. The thread
-  ends once its pipe ends, its receiver has gone, or every handle to it has been dropped.
+  ends once its pipe ends or a look at or read of it fails (which the reader takes as the end
+  of the output, where a failed `FIONREAD` on POSIX falls back to the uncounted read), its
+  receiver has gone, or every handle to it has been dropped.
   Every other action's pipe is read through tokio's blocking pool;
 - where the pipe's bytes cannot be counted (a failed `FIONREAD`, or a Windows pipe that could
   not be merged), the lines that come without a pause: each is waited

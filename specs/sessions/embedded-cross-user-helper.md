@@ -296,12 +296,19 @@ loop (at most 50 ms apart while the parent reads the helper's output promptly):
    for anything. A byte past a count is not framed, and at most 65,536 plus
    8,192 stdout lines are sent as the daemon's own, the cap of the Unix
    runner (`READ_AT_EXIT_MIN_BYTES`, shared with it in `runner_common.rs`,
-   plus what its reader holds); past it the rest of stdout is not framed,
-   and the counted stderr still is. A count waits for the lock only while
-   the reader thread finishes the look it is in; where `PeekNamedPipe`
-   fails, what is left in that pipe is not counted. It sends `exited`
-   without waiting for the reader threads, which end when their pipes close,
-   at their next send, or once the runner has dropped its counts.
+   plus what its reader holds). Past that cap the lines of the chunk it
+   falls in are not sent, no later stdout chunk is framed, and the counted
+   stderr still is. Each count reads at most `READ_AT_EXIT_MIN_BYTES` of its
+   pipe, so the bytes past that are not read, whatever `PeekNamedPipe`
+   reports. A count waits for the lock only while the reader thread
+   finishes the look it is in; where `PeekNamedPipe` fails, what is left in
+   that pipe is not counted. Unlike the session's same-user read, this read
+   does not stop past the minimum when `onDaemonRun`'s timeout comes due: it
+   waits for nothing, and takes at most the queued bytes (1 MiB a pipe) and
+   the counted ones. It sends `exited`
+   without waiting for the reader threads, which end when their pipes close
+   or a look at or read of them fails, when their receiver has gone, or once
+   the runner has dropped its counts.
 4. A part of a line that no newline ends is sent as `late`, as on Unix.
 
 Tests: `test_helper_daemon_*` in `helper/tests/test_helper_protocol.rs`
