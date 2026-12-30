@@ -694,6 +694,7 @@ fn test_helper_daemon_ends_at_its_exit_and_ends_its_group() {
 }
 
 /// The exit code `responses` end with.
+#[cfg(windows)]
 fn exit_code_of(responses: &[serde_json::Value]) -> Option<i64> {
     responses
         .last()
