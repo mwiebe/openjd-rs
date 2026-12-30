@@ -2134,9 +2134,41 @@ pub fn symbol_table(data: &[u8]) {
         );
     }
 
+    // `validate` accepts exactly what `to_symtab` loads, and the table
+    // `from_symtab` wrote loads.
+    oracle!(
+        ser.validate().is_ok() == ser.to_symtab(fmt).is_ok(),
+        "validate and to_symtab disagree on a written symbol table: {:?}",
+        ser.validate()
+    );
+
+    // An entry whose value does not decode: the error names it and not the
+    // value.
+    let bad_name = paths.first().map_or("A", String::as_str);
+    let bad_value = "not an int!";
+    let bad = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": bad_name, "type": "int", "value": bad_value}
+    ]));
+    match bad.validate() {
+        Err(e) => {
+            let msg = e.to_string();
+            oracle!(
+                msg.contains(bad_name) && !msg.contains(bad_value),
+                "validate's message {msg:?} omits the name or quotes the value"
+            );
+        }
+        Ok(()) => oracle!(false, "validate accepted an int value {bad_value:?}"),
+    }
+
     if let Ok(text) = std::str::from_utf8(u.take_rest()) {
         if let Ok(s) = SerializedSymbolTable::from_json_str(text) {
-            let _ = s.to_symtab(fmt);
+            let validated = s.validate();
+            let loaded = s.to_symtab(fmt);
+            oracle!(
+                validated.is_ok() == loaded.is_ok(),
+                "validate {validated:?} and to_symtab {:?} disagree",
+                loaded.err()
+            );
         }
         let _ = serde_json::from_str::<SymbolTable>(text);
         let _ = serde_json::from_str::<RangeExpr>(text);

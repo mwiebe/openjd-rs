@@ -514,6 +514,61 @@ impl SerializedSymbolTable {
         Ok(st)
     }
 
+    /// Check that [`to_symtab`](Self::to_symtab) loads this symbol table,
+    /// without building it. A symbol table this accepts loads in every
+    /// [`PathFormat`](crate::path_mapping::PathFormat), and one it refuses
+    /// loads in none, because no value's decoding depends on the format.
+    ///
+    /// The rules are `to_symtab`'s, checked in its order, one entry at a
+    /// time, in array order, so the first problem it reports is in the entry
+    /// `to_symtab` fails on:
+    ///
+    /// 1. what [`entries`](Self::entries) checks: the transport value is a
+    ///    JSON array of at most [`MAX_SYMBOL_TABLE_ENTRIES`] entries, and
+    ///    each entry has a string `name`, a string `type` that parses as an
+    ///    [`ExprType`], and a `value`;
+    /// 2. the value decodes to the type, as
+    ///    [`SerializedSymbolTableEntry::decode`] reads it
+    ///    ([`TransportValueProblem`](crate::value::TransportValueProblem)
+    ///    lists the ways it can fail);
+    /// 3. the name can be set beside the earlier entries' names: no name is
+    ///    both a symbol and a prefix of another, as `a.b` is of `a.b.c`.
+    ///
+    /// A name may repeat; `to_symtab` keeps the last value. Each value is
+    /// decoded and dropped in turn, and the names are kept, so the check
+    /// holds no more than the names at once.
+    ///
+    /// # Errors
+    ///
+    /// A [`SymbolTableLoadError`] naming the entry (by its index when it has
+    /// no `name`) and the problem. Neither it nor its message quotes a value,
+    /// so a caller can report it without exposing the values.
+    pub fn validate(&self) -> Result<(), SymbolTableLoadError> {
+        let mut names = SymbolTable::new();
+        for entry in self.entries().map_err(SymbolTableLoadError::Structure)? {
+            let entry = entry.map_err(SymbolTableLoadError::Structure)?;
+            crate::value::ExprValue::from_transport_value_checked(
+                entry.value,
+                &entry.ty,
+                crate::path_mapping::PathFormat::Posix,
+            )
+            .map_err(|e| SymbolTableLoadError::Value {
+                name: entry.name.to_string(),
+                ty: entry.ty.clone(),
+                problem: e.problem,
+            })?;
+            // `to_symtab` sets the decoded value here; `set` refuses a name
+            // by its path alone, so a placeholder gives the same answer.
+            names.set(entry.name, ExprValue::Null).map_err(|e| {
+                SymbolTableLoadError::NameConflict {
+                    name: entry.name.to_string(),
+                    conflict: e.conflict,
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     /// Get the underlying JSON value.
     pub fn as_value(&self) -> &serde_json::Value {
         &self.0
@@ -598,6 +653,69 @@ impl std::fmt::Display for SerializedSymbolTableError {
 }
 
 impl std::error::Error for SerializedSymbolTableError {}
+
+/// Why [`SerializedSymbolTable::validate`] refused a symbol table: the
+/// entry, and what is wrong with it. It never holds or quotes a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SymbolTableLoadError {
+    /// The transport value, or one entry's `name`, `type` or `value` field,
+    /// is not what [`SerializedSymbolTable::entries`] reads.
+    Structure(SerializedSymbolTableError),
+    /// The entry `name`'s value does not decode to its type `ty`.
+    Value {
+        /// The entry's name.
+        name: String,
+        /// The entry's type.
+        ty: ExprType,
+        /// What is wrong with the value.
+        problem: crate::value::TransportValueProblem,
+    },
+    /// The entry `name` cannot be set beside an earlier entry: `conflict`,
+    /// one component of its path, is a symbol in one and a symbol table in
+    /// the other, as when `a.b` and `a.b.c` are both entries.
+    NameConflict {
+        /// The entry's name.
+        name: String,
+        /// The component of the path that is both a symbol and a symbol table.
+        conflict: String,
+    },
+}
+
+impl std::fmt::Display for SymbolTableLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use SerializedSymbolTableError as E;
+        match self {
+            Self::Structure(E::NotAnArray) => f.write_str("the symbol table is not a JSON array"),
+            Self::Structure(E::TooManyEntries(n)) => write!(
+                f,
+                "the symbol table has too many entries ({n}); maximum is {MAX_SYMBOL_TABLE_ENTRIES}"
+            ),
+            Self::Structure(E::NoName(index)) => {
+                write!(f, "entry {index} of the symbol table has no string 'name'")
+            }
+            Self::Structure(E::NoType(name)) => write!(f, "symbol '{name}' has no string 'type'"),
+            Self::Structure(E::BadType {
+                name,
+                type_str,
+                reason,
+            }) => write!(
+                f,
+                "symbol '{name}' has the type '{type_str}', which is not a type: {reason}"
+            ),
+            Self::Structure(E::NoValue(name)) => write!(f, "symbol '{name}' has no 'value'"),
+            Self::Value { name, ty, problem } => {
+                write!(f, "symbol '{name}' of type {ty} has a value that does not load: {problem}")
+            }
+            Self::NameConflict { name, conflict } => write!(
+                f,
+                "symbol '{name}' conflicts with an earlier entry: '{conflict}' is both a symbol and a symbol table"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SymbolTableLoadError {}
 
 /// Construct a [`SymbolTable`] from key-value pairs.
 ///

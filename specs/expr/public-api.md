@@ -53,10 +53,12 @@ openjd_expr                 — crate root; most commonly used items re-exported
 ├── range_expr              — RangeExpr, IntRange, RangeExprError
 ├── symbol_table            — SymbolTable, SymbolTableEntry, SymbolTableError,
 │                             SerializedSymbolTable, SerializedSymbolTableEntry,
-│                             SerializedSymbolTableError, MAX_SYMBOL_TABLE_ENTRIES
+│                             SerializedSymbolTableError, SymbolTableLoadError,
+│                             MAX_SYMBOL_TABLE_ENTRIES
 ├── types                   — ExprType, TypeCode, TypeFitError, MAX_TYPE_DEPTH
 ├── uri_path                — URI-aware path helpers (module-path-only)
-└── value                   — ExprValue, ValueFitError, Float64, ListIter, format_float
+└── value                   — ExprValue, ValueFitError, TransportValueProblem, Float64,
+                              ListIter, format_float
 ```
 
 The `functions::*` submodules hold the individual function implementations
@@ -998,6 +1000,22 @@ pub enum ValueFitError {
 }
 ```
 
+### `TransportValueProblem`
+
+```rust
+/// Why a transport value does not decode to its type, without the value.
+#[non_exhaustive]
+pub enum TransportValueProblem {
+    NotAList, NotAString, NotAnInt, IntOutOfRange, NotAFloat, FloatNotFinite,
+    NotABool, NotARangeExpr, NotNull, NoTransportForm, NestedTooDeeply,
+}
+```
+
+The problem in `SymbolTableLoadError::Value`. `from_transport_value` fails
+for the same values, with a message that can quote the value. Its `Display`
+says what the value must be (`an int value must be within the 64-bit signed
+integer range`).
+
 ### `ListIter`
 
 ```rust
@@ -1180,6 +1198,11 @@ impl SerializedSymbolTable {
     /// `Display` text.
     pub fn to_symtab(&self, path_format: PathFormat) -> Result<SymbolTable, String>;
 
+    /// Whether `to_symtab` loads this symbol table, by its rules and in its
+    /// order, without building it. The error names the entry and the problem
+    /// and quotes no value.
+    pub fn validate(&self) -> Result<(), SymbolTableLoadError>;
+
     pub fn as_value(&self) -> &serde_json::Value;
 }
 
@@ -1209,6 +1232,24 @@ Each item of `entries` is one entry read, or why it could not be: `NoName`
 carries the entry's index, and `NoType`, `BadType` and `NoValue` its name.
 `SerializedSymbolTableError`'s `Display` is the message `to_symtab` reports
 (`SerializedSymbolTable: missing 'name' field`, ...).
+
+```rust
+#[non_exhaustive]
+pub enum SymbolTableLoadError {
+    Structure(SerializedSymbolTableError),
+    Value { name: String, ty: ExprType, problem: TransportValueProblem },
+    NameConflict { name: String, conflict: String },
+}
+```
+
+The error of `validate`: what `entries` refused, a value that does not decode
+to its type, or a name that `SymbolTable::set` refuses beside an earlier one
+(`conflict` is the path component that is both a symbol and a symbol table).
+Its `Display` names the entry, `symbol 'Param.N' of type int has a value that
+does not load: an int value must be within the 64-bit signed integer range`,
+or `entry 3 of the symbol table has no string 'name'`, and never quotes a
+value. [symbol-table.md](symbol-table.md#checking-that-a-symbol-table-loads)
+gives the rules.
 
 ### `symtab!` Macro
 

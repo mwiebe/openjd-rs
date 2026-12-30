@@ -656,7 +656,7 @@ display string and scalar values are serialized as JSON strings:
 | `Bool(true)` | `{"type": "bool", "value": "true"}` |
 | `Path { value, .. }` | `{"type": "path", "value": "/tmp"}` |
 | `ListInt([1,2])` | `{"type": "list[int]", "value": ["1", "2"]}` |
-| `Null` | `{"type": "nulltype", "value": ""}` |
+| `Null` | `{"type": "nulltype", "value": "null"}` |
 
 `from_json_transport` takes a `PathFormat` parameter to construct path values with the
 correct format for the receiving process.
@@ -667,6 +667,13 @@ have around it is not part of the transport format, since `to_json_transport` ne
 it. `{"type": "int", "value": " 42 "}` is an error
 (`Cannot convert ' 42 ' to int: invalid digit found in string`), in a list and in a
 `SymbolTable` entry too.
+
+Each decoding error is one of the kinds `TransportValueProblem` lists: the value is not
+a JSON array for a list type, or not a JSON string otherwise; an `int` that is not an
+integer, or is outside the 64-bit signed range; a `float` that is not a number, or is not
+finite; a `bool`, `range_expr` or `nulltype` value that is not one; a type with no
+transport form (`any`, a union, `unresolved[...]`); or a value nested too deeply.
+`SerializedSymbolTable::validate` reports the kind, since the message quotes the value.
 
 ### Shared Format with SerializedSymbolTable
 

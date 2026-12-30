@@ -185,6 +185,45 @@ template scope stores paths in Posix format, while session scope may need host-n
 format. This is the key architectural role: it bridges the serialization boundary
 between processes that may run on different operating systems.
 
+### Checking That a Symbol Table Loads
+
+`validate()` checks that `to_symtab` loads a symbol table, without building it,
+for a process that stores a symbol table and does not load it itself, such as
+a service that stores a created job's symbol tables for workers. It applies
+`to_symtab`'s rules in `to_symtab`'s order, entry by entry in array order, so
+the first problem it reports is in the entry `to_symtab` fails on:
+
+1. `entries()` reads the entry: the transport value is an array within the
+   [cap](#defensive-caps), and the entry has a string `name`, a string `type`
+   that parses, and a `value`;
+2. the value decodes to the type (`SerializedSymbolTableEntry::decode`);
+3. `SymbolTable::set` accepts the name beside the earlier names
+   ([Path Conflict Detection](#path-conflict-detection)). A repeated name is
+   accepted, as `to_symtab` keeps the last value.
+
+No value's decoding depends on the path format (a `path` value is any
+string), so a symbol table `validate` accepts loads in every format, and one it
+refuses loads in none. It decodes each value and drops it, and keeps only the
+names, in a `SymbolTable` of `null` placeholders, so that rule 3 is
+`SymbolTable::set`'s own.
+
+The error, `SymbolTableLoadError`, names the entry (its index when it has no
+`name`) and the problem, and neither it nor its message quotes a value: a
+`Value` error carries a `TransportValueProblem`, such as `IntOutOfRange` or
+`FloatNotFinite`, rather than the decoder's message, which does. The tests in
+`tests/integration/test_symbol_table_validate.rs` compare `validate` with
+`to_symtab` over each type and value kind.
+
+`validate` does not normalize. The transport form of a number is the text
+`to_json_transport` writes, so a symbol table openjd-rs writes always
+validates, and a value such as `" 1_000 "` for an `int`, which no openjd-rs
+input path accepts, is refused rather than rewritten.
+
+An Environment's symbol table also carries `Env.Param.*` and `Env.RawParam.*`
+entries, which openjd-sessions reads by its own rules besides `to_symtab`'s
+(one entry each per parameter, a parameter name that is an identifier).
+`validate` checks only `to_symtab`'s.
+
 ### Defensive Caps
 
 Both transport-deserialization paths —
@@ -213,7 +252,8 @@ bind `Env.Param.*` values.
 
 Exceeding the cap produces a `Deserialize` error for `SymbolTable`, or
 `SerializedSymbolTableError::TooManyEntries` from `entries` (which `to_symtab` reports as
-its `String` error); both name the violated limit.
+its `String` error, and `validate` as `SymbolTableLoadError::Structure`); both name the
+violated limit.
 
 ### JSON Transport for Values
 

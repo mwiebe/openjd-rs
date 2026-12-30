@@ -97,6 +97,8 @@ mod test_string_operation_counting;
 mod test_strings;
 #[path = "integration/test_symbol_table.rs"]
 mod test_symbol_table;
+#[path = "integration/test_symbol_table_validate.rs"]
+mod test_symbol_table_validate;
 #[path = "integration/test_target_type_propagation.rs"]
 mod test_target_type_propagation;
 #[path = "integration/test_target_type_union.rs"]

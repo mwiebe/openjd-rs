@@ -113,14 +113,89 @@ pub fn float_as_exact_i64(v: f64) -> Option<i64> {
 /// quoting `s` as given: `Cannot convert '9223372036854775808' to int: number
 /// too large to fit in target type`.
 pub fn intstring_as_i64(s: &str) -> Result<i64, String> {
-    i64_from_number_text(s.trim(), s)
+    i64_from_number_text(s.trim(), s).map_err(|e| e.message)
 }
 
 /// `text`, already stripped of whatever its caller strips, as an `i64`, with
 /// the message quoting `s`, the string the caller was given.
-fn i64_from_number_text(text: &str, s: &str) -> Result<i64, String> {
-    text.parse::<i64>()
-        .map_err(|e| format!("Cannot convert '{s}' to int: {e}"))
+fn i64_from_number_text(text: &str, s: &str) -> Result<i64, TransportValueError> {
+    text.parse::<i64>().map_err(|e| {
+        let problem = match e.kind() {
+            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                TransportValueProblem::IntOutOfRange
+            }
+            _ => TransportValueProblem::NotAnInt,
+        };
+        TransportValueError::new(problem, format!("Cannot convert '{s}' to int: {e}"))
+    })
+}
+
+/// Why a value in JSON transport form does not decode to its type
+/// ([`SerializedSymbolTable::validate`](crate::SerializedSymbolTable::validate)).
+/// It names the kind of problem and never the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TransportValueProblem {
+    /// The type is a list type and the value is not a JSON array.
+    NotAList,
+    /// The type is not a list type and the value is not a JSON string.
+    NotAString,
+    /// An `int` value is not a base-10 integer with an optional sign and no
+    /// white space.
+    NotAnInt,
+    /// An `int` value is a base-10 integer outside the 64-bit signed range.
+    IntOutOfRange,
+    /// A `float` value is not a number as Rust's `f64` reads it, with no
+    /// white space.
+    NotAFloat,
+    /// A `float` value is infinite or not a number.
+    FloatNotFinite,
+    /// A `bool` value is not `true`, `false`, `yes`, `no`, `on`, `off`, `1`
+    /// or `0`, in any case.
+    NotABool,
+    /// A `range_expr` value is not a range expression.
+    NotARangeExpr,
+    /// A `nulltype` value is not `null`.
+    NotNull,
+    /// The type has no transport form, so no value decodes to it: `any`, a
+    /// union, a type variable or an `unresolved` type.
+    NoTransportForm,
+    /// The value is a list nested more than 2 levels deep, or nested more
+    /// than 10 levels deep in the JSON.
+    NestedTooDeeply,
+}
+
+impl std::fmt::Display for TransportValueProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotAList => "a list value must be a JSON array",
+            Self::NotAString => "a value that is not a list must be a JSON string",
+            Self::NotAnInt => "an int value must be a base-10 integer",
+            Self::IntOutOfRange => "an int value must be within the 64-bit signed integer range",
+            Self::NotAFloat => "a float value must be a decimal number",
+            Self::FloatNotFinite => "a float value must be a finite number",
+            Self::NotABool => "a bool value must be true or false",
+            Self::NotARangeExpr => "a range_expr value must be a range expression",
+            Self::NotNull => "a nulltype value must be null",
+            Self::NoTransportForm => "the type has no transport form",
+            Self::NestedTooDeeply => "the value is nested too deeply",
+        })
+    }
+}
+
+/// A transport value's decoding error: its [`TransportValueProblem`], and
+/// the message [`ExprValue::from_transport_value`] gives, which can quote
+/// the value.
+#[derive(Debug, Clone)]
+pub(crate) struct TransportValueError {
+    pub(crate) problem: TransportValueProblem,
+    pub(crate) message: String,
+}
+
+impl TransportValueError {
+    fn new(problem: TransportValueProblem, message: String) -> Self {
+        Self { problem, message }
+    }
 }
 
 /// Budgeted equality for same-variant typed lists: O(1) length check,
@@ -922,7 +997,7 @@ impl ExprValue {
         target: &ExprType,
         path_format: PathFormat,
     ) -> Result<Self, String> {
-        Self::parse_str_as(s, target, path_format, str::trim)
+        Self::parse_str_as(s, target, path_format, str::trim).map_err(|e| e.message)
     }
 
     /// [`Self::from_str_coerce`], with `number_text` choosing the text an
@@ -934,37 +1009,51 @@ impl ExprValue {
         target: &ExprType,
         path_format: PathFormat,
         number_text: fn(&str) -> &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TransportValueError> {
+        use TransportValueProblem as P;
+        let err = TransportValueError::new;
         match target.code() {
             TypeCode::Int => i64_from_number_text(number_text(s), s).map(ExprValue::Int),
             TypeCode::Float => {
                 let text = number_text(s);
-                let v: f64 = text
-                    .parse()
-                    .map_err(|e| format!("Cannot convert '{s}' to float: {e}"))?;
+                let v: f64 = text.parse().map_err(|e| {
+                    err(P::NotAFloat, format!("Cannot convert '{s}' to float: {e}"))
+                })?;
                 if v.is_infinite() || v.is_nan() {
-                    return Err(format!("Cannot convert '{s}' to float"));
+                    return Err(err(
+                        P::FloatNotFinite,
+                        format!("Cannot convert '{s}' to float"),
+                    ));
                 }
+                // `v` is finite, so `with_str` does not refuse it.
                 Ok(ExprValue::Float(
-                    Float64::with_str(v, text.to_string()).map_err(|e| e.to_string())?,
+                    Float64::with_str(v, text.to_string())
+                        .map_err(|e| err(P::FloatNotFinite, e.to_string()))?,
                 ))
             }
             TypeCode::Bool => match s.to_lowercase().as_str() {
                 "true" | "yes" | "on" | "1" => Ok(ExprValue::Bool(true)),
                 "false" | "no" | "off" | "0" => Ok(ExprValue::Bool(false)),
-                _ => Err(format!("Cannot convert '{s}' to bool")),
+                _ => Err(err(P::NotABool, format!("Cannot convert '{s}' to bool"))),
             },
             TypeCode::String => Ok(ExprValue::String(s.to_string())),
             TypeCode::Path => Ok(ExprValue::new_path(s, path_format)),
             TypeCode::RangeExpr => {
                 let r: crate::range_expr::RangeExpr =
                     s.parse().map_err(|e: crate::error::ExpressionError| {
-                        format!("Cannot convert '{s}' to range_expr: {e}")
+                        err(
+                            P::NotARangeExpr,
+                            format!("Cannot convert '{s}' to range_expr: {e}"),
+                        )
                     })?;
                 Ok(ExprValue::RangeExpr(r))
             }
             TypeCode::NullType if s == "null" => Ok(ExprValue::Null),
-            _ => Err(format!("Cannot coerce string to {target}")),
+            TypeCode::NullType => Err(err(P::NotNull, format!("Cannot coerce string to {target}"))),
+            _ => Err(err(
+                P::NoTransportForm,
+                format!("Cannot coerce string to {target}"),
+            )),
         }
     }
 
@@ -1627,6 +1716,16 @@ impl ExprValue {
         target: &ExprType,
         path_format: PathFormat,
     ) -> Result<Self, String> {
+        Self::from_transport_value_checked(value, target, path_format).map_err(|e| e.message)
+    }
+
+    /// [`Self::from_transport_value`], with the error's
+    /// [`TransportValueProblem`] beside its message.
+    pub(crate) fn from_transport_value_checked(
+        value: &serde_json::Value,
+        target: &ExprType,
+        path_format: PathFormat,
+    ) -> Result<Self, TransportValueError> {
         Self::from_transport_value_inner(value, target, path_format, 0)
     }
 
@@ -1635,25 +1734,37 @@ impl ExprValue {
         target: &ExprType,
         path_format: PathFormat,
         depth: usize,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TransportValueError> {
+        use TransportValueProblem as P;
+        let err = TransportValueError::new;
         if depth > 10 {
-            return Err("Transport value nesting depth exceeded".to_string());
+            return Err(err(
+                P::NestedTooDeeply,
+                "Transport value nesting depth exceeded".to_string(),
+            ));
         }
         if target.code() == TypeCode::List {
-            let elem_type = target
-                .params()
-                .first()
-                .ok_or("List type missing element type")?;
-            let arr = value.as_array().ok_or("Expected array for list type")?;
+            let elem_type = target.params().first().ok_or_else(|| {
+                err(
+                    P::NoTransportForm,
+                    "List type missing element type".to_string(),
+                )
+            })?;
+            let arr = value
+                .as_array()
+                .ok_or_else(|| err(P::NotAList, "Expected array for list type".to_string()))?;
             let elements: Result<Vec<_>, _> = arr
                 .iter()
                 .map(|v| Self::from_transport_value_inner(v, elem_type, path_format, depth + 1))
                 .collect();
-            return ExprValue::make_list(elements?, elem_type.clone()).map_err(|e| e.to_string());
+            // The elements all decoded to `elem_type`, so the only list
+            // `make_list` refuses is one nested more than 2 levels deep.
+            return ExprValue::make_list(elements?, elem_type.clone())
+                .map_err(|e| err(P::NestedTooDeeply, e.to_string()));
         }
         let s = value
             .as_str()
-            .ok_or_else(|| format!("Expected string value for {target}"))?;
+            .ok_or_else(|| err(P::NotAString, format!("Expected string value for {target}")))?;
         // Transport numbers are exact: the white space a numeric string may
         // have (Template Schemas §7.5) is not part of the transport format.
         ExprValue::parse_str_as(s, target, path_format, |t| t)

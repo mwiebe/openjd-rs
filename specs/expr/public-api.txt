@@ -664,6 +664,26 @@ impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableEntry
 pub fn openjd_expr::symbol_table::SymbolTableEntry::clone(&self) -> openjd_expr::symbol_table::SymbolTableEntry
 impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableEntry
 pub fn openjd_expr::symbol_table::SymbolTableEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum openjd_expr::symbol_table::SymbolTableLoadError
+pub openjd_expr::symbol_table::SymbolTableLoadError::NameConflict
+pub openjd_expr::symbol_table::SymbolTableLoadError::NameConflict::conflict: alloc::string::String
+pub openjd_expr::symbol_table::SymbolTableLoadError::NameConflict::name: alloc::string::String
+pub openjd_expr::symbol_table::SymbolTableLoadError::Structure(openjd_expr::symbol_table::SerializedSymbolTableError)
+pub openjd_expr::symbol_table::SymbolTableLoadError::Value
+pub openjd_expr::symbol_table::SymbolTableLoadError::Value::name: alloc::string::String
+pub openjd_expr::symbol_table::SymbolTableLoadError::Value::problem: openjd_expr::value::TransportValueProblem
+pub openjd_expr::symbol_table::SymbolTableLoadError::Value::ty: openjd_expr::types::ExprType
+impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::clone(&self) -> openjd_expr::symbol_table::SymbolTableLoadError
+impl core::cmp::Eq for openjd_expr::symbol_table::SymbolTableLoadError
+impl core::cmp::PartialEq for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::eq(&self, &openjd_expr::symbol_table::SymbolTableLoadError) -> bool
+impl core::error::Error for openjd_expr::symbol_table::SymbolTableLoadError
+impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::SymbolTableLoadError
 pub struct openjd_expr::symbol_table::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
@@ -672,6 +692,7 @@ pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> 
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::to_symtab(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, alloc::string::String>
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::validate(&self) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableLoadError>
 impl core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::clone(&self) -> openjd_expr::symbol_table::SerializedSymbolTable
 impl core::cmp::Eq for openjd_expr::symbol_table::SerializedSymbolTable
@@ -940,6 +961,31 @@ impl<'a> core::iter::traits::iterator::Iterator for openjd_expr::value::ListIter
 pub type openjd_expr::value::ListIter<'a>::Item = openjd_expr::value::ExprValue
 pub fn openjd_expr::value::ListIter<'a>::next(&mut self) -> core::option::Option<openjd_expr::value::ExprValue>
 pub fn openjd_expr::value::ListIter<'a>::size_hint(&self) -> (usize, core::option::Option<usize>)
+#[non_exhaustive] pub enum openjd_expr::value::TransportValueProblem
+pub openjd_expr::value::TransportValueProblem::FloatNotFinite
+pub openjd_expr::value::TransportValueProblem::IntOutOfRange
+pub openjd_expr::value::TransportValueProblem::NestedTooDeeply
+pub openjd_expr::value::TransportValueProblem::NoTransportForm
+pub openjd_expr::value::TransportValueProblem::NotABool
+pub openjd_expr::value::TransportValueProblem::NotAFloat
+pub openjd_expr::value::TransportValueProblem::NotAList
+pub openjd_expr::value::TransportValueProblem::NotARangeExpr
+pub openjd_expr::value::TransportValueProblem::NotAString
+pub openjd_expr::value::TransportValueProblem::NotAnInt
+pub openjd_expr::value::TransportValueProblem::NotNull
+impl core::clone::Clone for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::clone(&self) -> openjd_expr::value::TransportValueProblem
+impl core::cmp::Eq for openjd_expr::value::TransportValueProblem
+impl core::cmp::PartialEq for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::eq(&self, &openjd_expr::value::TransportValueProblem) -> bool
+impl core::fmt::Debug for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_expr::value::TransportValueProblem
+impl core::marker::StructuralPartialEq for openjd_expr::value::TransportValueProblem
 pub enum openjd_expr::value::ValueFitError
 pub openjd_expr::value::ValueFitError::Mismatch(openjd_expr::types::ExprType)
 pub openjd_expr::value::ValueFitError::Null
@@ -1184,6 +1230,51 @@ pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut co
 impl core::fmt::Display for openjd_expr::symbol_table::SerializedSymbolTableError
 pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::SerializedSymbolTableError
+#[non_exhaustive] pub enum openjd_expr::SymbolTableLoadError
+pub openjd_expr::SymbolTableLoadError::NameConflict
+pub openjd_expr::SymbolTableLoadError::NameConflict::conflict: alloc::string::String
+pub openjd_expr::SymbolTableLoadError::NameConflict::name: alloc::string::String
+pub openjd_expr::SymbolTableLoadError::Structure(openjd_expr::symbol_table::SerializedSymbolTableError)
+pub openjd_expr::SymbolTableLoadError::Value
+pub openjd_expr::SymbolTableLoadError::Value::name: alloc::string::String
+pub openjd_expr::SymbolTableLoadError::Value::problem: openjd_expr::value::TransportValueProblem
+pub openjd_expr::SymbolTableLoadError::Value::ty: openjd_expr::types::ExprType
+impl core::clone::Clone for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::clone(&self) -> openjd_expr::symbol_table::SymbolTableLoadError
+impl core::cmp::Eq for openjd_expr::symbol_table::SymbolTableLoadError
+impl core::cmp::PartialEq for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::eq(&self, &openjd_expr::symbol_table::SymbolTableLoadError) -> bool
+impl core::error::Error for openjd_expr::symbol_table::SymbolTableLoadError
+impl core::fmt::Debug for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::symbol_table::SymbolTableLoadError
+pub fn openjd_expr::symbol_table::SymbolTableLoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::SymbolTableLoadError
+#[non_exhaustive] pub enum openjd_expr::TransportValueProblem
+pub openjd_expr::TransportValueProblem::FloatNotFinite
+pub openjd_expr::TransportValueProblem::IntOutOfRange
+pub openjd_expr::TransportValueProblem::NestedTooDeeply
+pub openjd_expr::TransportValueProblem::NoTransportForm
+pub openjd_expr::TransportValueProblem::NotABool
+pub openjd_expr::TransportValueProblem::NotAFloat
+pub openjd_expr::TransportValueProblem::NotAList
+pub openjd_expr::TransportValueProblem::NotARangeExpr
+pub openjd_expr::TransportValueProblem::NotAString
+pub openjd_expr::TransportValueProblem::NotAnInt
+pub openjd_expr::TransportValueProblem::NotNull
+impl core::clone::Clone for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::clone(&self) -> openjd_expr::value::TransportValueProblem
+impl core::cmp::Eq for openjd_expr::value::TransportValueProblem
+impl core::cmp::PartialEq for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::eq(&self, &openjd_expr::value::TransportValueProblem) -> bool
+impl core::fmt::Debug for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_expr::value::TransportValueProblem
+pub fn openjd_expr::value::TransportValueProblem::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_expr::value::TransportValueProblem
+impl core::marker::StructuralPartialEq for openjd_expr::value::TransportValueProblem
 #[non_exhaustive] pub enum openjd_expr::TypeCode
 pub openjd_expr::TypeCode::Any
 pub openjd_expr::TypeCode::Bool
@@ -1567,6 +1658,7 @@ pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> 
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::to_symtab(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, alloc::string::String>
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::validate(&self) -> core::result::Result<(), openjd_expr::symbol_table::SymbolTableLoadError>
 impl core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::clone(&self) -> openjd_expr::symbol_table::SerializedSymbolTable
 impl core::cmp::Eq for openjd_expr::symbol_table::SerializedSymbolTable

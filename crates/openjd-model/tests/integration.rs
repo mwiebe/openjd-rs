@@ -155,5 +155,7 @@ mod test_template_variables;
 mod test_template_windows_paths;
 #[path = "integration/test_wrap_actions.rs"]
 mod test_wrap_actions;
+#[path = "integration/test_written_symbol_tables_validate.rs"]
+mod test_written_symbol_tables_validate;
 #[path = "integration/test_yaml_parser_budgets.rs"]
 mod test_yaml_parser_budgets;
