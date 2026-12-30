@@ -803,7 +803,7 @@ impl job::Job {
     /// with: `values.environment_symbol_table(base)` on the `resolved_symtab`
     /// of the first Environment of `job_environments_with_documents` with
     /// `values`' document and name. Succeeds for an entry of a created Job's
-    /// Step's `environment_parameters`.
+    /// Step's `environment_parameters` (the fuzz model target checks this).
     pub fn job_environment_symbol_table(&self, values: &EnvironmentParameterValues)
         -> Result<SerializedSymbolTable, JobEnvironmentSymbolTableError>;
 }

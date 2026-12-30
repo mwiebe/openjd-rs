@@ -111,23 +111,13 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
     // host requirements (Template Schemas §3.3, §4 items 4, 6 and 7), from
     // the combined Job, whose Steps carry them.
     let details = lists_env_params(&combined, &env_templates);
-    let mut the_job = combined.clone();
-    let documents = the_job.job_environment_documents.take();
-    let own: Vec<_> = the_job
-        .job_environments
-        .take()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter(|(i, _)| {
-            documents
-                .as_ref()
-                // An Environment with no document is the Job Template's, as
-                // `Job::job_environments_with_documents` pairs them.
-                .is_none_or(|docs| matches!(docs.get(*i), None | Some(job::Document::JobTemplate)))
-        })
-        .map(|(_, env)| env)
+    let own: Vec<_> = combined
+        .job_environments_with_documents()
+        .filter(|(document, _)| matches!(document, job::Document::JobTemplate))
+        .map(|(_, env)| env.clone())
         .collect();
+    let mut the_job = combined.clone();
+    the_job.job_environment_documents = None;
     the_job.job_environments = (!own.is_empty()).then_some(own);
     let details = details.then_some(StepDetails { job: &combined });
 

@@ -236,6 +236,18 @@ fn values_naming_no_environment_of_the_job() {
             "the Job has no Environment 'Missing' declared by JobTemplate",
         ),
         (
+            // The label of attachment 0 with another index is another
+            // document.
+            elsewhere(
+                Document::EnvironmentTemplate {
+                    index: 1,
+                    label: Some("queue/one".to_string()),
+                },
+                "E",
+            ),
+            "the Job has no Environment 'E' declared by EnvironmentTemplate[1] labelled 'queue/one'",
+        ),
+        (
             // The right index with another label is another document.
             elsewhere(
                 Document::EnvironmentTemplate {
@@ -347,8 +359,9 @@ fn environments_without_a_document_are_the_job_templates() {
     );
 }
 
-/// With an Environment repeated by (document, name), as only a Job built by
-/// hand can have, the first is used.
+/// With an Environment repeated by (document, name), the first is used. Only
+/// a Job built by hand has one: a Job Template's Environment names are
+/// unique, and each Environment Template declares one Environment.
 #[test]
 fn a_repeated_environment_uses_the_first() {
     let mut job = three_environments();
@@ -446,8 +459,8 @@ fn case_inputs(case: &serde_json::Value) -> JobParameterInputValues {
 }
 
 /// Create the Job of every case under `dir` that template validation and
-/// job creation accept, with every attachment at an even index labelled
-/// (the labels are distinct for up to 7 attachments), and check it. Returns the number of Jobs and of entries compared.
+/// job creation accept, with every attachment at an even index `i`
+/// labelled `even<i>`, and check it. Returns the number of Jobs and of entries compared.
 fn check_every_case(dir: &Path) -> (usize, usize) {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
@@ -455,7 +468,6 @@ fn check_every_case(dir: &Path) -> (usize, usize) {
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "json"))
         .collect();
     paths.sort();
-    let labels = ["even0", "odd", "even2", "odd", "even4", "odd", "even6"];
     let (mut jobs, mut compared) = (0, 0);
     for path in &paths {
         let src = std::fs::read_to_string(path).unwrap();
@@ -485,12 +497,16 @@ fn check_every_case(dir: &Path) -> (usize, usize) {
             .enumerate()
             .map(|(i, e)| {
                 decode_environment_template(e, Some(ALLOW), &CallerLimits::default())
-                    .map(|t| (t, (i % 2 == 0).then(|| labels[i % labels.len()])))
+                    .map(|t| (t, (i % 2 == 0).then(|| format!("even{i}"))))
             })
             .collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };
+        let attached: Vec<_> = attached
+            .iter()
+            .map(|(t, label)| (t.clone(), label.as_deref()))
+            .collect();
         let Ok(job) = create(&jt, &attached, &input) else {
             continue;
         };

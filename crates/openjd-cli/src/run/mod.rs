@@ -11,7 +11,7 @@ mod result;
 pub use params::{float_parameter_names, parse_cli_parameters};
 
 use clap::Args;
-use openjd_model::job::{Document, Environment, EnvironmentParameterValues, Job, Step};
+use openjd_model::job::{Environment, EnvironmentParameterValues, Job, Step};
 use openjd_model::template::parse;
 use openjd_model::types::{JobParameterValues, ModelProfile, TaskParameterSet};
 use openjd_model::StepDependencyGraph;
@@ -35,9 +35,6 @@ struct PreparedRun {
     /// Environments lead `job_environments`, and each Step's
     /// `environment_parameters` covers them.
     job: Job,
-    /// The document of each entry of `job.job_environments`, index for
-    /// index.
-    environment_documents: Vec<Document>,
     param_values: JobParameterValues,
     path_rules: Vec<PathMappingRule>,
     revision_profile: ModelProfile,

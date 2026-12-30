@@ -116,14 +116,9 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
 
     let created = openjd_model::create_job(&job_template, &attached, &param_values, &revision_ctx)
         .map_err(|e| format!("{e}\n\n{}", crate::help::format_help(&job_template, path)))?;
-    let environment_documents = created
-        .job_environments_with_documents()
-        .map(|(document, _)| document.clone())
-        .collect();
 
     Ok(PreparedRun {
         job: created,
-        environment_documents,
         param_values,
         path_rules,
         revision_profile,
@@ -312,14 +307,11 @@ fn job_environment_targets<'a>(
 ) -> Vec<JobEnvironmentTarget<'a>> {
     prepared
         .job
-        .job_environments
-        .iter()
-        .flatten()
-        .zip(&prepared.environment_documents)
+        .job_environments_with_documents()
         .enumerate()
-        .filter(|(_, (env, document))| step.enters_job_environment(document, &env.name))
+        .filter(|(_, (document, env))| step.enters_job_environment(document, &env.name))
         .map(
-            |(job_environment_index, (env, document))| JobEnvironmentTarget {
+            |(job_environment_index, (document, env))| JobEnvironmentTarget {
                 job_environment_index,
                 env,
                 // Keyed by (document, name): an attached Environment may share
