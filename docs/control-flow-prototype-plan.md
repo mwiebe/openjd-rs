@@ -191,7 +191,7 @@ family:
   self-reference; no such output; no such Task parameter; a `PATH`-typed `Output` or `TaskParam` in a
   TEMPLATE-scope field ("use `RawOutput`" or "use `TaskRawParam`"). Because the
   check is a static scan, it also catches a reference inside a branch that is never evaluated.
-* `jobOutputDefinitions`: 1–50 elements, unique names, types and constraints as for outputs, except that
+* `jobOutputDefinitions`: 1–50 elements, or 1–200 with `FEATURE_BUNDLE_1` (the job parameter limit), unique names, types and constraints as for outputs, except that
   `LIST[LIST[INT]]` is allowed (there is no `parameterSpace` to nest it in). Each `value` is checked
   against a symbol table with `Param.*` (minus `PATH` types), `RawParam.*`, `Job.Name`, and the `Steps.*` symbols of
   every Step with an `<Identifier>` name (with `add_steps_scope` in a mode that skips the direct-dependency rule and

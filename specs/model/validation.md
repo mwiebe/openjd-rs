@@ -141,7 +141,8 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - Extensions list non-empty if present (enforced early in pass 4)
 
 **Parameter definitions** (through `validate_parameter_definitions`):
-- Non-empty if present, at most `max_param_count`
+- Non-empty if present, at most `max_param_count` (`check_list_length`, which also checks
+  `jobOutputDefinitions` against the same limit; see [Pass 12](#pass-12-control_flow))
 - No duplicate names (case-sensitive)
 - Per definition, `validate_job_parameter_definition`, which an Environment Template with
   `ENV_PARAMS` shares (see [Environment template pipeline](#environment-template-pipeline)):
@@ -1659,7 +1660,7 @@ helpers, with these differences:
 
 | Rule | Path | Message |
 |------|------|---------|
-| 1 to 50 elements | `jobOutputDefinitions` | `if provided, must contain at least one element.`, `must not contain more than 50 elements.` |
+| 1 to 50 elements, or 200 with `FEATURE_BUNDLE_1`: the job parameter limit, `max_param_count`, through `EffectiveLimits::max_job_output_count` and `check_list_length`, the helper `validate_parameter_definitions` uses (Template Schemas §1.1 items 6 and 7) | `jobOutputDefinitions` | `if provided, must contain at least one element.`, `must not contain more than 50 elements.` (`200` with `FEATURE_BUNDLE_1`) |
 | Unique names among the job outputs (a job parameter of the same name is fine: separate namespaces) | `jobOutputDefinitions[k]` | `duplicate job output name: 'X'` |
 | No `collect`, `default`, `userInterface`, or (on `PATH` and `LIST[PATH]`) `dataFlow` | `jobOutputDefinitions[k] -> <property>` | `is not allowed in a job output definition.` |
 | Constraint properties valid for the type | `jobOutputDefinitions[k]` | relabeled `Job output 'X': ...` |
@@ -1833,8 +1834,14 @@ Note: Standard capability names include their `amount.` or `attr.` prefix.
   `max_identifier_len` characters, for an Environment's `exclusiveGroup` and the keys of an
   `environment:` entry's `parameters` (pass 11): "'1x' is not a valid parameter name: it must
   match [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
+- `check_list_length(len, max, path, errors)` — a list that, if provided, has 1 to `max`
+  elements: "if provided, must contain at least one element." and "must not contain more
+  than N elements." at the list, where N is `max`. Used by
+  `validate_parameter_definitions` and for the `CONTROL_FLOW` lists of pass 12: a Step's
+  `outputVariables`, `jobOutputDefinitions` (at most `max_job_output_count()`, the job
+  parameter limit), and a loop's `variables` and `outputVariables`.
 - `validate_parameter_definitions(defs, path, max, name, check, errors)` — a list of
-  parameter definitions: at least one element, at most `max`, unique names ("duplicate
+  parameter definitions: at least one element, at most `max` (`check_list_length`), unique names ("duplicate
   parameter name: 'X'" at the definition), then `check` on each definition. Used for a Job
   Template's `parameterDefinitions` (pass 6), an Environment Template's
   `parameterDefinitions`, and an Environment's `envParameterDefinitions` (pass 11).

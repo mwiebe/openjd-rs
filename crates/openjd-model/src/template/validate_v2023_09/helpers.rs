@@ -310,6 +310,25 @@ pub(crate) fn validate_identifier(
     false
 }
 
+/// The count rule of a list that, if provided, holds 1 to `max` elements,
+/// at `path`. The one home of the rule and its messages for parameter
+/// definitions ([`validate_parameter_definitions`]), and for the
+/// `CONTROL_FLOW` lists: `outputVariables`, `jobOutputDefinitions`, and a
+/// loop's `variables` and `outputVariables`.
+pub(crate) fn check_list_length(
+    len: usize,
+    max: usize,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if len == 0 {
+        errors.add(path, "if provided, must contain at least one element.");
+    }
+    if len > max {
+        errors.add(path, format!("must not contain more than {max} elements."));
+    }
+}
+
 /// A list of parameter definitions at `path`: at least one element, at most
 /// `max`, and unique names, then `check` on each definition at its own path.
 /// A duplicate name is reported at the definition's path, before `check`
@@ -324,12 +343,7 @@ pub(crate) fn validate_parameter_definitions<D>(
     mut check: impl FnMut(&D, &[PathElement], &mut ValidationErrors),
     errors: &mut ValidationErrors,
 ) {
-    if defs.is_empty() {
-        errors.add(path, "if provided, must contain at least one element.");
-    }
-    if defs.len() > max {
-        errors.add(path, format!("must not contain more than {max} elements."));
-    }
+    check_list_length(defs.len(), max, path, errors);
     let mut names = std::collections::HashSet::new();
     for (i, def) in defs.iter().enumerate() {
         let def_path = crate::error::path_index(path, i);

@@ -33,7 +33,9 @@ JobOutputDefinition).
 ## Validation
 
 **Pass 12** ([validation.md](validation.md) § Pass 12) gates the field on `CONTROL_FLOW`
-and checks the structure: 1 to 50 elements; unique names, in a namespace separate from the
+and checks the structure: 1 to 50 elements, or 200 with `FEATURE_BUNDLE_1` (the job
+parameter limit, `EffectiveLimits::max_job_output_count`; the 1 MiB total of the values is
+checked separately, see **Size limit** below); unique names, in a namespace separate from the
 job parameters'; no `collect`, `default`, `userInterface`, or (`PATH` and `LIST[PATH]`)
 `dataFlow`; constraint properties valid for the type; and a `unit` of 1 to 32 characters
 with no control characters. `LIST[LIST[INT]]` is allowed.

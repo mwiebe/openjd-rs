@@ -116,21 +116,80 @@ fn an_empty_list_is_rejected() {
     );
 }
 
+/// `n` job output definitions, `O1` to `On`.
+fn output_lines(n: usize) -> String {
+    (1..=n)
+        .map(|i| format!("  - {{name: O{i}, type: INT, value: '{{{{{i}}}}}'}}\n"))
+        .collect()
+}
+
+/// `parameterDefinitions` with `n` INT job parameters, `P1` to `Pn`.
+fn parameter_lines(n: usize) -> String {
+    let params: String = (1..=n)
+        .map(|i| format!("  - {{name: P{i}, type: INT, default: {i}}}\n"))
+        .collect();
+    format!("parameterDefinitions:\n{params}")
+}
+
+/// The extensions of a template with and without `FEATURE_BUNDLE_1`, and
+/// the job parameter and job output limit each has (Template Schemas §1.1
+/// items 6 and 7).
+const COUNT_LIMITS: [(&str, usize); 2] = [
+    ("[EXPR, ENV_PARAMS, CONTROL_FLOW]", 50),
+    ("[EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]", 200),
+];
+
 #[test]
 fn fifty_outputs_are_accepted_and_fifty_one_rejected() {
-    let lines = |n: usize| {
-        (1..=n)
-            .map(|i| format!("  - {{name: O{i}, type: INT, value: '{{{{{i}}}}}'}}\n"))
-            .collect::<String>()
-    };
-    assert_ok(&template(&lines(50), STEP_S));
+    assert_ok(&template(&output_lines(50), STEP_S));
     assert_errs(
-        &template(&lines(51), STEP_S),
+        &template(&output_lines(51), STEP_S),
         &[(
             "jobOutputDefinitions",
             "must not contain more than 50 elements.",
         )],
     );
+}
+
+#[test]
+fn with_feature_bundle_1_two_hundred_outputs_are_accepted_and_two_hundred_one_rejected() {
+    let fb1 = "[EXPR, ENV_PARAMS, CONTROL_FLOW, FEATURE_BUNDLE_1]";
+    assert_ok(&template_with(fb1, &output_lines(200), STEP_S));
+    assert_errs(
+        &template_with(fb1, &output_lines(201), STEP_S),
+        &[(
+            "jobOutputDefinitions",
+            "must not contain more than 200 elements.",
+        )],
+    );
+}
+
+/// Job outputs are the Job's typed results as job parameters are its typed
+/// inputs, so both lists have the same limit in every profile (RFC 0011
+/// Design Choice 9), checked by one helper with one message. At the limit
+/// both lists are accepted together; one over it, each is rejected with
+/// the same message at its own path.
+#[test]
+fn job_outputs_and_job_parameters_share_a_limit() {
+    for (extensions, limit) in COUNT_LIMITS {
+        assert_ok(&template_with(
+            extensions,
+            &output_lines(limit),
+            &format!("{}{STEP_S}", parameter_lines(limit)),
+        ));
+        let message = format!("must not contain more than {limit} elements.");
+        assert_errs(
+            &template_with(
+                extensions,
+                &output_lines(limit + 1),
+                &format!("{}{STEP_S}", parameter_lines(limit + 1)),
+            ),
+            &[
+                ("parameterDefinitions", &message),
+                ("jobOutputDefinitions", &message),
+            ],
+        );
+    }
 }
 
 #[test]

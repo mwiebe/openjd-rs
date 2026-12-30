@@ -38,6 +38,10 @@ pub struct EffectiveLimits {
     pub max_job_name_len: usize,
     pub max_step_name_len: usize,
     pub max_env_name_len: usize,
+    /// Maximum elements in a Job Template's `parameterDefinitions` (Template
+    /// Schemas §1.1 item 6), and through
+    /// [`max_job_output_count`](Self::max_job_output_count) in its
+    /// `jobOutputDefinitions`.
     pub max_param_count: usize,
     /// Maximum parameter count in an *environment template*. This is held
     /// separately from `max_param_count` because environment templates
@@ -82,6 +86,16 @@ impl EffectiveLimits {
         match ctx.profile.revision() {
             crate::types::SpecificationRevision::V2023_09 => Self::from_context_v2023_09(ctx),
         }
+    }
+
+    /// Maximum elements in a Job Template's `jobOutputDefinitions`
+    /// (`CONTROL_FLOW`, Template Schemas §1.1 item 7): the job parameter
+    /// limit, [`max_param_count`](Self::max_param_count), so 50, or 200 with
+    /// `FEATURE_BUNDLE_1`. Job outputs are the Job's typed results as job
+    /// parameters are its typed inputs, so the two share one limit (RFC 0011
+    /// Design Choice 9).
+    pub fn max_job_output_count(&self) -> usize {
+        self.max_param_count
     }
 
     fn from_context_v2023_09(ctx: &ValidationContext) -> Self {

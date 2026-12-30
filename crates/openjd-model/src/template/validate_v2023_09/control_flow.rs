@@ -28,8 +28,9 @@
 //!   characters; no `LIST[LIST[INT]]` on a Step with a `parameterSpace`; and,
 //!   in a Step with a `CHUNK[INT]` Task parameter whose `range` is a literal
 //!   list, distinct values in that list.
-//! - **`jobOutputDefinitions` structure.** 1 to 50 elements with unique
-//!   names; no `collect`, `default`, `userInterface`, or `dataFlow`;
+//! - **`jobOutputDefinitions` structure.** 1 to 50 elements, or 200 with
+//!   `FEATURE_BUNDLE_1` (the job parameter limit,
+//!   [`EffectiveLimits::max_job_output_count`]), with unique names; no `collect`, `default`, `userInterface`, or `dataFlow`;
 //!   constraint properties valid for the type; a `unit` as for an output
 //!   variable. `LIST[LIST[INT]]` is allowed.
 //! - **Environment Templates.** `CONTROL_FLOW` applies to Job Templates only:
@@ -53,7 +54,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use super::helpers::check_expr_prerequisite;
+use super::helpers::{check_expr_prerequisite, check_list_length};
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
@@ -67,8 +68,6 @@ use crate::types::{JobParameterType, ModelExtension, OutputCollectMode, Validati
 const MAX_OUTPUT_VARIABLES: usize = 32;
 /// RFC 0012 `<OutputVariableDefinition>` item 5: a `unit` of 1 to 32 characters.
 const MAX_UNIT_LEN: usize = 32;
-/// RFC 0011 `jobOutputDefinitions` constraint 2: at most 50 elements.
-const MAX_JOB_OUTPUTS: usize = 50;
 /// RFC 0013 `<LoopDefinition>` `variables` and `<StepLoop>`
 /// `outputVariables` constraint 2: at most 32 elements.
 const MAX_LOOP_DECLARATIONS: usize = 32;
@@ -242,7 +241,12 @@ fn check_job_output_definitions(
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
-    check_list_length(outputs.len(), MAX_JOB_OUTPUTS, list_path, errors);
+    check_list_length(
+        outputs.len(),
+        limits.max_job_output_count(),
+        list_path,
+        errors,
+    );
     // Job output names and job parameter names are separate namespaces.
     let mut names = HashSet::new();
     for (k, def) in outputs.iter().enumerate() {
@@ -486,16 +490,6 @@ struct Declared<'a> {
     kind: Kind,
     definition: &'a JobParameterDefinition,
     unavailable: &'a [&'static str],
-}
-
-/// 1 to `max` elements.
-fn check_list_length(len: usize, max: usize, path: &[PathElement], errors: &mut ValidationErrors) {
-    if len == 0 {
-        errors.add(path, "if provided, must contain at least one element.");
-    }
-    if len > max {
-        errors.add(path, format!("must not contain more than {max} elements."));
-    }
 }
 
 /// The rules an output variable and a job output definition share, at

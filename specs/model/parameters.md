@@ -327,7 +327,7 @@ Numeric limits derived from context. FEATURE_BUNDLE_1 raises many limits:
 | `max_job_name_len` | 128 | 512 |
 | `max_step_name_len` | 64 | 512 |
 | `max_env_name_len` | 64 | 512 |
-| `max_param_count` | 50 | 200 |
+| `max_param_count` (job parameters, and job outputs through `max_job_output_count()`) | 50 | 200 |
 | `max_filename_len` | 64 | 256 |
 | `max_task_param_range_len` | 1024 | 1024 |
 | `max_task_param_string_len` | 1024 | 1024 |
