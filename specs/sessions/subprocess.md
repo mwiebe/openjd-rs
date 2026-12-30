@@ -458,7 +458,8 @@ responses were queued ahead of the report. After a timeout whose cancel is a
 `NOTIFY_THEN_TERMINATE`, a `TERMINATE` cancel from `cancel_action` that reaches the helper after
 the report does not lead to a kill either: the group keeps the timeout's notify period, or, when
 that cancel came after the report too, keeps running. An idle helper ignores a cancel. On Windows a cross-user action's descendants are not
-ended at its exit.
+ended at its exit, except a daemon's: the helper's Windows runner ends what is left of a daemon's
+process tree before its exit read (Template Schemas §4.6 item 4 case 5).
 
 **Invariant X: with `end_at_exit`, once the command has exited, `run_subprocess` returns within
 `STDOUT_GRACE_TIME` of the exit (plus the group terminate), and the exit is on the `pid_slot`
@@ -640,8 +641,8 @@ takes at least its newline:
   of the output, where a failed `FIONREAD` on POSIX falls back to the uncounted read), its
   receiver has gone, or every handle to it has been dropped.
   Every other action's pipe is read through tokio's blocking pool;
-- where the pipe's bytes cannot be counted (a failed `FIONREAD`, or a Windows pipe that could
-  not be merged), the lines that come without a pause: each is waited
+- where the pipe's bytes cannot be counted (a failed `FIONREAD`, or on Windows a daemon's
+  merged pipe that `CreatePipe` could not make), the lines that come without a pause: each is waited
   for at most `EXIT_DRAIN_IDLE` (50 ms) and the whole read for at most `STDOUT_GRACE_TIME`
   (5 s), the bounds of a Service's `onRun` after its exit, which case 2 allows past the
   minimum; it stops at the first newline past the minimum.

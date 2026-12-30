@@ -18,7 +18,7 @@
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
 use super::runner_common::{OUTPUT_DRAIN_AFTER_COMMAND_EXIT, READ_AT_EXIT_MIN_BYTES};
-use crate::counted_pipe::{take_at_exit, CountedPipe, Frame, CHUNK, STDOUT};
+use crate::counted_pipe::{take_at_exit, CountedPipe, Frame, CHUNK};
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -207,19 +207,17 @@ pub fn run_command(
                         kill_process_tree(child_pid, root_identity);
                         // Case 2: each count reads its pipe dry once and
                         // queues what it read, so the bytes counted are all
-                        // queued, and none is waited for.
+                        // queued, and none is waited for. `take_at_exit`
+                        // caps stdout's lines at the bytes queued at the
+                        // count (in hand, case 1) plus the minimum.
                         let counts = [
                             stdout.exit_count(READ_AT_EXIT_MIN_BYTES),
                             stderr.exit_count(READ_AT_EXIT_MIN_BYTES),
                         ];
-                        // The bytes queued at the count are in hand (case
-                        // 1), so the line cap is those plus the minimum,
-                        // which no count can pass.
-                        let lines = counts[STDOUT].queued.saturating_add(READ_AT_EXIT_MIN_BYTES);
-                        let counts = counts.map(|c| c.total());
                         let pipes = [stdout, stderr];
                         take_at_exit(
                             counts,
+                            READ_AT_EXIT_MIN_BYTES,
                             || {
                                 out_rx.try_recv().ok().map(|(stream, chunk)| {
                                     pipes[stream as usize].handed_on(chunk.len());
@@ -227,7 +225,6 @@ pub fn run_command(
                                 })
                             },
                             &mut framers,
-                            lines,
                             send_line,
                         );
                         finish_framers(&mut framers);

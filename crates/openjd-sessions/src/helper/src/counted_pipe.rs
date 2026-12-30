@@ -348,17 +348,19 @@ pub const STDERR: usize = 1;
 /// The Windows cross-user helper's exit read of a daemon (`runner_win.rs`,
 /// Template Schemas §4.6 item 4 case 2), once what is left of its process
 /// tree is ended and each pipe's [`CountedPipe::exit_count`] has queued its
-/// bytes. `counts` are those counts, for [`STDOUT`] and [`STDERR`]; `next`
-/// gives the next queued chunk and its stream, without waiting, or `None`
-/// when the queue is empty. For each stream it frames the first bytes up to
-/// its count and no byte past it: each [`STDERR`] line is sent as late
+/// bytes. `counts` are those counts, for [`STDOUT`] and [`STDERR`], and
+/// `minimum` the one each count was taken with; `next` gives the next
+/// queued chunk and its stream, without waiting, or `None` when the queue
+/// is empty. For each stream it frames the first bytes up to its count's
+/// total and no byte past it: each [`STDERR`] line is sent as late
 /// (`send(line, true)`), and each [`STDOUT`] line as the daemon's own
-/// (`send(line, false)`), at most `lines` of them (the runner passes the
-/// bytes queued at the count plus the minimum, which no count can pass,
-/// since each line takes at least its newline). Past that cap the lines
-/// of the chunk the cap falls in are not sent, no later chunk of stdout is
-/// framed, and stderr still is. A part after the last newline stays in its
-/// framer for the caller. Nothing here waits.
+/// (`send(line, false)`), at most stdout's queued bytes plus `minimum` of
+/// them. The queued bytes are in hand (case 1) and the count read at most
+/// `minimum` more, so no valid count passes that cap, since each line
+/// takes at least its newline. Past the cap the lines of the chunk it falls
+/// in are not sent, no later chunk of stdout is framed, and stderr still
+/// is. A part after the last newline stays in its framer for the caller.
+/// Nothing here waits.
 #[cfg_attr(
     not(test),
     allow(
@@ -367,13 +369,14 @@ pub const STDERR: usize = 1;
     )
 )]
 pub fn take_at_exit<F: Frame>(
-    counts: [usize; 2],
+    counts: [ExitCount; 2],
+    minimum: usize,
     mut next: impl FnMut() -> Option<(usize, Vec<u8>)>,
     framers: &mut [F; 2],
-    mut lines: usize,
     mut send: impl FnMut(&str, bool),
 ) {
-    let mut remaining = counts;
+    let mut lines = counts[STDOUT].queued.saturating_add(minimum);
+    let mut remaining = counts.map(|c| c.total());
     while remaining.iter().any(|&r| r > 0) {
         let Some((stream, chunk)) = next() else {
             return;
@@ -1116,12 +1119,26 @@ mod tests {
         }
     }
 
-    /// Runs [`take_at_exit`] over `chunks` and returns what it sent and the
-    /// chunks it left in the queue.
+    /// Runs [`take_at_exit`] over `chunks`, with counts that read their
+    /// bytes and queued none, and returns what it sent and the chunks it
+    /// left in the queue. With nothing queued the line cap is `minimum`.
     fn take(
         counts: [usize; 2],
         chunks: &[(usize, &str)],
-        lines: usize,
+        minimum: usize,
+    ) -> (Vec<(String, bool)>, [Lines; 2], usize) {
+        take_counted(
+            counts.map(|read| ExitCount { queued: 0, read }),
+            chunks,
+            minimum,
+        )
+    }
+
+    /// [`take`] with each count's two parts given.
+    fn take_counted(
+        counts: [ExitCount; 2],
+        chunks: &[(usize, &str)],
+        minimum: usize,
     ) -> (Vec<(String, bool)>, [Lines; 2], usize) {
         let mut queue: std::collections::VecDeque<_> = chunks
             .iter()
@@ -1131,9 +1148,9 @@ mod tests {
         let mut sent = Vec::new();
         take_at_exit(
             counts,
+            minimum,
             || queue.pop_front(),
             &mut framers,
-            lines,
             |line, late| sent.push((line.to_string(), late)),
         );
         (sent, framers, queue.len())
@@ -1194,12 +1211,33 @@ mod tests {
         assert_eq!(left, 0);
     }
 
-    /// With the helper's line cap (the bytes queued at the count plus the
-    /// minimum), every line of a full queue of short lines is sent: with 2 MiB
-    /// of 10-byte lines queued on stdout and a marker deep in it, the marker
-    /// is sent and no line is lost.
+    /// The line cap is stdout's queued bytes plus the minimum: with 4 bytes
+    /// queued ("1\n2\n") and 6 read ("3\n4\n5\n") at a minimum of 0, four
+    /// lines are sent and the fifth is not. A cap of the minimum alone would
+    /// send none, a cap of every counted byte or no cap all five, and a cap
+    /// that counted stderr's queued bytes too would send five. The count
+    /// reads more than the minimum, which no real count does, since only
+    /// such a count can pass the cap.
     #[test]
-    fn take_at_exit_with_the_runners_cap_sends_every_queued_line() {
+    fn take_at_exit_caps_stdout_at_its_queued_bytes_plus_the_minimum() {
+        let (sent, _, left) = take_counted(
+            [
+                ExitCount { queued: 4, read: 6 },
+                ExitCount { queued: 2, read: 0 },
+            ],
+            &[(STDOUT, "1\n2\n"), (STDERR, "e\n"), (STDOUT, "3\n4\n5\n")],
+            0,
+        );
+        assert_eq!(sent, [own("1"), own("2"), late("e"), own("3"), own("4")]);
+        assert_eq!(left, 0);
+    }
+
+    /// With the helper's minimum, every line of a full queue of short lines
+    /// is sent: with 2 MiB of 10-byte lines queued on stdout and a marker
+    /// deep in it, the marker is sent and no line is lost, though there are
+    /// three times as many lines as the minimum.
+    #[test]
+    fn take_at_exit_with_the_runners_minimum_sends_every_queued_line() {
         let mut out = b"012345678\n".repeat(200_000);
         out[1_500_000..1_500_010].copy_from_slice(b"MARKER!!!\n");
         let queued = out.len();
@@ -1209,10 +1247,13 @@ mod tests {
         let mut sent = 0usize;
         let mut marker = false;
         take_at_exit(
-            [queued, 0],
+            [
+                ExitCount { queued, read: 0 },
+                ExitCount { queued: 0, read: 0 },
+            ],
+            65_536,
             || queue.pop_front(),
             &mut framers,
-            queued.saturating_add(65_536),
             |line, late| {
                 assert!(!late);
                 sent += 1;
@@ -1252,11 +1293,8 @@ mod tests {
             CountedPipe::spawn(err_reader, NO_CAP, move |c| tx.send((STDERR, c)).is_ok()).unwrap();
         out.write_all(b"one\ntwo\nthr").unwrap();
         err.write_all(b"warn\n").unwrap();
-        let counts = [
-            out_count.exit_count(NO_CAP).total(),
-            err_count.exit_count(NO_CAP).total(),
-        ];
-        assert_eq!(counts, [11, 5]);
+        let counts = [out_count.exit_count(NO_CAP), err_count.exit_count(NO_CAP)];
+        assert_eq!(counts.map(|c| c.total()), [11, 5]);
         out.write_all(b"ee\nlate\n").unwrap();
         err.write_all(b"later\n").unwrap();
         let mut framers = [Lines::default(), Lines::default()];
@@ -1264,13 +1302,13 @@ mod tests {
         let pipes = [&out_count, &err_count];
         take_at_exit(
             counts,
+            NO_CAP,
             || {
                 rx.try_recv()
                     .ok()
                     .inspect(|(s, c)| pipes[*s].handed_on(c.len()))
             },
             &mut framers,
-            usize::MAX,
             |line, late| sent.push((line.to_string(), late)),
         );
         let mut sorted = sent.clone();
