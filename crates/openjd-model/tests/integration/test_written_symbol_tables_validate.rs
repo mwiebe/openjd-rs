@@ -11,8 +11,9 @@
 //! that stores a created job's symbol tables for workers can check them with
 //! `validate` and store them as they are, with no value to rewrite. The
 //! tests run over a template with every Job Parameter type and value
-//! spellings `create_job` normalizes, over the repository's templates, and
-//! over the specification's conformance cases when
+//! spellings `create_job` normalizes, over the model crate's
+//! `tests/fixtures/env_params` templates and the CLI's `tests/templates`,
+//! and over the specification's conformance cases when
 //! `OPENJD_CONFORMANCE_TESTS` names its `conformance-tests` directory.
 
 use std::path::Path;

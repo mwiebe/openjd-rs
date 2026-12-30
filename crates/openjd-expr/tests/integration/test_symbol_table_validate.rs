@@ -110,6 +110,11 @@ fn value_problems_by_type() {
         ("int", json!("+9223372036854775807"), None),
         ("int", json!("9223372036854775808"), Some(P::IntOutOfRange)),
         ("int", json!("-9223372036854775809"), Some(P::IntOutOfRange)),
+        (
+            "int",
+            json!("+99999999999999999999"),
+            Some(P::IntOutOfRange),
+        ),
         ("int", json!("1".repeat(5000)), Some(P::IntOutOfRange)),
         ("int", json!(" 1 "), Some(P::NotAnInt)),
         ("int", json!("1_000"), Some(P::NotAnInt)),
