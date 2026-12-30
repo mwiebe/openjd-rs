@@ -252,17 +252,9 @@ impl Job {
     pub fn entered_job_environments(&self, step: &Step) -> Vec<EnvironmentRef> {
         match &step.environment_statuses {
             None => self
-                .job_environments
-                .iter()
-                .flatten()
-                .enumerate()
-                .map(|(i, env)| EnvironmentRef {
-                    document: self
-                        .job_environment_documents
-                        .as_ref()
-                        .and_then(|documents| documents.get(i))
-                        .cloned()
-                        .unwrap_or_default(),
+                .job_environments_with_documents()
+                .map(|(document, env)| EnvironmentRef {
+                    document: document.clone(),
                     environment: env.name.clone(),
                 })
                 .collect(),
@@ -273,6 +265,98 @@ impl Job {
                     environment: s.environment.clone(),
                 })
                 .collect(),
+        }
+    }
+
+    /// Each entry of [`job_environments`](Self::job_environments), in its
+    /// order, with the document that declares it: its entry of
+    /// [`job_environment_documents`](Self::job_environment_documents), or
+    /// [`Document::JobTemplate`] when that is `None` or has no entry for it.
+    /// A consumer keys a Job Environment on `(document, name)`, since names
+    /// repeat across documents (Template Schemas §3.2.1 item 4).
+    pub fn job_environments_with_documents(
+        &self,
+    ) -> impl Iterator<Item = (&Document, &Environment)> {
+        static JOB_TEMPLATE: Document = Document::JobTemplate;
+        let documents = self
+            .job_environment_documents
+            .as_deref()
+            .unwrap_or_default();
+        self.job_environments
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(move |(i, env)| (documents.get(i).unwrap_or(&JOB_TEMPLATE), env))
+    }
+
+    /// The symbol table a Session enters the Job Environment `values` names
+    /// with, for the Step whose effective values `values` are (Template
+    /// Schemas §4.5): `values.environment_symbol_table(base)`, with `base`
+    /// the [`resolved_symtab`](Environment::resolved_symtab) of the first
+    /// entry of [`job_environments_with_documents`](Self::job_environments_with_documents)
+    /// whose document is `values.document` and whose name is
+    /// `values.environment`. That covers an attached Environment Template's
+    /// Environment, labelled or not, and a `jobEnvironments` entry.
+    ///
+    /// For an entry of the [`environment_parameters`](Step::environment_parameters)
+    /// of one of this Job's Steps from [`create_job`](crate::create_job()),
+    /// it succeeds, and its result is the full symbol table to pass to
+    /// `Session::enter_environment` for that Environment and Step.
+    ///
+    /// # Errors
+    ///
+    /// [`JobEnvironmentSymbolTableError::NotAJobEnvironment`] when the Job
+    /// has no Environment `values` names, as for an entry built by hand or
+    /// taken from another Job; and
+    /// [`JobEnvironmentSymbolTableError::SymbolTable`] when
+    /// [`EnvironmentParameterValues::environment_symbol_table`] fails.
+    pub fn job_environment_symbol_table(
+        &self,
+        values: &EnvironmentParameterValues,
+    ) -> Result<SerializedSymbolTable, JobEnvironmentSymbolTableError> {
+        let (_, env) = self
+            .job_environments_with_documents()
+            .find(|(document, env)| **document == values.document && env.name == values.environment)
+            .ok_or_else(|| {
+                JobEnvironmentSymbolTableError::NotAJobEnvironment(EnvironmentRef {
+                    document: values.document.clone(),
+                    environment: values.environment.clone(),
+                })
+            })?;
+        values
+            .environment_symbol_table(&env.resolved_symtab)
+            .map_err(JobEnvironmentSymbolTableError::SymbolTable)
+    }
+}
+
+/// Why [`Job::job_environment_symbol_table`] gave no symbol table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JobEnvironmentSymbolTableError {
+    /// The Job has no Environment with this document and name.
+    NotAJobEnvironment(EnvironmentRef),
+    /// [`EnvironmentParameterValues::environment_symbol_table`] failed.
+    SymbolTable(openjd_expr::SerializedSymbolTableError),
+}
+
+impl std::fmt::Display for JobEnvironmentSymbolTableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAJobEnvironment(r) => write!(
+                f,
+                "the Job has no Environment '{}' declared by {}",
+                r.environment, r.document
+            ),
+            Self::SymbolTable(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for JobEnvironmentSymbolTableError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotAJobEnvironment(_) => None,
+            Self::SymbolTable(e) => Some(e),
         }
     }
 }

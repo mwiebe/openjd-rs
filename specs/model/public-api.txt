@@ -413,6 +413,21 @@ impl serde_core::ser::Serialize for openjd_model::job::HostRequirementKind
 pub fn openjd_model::job::HostRequirementKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::HostRequirementKind
 pub fn openjd_model::job::HostRequirementKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_model::job::JobEnvironmentSymbolTableError
+pub openjd_model::job::JobEnvironmentSymbolTableError::NotAJobEnvironment(openjd_model::job::EnvironmentRef)
+pub openjd_model::job::JobEnvironmentSymbolTableError::SymbolTable(openjd_expr::symbol_table::SerializedSymbolTableError)
+impl core::clone::Clone for openjd_model::job::JobEnvironmentSymbolTableError
+pub fn openjd_model::job::JobEnvironmentSymbolTableError::clone(&self) -> openjd_model::job::JobEnvironmentSymbolTableError
+impl core::cmp::Eq for openjd_model::job::JobEnvironmentSymbolTableError
+impl core::cmp::PartialEq for openjd_model::job::JobEnvironmentSymbolTableError
+pub fn openjd_model::job::JobEnvironmentSymbolTableError::eq(&self, &openjd_model::job::JobEnvironmentSymbolTableError) -> bool
+impl core::error::Error for openjd_model::job::JobEnvironmentSymbolTableError
+pub fn openjd_model::job::JobEnvironmentSymbolTableError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for openjd_model::job::JobEnvironmentSymbolTableError
+pub fn openjd_model::job::JobEnvironmentSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::job::JobEnvironmentSymbolTableError
+pub fn openjd_model::job::JobEnvironmentSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::job::JobEnvironmentSymbolTableError
 pub enum openjd_model::job::TaskParamRange<T: serde_core::ser::Serialize>
 pub openjd_model::job::TaskParamRange::List(alloc::vec::Vec<T>)
 pub openjd_model::job::TaskParamRange::RangeExpr(openjd_expr::range_expr::RangeExpr)
@@ -677,6 +692,8 @@ pub openjd_model::job::Job::parameters: indexmap::map::IndexMap<alloc::string::S
 pub openjd_model::job::Job::steps: alloc::vec::Vec<openjd_model::job::Step>
 impl openjd_model::job::Job
 pub fn openjd_model::job::Job::entered_job_environments(&self, &openjd_model::job::Step) -> alloc::vec::Vec<openjd_model::job::EnvironmentRef>
+pub fn openjd_model::job::Job::job_environment_symbol_table(&self, &openjd_model::job::EnvironmentParameterValues) -> core::result::Result<openjd_expr::symbol_table::SerializedSymbolTable, openjd_model::job::JobEnvironmentSymbolTableError>
+pub fn openjd_model::job::Job::job_environments_with_documents(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&openjd_model::job::Document, &openjd_model::job::Environment)>
 impl core::clone::Clone for openjd_model::job::Job
 pub fn openjd_model::job::Job::clone(&self) -> openjd_model::job::Job
 impl core::cmp::PartialEq for openjd_model::job::Job

@@ -101,6 +101,8 @@ mod test_int_64bit_range;
 mod test_job_cancelation_serde;
 #[path = "integration/test_job_creation_resolved_values.rs"]
 mod test_job_creation_resolved_values;
+#[path = "integration/test_job_environment_symbol_table.rs"]
+mod test_job_environment_symbol_table;
 #[path = "integration/test_job_eq_hash.rs"]
 mod test_job_eq_hash;
 #[path = "integration/test_job_parameters.rs"]

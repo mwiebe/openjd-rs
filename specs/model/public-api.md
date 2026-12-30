@@ -794,7 +794,30 @@ impl job::Job {
     /// statuses' order (which is `job_environments` order for a created
     /// Job), read as written.
     #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
+    /// Each `job_environments` entry, in order, with the document that
+    /// declares it: its entry of `job_environment_documents`, or
+    /// `Document::JobTemplate` when that is `None` or has no entry for it.
+    pub fn job_environments_with_documents(&self)
+        -> impl Iterator<Item = (&Document, &job::Environment)>;
+    /// The symbol table a Session enters the Job Environment `values` names
+    /// with: `values.environment_symbol_table(base)` on the `resolved_symtab`
+    /// of the first Environment of `job_environments_with_documents` with
+    /// `values`' document and name. Succeeds for an entry of a created Job's
+    /// Step's `environment_parameters`.
+    pub fn job_environment_symbol_table(&self, values: &EnvironmentParameterValues)
+        -> Result<SerializedSymbolTable, JobEnvironmentSymbolTableError>;
 }
+
+#[non_exhaustive]
+pub enum job::JobEnvironmentSymbolTableError {
+    /// The Job has no Environment with this document and name.
+    NotAJobEnvironment(EnvironmentRef),
+    /// `EnvironmentParameterValues::environment_symbol_table` failed.
+    SymbolTable(SerializedSymbolTableError),
+}
+impl std::fmt::Display for job::JobEnvironmentSymbolTableError;
+// "the Job has no Environment '<name>' declared by <document>", or the inner error's text
+impl std::error::Error for job::JobEnvironmentSymbolTableError; // source: the inner error
 
 pub struct job::JobParameter {
     pub name: String,

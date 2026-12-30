@@ -839,6 +839,57 @@ fn check_environment_parameter_table(
             step.name, values.environment
         )
     });
+    // `Job::job_environment_symbol_table` finds the same Environment by its
+    // document and name.
+    let found = job.job_environment_symbol_table(values);
+    oracle!(
+        found.as_ref() == Ok(&on_own),
+        "step {:?}: job_environment_symbol_table for {:?} gives {:?}, not {:?}",
+        step.name,
+        values.environment,
+        found.map_err(|e| e.to_string()),
+        on_own
+    );
+    // Values that name no Environment of the Job: an error naming it.
+    let missing = openjd_model::job::EnvironmentParameterValues {
+        environment: format!("{} missing", values.environment),
+        ..values.clone()
+    };
+    match job.job_environment_symbol_table(&missing) {
+        Err(e @ openjd_model::job::JobEnvironmentSymbolTableError::NotAJobEnvironment(_)) => {
+            oracle!(
+                e.to_string().contains(&missing.environment)
+                    && std::error::Error::source(&e).is_none(),
+                "job_environment_symbol_table's error {e} omits {:?}",
+                missing.environment
+            );
+        }
+        other => oracle!(
+            false,
+            "job_environment_symbol_table found {:?}: {other:?}",
+            missing.environment
+        ),
+    }
+    // Values that do not read: the error is `environment_symbol_table`'s.
+    let unreadable = openjd_model::job::EnvironmentParameterValues {
+        values: SerializedSymbolTable::from_value(serde_json::Value::Null),
+        ..values.clone()
+    };
+    match job.job_environment_symbol_table(&unreadable) {
+        Err(e @ openjd_model::job::JobEnvironmentSymbolTableError::SymbolTable(_)) => oracle!(
+            std::error::Error::source(&e).is_some()
+                && Some(e.to_string())
+                    == unreadable
+                        .environment_symbol_table(own)
+                        .err()
+                        .map(|e| e.to_string()),
+            "job_environment_symbol_table's error {e} is not environment_symbol_table's"
+        ),
+        other => oracle!(
+            false,
+            "job_environment_symbol_table read null values: {other:?}"
+        ),
+    }
     let split = |t: &SerializedSymbolTable, parameters: bool| -> Vec<serde_json::Value> {
         t.as_value()
             .as_array()

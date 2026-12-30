@@ -171,7 +171,15 @@ path-mapped `Env.Param.<name>` (see
 [session.md](../sessions/session.md#enter-with-environment-parameter-values-env_params)).
 `job::is_environment_parameter_symbol` names the two prefixes. Job creation does not store these
 symbol tables: a Step's values and an Environment's own symbol table are both on the Job, and the caller
-combines them for the Environment it enters.
+combines them for the Environment it enters. `Job::job_environment_symbol_table(values)` does that in
+one call: it finds the Environment of the Job that `values` names, by `(document, environment)`, and
+returns `values.environment_symbol_table` on that Environment's `resolved_symtab`. For an entry of a
+created Job's Step it succeeds; for values that name no Environment of the Job, such as values built by
+hand or taken from another Job, it is `JobEnvironmentSymbolTableError::NotAJobEnvironment`, and an
+error of `environment_symbol_table` is `SymbolTable`. It finds the Environment with
+`Job::job_environments_with_documents()`, which pairs each entry of `job_environments` with its entry of
+`job_environment_documents` (`JobTemplate` when that is `None` or has no entry for it), as
+`entered_job_environments` reads them.
 
 The Environments of the Job a Step's Sessions enter (the attached ones, then the `jobEnvironments`
 entries; the methods below name them Job Environments) are those that apply to the Step by their
