@@ -346,7 +346,7 @@ Parameters, which job creation leaves out, and `Session.*` (see
 that the symbol table lacks is undefined. For an Environment of a Job from `create_job`, the
 caller passes the Environment's own `job::Environment::resolved_symtab`, or, when the Step has
 values for it, the symbol table `EnvironmentParameterValues::environment_symbol_table` writes
-on it. The Environment's parameter values (ENV_PARAMS) travel in the symbol table as
+on it, which `job::Job::job_environment_symbol_table` gives for those values. The Environment's parameter values (ENV_PARAMS) travel in the symbol table as
 `Env.RawParam.*` and `Env.Param.*` entries (see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params));
 a symbol table with none binds no Environment parameter symbols.

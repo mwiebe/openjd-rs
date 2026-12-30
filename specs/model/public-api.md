@@ -789,8 +789,8 @@ impl job::Job {
     /// The Job Environments (the Environments of the Job: the attached ones,
     /// then the `jobEnvironments` entries) `step` (one of `steps`) enters: every one, in
     /// `job_environments` order, each named by its entry of
-    /// `job_environment_documents` (the Job Template when that is `None`),
-    /// when its `environment_statuses` is `None`, else its `Entered` rows of a scope other than `Step`, in the
+    /// `job_environment_documents` (the Job Template when that is `None` or
+    /// has no entry for it), when its `environment_statuses` is `None`, else its `Entered` rows of a scope other than `Step`, in the
     /// statuses' order (which is `job_environments` order for a created
     /// Job), read as written.
     #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
@@ -816,7 +816,8 @@ pub enum job::JobEnvironmentSymbolTableError {
     SymbolTable(SerializedSymbolTableError),
 }
 impl std::fmt::Display for job::JobEnvironmentSymbolTableError;
-// "the Job has no Environment '<name>' declared by <document>", or the inner error's text
+// "the Job has no Environment '<name>' declared by <document>" (an Environment Template
+// as "EnvironmentTemplate[<i>] labelled '<label>'" when it has a label), or the inner error's text
 impl std::error::Error for job::JobEnvironmentSymbolTableError; // source: the inner error
 
 pub struct job::JobParameter {

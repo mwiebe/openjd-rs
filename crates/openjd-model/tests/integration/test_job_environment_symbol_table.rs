@@ -244,7 +244,7 @@ fn values_naming_no_environment_of_the_job() {
                 },
                 "E",
             ),
-            "the Job has no Environment 'E' declared by queue/two",
+            "the Job has no Environment 'E' declared by EnvironmentTemplate[0] labelled 'queue/two'",
         ),
         (
             elsewhere(
@@ -254,7 +254,7 @@ fn values_naming_no_environment_of_the_job() {
                 },
                 "U",
             ),
-            "the Job has no Environment 'U' declared by x",
+            "the Job has no Environment 'U' declared by EnvironmentTemplate[1] labelled 'x'",
         ),
         (
             elsewhere(
@@ -334,7 +334,7 @@ fn environments_without_a_document_are_the_job_templates() {
             .collect::<Vec<_>>(),
         documents
     );
-    // With two Job Template Environments named E, the first is found.
+    // The Environment without a document is found as the Job Template's.
     let values = EnvironmentParameterValues {
         document: Document::JobTemplate,
         environment: "U".to_string(),
@@ -344,6 +344,63 @@ fn environments_without_a_document_are_the_job_templates() {
     assert_eq!(
         job.job_environment_symbol_table(&values),
         Ok(values.environment_symbol_table(&u.resolved_symtab).unwrap())
+    );
+}
+
+/// With an Environment repeated by (document, name), as only a Job built by
+/// hand can have, the first is used.
+#[test]
+fn a_repeated_environment_uses_the_first() {
+    let mut job = three_environments();
+    let envs = job.job_environments.as_mut().unwrap();
+    let mut second = envs[2].clone();
+    second.resolved_symtab = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Param.A", "type": "string", "value": "second"}
+    ]));
+    envs.push(second);
+    job.job_environment_documents
+        .as_mut()
+        .unwrap()
+        .push(Document::JobTemplate);
+    let values = job.steps[0]
+        .environment_parameters_for(&Document::JobTemplate, "E")
+        .unwrap()
+        .clone();
+    let first = &job.job_environments.as_ref().unwrap()[2];
+    assert_eq!(
+        job.job_environment_symbol_table(&values),
+        Ok(values
+            .environment_symbol_table(&first.resolved_symtab)
+            .unwrap())
+    );
+    assert!(!names(&job.job_environment_symbol_table(&values).unwrap())
+        .iter()
+        .any(|(_, v)| v.contains("second")));
+}
+
+/// Values over the entry cap: the error is `environment_symbol_table`'s.
+#[test]
+fn values_over_the_entry_cap() {
+    let job = three_environments();
+    let mut values = job.steps[0]
+        .environment_parameters_for(&Document::JobTemplate, "E")
+        .unwrap()
+        .clone();
+    let n = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1;
+    values.values = SerializedSymbolTable::from_value(serde_json::Value::Array(
+        (0..n)
+            .map(|i| serde_json::json!({"name": format!("N{i}"), "type": "int", "value": "1"}))
+            .collect(),
+    ));
+    let expected = values
+        .environment_symbol_table(&job.job_environments.as_ref().unwrap()[2].resolved_symtab)
+        .unwrap_err();
+    assert_eq!(expected, SerializedSymbolTableError::TooManyEntries(n));
+    let err = job.job_environment_symbol_table(&values).unwrap_err();
+    assert_eq!(err, JobEnvironmentSymbolTableError::SymbolTable(expected));
+    assert_eq!(
+        err.to_string(),
+        "SerializedSymbolTable: too many entries (100001); maximum is 100000"
     );
 }
 
@@ -389,8 +446,8 @@ fn case_inputs(case: &serde_json::Value) -> JobParameterInputValues {
 }
 
 /// Create the Job of every case under `dir` that template validation and
-/// job creation accept, attachments labelled by their index when it is
-/// even, and check it. Returns the number of Jobs and of entries compared.
+/// job creation accept, with every attachment at an even index labelled
+/// (the labels are distinct for up to 7 attachments), and check it. Returns the number of Jobs and of entries compared.
 fn check_every_case(dir: &Path) -> (usize, usize) {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))

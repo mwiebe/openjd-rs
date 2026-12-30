@@ -122,7 +122,9 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
         .filter(|(i, _)| {
             documents
                 .as_ref()
-                .is_none_or(|docs| matches!(docs[*i], job::Document::JobTemplate))
+                // An Environment with no document is the Job Template's, as
+                // `Job::job_environments_with_documents` pairs them.
+                .is_none_or(|docs| matches!(docs.get(*i), None | Some(job::Document::JobTemplate)))
         })
         .map(|(_, env)| env)
         .collect();

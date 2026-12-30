@@ -117,14 +117,9 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
     let created = openjd_model::create_job(&job_template, &attached, &param_values, &revision_ctx)
         .map_err(|e| format!("{e}\n\n{}", crate::help::format_help(&job_template, path)))?;
     let environment_documents = created
-        .job_environment_documents
-        .clone()
-        .unwrap_or_else(|| {
-            vec![
-                openjd_model::job::Document::JobTemplate;
-                created.job_environments.iter().flatten().count()
-            ]
-        });
+        .job_environments_with_documents()
+        .map(|(document, _)| document.clone())
+        .collect();
 
     Ok(PreparedRun {
         job: created,

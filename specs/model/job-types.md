@@ -175,7 +175,8 @@ combines them for the Environment it enters. `Job::job_environment_symbol_table(
 one call: it finds the Environment of the Job that `values` names, by `(document, environment)`, and
 returns `values.environment_symbol_table` on that Environment's `resolved_symtab`. For an entry of a
 created Job's Step it succeeds; for values that name no Environment of the Job, such as values built by
-hand or taken from another Job, it is `JobEnvironmentSymbolTableError::NotAJobEnvironment`, and an
+hand or taken from another Job, it is `JobEnvironmentSymbolTableError::NotAJobEnvironment` (whose
+message names an Environment Template by its index and its label), and an
 error of `environment_symbol_table` is `SymbolTable`. It finds the Environment with
 `Job::job_environments_with_documents()`, which pairs each entry of `job_environments` with its entry of
 `job_environment_documents` (`JobTemplate` when that is `None` or has no entry for it), as
@@ -188,7 +189,7 @@ entries; the methods below name them Job Environments) are those that apply to t
 Step's [`environment_statuses`](#environment-statuses-env_params) are the only record of them, and
 three methods read them. `Job::entered_job_environments(&self, step)` lists them as
 `EnvironmentRef`s: every Environment of the Job, in order, each named by its entry of
-`job_environment_documents` (`JobTemplate` when that is `None`), when the statuses are `None`, else the
+`job_environment_documents` (`JobTemplate` when that is `None` or has no entry for it), when the statuses are `None`, else the
 statuses' `Entered` rows whose scope is not `Step`, in the statuses' order (the Job's order for
 a Job from `create_job`), read as written: a decoded Step's rows are not checked against
 `job_environments`. It is on `Job` because only the Job knows its Environments.

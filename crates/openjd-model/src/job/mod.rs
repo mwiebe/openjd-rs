@@ -290,8 +290,8 @@ impl Job {
     }
 
     /// The symbol table a Session enters the Job Environment `values` names
-    /// with, for the Step whose effective values `values` are (Template
-    /// Schemas §4.5): `values.environment_symbol_table(base)`, with `base`
+    /// with, for the Step whose effective values (Template Schemas §3.2.2)
+    /// `values` are: `values.environment_symbol_table(base)`, with `base`
     /// the [`resolved_symtab`](Environment::resolved_symtab) of the first
     /// entry of [`job_environments_with_documents`](Self::job_environments_with_documents)
     /// whose document is `values.document` and whose name is
@@ -300,7 +300,8 @@ impl Job {
     ///
     /// For an entry of the [`environment_parameters`](Step::environment_parameters)
     /// of one of this Job's Steps from [`create_job`](crate::create_job()),
-    /// it succeeds, and its result is the full symbol table to pass to
+    /// it succeeds (the fuzz crate's model target checks this on every Job
+    /// it creates), and its result is the full symbol table to pass to
     /// `Session::enter_environment` for that Environment and Step.
     ///
     /// # Errors
@@ -342,11 +343,23 @@ pub enum JobEnvironmentSymbolTableError {
 impl std::fmt::Display for JobEnvironmentSymbolTableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotAJobEnvironment(r) => write!(
-                f,
-                "the Job has no Environment '{}' declared by {}",
-                r.environment, r.document
-            ),
+            // Both the index and the label of an Environment Template: the
+            // label alone would name an attachment that may declare it.
+            Self::NotAJobEnvironment(r) => match &r.document {
+                Document::EnvironmentTemplate {
+                    index,
+                    label: Some(label),
+                } => write!(
+                    f,
+                    "the Job has no Environment '{}' declared by EnvironmentTemplate[{index}] labelled '{label}'",
+                    r.environment
+                ),
+                document => write!(
+                    f,
+                    "the Job has no Environment '{}' declared by {document}",
+                    r.environment
+                ),
+            },
             Self::SymbolTable(e) => e.fmt(f),
         }
     }
