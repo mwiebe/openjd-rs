@@ -25,6 +25,12 @@ pub(crate) const EXIT_DRAIN_IDLE: Duration = Duration::from_millis(50);
 /// equality test pins them.
 pub(crate) const DRAIN_AFTER_KILL: Duration = Duration::from_secs(1);
 
+/// The drain's bound after a hard kill at `now`: `DRAIN_AFTER_KILL` from the first
+/// one. A later kill, such as a second `TERMINATE`, does not move it.
+pub(crate) fn first_kill_bound(bound: Option<Instant>, now: Instant) -> Option<Instant> {
+    Some(bound.unwrap_or(now + DRAIN_AFTER_KILL))
+}
+
 /// Whether the end-at-exit drain is over at `now`, the one rule both runners use
 /// (embedded-cross-user-helper.md "Ending at the command's exit", rule 2): the output
 /// reached EOF (`output_done`); `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` has passed since the
@@ -48,6 +54,15 @@ pub(crate) fn end_at_exit_drain_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second hard kill does not move the drain's bound after the first.
+    #[test]
+    fn the_bound_after_a_kill_is_the_first_one_s() {
+        let now = Instant::now();
+        let first = first_kill_bound(None, now);
+        assert_eq!(first, Some(now + DRAIN_AFTER_KILL));
+        assert_eq!(first_kill_bound(first, now + Duration::from_millis(700)), first);
+    }
 
     /// The end-at-exit drain ends at EOF, 5 s after the exit, 50 ms with no output
     /// counted from the later of the exit and the last output, or at the bound after

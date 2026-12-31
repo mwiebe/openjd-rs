@@ -6,7 +6,7 @@ use super::protocol::{
     constant_time_eq, send, CancelMethod, Command as HelperCommand, Response, RunCommand,
 };
 use super::runner_common::{
-    end_at_exit_drain_over, DRAIN_AFTER_KILL, EXIT_DRAIN_IDLE, OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+    end_at_exit_drain_over, first_kill_bound, EXIT_DRAIN_IDLE, OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
 };
 use crate::framer::{fit_out_payload, LineFramer};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
@@ -179,9 +179,15 @@ impl<'a, 'b> RunIo<'a, 'b> {
     /// Read one line of stdin, which [`poll`](Self::poll) said is ready.
     fn read_stdin(&mut self) -> StdinRead {
         let mut line = String::new();
-        if self.stdin_buf.read_line(&mut line).unwrap_or(0) == 0 {
-            self.stdin_eof = true;
-            return StdinRead::Eof;
+        match self.stdin_buf.read_line(&mut line) {
+            Ok(0) => {
+                self.stdin_eof = true;
+                return StdinRead::Eof;
+            }
+            Ok(_) => {}
+            // A line that isn't UTF-8, or another read error, is not a command,
+            // and stdin stays open for the cancels after it.
+            Err(_) => return StdinRead::Nothing,
         }
         let Ok(parsed_cmd) = serde_json::from_str::<HelperCommand>(&line) else {
             return StdinRead::Nothing;
@@ -388,7 +394,7 @@ fn run_to_exit(child: &mut Child, io: &mut RunIo<'_, '_>) -> Result<i32, String>
             // Notify period over — escalate now.
             let _ = killpg(child_pid, Signal::SIGKILL);
             escalation_deadline = None;
-            kill_drain_deadline = Some(now + DRAIN_AFTER_KILL);
+            kill_drain_deadline = first_kill_bound(kill_drain_deadline, now);
         }
         if let Some(at) = exit_at {
             if end_at_exit_drain_over(now, at, last_output_at, io.stdout_done, kill_drain_deadline)
@@ -432,7 +438,7 @@ fn run_to_exit(child: &mut Child, io: &mut RunIo<'_, '_>) -> Result<i32, String>
                         let _ = killpg(child_pid, Signal::SIGKILL);
                         // A terminate ends a pending notify period.
                         escalation_deadline = None;
-                        kill_drain_deadline = Some(now + DRAIN_AFTER_KILL);
+                        kill_drain_deadline = first_kill_bound(kill_drain_deadline, now);
                         canceled |= !exited;
                     }
                     // A notify after the exit is not acted on.

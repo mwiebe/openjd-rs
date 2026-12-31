@@ -418,18 +418,47 @@ the exit. `run_via_helper`:
 1. on `childExited`, records the exit on the `pid_slot` (`PidSlot::mark_exited`), so
    `recorded_process_exited` and `exited_watch` report it while the helper drains, as for a
    same-user action; it clears the slot when it returns;
-2. from then on writes no cancel for a bare token cancel, and writes the timeout's cancel as
-   `TERMINATE`, the one cancel the helper acts on after the exit (rule 3: it kills the group and
-   ends the drain within `STDOUT_DRAIN_AFTER_KILL`); when the timeout's cancel went out as a
-   `NOTIFY_THEN_TERMINATE` before `childExited` was read and `childExited` says the helper had not
-   acted on a cancel, it follows with a `TERMINATE`, since the helper got the notify after the exit
-   and ignored it; a `childExited` it did not ask for, a second one, or one whose fields are not
-   bools is a `HelperCommunication` error;
-3. at `exited` gives the action the stop's state when the helper acted on a cancel before the
-   exit; Timeout when the timeout counted, which it does once it came due after the responses
-   queued at that moment were handled (rule 3; a timeout due behind a queued `exited` came after
-   the action completed); and otherwise the exit's own state, whatever cancel was asked for after
-   the exit.
+2. from then on writes no cancel for a bare token cancel; a `childExited` it did not ask for, a
+   second one, or one whose fields are not bools is a `HelperCommunication` error;
+3. decides the timeout by invariant S below, writing every cancel for it through one function
+   (`write_timeout_stop`), which first handles the responses already queued and writes nothing
+   behind a queued `exited` (the helper would get it while idle);
+4. at `exited` gives the action the stop's state when the helper acted on a cancel before the
+   exit: Timeout when that was the timeout's own cancel (no cancel came first), otherwise Canceled;
+   Timeout when the timeout applied during the drain; and otherwise the exit's own state, whatever
+   cancel was asked for after the exit.
+
+**Invariant S: with `end_at_exit`, whether the timeout acts is decided by the order the session
+fixes before anything reaches the helper.** When the timeout comes due, a cancel counts as first
+if the session has registered it then (`cancel_requested`: the cancel watch, the token or a cancel
+held before Run). The cancellers set the watch before they write to the helper, so no report from
+the helper can overtake that order; it is the same-user loop's guard (`!cancel_requested &&
+!timed_out`). What the timeout writes then depends only on the helper's report of the exit so far
+(`TimeoutState::next_write`):
+
+1. no report yet, and no cancel came first: the action's own method;
+2. no report yet, and a cancel came first: nothing until the report;
+3. the helper acted on a cancel before the exit (`canceled:true`): nothing more; that cancel
+   decides (it was the timeout's own when no cancel came first);
+4. the helper acted on no cancel before the exit (`canceled:false`): a `TERMINATE`, the one cancel
+   the helper acts on after the exit (rule 3: it kills the group and ends the drain within
+   `STDOUT_DRAIN_AFTER_KILL`), unless one has been written; this also follows a
+   `NOTIFY_THEN_TERMINATE` the timeout wrote before the report, which the helper got after the
+   exit and ignored.
+
+The paths S must hold on, and the test of each (`invariant_s_path_table` covers each with the
+report read before the timeout, queued when it comes due, and sent after it):
+
+| Path | What the timeout writes; state | Test |
+|------|--------------------------------|------|
+| 1. The timeout, no cancel, no report yet | the method; Timeout | `invariant_s_path_table` |
+| 2. The timeout after a cancel the canceller wrote (watch set, token not yet seen), report `canceled:true` read, queued or later | nothing; Canceled | `invariant_s_path_table`, `a_cancel_the_helper_acted_on_turns_the_timeout_off_before_its_token` |
+| 3. The same, report `canceled:false` (the helper got the cancel after the exit) | `TERMINATE`; Timeout | `invariant_s_path_table` |
+| 4. A bare token cancel, then the timeout | the token branch writes the method first; the timeout writes nothing (`cancel_requested`) until the report, then as in paths 2 and 3 | `paths_4_and_5_with_end_at_exit`, `token_cancel_comes_before_a_timeout_due_at_the_same_poll` |
+| 5. A cancel held before Run, then the timeout | as path 4 | `paths_4_and_5_with_end_at_exit`, `held_cancel_disarms_the_timeout` |
+| 6. The timeout before any cancel, `cancel_action` after | the method; Timeout | `a_timeout_after_a_cancel_follows_whether_the_helper_acted_on_it` |
+| 7. The `TERMINATE` that follows a notify the helper got after the exit | written only after the queue is handled, never behind a queued `exited`; on POSIX an idle helper drops a cancel, and on Windows a cancel applies only to the Run it follows | `the_timeout_writes_nothing_behind_a_queued_exited`; helper `test_helper_a_cancel_between_two_runs_does_not_reach_the_second` (both platforms) |
+| 8. The timeout after `canceled:false` was read | `TERMINATE`, once however much output follows; Timeout | `invariant_s_path_table`, `the_timeout_s_terminate_after_the_exit_is_written_once` |
 
 A cancel `cancel_action` writes once the helper has seen the exit is handled by the helper alone:
 a `NOTIFY_THEN_TERMINATE` is ignored and what is left of the group is killed at the drain's end, and
@@ -474,8 +503,7 @@ The paths X must hold on, and the test of each:
 | Cross-user, a `TERMINATE` cancel reaching the helper after the exit | the group killed at once; the drain ends within 1 s, even while a process outside the group floods; the exit's own state | `a_terminate_after_the_exit_ends_the_drain_within_a_second` (real helper) |
 | Cross-user, a bare token cancel after `childExited` (read, or queued behind the token) | no cancel written | `a_token_cancel_after_the_reported_exit_writes_nothing` |
 | Cross-user, the timeout after `childExited` | written as `TERMINATE`, once however much output follows; Timeout with the exit's code | `a_timeout_during_the_drain_writes_terminate_and_is_a_timeout`, `the_timeout_s_terminate_after_the_exit_is_written_once` |
-| Cross-user, `childExited` with `canceled:true` read before the loop sees the cancel's token | the timeout stays off (the report decides, not the token); Canceled | `a_cancel_the_helper_acted_on_turns_the_timeout_off_before_its_token`, `a_timeout_after_a_cancel_follows_whether_the_helper_acted_on_it` |
-| Cross-user, the timeout before `childExited` | the action's own method is written; Timeout whether the helper acted on it before the exit or got it during the drain; in the latter case (`canceled` false) a `NOTIFY_THEN_TERMINATE` is followed by a `TERMINATE` once `childExited` is read, so the drain ends within a second | `a_timeout_before_the_reported_exit_is_a_timeout_either_way`, `timeout_fires_while_output_floods` |
+| Cross-user, the timeout before `childExited`, and after it | invariant S's table, below the `run_via_helper` list | `a_timeout_before_the_reported_exit_is_a_timeout_either_way`, `timeout_fires_while_output_floods`, `invariant_s_path_table` |
 | Cross-user, a malformed or unexpected `childExited` (without `endAtExit`, a second one, `childExited` or `canceled` not a bool) | a `HelperCommunication` error | `an_unexpected_child_exited_is_a_protocol_error` |
 | Cross-user, the timeout behind a queued `exited` | nothing written; the exit's own state (without `end_at_exit`, Timeout) | `a_timeout_behind_a_queued_exit_is_not_acted_on` |
 | Cross-user, without `end_at_exit` | Run carries no `endAtExit`; no `childExited`; the base drain; a descendant is left running | `run_carries_end_at_exit_only_with_it`, `test_helper_reports_child_exited_only_with_end_at_exit`, `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group` (the `false` row) |

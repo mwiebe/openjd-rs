@@ -18,7 +18,7 @@
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
 use super::runner_common::{
-    end_at_exit_drain_over, DRAIN_AFTER_KILL, OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+    end_at_exit_drain_over, first_kill_bound, OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
 };
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
@@ -56,7 +56,8 @@ const OUT_QUEUE_CHUNKS: usize = 256;
 /// returns, so the command's process id is not reused before that kill.
 pub fn run_command(
     cmd: &RunCommand,
-    cancel_rx: &mpsc::Receiver<CancelMethod>,
+    cancel_rx: &mpsc::Receiver<(u64, CancelMethod)>,
+    run_number: u64,
     job: Option<&JobObject>,
 ) -> Result<i32, String> {
     use std::os::windows::io::AsRawHandle;
@@ -160,7 +161,10 @@ pub fn run_command(
     let mut last_output_at: Option<std::time::Instant> = None;
     loop {
         // Check for cancel (non-blocking)
-        if let Ok(method) = cancel_rx.try_recv() {
+        // A cancel applies to the Run it follows on stdin; one read after an
+        // earlier Run, which had ended by then, is dropped, as the Unix helper
+        // drops a cancel it reads while idle.
+        if let Some(method) = next_cancel_for(cancel_rx, run_number) {
             // With `end_at_exit` the exit wins over a cancel taken in the same pass:
             // look for it before acting, so a cancel that came after the exit is not
             // taken for one before it.
@@ -181,7 +185,8 @@ pub fn run_command(
                 (CancelMethod::Terminate, true, true) => {
                     kill_process_tree(child_pid, root_identity);
                     escalation_deadline = None;
-                    kill_drain_deadline = Some(std::time::Instant::now() + DRAIN_AFTER_KILL);
+                    kill_drain_deadline =
+                        first_kill_bound(kill_drain_deadline, std::time::Instant::now());
                 }
                 _ => {
                     canceled = true;
@@ -192,7 +197,7 @@ pub fn run_command(
                         None if end_at_exit => {
                             escalation_deadline = None;
                             kill_drain_deadline =
-                                Some(std::time::Instant::now() + DRAIN_AFTER_KILL);
+                                first_kill_bound(kill_drain_deadline, std::time::Instant::now());
                         }
                         None => {}
                     }
@@ -204,7 +209,7 @@ pub fn run_command(
         if escalation_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             kill_process_tree(child_pid, root_identity);
             escalation_deadline = None;
-            kill_drain_deadline = Some(std::time::Instant::now() + DRAIN_AFTER_KILL);
+            kill_drain_deadline = first_kill_bound(kill_drain_deadline, std::time::Instant::now());
         }
 
         // Command exit, not pipe closure, ends the action. A background descendant can
@@ -284,6 +289,21 @@ pub fn run_command(
     }
 
     Ok(exit_code)
+}
+
+/// The next cancel on `cancel_rx` for Run `run_number`, dropping any for an earlier
+/// Run, or `None` when none is waiting.
+fn next_cancel_for(
+    cancel_rx: &mpsc::Receiver<(u64, CancelMethod)>,
+    run_number: u64,
+) -> Option<CancelMethod> {
+    loop {
+        match cancel_rx.try_recv() {
+            Ok((n, method)) if n == run_number => return Some(method),
+            Ok(_) => continue,
+            Err(_) => return None,
+        }
+    }
 }
 
 /// If the command has exited and no exit is recorded yet, record it, arm the drain

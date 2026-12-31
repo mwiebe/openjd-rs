@@ -187,12 +187,15 @@ fn run_windows(expected_token: &str) {
     let job = job_object::JobObject::setup_for_current_process();
 
     enum MainCmd {
-        Run(protocol::RunCommand),
+        /// A Run command and its number among the Runs read, from 1.
+        Run(u64, protocol::RunCommand),
         Shutdown,
     }
 
     let (main_tx, main_rx) = mpsc::channel::<MainCmd>();
-    let (cancel_tx, cancel_rx) = mpsc::channel::<protocol::CancelMethod>();
+    // Each cancel carries the number of the Run it follows on stdin (0 before the
+    // first), so the runner can drop one meant for an earlier Run.
+    let (cancel_tx, cancel_rx) = mpsc::channel::<(u64, protocol::CancelMethod)>();
 
     // The reader thread owns its own copy of the expected token so the
     // stdin parsing path stays fully self-contained.
@@ -203,6 +206,7 @@ fn run_windows(expected_token: &str) {
         let stdin = std::io::stdin();
         let mut reader = std::io::BufReader::new(stdin.lock());
         let mut line = String::new();
+        let mut runs_read: u64 = 0;
 
         loop {
             line.clear();
@@ -234,7 +238,8 @@ fn run_windows(expected_token: &str) {
             }
             match cmd {
                 Command::Run { run, .. } => {
-                    if main_tx.send(MainCmd::Run(run)).is_err() {
+                    runs_read += 1;
+                    if main_tx.send(MainCmd::Run(runs_read, run)).is_err() {
                         break;
                     }
                 }
@@ -243,7 +248,7 @@ fn run_windows(expected_token: &str) {
                     break;
                 }
                 Command::Cancel { method, .. } => {
-                    let _ = cancel_tx.send(method);
+                    let _ = cancel_tx.send((runs_read, method));
                 }
             }
         }
@@ -252,10 +257,12 @@ fn run_windows(expected_token: &str) {
     // Main loop: wait for Run or Shutdown commands
     for cmd in main_rx {
         match cmd {
-            MainCmd::Run(run) => match runner_win::run_command(&run, &cancel_rx, job.as_ref()) {
-                Ok(code) => send(&Response::Exited { exited: code }),
-                Err(e) => send(&Response::Error { error: e }),
-            },
+            MainCmd::Run(number, run) => {
+                match runner_win::run_command(&run, &cancel_rx, number, job.as_ref()) {
+                    Ok(code) => send(&Response::Exited { exited: code }),
+                    Err(e) => send(&Response::Error { error: e }),
+                }
+            }
             MainCmd::Shutdown => break,
         }
     }

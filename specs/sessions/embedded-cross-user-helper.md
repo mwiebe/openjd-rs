@@ -728,9 +728,12 @@ before the method is recorded is also before Run, so the run gate holds it and
 ### Cancel before Run
 
 The helper applies a cancel only while it runs a command. With no command
-running, the Unix helper reads a cancel line and drops it (`helper/src/main.rs`
-`run_unix`); the Windows helper's stdin thread queues it, and the next Run
-applies it (`run_windows`, `runner_win.rs`). `cancel_action` and
+running, the helper drops it: the Unix helper's main loop reads it and does
+nothing (`helper/src/main.rs` `run_unix`), and the Windows helper's stdin thread
+tags every cancel with the number of Runs it has read, so the runner of a later
+Run drops a cancel that followed an earlier one (`run_windows`,
+`runner_win.rs` `next_cancel_for`;
+`test_helper_a_cancel_between_two_runs_does_not_reach_the_second`). `cancel_action` and
 `SessionCancelHandle` find an action as soon as it registers, which is before
 `run_via_helper` writes the Run command, so a cancel in that window was lost on
 Unix. Each action registers a
@@ -771,7 +774,7 @@ longer than the pipe's atomic write size. Each action has its own gate, so a
 held cancel for an action whose Run is never written (its setup failed) is
 dropped with it. The gate isn't closed when the action ends: a cancel that
 lands after the action exits is written to a helper with no command running,
-as before (dropped on Unix, queued for the next Run on Windows). Only a
+and dropped there. Only a
 session with a helper uses the gate; a same-user session writes a
 test-injected cancel pipe at once.
 
@@ -814,8 +817,7 @@ the command may still run, see
 cancel is written and the action ends there: `Timeout` or `Canceled`, with the
 exit code when there is one, as the same-user loop classifies a timeout or
 cancel that comes due with the exit. This keeps a cancel from reaching an idle
-helper, which the Windows helper would apply to its next Run (see
-[Cancel before Run](#cancel-before-run)). Otherwise the cancel is written after
+helper, which would drop it (see [Cancel before Run](#cancel-before-run)). Otherwise the cancel is written after
 that output. The count is fixed when the branch fires, so a command that keeps
 writing delays its cancel by at most the output already queued, and the drain
 stops at `PRE_CANCEL_RESPONSE_LIMIT` (1024) responses, so an `exited` queued

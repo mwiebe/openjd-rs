@@ -1099,3 +1099,174 @@ fn test_helper_a_cancel_just_after_the_exit_is_after_it() {
         }
     }
 }
+
+/// A cancel the helper reads after a Run has ended, before the next Run, is
+/// dropped: it does not apply to the next Run. On POSIX the idle main loop drops
+/// it; on Windows each cancel is tagged with the Run it follows.
+#[test]
+fn test_helper_a_cancel_between_two_runs_does_not_reach_the_second() {
+    for end_at_exit in [false, true] {
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(TEST_TOKEN, "exit 0", "exit 0", end_at_exit),
+        );
+        responses_to_exit(&mut stdout);
+        send_cmd(
+            &mut stdin,
+            &format!(r#"{{"token":"{TEST_TOKEN}","cancel":"TERMINATE"}}"#),
+        );
+        // Give the helper time to read the cancel before the next Run.
+        std::thread::sleep(Duration::from_millis(300));
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(
+                TEST_TOKEN,
+                "sleep 0.5; exit 5",
+                "ping -n 2 127.0.0.1 >nul & exit 5",
+                end_at_exit,
+            ),
+        );
+        let seen = responses_to_exit(&mut stdout);
+        send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+        child.wait().unwrap();
+        assert_eq!(
+            seen.last()
+                .and_then(|v| v.get("exited"))
+                .and_then(|v| v.as_i64()),
+            Some(5),
+            "endAtExit {end_at_exit}: the second Run was canceled: {seen:?}"
+        );
+    }
+}
+
+/// A line on stdin that isn't UTF-8 is not a command, and stdin stays open:
+/// a `TERMINATE` after it still ends the run.
+#[cfg(unix)]
+#[test]
+fn test_helper_a_cancel_after_a_non_utf8_line_is_read() {
+    for end_at_exit in [false, true] {
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = responses_on_a_thread(child.stdout.take().unwrap());
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(TEST_TOKEN, "sleep 30", "", end_at_exit),
+        );
+        let _ = rx.recv_timeout(Duration::from_secs(10));
+        stdin.write_all(b"\xff\xfe not utf-8\n").unwrap();
+        stdin.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        send_cmd(
+            &mut stdin,
+            &format!(r#"{{"token":"{TEST_TOKEN}","cancel":"TERMINATE"}}"#),
+        );
+        let seen = responses_to_exit_within(&rx, Duration::from_secs(5));
+        if seen.is_none() {
+            let _ = child.kill();
+        }
+        drop(stdin);
+        let _ = child.wait();
+        assert!(
+            seen.is_some(),
+            "endAtExit {end_at_exit}: the cancel was lost"
+        );
+    }
+}
+
+/// A `TERMINATE` after the exit ends a notify period still pending from a cancel
+/// before the exit, so what is in the command's group at the drain's end is
+/// SIGKILLed then, not left to a detached escalation at the end of the notify
+/// period. Here a process leaves the group before the `TERMINATE`, keeps the
+/// drain going, and rejoins the group after it.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_a_terminate_after_the_exit_ends_a_pending_notify_period() {
+    let dir = std::env::temp_dir().join(format!("openjd-helper-rejoin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid");
+    let script_file = dir.join("rejoin.py");
+    std::fs::write(
+        &script_file,
+        "import os, signal, sys, time\n\
+         signal.signal(signal.SIGTERM, signal.SIG_IGN)\n\
+         signal.signal(signal.SIGPIPE, signal.SIG_IGN)\n\
+         group = os.getpgid(0)\n\
+         os.setpgid(0, 0)\n\
+         open(sys.argv[1], 'w').write(str(os.getpid()))\n\
+         end = time.time() + 20\n\
+         rejoined = False\n\
+         start = time.time()\n\
+         while time.time() < end:\n\
+         \x20   try:\n\
+         \x20       os.write(1, b'x\\n')\n\
+         \x20   except OSError:\n\
+         \x20       pass\n\
+         \x20   if not rejoined and time.time() - start > 1.2:\n\
+         \x20       os.setpgid(0, group)\n\
+         \x20       rejoined = True\n\
+         \x20   time.sleep(0.01)\n",
+    )
+    .unwrap();
+    let script = format!(
+        "trap 'exit 0' TERM; python3 '{}' '{}' & while :; do sleep 0.05; done",
+        script_file.display(),
+        pid_file.display()
+    );
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let rx = responses_on_a_thread(child.stdout.take().unwrap());
+    send_cmd(&mut stdin, &script_cmd_json(TEST_TOKEN, &script, "", true));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // A notify with a long period; the command exits on it.
+    send_cmd(
+        &mut stdin,
+        &format!(
+            r#"{{"token":"{TEST_TOKEN}","cancel":"NOTIFY_THEN_TERMINATE","notifyPeriodInSeconds":30}}"#
+        ),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    send_cmd(
+        &mut stdin,
+        &format!(r#"{{"token":"{TEST_TOKEN}","cancel":"TERMINATE"}}"#),
+    );
+    let seen = responses_to_exit_within(&rx, Duration::from_secs(10));
+    let alive = |pid: i32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|s| !s.contains(") Z "))
+            .unwrap_or(false)
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survived = alive(pid);
+    if survived {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_file(&script_file);
+    let _ = std::fs::remove_dir(&dir);
+    if seen.is_none() {
+        let _ = child.kill();
+    }
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    let _ = child.wait();
+    assert!(seen.is_some(), "no exit");
+    assert!(
+        !survived,
+        "the process that rejoined the group outlived the action"
+    );
+}
