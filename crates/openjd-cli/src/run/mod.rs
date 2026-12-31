@@ -6,6 +6,7 @@
 
 mod execution;
 mod params;
+mod rerun_plan;
 mod result;
 mod run_failure;
 mod service_ports;
@@ -35,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use params::*;
 use result::RunResult;
-use services::{merge_scopes, ServiceFailure, ServiceManager, TaskSessionHolder, Visibility};
+use services::{ServiceFailure, ServiceManager, TaskSessionHolder, Visibility};
 
 type RunError = Box<dyn std::error::Error>;
 type EnvSymtab = SerializedSymbolTable;
@@ -203,10 +204,10 @@ struct JobEnvironmentTarget<'a> {
 enum TaskRun {
     /// The Task ran to an exit; the duration is in seconds.
     Completed(f64),
-    /// A Service with `completedTasks: RERUN` failed: the Task was canceled
-    /// (not a Task failure) and the completed Tasks of every Step in the
-    /// scope return to the queue.
-    Rerun(ServiceScope),
+    /// The Task did not run, or was canceled (not a Task failure): the Step
+    /// waits for the requeue of the pending `RERUN`
+    /// ([`ServiceManager::apply_rerun_plan`]).
+    Rerun,
     /// The run is stopping (a Service failed, or an interruption); no Task
     /// ran.
     Aborted,
@@ -229,14 +230,11 @@ struct RunContext {
     /// `--preserve`, in order: the run's Session, and each one a RERUN
     /// replaced (RFC 0009), reported with the result.
     preserved_working_dirs: Vec<PathBuf>,
-    /// The scopes of the `completedTasks: RERUN` Services relaunched so far
-    /// whose completed Tasks have not yet been returned to the queue. A
-    /// relaunch observed while a Task of a Step *in* the scope runs cancels
-    /// that Task and requeues at once; one observed while a Step outside the
-    /// scope runs (or between Tasks) waits here until that Step completes,
-    /// since only the Tasks in the Service's scope are canceled (How Jobs
-    /// Are Run "Service failure and restart" step 1).
-    pending_rerun: Option<ServiceScope>,
+    /// The Steps of which a Task has started since the run began or the last
+    /// requeue that returned them: those with something to return, for the
+    /// requeue's log line
+    /// ([`RerunPlan::announced`](rerun_plan::RerunPlan::announced)).
+    begun_steps: BTreeSet<String>,
     /// The Task walks of the Steps that waited for a requeue part-way
     /// through, by Step name ([`RunContext::gate_services_for_step`]): such
     /// a Step resumes at its first Task that has not completed, unless the
@@ -492,14 +490,13 @@ impl RunContext {
             let Self {
                 session,
                 services,
-                pending_rerun,
                 session_failed,
                 ..
             } = self;
             let mut enter = Box::pin(
                 session.enter_environment_with_profile(env, &resolved, None, None, profile),
             );
-            watch_services_while(&mut enter, services, pending_rerun.as_ref(), session_failed).await
+            watch_services_while(&mut enter, services, session_failed).await
         };
         if service_failed {
             self.collect_finished_service_failures().await;
@@ -564,7 +561,6 @@ impl RunContext {
                 let Self {
                     session,
                     services,
-                    pending_rerun,
                     session_failed,
                     ..
                 } = self;
@@ -574,8 +570,7 @@ impl RunContext {
                     true,
                     None,
                 ));
-                watch_services_while(&mut exit, services, pending_rerun.as_ref(), session_failed)
-                    .await
+                watch_services_while(&mut exit, services, session_failed).await
             };
             if service_failed {
                 self.collect_finished_service_failures().await;
@@ -592,54 +587,41 @@ impl RunContext {
     /// it. Records a FAILED Service as a failed run, and ends the Task
     /// Session when a Service began a new Service Session and the Session
     /// holds its old endpoint ([`end_session_for_new_service_sessions`](Self::end_session_for_new_service_sessions)).
-    /// The scope of a `RERUN` relaunch the gate observed is added to
-    /// `pending_rerun`. The gate is given the pending `RERUN` scope, if
-    /// any, as the scope about to be returned to the queue: its completed
-    /// Tasks are returned before the relaunch ("Service failure and
+    /// While a `RERUN` is pending, observed by this gate or before it, its
+    /// completed Tasks are returned before the relaunch ("Service failure and
     /// restart" step 3), so the gate starts or relaunches no Service, first
     /// time or again, while a Step it lists is among those being returned
-    /// ([`ServiceManager::gate`](services::ServiceManager::gate)).
+    /// ([`ServiceManager::gate`](services::ServiceManager::gate)). The gate
+    /// for the requeue is this one too.
     async fn gate_services(&mut self) -> Result<(), RunError> {
-        let pending = self.pending_rerun.clone();
-        self.gate_services_for(pending.as_ref(), None)
-            .await
-            .map(|_| ())
-    }
-
-    /// The readiness gate for the requeue of `scope` (the scope of the
-    /// `RERUN` relaunches about to return their Steps to the queue), as
-    /// [`gate_services`](Self::gate_services), with `scope` and any pending
-    /// one as the scope being returned.
-    async fn gate_services_for_requeue(&mut self, scope: &ServiceScope) -> Result<(), RunError> {
-        let requeue = merge_scopes(self.pending_rerun.clone(), scope);
-        self.gate_services_for(Some(&requeue), None)
-            .await
-            .map(|_| ())
+        self.gate_services_for(None).await.map(|_| ())
     }
 
     /// The readiness gate before `step` is entered, and before each of its
-    /// Tasks, as [`gate_services`](Self::gate_services). Returns the
-    /// pending `RERUN` scope, taken, when the gate holds a Service in whose
+    /// Tasks, as [`gate_services`](Self::gate_services). Returns whether
+    /// `step` waits for the requeue of a pending `RERUN`. It does when the
+    /// `RERUN` returns it
+    /// ([`ServiceManager::rerun_returns`](services::ServiceManager::rerun_returns)):
+    /// a Task it started now would only run again. It does too when the gate
+    /// holds a Service in whose
     /// scope `step` falls until a Step being returned has completed again
     /// ([`ServiceManager::held_for_step`](services::ServiceManager::held_for_step)):
     /// no Task of `step` can run before that Service is READY (lifecycle
     /// constraint 3), which is after the requeue, and none of its
-    /// Environments is entered before then (constraint 2), so `step` waits
-    /// for the requeue. Unless the requeue returns it, it resumes after the
+    /// Environments is entered before then (constraint 2). Unless the
+    /// requeue returns it, it resumes after the
     /// requeue at its first Task that has not completed
     /// (`execution::TaskWalk`). The Task Session is then not ended here
     /// for the Services that began a new Service Session, nor replaced if
     /// the gate exited its Environments for a deferred stop: the Step
     /// unwinds, and the requeue exits every Environment and replaces the
     /// Session.
-    async fn gate_services_for_step(
-        &mut self,
-        step: &str,
-    ) -> Result<Option<ServiceScope>, RunError> {
-        let pending = self.pending_rerun.clone();
-        self.gate_services_for(pending.as_ref(), Some(step)).await
+    async fn gate_services_for_step(&mut self, step: &str) -> Result<bool, RunError> {
+        self.gate_services_for(Some(step)).await
     }
 
+    /// The gate of [`gate_services`](Self::gate_services) and
+    /// [`gate_services_for_step`](Self::gate_services_for_step).
     ///
     /// A gate that ends the Task Session enters its Environments again in a
     /// new one ([`reenter_environments`](Self::reenter_environments)). When
@@ -647,40 +629,30 @@ impl RunContext {
     /// entered (invariant W), entering stops before that Environment and
     /// the gate runs again, then enters the rest, the first without the
     /// check: one gate per Environment.
-    async fn gate_services_for(
-        &mut self,
-        requeue: Option<&ServiceScope>,
-        step: Option<&str>,
-    ) -> Result<Option<ServiceScope>, RunError> {
+    async fn gate_services_for(&mut self, step: Option<&str>) -> Result<bool, RunError> {
         if !self.services.any_registered() {
-            return Ok(None);
+            return Ok(false);
         }
         // The Environments still to enter again in the new Task Session.
         let mut reenter: Vec<EnteredEnvironment> = Vec::new();
         loop {
             let holders = self.task_session_holders();
-            let mut outcome = self.services.gate(requeue, &holders).await?;
+            let mut outcome = self.services.gate(&holders).await?;
             // Lifecycle constraint 6: the gate stopped before stopping a
             // Service that an Environment the Task Session is inside lists.
             // Exit the Task Session's Environments first, so that
             // Environment's onExit still reaches it, then let the gate stop
-            // it. The second pass is given the first pass's `RERUN` scope
-            // with the requeue's, so it holds the same Services the first
-            // would have (lifecycle constraint 2).
+            // it.
             let mut exited = None;
             if !outcome.deferred_stops.is_empty() {
                 let stopping = std::mem::take(&mut outcome.deferred_stops);
                 let Some(environments) = self.exit_task_session_before_stopping(&stopping).await
                 else {
                     // The run is stopping: nothing more is started.
-                    return Ok(None);
+                    return Ok(false);
                 };
                 exited = Some(environments);
-                let returning = match &outcome.rerun {
-                    Some(rerun) => Some(merge_scopes(requeue.cloned(), rerun)),
-                    None => requeue.cloned(),
-                };
-                let later = self.services.gate(returning.as_ref(), &[]).await?;
+                let later = self.services.gate(&[]).await?;
                 outcome.absorb(later);
             }
             self.collect_service_teardown_errors();
@@ -688,23 +660,23 @@ impl RunContext {
                 for failure in outcome.failure {
                     self.record_service_failure(failure);
                 }
-                return Ok(None);
+                return Ok(false);
             }
-            if let Some(scope) = &outcome.rerun {
-                self.add_pending_rerun(scope);
-            }
-            if let Some(step) = step.filter(|_| self.pending_rerun.is_some()) {
+            // An exited Task Session is replaced by the requeue.
+            if let Some(step) = step.filter(|_| self.services.rerun_is_pending()) {
                 if let Some(held) = self.services.held_for_step(step) {
                     println!(
                         "{}\tStep '{step}' waits for the requeue: {held}",
                         self.timestamp()
                     );
-                    // An exited Task Session is replaced by the requeue.
-                    return Ok(self.take_pending_rerun());
+                    return Ok(true);
+                }
+                if self.services.rerun_returns(step) {
+                    return Ok(true);
                 }
             }
             let ended = match exited {
-                Some(_) if self.is_stopping() => return Ok(None),
+                Some(_) if self.is_stopping() => return Ok(false),
                 Some(environments) => Some(environments),
                 None => {
                     self.end_session_for_new_service_sessions(&outcome.new_sessions)
@@ -714,7 +686,7 @@ impl RunContext {
             let gated = match ended {
                 Some(mut environments) => {
                     if self.is_stopping() {
-                        return Ok(None);
+                        return Ok(false);
                     }
                     self.replace_task_session_for_remaining_tasks()?;
                     environments.append(&mut reenter);
@@ -726,11 +698,11 @@ impl RunContext {
                 None => !reenter.is_empty(),
             };
             if reenter.is_empty() || self.is_stopping() {
-                return Ok(None);
+                return Ok(false);
             }
             reenter = self.reenter_environments(reenter, gated).await;
             if reenter.is_empty() || self.is_stopping() {
-                return Ok(None);
+                return Ok(false);
             }
         }
     }
@@ -860,29 +832,13 @@ impl RunContext {
     }
 
     /// How Jobs Are Run "Service failure and restart" step 7, at the
-    /// requeue of `scope`: stop each Service with a Session that lists a
-    /// Step the requeue returns, to start again once the Step has completed
-    /// again, and apply the `completedTasks` of each such Service that had
-    /// stopped because its scope completed
-    /// ([`ServiceManager::stop_services_listing_returned_steps`](services::ServiceManager::stop_services_listing_returned_steps)),
+    /// requeue: apply the pending `RERUN` plan to the Services
+    /// ([`ServiceManager::apply_rerun_plan`](services::ServiceManager::apply_rerun_plan)),
     /// and end a Task Session that holds a stopped one's endpoint, as for
-    /// any new Service Session. Returns the union of the scopes whose
-    /// completed Tasks those Services' `completedTasks` returns to the
-    /// queue, and every Step the requeue returns: `scope`'s and theirs,
-    /// with the Steps that depend on them
-    /// ([`ServiceManager::requeue_returns`](services::ServiceManager::requeue_returns)
-    /// computes the same set before the requeue, for lifecycle constraint 2).
-    async fn stop_services_listing_returned_steps(
-        &mut self,
-        scope: &ServiceScope,
-    ) -> Result<(Option<ServiceScope>, BTreeSet<String>), RunError> {
-        if !self.services.any_registered() {
-            return Ok((None, self.services.returned_steps(scope)));
-        }
-        let (outcome, returned) = self
-            .services
-            .stop_services_listing_returned_steps(scope)
-            .await;
+    /// any new Service Session. Returns the plan, whose Steps the caller
+    /// returns to the queue.
+    async fn apply_rerun_plan(&mut self) -> Result<rerun_plan::RerunPlan, RunError> {
+        let (outcome, plan) = self.services.apply_rerun_plan().await;
         self.collect_service_teardown_errors();
         // The requeue runs after every Environment has exited, so the Task
         // Session holds no endpoint and nothing is ended here.
@@ -894,7 +850,7 @@ impl RunContext {
             self.replace_task_session_for_remaining_tasks()?;
             let _ = self.reenter_environments(environments, true).await;
         }
-        Ok((outcome.rerun, returned))
+        Ok(plan)
     }
 
     /// How Jobs Are Run "Service failure and restart" step 8: when a
@@ -946,31 +902,6 @@ impl RunContext {
             holders.join(", "),
         );
         self.exit_task_session_environments().await
-    }
-
-    fn add_pending_rerun(&mut self, scope: &ServiceScope) {
-        self.pending_rerun = Some(merge_scopes(self.pending_rerun.take(), scope));
-    }
-
-    /// The pending `RERUN` scope, if any, once a Step has completed, or at
-    /// the requeue (a second Service's scope the requeue gate observed): its
-    /// completed Tasks return to the queue now.
-    pub(super) fn take_pending_rerun(&mut self) -> Option<ServiceScope> {
-        self.pending_rerun.take()
-    }
-
-    /// The pending `RERUN` scope when it contains `step`: a Task of that
-    /// Step must not start (its Step's completed Tasks are being returned).
-    fn take_pending_rerun_for(&mut self, step: &str) -> Option<ServiceScope> {
-        if self
-            .pending_rerun
-            .as_ref()
-            .is_some_and(|s| s.contains(step))
-        {
-            self.pending_rerun.take()
-        } else {
-            None
-        }
     }
 
     /// Replace the Task Session, every Environment of which has been
@@ -1060,8 +991,12 @@ impl RunContext {
     /// again. The failure is handled with every other failure a poll then
     /// observes ([`ServiceManager::failures_observed_with`](services::ServiceManager::failures_observed_with)),
     /// in one [`ServiceManager::begin_recovery`](services::ServiceManager::begin_recovery)
-    /// call given the pending scope, so a `RERUN` among them holds the
-    /// others' relaunches too. When a Service in whose scope the Step
+    /// call, so a `RERUN` among them holds the
+    /// others' relaunches too. A `RERUN` that returns the Step without its
+    /// falling in the failed Service's scope lets the Task finish, and no
+    /// further Task of the Step starts before the requeue
+    /// ([`gate_services_for_step`](Self::gate_services_for_step)). When a
+    /// Service in whose scope the Step
     /// falls becomes FAILED while the Task runs, the Task is canceled and
     /// fails (step 4); it is not requeued.
     ///
@@ -1073,11 +1008,8 @@ impl RunContext {
         task_values: Option<&TaskParameterSet>,
         param_lines: &[String],
     ) -> Result<TaskRun, RunError> {
-        if let Some(scope) = self.gate_services_for_step(&step.name).await? {
-            return Ok(TaskRun::Rerun(scope));
-        }
-        if let Some(scope) = self.take_pending_rerun_for(&step.name) {
-            return Ok(TaskRun::Rerun(scope));
+        if self.gate_services_for_step(&step.name).await? {
+            return Ok(TaskRun::Rerun);
         }
         if self.is_stopping() {
             return Ok(TaskRun::Aborted);
@@ -1089,6 +1021,7 @@ impl RunContext {
             &Document::JobTemplate,
             Visibility::Step(&step.name),
         )?;
+        self.begun_steps.insert(step.name.clone());
         self.print_banner("Running Task");
         if !param_lines.is_empty() {
             println!("{}\tParameter values:", self.timestamp());
@@ -1098,15 +1031,12 @@ impl RunContext {
         }
         let cancel = self.session.cancel_handle();
         let task_start = Instant::now();
-        let mut rerun: Option<ServiceScope> = None;
+        let mut rerun = false;
         let mut failed_by_service = false;
         let mut failed_out_of_scope = false;
         let result = {
             let Self {
-                session,
-                services,
-                pending_rerun,
-                ..
+                session, services, ..
             } = self;
             let mut task =
                 Box::pin(session.run_task(&step.name, &step.script, task_values, &symtab, None));
@@ -1144,27 +1074,14 @@ impl RunContext {
                 // with it, so the Steps their `RERUN`s return are decided
                 // before any of their relaunches begins.
                 let detected = services.failures_observed_with(detected);
-                let mut in_scope: Option<ServiceScope> = None;
-                for (policy, scope) in services
-                    .begin_recovery(detected, pending_rerun.as_ref())
-                    .await
-                {
-                    if policy != Some(openjd_model::job::CompletedTasksPolicy::Rerun) {
-                        continue;
-                    }
-                    if scope.contains(&step.name) {
-                        in_scope = Some(merge_scopes(in_scope.take(), &scope));
-                    } else {
-                        // Only the Tasks in the Service's scope are canceled
-                        // ("Service failure and restart" step 1): this one
-                        // continues, and the scope's completed Tasks are
-                        // returned once its Step completes.
-                        *pending_rerun = Some(merge_scopes(pending_rerun.take(), &scope));
-                    }
-                }
-                let Some(scope) = in_scope else {
+                let rerun_scopes = services.begin_recovery(detected).await;
+                if !rerun_scopes.iter().any(|s| s.contains(&step.name)) {
+                    // Only the Tasks in the Service's scope are canceled
+                    // ("Service failure and restart" step 1): this one
+                    // continues, and the plan's Steps are returned once its
+                    // Step completes or reaches its next gate.
                     continue;
-                };
+                }
                 println!(
                     "{}\tCanceling the running Task of Step '{}': a Service with \
                      completedTasks: RERUN is UNREADY; the Task returns to the queue",
@@ -1172,7 +1089,7 @@ impl RunContext {
                     step.name
                 );
                 cancel.cancel(None, false);
-                rerun = Some(merge_scopes(rerun.take(), &scope));
+                rerun = true;
                 break task.await;
             }
         };
@@ -1195,14 +1112,12 @@ impl RunContext {
             return Ok(TaskRun::Completed(task_duration));
         }
 
-        if let Some(scope) = rerun {
+        if rerun {
             println!(
                 "{}\tTask canceled; it returns to the queue (not a Task failure)",
                 self.timestamp()
             );
-            // A scope still waiting for a Step to complete joins this one
-            // at the requeue (`run_workload` takes it after its gate).
-            return Ok(TaskRun::Rerun(scope));
+            return Ok(TaskRun::Rerun);
         }
         println!(
             "{}\tProcess exited with code: {}",
@@ -1245,7 +1160,7 @@ fn gate_before_enter(readiness: services::ListedReadiness, gated: bool) -> bool 
 /// that uses the Service's last attempt goes to its recovery, whose FAILED is
 /// reported on a later pass; any other instance failure is left to the next
 /// gate ([`ServiceManager::defer_failure`](services::ServiceManager::defer_failure)),
-/// which applies its restart policy with the requeue it knows of, and the
+/// which applies its restart policy, and the
 /// watchers skip that instance from then on and go on watching the others.
 /// Returns the action's output, and whether a FAILED was seen, for the caller
 /// to collect ([`RunContext::collect_finished_service_failures`]) so the
@@ -1253,7 +1168,6 @@ fn gate_before_enter(readiness: services::ListedReadiness, gated: bool) -> bool 
 async fn watch_services_while<F>(
     action: &mut F,
     services: &mut ServiceManager,
-    pending_rerun: Option<&ServiceScope>,
     session_failed: &mut run_failure::RunFailure,
 ) -> (F::Output, bool)
 where
@@ -1271,7 +1185,7 @@ where
                 session_failed.set(services);
             }
             services::InTaskEvent::Instance(d) if services.uses_last_attempt(&d) => {
-                services.begin_recovery(vec![d], pending_rerun).await;
+                services.begin_recovery(vec![d]).await;
             }
             services::InTaskEvent::Instance(d) => services.defer_failure(&d),
         }
@@ -1549,7 +1463,7 @@ mod tests {
                 cancel_token: CancellationToken::new(),
             },
             preserved_working_dirs: Vec::new(),
-            pending_rerun: None,
+            begun_steps: BTreeSet::new(),
             step_walks: HashMap::new(),
         };
         (ctx, interrupted)

@@ -127,7 +127,7 @@ CLI binary (`openjd`) with `check`, `summary`, and `run` subcommands.
 
 - **check** (`src/check.rs`) — Template validation.
 - **summary** (`src/summary.rs`) — Job/step summary display.
-- **run** (`src/run/`) — Local job execution using the sessions runtime. `services.rs` and `service_ports.rs` are the single-host Service scheduler (RFC 0009): start Services before the Steps in their scope, gate Tasks on READY, apply the restart policy, stop at scope end.
+- **run** (`src/run/`) — Local job execution using the sessions runtime. `services.rs`, `rerun_plan.rs` and `service_ports.rs` are the single-host Service scheduler (RFC 0009): start Services before the Steps in their scope, gate Tasks on READY, apply the restart policy, stop at scope end.
 - **help** (`src/help.rs`) — Context-aware help text with markdown stripping for terminal display.
 
 Spec entry point: `specs/cli/README.md`

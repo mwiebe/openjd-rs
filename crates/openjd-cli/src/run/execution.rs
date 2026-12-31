@@ -57,7 +57,7 @@ pub(super) async fn execute(args: RunArgs) -> Result<(), RunError> {
         failed_services: Vec::new(),
         session_settings,
         preserved_working_dirs: Vec::new(),
-        pending_rerun: None,
+        begun_steps: BTreeSet::new(),
         step_walks: HashMap::new(),
     };
 
@@ -424,15 +424,16 @@ fn step_runs_tasks(step_idx: usize, selection: &RunSelection) -> bool {
 enum StepOutcome {
     /// The Step's Tasks are done (or the run is stopping).
     Done,
-    /// A Service with `completedTasks: RERUN` failed: the completed Tasks
-    /// of every Step in its scope return to the queue.
-    Rerun(ServiceScope),
+    /// The Step waits for the requeue of a pending `RERUN`
+    /// ([`RunContext::apply_rerun_plan`]), which may return it.
+    Rerun,
 }
 
 /// How a Step's Task iteration ended.
 enum TasksOutcome {
     Done,
-    Rerun(ServiceScope),
+    /// As [`StepOutcome::Rerun`].
+    Rerun,
 }
 
 /// `'A'`, or `'A', 'B'`, for log lines.
@@ -514,7 +515,7 @@ async fn run_workload(
             ctx.gate_services().await?;
         }
 
-        let mut rerun: Option<ServiceScope> = None;
+        let mut rerun = false;
         for (pos, &step_idx) in steps_to_run.iter().enumerate() {
             let step = &job.steps[step_idx];
             if completed.contains(&step.name) || ctx.is_stopping() {
@@ -538,8 +539,8 @@ async fn run_workload(
             if runs_tasks {
                 ctx.services
                     .activate_for_step(&step.name, &completed, &selected)?;
-                if let Some(scope) = ctx.gate_services_for_step(&step.name).await? {
-                    rerun = Some(scope);
+                if ctx.gate_services_for_step(&step.name).await? {
+                    rerun = true;
                     break;
                 }
             } else {
@@ -591,11 +592,13 @@ async fn run_workload(
                 first_listing.is_none() && !step_lists
             };
             ctx.exit_job_environments_not_in(&targets).await;
-            if runs_tasks && !ctx.is_stopping() && ctx.services.needs_gate() {
-                if let Some(scope) = ctx.gate_services_for_step(&step.name).await? {
-                    rerun = Some(scope);
-                    break;
-                }
+            if runs_tasks
+                && !ctx.is_stopping()
+                && ctx.services.needs_gate()
+                && ctx.gate_services_for_step(&step.name).await?
+            {
+                rerun = true;
+                break;
             }
             if ctx.is_stopping() {
                 continue;
@@ -608,13 +611,13 @@ async fn run_workload(
                 if ctx.is_stopping() {
                     break;
                 }
-                if let Some(scope) = ctx.gate_services_for_step(&step.name).await? {
-                    rerun = Some(scope);
+                if ctx.gate_services_for_step(&step.name).await? {
+                    rerun = true;
                     break;
                 }
                 gated = Some(i);
             }
-            if rerun.is_some() {
+            if rerun {
                 break;
             }
             if ctx.is_stopping() {
@@ -649,18 +652,18 @@ async fn run_workload(
                     // the Service's scope — ran: its Tasks were not
                     // canceled, and the scope's completed Tasks return to
                     // the queue now that the Step has completed.
-                    if let Some(scope) = ctx.take_pending_rerun() {
-                        rerun = Some(scope);
+                    if ctx.services.rerun_is_pending() {
+                        rerun = true;
                         break;
                     }
                 }
-                StepOutcome::Rerun(scope) => {
-                    rerun = Some(scope);
+                StepOutcome::Rerun => {
+                    rerun = true;
                     break;
                 }
             }
         }
-        if rerun.is_none() || ctx.is_stopping() {
+        if !rerun || ctx.is_stopping() {
             // The run's last Task has returned, or the run has stopped:
             // every remaining scope is complete (constraint 6), before the
             // Job Environments exit. Every route here has decided already
@@ -670,27 +673,23 @@ async fn run_workload(
             ctx.services.complete_all_scopes();
         }
         ctx.exit_environments_down_to(0).await;
-        let Some(scope) = rerun.filter(|_| !ctx.is_stopping()) else {
+        if !rerun || ctx.is_stopping() {
             return Ok(());
-        };
+        }
         // The requeue happens only if the Service is actually relaunched:
         // await the restart decision (and the relaunch) first. A Service
         // whose attempts are exhausted is FAILED instead, the gate records
         // the failure, and the Job fails without pretending to requeue
         // anything. This gate starts no Service, first time or again, while
         // a Step it lists is among those the requeue returns, as at every
-        // gate while a RERUN is pending or observed.
-        ctx.gate_services_for_requeue(&scope).await?;
+        // gate while a RERUN is pending. A second `RERUN` Service that
+        // failed during the same Task may be observed by this gate (the
+        // in-Task watcher stopped at the first): it joins the same plan, and
+        // one requeue returns both.
+        ctx.gate_services().await?;
         if ctx.is_stopping() {
             return Ok(());
         }
-        // A second `RERUN` Service that failed during the same Task is
-        // observed by that gate (the in-Task watcher stopped at the first):
-        // the scopes are returned together, as one requeue.
-        let scope = match ctx.take_pending_rerun() {
-            Some(pending) => merge_scopes(Some(scope), &pending),
-            None => scope,
-        };
         // "Service failure and restart" step 7: every Step in the scope
         // returns to pending, and with it every Step that depends on one of
         // them; dependencies are resolved again from scratch. A Service
@@ -699,41 +698,37 @@ async fn run_workload(
         // when that Step is next activated. A Service that lists a returned
         // Step consumed its results: one with a Session is stopped to start
         // again once the Step has completed again, and the `completedTasks`
-        // of each, or of one stopped because its scope completed, may return
-        // its scope's Steps too, which may in turn be listed by another
-        // Service (`ServiceManager::restart_dependents` follows that chain).
-        let (more, returned) = ctx.stop_services_listing_returned_steps(&scope).await?;
-        let scope = match more {
-            Some(more) => merge_scopes(Some(scope), &more),
-            None => scope,
-        };
+        // of each may return its scope's Steps too, which may in turn be
+        // listed by another Service. The plan has held all of them since the
+        // `RERUN` was observed (specs/cli/run.md invariant P).
+        let plan = ctx.apply_rerun_plan().await?;
         if ctx.is_stopping() {
             return Ok(());
         }
-        let in_scope: Vec<&String> = returned.iter().filter(|n| scope.contains(n)).collect();
-        let dependents: Vec<&String> = returned.iter().filter(|n| !scope.contains(n)).collect();
+        let (in_scope, dependents) = plan.announced(&ctx.begun_steps);
         // The scope may be the union of several Services' (each named, with
         // its scope, on its own `Relaunching Service …` line above), and a
         // returned Step may have had no Task complete yet.
         let mut msg = format!(
             "Returning Step(s) {} to the queue (their completed Tasks run again): \
              Service(s) with completedTasks: RERUN covering them were relaunched",
-            quoted_list(in_scope.into_iter())
+            quoted_list(in_scope.iter())
         );
         if !dependents.is_empty() {
             msg.push_str(&format!(
                 "; dependent Step(s) {} return to the queue too (their completed Tasks run \
                  again: they consumed the returned Steps' results)",
-                quoted_list(dependents.into_iter())
+                quoted_list(dependents.iter())
             ));
         }
         println!("{}\t{msg}", ctx.timestamp());
         // A returned Step runs again from its first Task; a Step that
         // waited for the requeue part-way through and is not returned
         // resumes where it stopped.
-        for name in &returned {
+        for name in plan.returned() {
             completed.remove(name);
             ctx.step_walks.remove(name);
+            ctx.begun_steps.remove(name);
         }
         // The requeued Tasks run in a new Task Session: a canceled action
         // leaves a Session ending-only (see specs/sessions/session.md
@@ -821,7 +816,7 @@ async fn execute_step(
     // earlier Environment was entered (invariant W) is handled by a gate
     // before the next Step Environment is entered (`gate_before_enter`: a published
     // failure always, a start under way once per Environment).
-    let mut held: Option<ServiceScope> = None;
+    let mut held = false;
     let step_environments = step
         .step_environments
         .iter()
@@ -841,8 +836,8 @@ async fn execute_step(
             if !super::gate_before_enter(readiness, gated) {
                 break;
             }
-            if let Some(scope) = ctx.gate_services_for_step(&step.name).await? {
-                held = Some(scope);
+            if ctx.gate_services_for_step(&step.name).await? {
+                held = true;
                 break 'envs;
             }
             gated = true;
@@ -860,8 +855,8 @@ async fn execute_step(
         .await;
     }
 
-    let result = if let Some(scope) = held {
-        Ok(TasksOutcome::Rerun(scope))
+    let result = if held {
+        Ok(TasksOutcome::Rerun)
     } else if ctx.session_failed.is_set() {
         Ok(TasksOutcome::Done)
     } else {
@@ -872,7 +867,7 @@ async fn execute_step(
     // the Step Environments exit, so a relaunch still in flight returns
     // Stopped rather than deciding FAILED during those exits ("an exit
     // observed after the scope has completed is not a failure").
-    if !matches!(result, Ok(TasksOutcome::Rerun(_))) || ctx.is_stopping() {
+    if !matches!(result, Ok(TasksOutcome::Rerun)) || ctx.is_stopping() {
         ctx.services.complete_scopes(remaining);
     }
     // The run goes on to no other Task when this Step's Tasks were its last
@@ -886,7 +881,7 @@ async fn execute_step(
     // `fail_run`, an interruption through the Services' stop tokens, which
     // are children of the run's cancel token.
     let run_goes_on = match &result {
-        Ok(TasksOutcome::Rerun(_)) => true,
+        Ok(TasksOutcome::Rerun) => true,
         // No RERUN can be pending when these were the run's last Tasks: a
         // pending one is a Service whose scope has not completed, so a Step
         // in `remaining` is in it.
@@ -903,12 +898,12 @@ async fn execute_step(
     // This unwind happens before propagating task setup/runtime errors.
     ctx.exit_environments_down_to(environment_baseline).await;
     match result? {
-        TasksOutcome::Rerun(scope) if !ctx.is_stopping() => {
+        TasksOutcome::Rerun if !ctx.is_stopping() => {
             // The Services stay registered (the failed one is relaunching);
             // the returned Steps run again from the start.
-            Ok(StepOutcome::Rerun(scope))
+            Ok(StepOutcome::Rerun)
         }
-        TasksOutcome::Done | TasksOutcome::Rerun(_) => {
+        TasksOutcome::Done | TasksOutcome::Rerun => {
             // Constraint 6: a Service whose scope has no Step left to run
             // is stopped, after the Task Session has exited the Job
             // Environments that list it. One whose attempts ran out during
@@ -944,7 +939,7 @@ async fn execute_step_tasks(
     }
     let Some(parameter_space) = &step.parameter_space else {
         return Ok(match ctx.run_task(step, None, &[]).await? {
-            TaskRun::Rerun(scope) => TasksOutcome::Rerun(scope),
+            TaskRun::Rerun => TasksOutcome::Rerun,
             TaskRun::Completed(_) | TaskRun::Aborted => TasksOutcome::Done,
         });
     };
@@ -974,7 +969,7 @@ async fn execute_step_tasks(
 /// has no Step left to run has its scope completed (`complete_scopes`),
 /// and an exit after that is not a failure, so a `RERUN` observed while the
 /// selected Step runs has that Step in its scope, and the requeue returns
-/// it ([`ServiceManager::returned_steps`](super::services::ServiceManager::returned_steps)):
+/// it ([`RerunGraph::plan`](super::rerun_plan::RerunGraph::plan)):
 /// it runs again from its first set.
 pub(super) struct TaskWalk {
     /// The iterator, past every Task taken from it.
@@ -1034,7 +1029,7 @@ async fn execute_explicit_tasks(
             .collect();
         match ctx.run_task(step, Some(values), &lines).await? {
             TaskRun::Completed(_) => {}
-            TaskRun::Rerun(scope) => return Ok(TasksOutcome::Rerun(scope)),
+            TaskRun::Rerun => return Ok(TasksOutcome::Rerun),
             TaskRun::Aborted => break,
         }
     }
@@ -1067,12 +1062,12 @@ async fn execute_parameter_space_tasks(
             .collect();
         let task_duration = match ctx.run_task(step, Some(&task_params), &lines).await? {
             TaskRun::Completed(duration) => duration,
-            TaskRun::Rerun(scope) => {
+            TaskRun::Rerun => {
                 // The Task did not complete: it runs first if the walk
                 // resumes.
                 walk.next = Some(task_params);
                 ctx.step_walks.insert(step.name.clone(), walk);
-                return Ok(TasksOutcome::Rerun(scope));
+                return Ok(TasksOutcome::Rerun);
             }
             TaskRun::Aborted => break,
         };

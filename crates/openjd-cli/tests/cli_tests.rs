@@ -5,7 +5,7 @@
 //! Port of Python openjd-cli unit tests to Rust integration tests.
 //! Tests the `openjd` binary via `Command` invocations.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -11155,7 +11155,9 @@ services:
     /// S1 and S3 return to the queue. Service B, outside A's scope, lists
     /// the returned S1: it is stopped (its own `RERUN` returns S2 and S4
     /// too), then started again in a new Service Session once S1 has
-    /// completed again, and S2 runs again against it.
+    /// completed again, and S2 runs again against it. The log line names S2,
+    /// which had run, and not S4, which only B's `RERUN` returns and which
+    /// had not begun; it names S3, in A's scope, all the same.
     #[test]
     fn test_rerun_stops_and_restarts_a_service_listing_a_returned_step() {
         let (code, stdout, stderr) = run_rerun_listed_step(&[]);
@@ -11172,7 +11174,7 @@ services:
         let stopped = pos(&stdout, "\tService 'B' stopped\n");
         let returning = pos(
             &stdout,
-            "\tReturning Step(s) 'S1', 'S2', 'S3', 'S4' to the queue (their completed Tasks run \
+            "\tReturning Step(s) 'S1', 'S2', 'S3' to the queue (their completed Tasks run \
              again): Service(s) with completedTasks: RERUN covering them were relaunched\n",
         );
         let again = pos(
@@ -11269,7 +11271,7 @@ services:
         );
         let returning = pos(
             &stdout,
-            "\tReturning Step(s) 'S1', 'S2', 'S3', 'S4' to the queue",
+            "\tReturning Step(s) 'S1', 'S2', 'S3' to the queue (",
         );
         let s1 = all_pos(&stdout, "\tS1_RAN\n");
         assert_eq!(s1.len(), 2, "{stdout}");
@@ -11348,8 +11350,9 @@ services:
     /// How Jobs Are Run "Service failure and restart" steps 3 and 8, and
     /// lifecycle constraint 2, with the `RERUN` pending: Service A
     /// (`completedTasks: RERUN`) fails during the first Task of Step Sout,
-    /// outside its scope, so that Task finishes and the requeue waits for
-    /// Sout to complete. The gate before Sout's second Task awaits A's
+    /// outside its scope, so that Task finishes, and the RERUN does not
+    /// return Sout, so the requeue waits for Sout to complete. The gate
+    /// before Sout's second Task awaits A's
     /// relaunch, which begins a new Service Session, and stops Service B,
     /// which lists both A and Step S1. S1 is among the Steps the pending
     /// RERUN returns, so B is not started again until S1 has completed
@@ -11372,9 +11375,7 @@ services:
         let returning = pos(
             &stdout,
             "\tReturning Step(s) 'S1', 'S1b', 'S2' to the queue (their completed Tasks run \
-             again): Service(s) with completedTasks: RERUN covering them were relaunched; \
-             dependent Step(s) 'Sout' return to the queue too (their completed Tasks run again: \
-             they consumed the returned Steps' results)\n",
+             again): Service(s) with completedTasks: RERUN covering them were relaunched\n",
         );
         let s1_again = pos(&stdout, "\tS1_RAN 2\n");
         let again = pos(
@@ -11386,7 +11387,39 @@ services:
         let order = [stopping, sout2, returning, s1_again, again, launch2];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
         assert_eq!(stdout.matches(" is stopping: ").count(), 1, "{stdout}");
-        assert_eq!(stdout.matches("\tSout_RAN 2\n").count(), 2, "{stdout}");
+        assert_eq!(stdout.matches("\tSout_RAN 1\n").count(), 1, "{stdout}");
+        assert_eq!(stdout.matches("\tSout_RAN 2\n").count(), 1, "{stdout}");
+    }
+
+    /// The same with Sout depending on Step S1b, so that A's `RERUN` returns
+    /// Sout too (How Jobs Are Run "Service failure and restart" step 7):
+    /// Sout's running Task finishes and its result returns to pending, and
+    /// Sout's second Task, which would only run again, does not start
+    /// before the requeue.
+    #[test]
+    fn test_rerun_starts_no_further_task_of_a_running_step_it_returns() {
+        let (code, stdout, stderr) = run_with_dir(
+            "service_rerun_pending_gate_holds_service_listing_returned_step.yaml",
+            &[(
+                "  - name: Sout\n",
+                "  - name: Sout\n    dependencies: [{ step: S1b }]\n",
+            )],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert_b_launches(&stdout, &["1 s1runs=1", "2 s1runs=2"]);
+        let returning = pos(
+            &stdout,
+            "\tReturning Step(s) 'S1', 'S1b', 'S2' to the queue (their completed Tasks run \
+             again): Service(s) with completedTasks: RERUN covering them were relaunched; \
+             dependent Step(s) 'Sout' return to the queue too (their completed Tasks run again: \
+             they consumed the returned Steps' results)\n",
+        );
+        let sout1 = all_pos(&stdout, "\tSout_RAN 1\n");
+        let sout2 = all_pos(&stdout, "\tSout_RAN 2\n");
+        assert_eq!((sout1.len(), sout2.len()), (2, 1), "{stdout}");
+        let order = [sout1[0], returning, sout1[1], sout2[0]];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert!(!stdout.contains("Canceling the running Task"), "{stdout}");
     }
 
     /// The same when the Step running while the `RERUN` is pending needs
@@ -11451,9 +11484,9 @@ services:
     }
 
     /// The Service-listing-a-returned-Step template in which the readiness
-    /// gate before Step S2b observes Service A's `RERUN` failure itself (no
-    /// `RERUN` is pending when it starts), with each `(from, to)`
-    /// replacement applied once.
+    /// gate before Step S2b observes Service A's `RERUN` failure itself,
+    /// while it waits for Service G (no `RERUN` is pending when it starts),
+    /// with each `(from, to)` replacement applied once.
     fn run_gate_observes_rerun(replacements: &[(&str, &str)]) -> (i32, String, String) {
         run_with_dir(
             "service_rerun_gate_observes_rerun_holds_service_listing_returned_step.yaml",
@@ -11464,8 +11497,9 @@ services:
     /// How Jobs Are Run "Service failure and restart" steps 3 and 8, and
     /// lifecycle constraint 2, when the gate that stops a dependent
     /// observes the `RERUN` itself: Service A (`completedTasks: RERUN`)
-    /// fails between Steps S2a and S2b and its relaunch begins a new
-    /// Service Session. The gate before S2b stops Service B (`KEEP`), which
+    /// fails while the gate before S2b waits for Service G, and its
+    /// relaunch begins a new Service Session. The gate stops Service B
+    /// (`KEEP`), which
     /// lists both A and Step S1 in A's scope, and does not start it again
     /// while S1 is back in the queue: S2b waits for the requeue, and B
     /// starts again once S1 has completed again, so each of its two
@@ -11510,16 +11544,23 @@ services:
 
     /// The same for a Service's first start: with S2a listing Service A
     /// instead of B, B's scope is S2b alone, and B is first activated for
-    /// S2b, at the gate that observes A's `RERUN`. S1 is among the Steps that
+    /// S2b, at the gate that observes A's `RERUN`, where it waits for G,
+    /// which it lists too. S1 is among the Steps that
     /// RERUN returns, so the gate does not start B (lifecycle constraint 2):
     /// S2b waits for the requeue, and B's one launch follows the run of S1
     /// that no RERUN has returned.
     #[test]
     fn test_rerun_observed_by_a_gate_does_not_first_start_a_service_listing_a_returned_step() {
-        let (code, stdout, stderr) = run_gate_observes_rerun(&[(
-            "  - name: S2a\n    dependencies: [{ service: B }]",
-            "  - name: S2a\n    dependencies: [{ service: A }]",
-        )]);
+        let (code, stdout, stderr) = run_gate_observes_rerun(&[
+            (
+                "  - name: S2a\n    dependencies: [{ service: B }]",
+                "  - name: S2a\n    dependencies: [{ service: A }]",
+            ),
+            (
+                "dependencies: [{ service: A }, { step: S1 }]",
+                "dependencies: [{ service: A }, { service: G }, { step: S1 }]",
+            ),
+        ]);
         assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
         assert_b_launches(&stdout, &["1 s1runs=2"]);
         let waits = pos(
@@ -11552,8 +11593,8 @@ services:
     #[test]
     fn test_rerun_observed_by_a_gate_enters_no_step_environment_before_its_service_is_ready() {
         let (code, stdout, stderr) = run_gate_observes_rerun(&[(
-            "  - name: S2b\n    dependencies: [{ service: B }, { step: S2a }]\n",
-            "  - name: S2b\n    dependencies: [{ service: B }, { step: S2a }]\n    \
+            "  - name: S2b\n    dependencies: [{ service: B }, { service: G }, { step: S2a }]\n",
+            "  - name: S2b\n    dependencies: [{ service: B }, { service: G }, { step: S2a }]\n    \
              stepEnvironments:\n      - name: UsesB\n        script: { actions: { onEnter: { \
              command: python, args: [\"-c\", \"print('UsesB port {{ Service.B.main.port }}')\"] \
              } } }\n",
@@ -11927,17 +11968,32 @@ steps:
         )
     }
 
-    /// The replacements that make A fail during the onExit of Step X's
-    /// Step Environment, so the readiness gate before T observes it, and
-    /// leave B and T's first Task without a failure to wait for.
-    const LISTER_OF_RETURNED_LISTER_FIRST_START: [(&str, &str); 4] = [
+    /// The replacements that make A fail while the readiness gate before T
+    /// waits for Service G, which B lists, so that gate observes A's
+    /// failure before it starts B, and that leave B and T's first Task
+    /// without a failure to wait for.
+    const LISTER_OF_RETURNED_LISTER_FIRST_START: [(&str, &str); 5] = [
         (
             "A_FIRST_EXIT = lambda: os.path.exists(os.path.join(d, 't_started'))",
             "A_FIRST_EXIT = lambda: os.path.exists(os.path.join(d, 'go'))",
         ),
         ("B_FAILS = True", "B_FAILS = False"),
         ("T_WAITS = True", "T_WAITS = False"),
-        ("GO = False", "GO = True"),
+        (
+            "dependencies: [{ step: S2 }] # what B lists",
+            "dependencies: [{ step: S2 }, { service: G }]",
+        ),
+        (
+            "  - name: E\n    dependencies: [{ step: S2 }]\n",
+            "  - name: G\n    ports: [{ name: main }]\n    healthCheck: { type: STDOUT }\n    \
+             restartPolicy: { maxRestarts: 0, completedTasks: KEEP }\n    script: { actions: { \
+             onRun: { command: python, args: [\"-c\", \"import os, time\\nd = r'{{ Param.Dir }}'\\n\
+             open(os.path.join(d, 'go'), 'w').close()\\nc = os.path.join(d, 'a')\\nend = \
+             time.time() + 60\\nwhile int((open(c).read() if os.path.exists(c) else '') or 0) < 2 \
+             and time.time() < end: time.sleep(0.05)\\nprint('openjd_service_ready: up', \
+             flush=True)\\nwhile True: time.sleep(0.2)\"], cancelation: { mode: TERMINATE } } } }\n  \
+             - name: E\n    dependencies: [{ step: S2 }]\n",
+        ),
     ];
 
     /// The requeue line of every run of
@@ -12030,8 +12086,8 @@ steps:
         assert_lister_of_returned_lister_relaunch_held(&stdout, "S2b");
     }
 
-    /// The same for a first start: A fails during the onExit of Step X's
-    /// Step Environment, so the readiness gate before T observes A's
+    /// The same for a first start: A fails while the readiness gate before
+    /// T waits for Service G, which B lists, so that gate observes A's
     /// `RERUN`. B, activated for T, lists S2, which that `RERUN` returns
     /// through D, so B is not started: T waits for the requeue, and B's
     /// only launch follows the second run of S2.
@@ -12050,7 +12106,6 @@ steps:
             ],
             "{stdout}"
         );
-        let x = pos(&stdout, "\tX_RAN\n");
         let waits = pos(
             &stdout,
             "\tStep 'T' waits for the requeue: Service 'B' (scope: Step T) is not started until \
@@ -12059,8 +12114,316 @@ steps:
         let returning = pos(&stdout, LISTER_OF_RETURNED_LISTER_RETURNING);
         let s2_again = pos(&stdout, "\tS2_RAN 2\n");
         let launch = pos(&stdout, "\t[Service B] B_LAUNCH 1 ");
-        let order = [x, waits, returning, s2_again, launch];
+        let order = [waits, returning, s2_again, launch];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+    }
+
+    /// How Jobs Are Run "Service failure and restart" step 7 for a Service
+    /// that depends on a consumer with no Service Session at the requeue:
+    /// Service A (`RERUN`, scope S1, S3) and Service B (`KEEP`, scope U, T),
+    /// which lists S1, both fail while T runs, so B's relaunch is held for
+    /// S1 and B has no Session when the requeue comes. Service R (`RERUN`,
+    /// scope U) lists B and stopped with its scope: its `completedTasks`
+    /// returns U all the same, so U runs again, after B and R have started
+    /// again.
+    #[test]
+    fn test_rerun_returns_the_scope_of_a_held_consumer_s_stopped_dependent() {
+        let (code, stdout, stderr) = run_with_dir(
+            "service_rerun_returns_scope_of_a_held_consumer_s_dependent.yaml",
+            &[],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert_b_launches(&stdout, &["1 s1runs=1", "2 s1runs=2"]);
+        assert_eq!(
+            values_after(&stdout, "[Service R] R_LAUNCH "),
+            ["1 s1runs=1", "2 s1runs=2"],
+            "{stdout}"
+        );
+        let held = pos(&stdout, &held_relaunch_line("Steps T, U", "1 of 1"));
+        let returning = pos(
+            &stdout,
+            "\tReturning Step(s) 'S1', 'S3', 'U' to the queue (their completed Tasks run \
+             again): Service(s) with completedTasks: RERUN covering them were relaunched\n",
+        );
+        let s1_again = pos(&stdout, "\tS1_RAN 2\n");
+        let b_again = pos(&stdout, "\t[Service B] B_LAUNCH 2 ");
+        let r_again = pos(&stdout, "\t[Service R] R_LAUNCH 2 ");
+        let u_again = pos(&stdout, "\tU_RAN 2\n");
+        let t2 = pos(&stdout, "\tT_RAN 2\n");
+        let order = [held, returning, s1_again, b_again, r_again, u_again, t2];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert_eq!(stdout.matches("\tT_RAN 1\n").count(), 1, "{stdout}");
+    }
+
+    /// One combination of [`rerun_samples`].
+    #[derive(Debug, Clone, Copy)]
+    struct RerunSample {
+        /// The `completedTasks` of B and of R; `None` when omitted.
+        b_policy: Option<&'static str>,
+        r_policy: Option<&'static str>,
+        /// R lists Step U, in B's scope, and has Step V in its own, rather
+        /// than listing B and having U in its scope.
+        r_lists_step: bool,
+        /// B fails while A's `RERUN` is pending, so its relaunch is held.
+        b_fails: bool,
+        /// A's first relaunch exits before it is READY, so its second begins
+        /// a new Service Session.
+        a_new_session: bool,
+    }
+
+    /// Every combination: 36 in which only A fails, and 12 in which B does
+    /// too (a Service with `completedTasks` omitted has no relaunch, so its
+    /// failure fails the run).
+    fn rerun_samples() -> Vec<RerunSample> {
+        let policies = [Some("KEEP"), Some("RERUN"), None];
+        let mut out = Vec::new();
+        for b_policy in policies {
+            for r_policy in policies {
+                for r_lists_step in [false, true] {
+                    for (b_fails, a_new_session) in [(false, false), (false, true), (true, false)] {
+                        if b_fails && b_policy.is_none() {
+                            continue;
+                        }
+                        out.push(RerunSample {
+                            b_policy,
+                            r_policy,
+                            r_lists_step,
+                            b_fails,
+                            a_new_session,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    impl RerunSample {
+        fn template(&self) -> String {
+            let policy = |p: Option<&str>| match p {
+                Some(p) => format!("{{ maxRestarts: 1, completedTasks: {p} }}"),
+                None => "{ maxRestarts: 0 }".to_string(),
+            };
+            let service = |name: &str, lists: &str, policy: &str| {
+                format!(
+                    "  - name: {name}\n    dependencies: [{{ {lists} }}]\n    ports: [{{ name: \
+                     main }}]\n    healthCheck: {{ type: STDOUT }}\n    restartPolicy: {policy}\n"
+                )
+            };
+            let mut replacements = vec![
+                (
+                    service("B", "step: S1", &policy(Some("KEEP"))),
+                    service("B", "step: S1", &policy(self.b_policy)),
+                ),
+                (
+                    service("R", "service: B", &policy(Some("RERUN"))),
+                    service(
+                        "R",
+                        if self.r_lists_step {
+                            "step: U"
+                        } else {
+                            "service: B"
+                        },
+                        &policy(self.r_policy),
+                    ),
+                ),
+            ];
+            if self.r_lists_step {
+                replacements.push((
+                    "  - name: U\n    dependencies: [{ service: R }]\n".to_string(),
+                    "  - name: U\n    dependencies: [{ service: B }]\n".to_string(),
+                ));
+                replacements.push((
+                    "  - name: T\n".to_string(),
+                    "  - name: V\n    dependencies: [{ service: R }]\n    script: { actions: { \
+                     onRun: { command: python, args: [\"-c\", \"print('V_RAN')\"] } } }\n  - \
+                     name: T\n"
+                        .to_string(),
+                ));
+            }
+            if !self.b_fails {
+                replacements.push(("B_FAILS = True".to_string(), "B_FAILS = False".to_string()));
+                // T's first Task waits for A's relaunch instead.
+                replacements.push((
+                    "while not os.path.exists(os.path.join(d, 'b_ended'))".to_string(),
+                    "while open(os.path.join(d, 'a')).read() in ('', '1')".to_string(),
+                ));
+            }
+            if self.a_new_session {
+                replacements.push((
+                    "  - name: A\n    ports: [{ name: main }]\n    healthCheck: { type: STDOUT \
+                     }\n    restartPolicy: { maxRestarts: 1,"
+                        .to_string(),
+                    "  - name: A\n    ports: [{ name: main }]\n    healthCheck: { type: STDOUT \
+                     }\n    restartPolicy: { maxRestarts: 2,"
+                        .to_string(),
+                ));
+                replacements.push((
+                    "            print('A_LAUNCH '".to_string(),
+                    "            if n == 2:\n                raise SystemExit(1)\n            \
+                     print('A_LAUNCH '"
+                        .to_string(),
+                ));
+            }
+            let mut template = std::fs::read_to_string(
+                templates_dir()
+                    .join("service_rerun_returns_scope_of_a_held_consumer_s_dependent.yaml"),
+            )
+            .unwrap()
+            .replace("\r\n", "\n");
+            for (from, to) in &replacements {
+                assert_eq!(
+                    template.matches(from.as_str()).count(),
+                    1,
+                    "{self:?}: {from}"
+                );
+                template = template.replace(from.as_str(), to);
+            }
+            template
+        }
+
+        /// The Steps the requeue returns (How Jobs Are Run "Service failure
+        /// and restart" step 7), worked out for these graphs by hand. A's
+        /// `RERUN` returns S1 and S3. B lists S1, so its own policy decides
+        /// its scope: T, with U. R depends on B, or lists U, which B's
+        /// policy may return; then its policy decides its own scope.
+        fn returned(&self) -> Vec<&'static str> {
+            let b_returns = self.b_policy != Some("KEEP");
+            let r_returns = self.r_policy != Some("KEEP");
+            let mut out = vec!["S1", "S3"];
+            if b_returns {
+                out.extend(["T", "U"]);
+            }
+            if self.r_lists_step {
+                if b_returns && r_returns {
+                    out.push("V");
+                }
+            } else if r_returns && !b_returns {
+                out.push("U");
+            }
+            out
+        }
+
+        fn check(&self, stdout: &str) {
+            let context = || format!("{self:?}\n{stdout}");
+            let returned = self.returned();
+            let line = stdout
+                .lines()
+                .filter_map(|l| l.split_once("\tReturning Step(s) "))
+                .map(|(_, rest)| rest.split_once(" to the queue").unwrap().0)
+                .collect::<Vec<_>>();
+            let expected: Vec<String> = returned.iter().map(|s| format!("'{s}'")).collect();
+            assert_eq!(line, [expected.join(", ")], "{}", context());
+
+            let runs = |step: &str| all_pos(stdout, &format!("\t{step}_RAN")).len();
+            let times = |step: &str| 1 + usize::from(returned.contains(&step) && step != "S3");
+            assert_eq!(runs("S1"), 2, "{}", context());
+            assert_eq!(runs("S3"), 1, "{}", context());
+            assert_eq!(runs("U"), times("U"), "{}", context());
+            if self.r_lists_step {
+                assert_eq!(runs("V"), times("V"), "{}", context());
+            }
+            // T's running Task finishes, unless B, in whose scope it is,
+            // fails under RERUN and cancels it; no further one starts when
+            // the requeue returns T.
+            let t1 = all_pos(stdout, "\tT_RAN 1\n").len();
+            if self.b_fails && returned.contains(&"T") {
+                assert!((1..=2).contains(&t1), "{}", context());
+            } else {
+                assert_eq!(t1, times("T"), "{}", context());
+            }
+            assert_eq!(all_pos(stdout, "\tT_RAN 2\n").len(), 1, "{}", context());
+
+            // Lifecycle constraint 2: from A's failure on, B is launched only
+            // once S1 has run again, and R only once B or U has.
+            let b = all_pos(stdout, "\t[Service B] B_LAUNCH ");
+            let r = all_pos(stdout, "\t[Service R] R_LAUNCH ");
+            let failed = pos(stdout, "\tService 'A' (scope: Steps S1, S3) is UNREADY: ");
+            let s1_again = pos(stdout, "\tS1_RAN 2\n");
+            // B starts again when a Step of its scope is still to run: T's
+            // second Task when B's relaunch is held, or a returned Step.
+            let b_again = self.b_fails || ["T", "U"].iter().any(|s| returned.contains(s));
+            assert_eq!(b.len(), 1 + usize::from(b_again), "{}", context());
+            assert!(b[0] < failed, "{}", context());
+            assert!(b.get(1).is_none_or(|b| s1_again < *b), "{}", context());
+            let r_again = returned.contains(if self.r_lists_step { &"V" } else { &"U" });
+            assert_eq!(r.len(), 1 + usize::from(r_again), "{}", context());
+            assert!(r[0] < failed, "{}", context());
+            if r_again {
+                let after = if self.r_lists_step {
+                    pos(stdout, "\tU_RAN 2\n")
+                } else {
+                    b[1]
+                };
+                assert!(after < r[1], "{}", context());
+            }
+        }
+
+        /// Runs the combination in `dir`, killing the `openjd` and every
+        /// process it started if it has not ended in 90 s.
+        fn run(&self, dir: &Path) {
+            let work = dir.join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            let template = dir.join("template.yaml");
+            std::fs::write(&template, self.template()).unwrap();
+            // To files, so that a full pipe or an orphan cannot block the
+            // wait.
+            let (out, err) = (dir.join("stdout"), dir.join("stderr"));
+            let mut child = cli_command(&[
+                "run",
+                template.to_str().unwrap(),
+                "-p",
+                &format!("Dir={}", work.display()),
+            ])
+            .stdout(std::fs::File::create(&out).unwrap())
+            .stderr(std::fs::File::create(&err).unwrap())
+            .spawn()
+            .expect("failed to execute openjd");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if std::time::Instant::now() >= deadline {
+                    kill_tree(&mut child);
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let read = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap()).to_string();
+            let (stdout, stderr) = (read(&out), read(&err));
+            assert!(
+                status.is_some_and(|s| s.success()),
+                "{self:?} ended with {status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            self.check(&stdout.replace("\r\n", "\n"));
+        }
+    }
+
+    /// `openjd run` agrees with How Jobs Are Run "Service failure and
+    /// restart" step 7 over every combination of [`rerun_samples`], at real
+    /// timing with real processes: which Steps the requeue returns, how many
+    /// times each runs, and that no Service is launched while a Step it lists
+    /// is being returned (lifecycle constraint 2). The in-process enumerator
+    /// `run::services::rerun_agreement` covers the interleavings; this checks
+    /// that the binary behaves as the manager it drives does. 48 runs, 4 at a
+    /// time, ordered by the files each process creates.
+    #[test]
+    fn test_rerun_returns_the_steps_of_step_7_over_a_sample_of_graphs() {
+        let samples = rerun_samples();
+        assert_eq!(samples.len(), 48);
+        let dir = TempDir::new().unwrap();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(sample) = samples.get(i) else { return };
+                    sample.run(&dir.path().join(i.to_string()));
+                });
+            }
+        });
     }
 
     /// Runs `service_rerun_one_poll_holds_lister_listed_before_rerun_service.yaml`,
@@ -12106,8 +12469,9 @@ steps:
 
     /// How Jobs Are Run "Service failure and restart" step 1 and lifecycle
     /// constraint 2, for failures one poll observes together: the readiness
-    /// gate before T2 observes the instance failures of Service B (`KEEP`,
-    /// lists Step S1) and of Service A (`RERUN`, scope S1, S3), B's first.
+    /// gate between T and the requeue handles the instance failures of
+    /// Service B (`KEEP`, lists Step S1) and of Service A (`RERUN`, scope
+    /// S1, S3), B's first.
     /// A's `RERUN` returns S1, so B's relaunch is not begun, whichever
     /// failure is handled first: the Steps being returned are decided for
     /// every failure of the poll before any relaunch begins. The hook that
@@ -12120,11 +12484,6 @@ steps:
         assert_b_launches(&stdout, &["1 s1runs=1", "2 s1runs=2"]);
         let t = pos(&stdout, "\tT_RAN\n");
         let held = pos(&stdout, &held_relaunch_line("Steps T, T2", "1 of 1"));
-        let waits = pos(
-            &stdout,
-            "\tStep 'T2' waits for the requeue: Service 'B' (scope: Steps T, T2) is not started \
-             again until Step 'S1' has completed again\n",
-        );
         let returning = pos(
             &stdout,
             "\tReturning Step(s) 'S1', 'S3' to the queue (their completed Tasks run again): \
@@ -12133,7 +12492,7 @@ steps:
         let s1_again = pos(&stdout, "\tS1_RAN 2\n");
         let launch2 = pos(&stdout, "\t[Service B] B_LAUNCH 2 ");
         let t2 = pos(&stdout, "\tT2_RAN s1runs=2\n");
-        let order = [t, held, waits, returning, s1_again, launch2, t2];
+        let order = [t, held, returning, s1_again, launch2, t2];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
         assert_eq!(stdout.matches("\tT2_RAN ").count(), 1, "{stdout}");
         assert!(!stdout.contains("Relaunching Service 'B'"), "{stdout}");
@@ -12454,7 +12813,8 @@ steps:
     /// chain: Service A's RERUN returns S1 and S3; Service B lists S1, so it
     /// is stopped and its own RERUN returns S2 and S4; Service C lists S2,
     /// which only B's RERUN returns, so it is stopped in turn and its RERUN
-    /// returns S2c and S5. All six Steps return in one requeue.
+    /// returns S2c and S5. All six Steps return in one requeue; its log line
+    /// leaves out S4 and S5, which had not begun and are not in A's scope.
     #[test]
     fn test_rerun_stops_each_service_in_a_chain_listing_returned_steps() {
         let (code, stdout, stderr) = run_with_dir(
@@ -12476,9 +12836,8 @@ steps:
         );
         let returning = pos(
             &stdout,
-            "\tReturning Step(s) 'S1', 'S2', 'S2c', 'S3', 'S4', 'S5' to the queue (their \
-             completed Tasks run again): Service(s) with completedTasks: RERUN covering them \
-             were relaunched\n",
+            "\tReturning Step(s) 'S1', 'S2', 'S2c', 'S3' to the queue (their completed Tasks \
+             run again): Service(s) with completedTasks: RERUN covering them were relaunched\n",
         );
         let c_again = pos(
             &stdout,

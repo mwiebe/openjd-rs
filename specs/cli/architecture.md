@@ -29,6 +29,9 @@ src/
 │   ├── result.rs # Structured run result
 │   ├── services.rs # RFC 0009 scheduler side: ServiceManager (start order,
 │   │               # readiness gate, failure/restart, stop)
+│   ├── services/
+│   │   └── rerun_agreement.rs # Tests: ServiceManager against a model of the RERUN rules
+│   ├── rerun_plan.rs # Which Steps and Services a Service's RERUN returns (invariant P)
 │   └── service_ports.rs # Loopback endpoint allocation for Services
 └── help.rs       # Context-aware help: template-driven --help for run command
 ```

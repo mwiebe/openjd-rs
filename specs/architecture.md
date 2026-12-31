@@ -52,7 +52,8 @@ openjd-rs/
 │   ├── openjd-cli/             # The `openjd` binary
 │   │   └── src/                # main.rs (subcommand dispatch), check, summary, help, shared helpers
 │   │       └── run/            # `openjd run`: parameters, execution, result reporting, and the
-│   │                           #   RFC 0009 Service scheduler (services.rs, service_ports.rs)
+│   │                           #   RFC 0009 Service scheduler (services.rs, rerun_plan.rs,
+│   │                           #   service_ports.rs)
 │   ├── openjd-snapshots/       # Job attachments snapshots (experimental)
 │   │   └── src/                # lib.rs plus manifest types, the codec (v2023 and v2025 encode and decode),
 │   │       │                   #   hashing, caches, and S3 helpers

@@ -893,18 +893,21 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   running Task's Step is **outside** the scope (a Service scoped to Steps A and C fails
   while B runs), or the relaunch is observed by a gate between Tasks or Steps, nothing is
   canceled — "Service failure and restart" step 1 cancels only the Tasks in the Service's
-  scope — and the scope is held in `RunContext::pending_rerun` until the running Step
-  completes (`take_pending_rerun` in `run_workload`; a Task of a Step in the pending
-  scope does not start, `take_pending_rerun_for`). Either way, per "`RERUN` and Step
-  dependencies", every selected Step in the Service's scope then returns to pending, and
-  with it every selected Step that depends on one of them, directly or transitively
-  (`ServiceManager::returned_steps`): `run_workload` resumes over the Steps no longer marked completed,
+  scope — and the `RERUN` stays pending until the running Step completes, or, when the
+  `RERUN` returns that Step too, until its running Task has finished: the Task's result is
+  returned to pending, and no further Task of the Step starts, since it would only run again
+  (`ServiceManager::rerun_returns`, asked by `gate_services_for_step`;
+  `test_rerun_starts_no_further_task_of_a_running_step_it_returns`). Either way, per "`RERUN`
+  and Step dependencies", every selected Step in the Service's scope then returns to pending,
+  and with it every selected Step that depends on one of them, directly or transitively, and
+  the Steps that the Services that consumed their results return in turn ("The rerun plan",
+  below): `run_workload` resumes over the Steps no longer marked completed,
   in the original order, re-running their completed Tasks — **only once the Service is
   actually relaunched**: after the canceled Task's Step unwinds (or the running Step
   completes), `run_workload` runs the readiness gate before announcing the requeue, so
   the restart decision (and the relaunch) has settled; a second `RERUN` Service that
-  failed during the same Task is observed by that gate, and its scope joins the requeue
-  (`take_pending_rerun` after the gate), so several `RERUN` Services failing during one
+  failed during the same Task is observed by that gate, and joins the same plan, so several
+  `RERUN` Services failing during one
   Task return the union of their scopes in one requeue. If the Service's attempts are
   exhausted it is FAILED instead, the gate records the failure, and the run fails without
   printing `Returning Step(s) …` or `New Task Session for the requeued Tasks` (the
@@ -913,10 +916,13 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   completedTasks: RERUN covering them were relaunched`, followed by `; dependent Step(s)
   'C' return to the queue too (their completed Tasks run again: they consumed the returned
   Steps' results)` when a Step outside the scope that depends on a returned Step is returned
-  ("Service failure and restart" step 7; `ServiceManager::returned_steps`) — the line names the
+  ("Service failure and restart" step 7) — the line names the
   Steps, not a Service or scope, since the scope may be the union of several Services'
   and a returned Step may have had no Task complete yet; each relaunched Service and its
-  scope is on its own `Relaunching Service …` line above) and the requeued Tasks run in a
+  scope is on its own `Relaunching Service …` line above. A Step that is returned only because
+  a Service consumed a returned Step's results, and of which no Task has started since it was
+  last returned (`RunContext::begun_steps`), has nothing to return, and is left out of the line,
+  `RerunPlan::announced`) and the requeued Tasks run in a
   **new Task Session** (`RunContext::replace_task_session`, logging `New Task Session for
   the requeued Tasks: <dir>`): a canceled action leaves a
   Session ending-only ("Brittle Sessions", `specs/sessions/session.md`), and a scheduler
@@ -926,9 +932,8 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   scope includes a returned Step, is activated again when that Step is next reached and
   starts in a new Service Session (constraint 8). A Service outside the scope that lists a
   returned Step in its `dependencies` waited on that Step and consumed its results
-  ("Service failure and restart" step 7), so before the requeue is logged
-  `run_workload` hands the requeued scope to `ServiceManager::stop_services_listing_returned_steps`,
-  which routes it through the same `restart_dependents` as a dependent of a relaunched
+  ("Service failure and restart" step 7), so before the requeue is logged `run_workload`
+  applies the plan (`ServiceManager::apply_rerun_plan`), which handles each such
   Service (below). A Service with a Session that lists a returned Step is stopped,
   dependents first (constraint 4), with every Service that depends on it, logging
   `Service 'B' (scope: Steps S2, S4) is stopping: Step 'S1' it lists was returned to the
@@ -951,14 +956,13 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   `RERUN` returns. Its `completedTasks` is applied once for the results it consumed: the flag is
   cleared when it is applied and when the Service starts again, and set again only when a later
   scope completion stops it. A stopped Service that depends on a
-  Service handled for a returned Step is handled the same way, except in the cases
-  `specs/service-extension-status.md` row L24b records. Each handled Service's own
-  `completedTasks` applies to its own scope: under `RERUN` its scope's Steps join the requeue,
-  and `restart_dependents` adds the Steps they return (`ServiceManager::returned_steps`) to
-  those it checks, so a Service that lists one of them is handled too, through any chain of
-  such Services; under `KEEP` its completed Tasks stand. `ServiceManager::requeue_plan` decides
-  which Services are handled and which Steps are returned, and the `Returning Step(s) …` line
-  and the Steps `run_workload` marks not completed are the set it returns. A handled Service returns to idle
+  Service handled for a returned Step is handled the same way, whether or not that Service has a
+  Session at the requeue
+  (`test_rerun_returns_the_scope_of_a_held_consumer_s_stopped_dependent`). Each handled
+  Service's own `completedTasks` applies to its own scope: under `RERUN` its scope's Steps are
+  in the plan, and so is a Service that lists one of them, through any chain of such Services;
+  under `KEEP` its completed Tasks stand. The Steps `run_workload` marks not completed are the
+  plan's Steps. A handled Service returns to idle
   inactive, as do the Services handled because they depend on it (the hold below): the Steps in its scope run
   after the Steps it lists ("Step Selection Logic"), so `activate_for_step` activates it
   again when its next Step is reached, once the returned Step has completed again, and the
@@ -968,34 +972,20 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   starts again at the first Step of its scope still to run.
 
   Lifecycle constraint 2 says no action of a Service begins while a Step it lists is being
-  returned. The run checks it at every first start, restart and relaunch, against the Steps
-  known to be returning when the check runs, which can miss one in the cases
-  `specs/service-extension-status.md` row L24b records. One rule decides it, `Holds::hold` in
+  returned. The run checks it at every first start, restart and relaunch, against the pending
+  plan. One rule decides it, `Holds::hold` in
   `run/services.rs`: a Service is held when it lists a Step being returned, or depends on a
-  Service that is held. The Steps being returned are those a requeue of the scopes the run
-  knows to be returning would return, as the Services stand
-  (`ServiceManager::requeue_returns`, through the same `requeue_plan` the requeue uses; the
-  two read the Services' state at different times, and can differ in the cases
-  `specs/service-extension-status.md` row L24b records): the scopes' Steps and the Steps that depend on them
-  (`ServiceManager::returned_steps`), and, in turn, the scope of every Service the requeue would
-  handle for consuming a returned Step's results (above: it lists one, or depends on a Service
-  so handled; it has a Session, or a start or relaunch under way, or was stopped because its
-  scope completed) whose own `completedTasks` returns its scope (`RERUN`, or none given), until
-  no Service adds a Step. So when A's `RERUN` returns S1, and Service D (`RERUN`), which lists
+  Service that is held. The Steps being returned are the Steps of the pending plan, which are
+  exactly those the requeue will return ("The rerun plan", below).
+  So when A's `RERUN` returns S1, and Service D (`RERUN`), which lists
   S1, has S2 in its scope, a Service B that lists S2 is held from the moment A's `RERUN` is
-  observed, as is one at the end of a longer chain of such Services. Every readiness gate is given the scope
-  being returned to the queue: the gate that awaits the relaunch before the requeue
-  (`RunContext::gate_services_for_requeue`) the requeued scope with any pending one, and every
-  other gate (`RunContext::gate_services`, and `gate_services_for_step` before a Step is entered
-  and before each of its Tasks) the pending scope, whose completed Tasks are returned before the
-  relaunch ("Service failure and restart" step 3). The gate adds the scopes of the `RERUN`s it
-  observes itself (`GateOutcome::rerun`). Instance failures are handled one poll at a time:
+  observed, as is one at the end of a longer chain of such Services. Instance failures are
+  handled one poll at a time:
   every failure a poll observes goes to one `ServiceManager::begin_recovery` call, in the gate
   (`ServiceManager::poll_failures`) and in the in-Task watcher of `RunContext::run_task` (the
   failure it woke for, with every other failure a poll then shows,
-  `ServiceManager::failures_observed_with`). `begin_recovery` is given the same scopes (the
-  in-Task watcher gives the pending scope), adds the scopes of the failing Services under
-  `RERUN`, publishes the Steps being returned once, and only then begins each relaunch, so the
+  `ServiceManager::failures_observed_with`). `begin_recovery` adds the plan of each failing
+  Service under `RERUN` to the pending one, publishes it once, and only then begins each relaunch, so the
   order of the failures within the poll does not matter: a Service B (`KEEP`) that lists S1,
   whose failure the same poll observes as that of the `RERUN` Service A whose scope has S1, is
   held even when B comes first. A test hook, read in every build profile, lets a CLI test pin
@@ -1013,7 +1003,7 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
 
   The manager applies the rule to every Service it would start
   (`ServiceManager::hold_for_returned_steps`): `start_pending` before each wave, and the requeue
-  once `restart_dependents` has stopped the Services that list a returned Step. Every active
+  once it has stopped the Services of the plan. Every active
   idle Service the rule holds returns to idle inactive (`Managed::held_for` names the Step), and
   `activate_for_step` activates it again when its next Step is reached, once the returned Step
   has completed again. So a dependent the gate stops because a relaunch began a new Service
@@ -1088,6 +1078,9 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   `test_rerun_holds_the_relaunch_of_a_service_listing_a_step_a_lister_s_rerun_returns`,
   `test_rerun_holds_the_relaunch_of_a_service_at_the_end_of_a_chain_of_listers`,
   `test_rerun_holds_the_first_start_of_a_service_listing_a_step_a_lister_s_rerun_returns`,
+  `test_rerun_returns_the_scope_of_a_held_consumer_s_stopped_dependent`,
+  `test_rerun_starts_no_further_task_of_a_running_step_it_returns`,
+  `test_rerun_returns_the_steps_of_step_7_over_a_sample_of_graphs`,
   `test_rerun_observed_in_one_poll_holds_the_relaunch_of_a_lister_handled_first`,
   `test_rerun_observed_in_one_in_task_poll_holds_the_relaunch_of_a_lister_handled_first`.
 - `completedTasks: KEEP` — the Task continues; if it fails on its own that is an
@@ -1178,8 +1171,8 @@ relaunch(es) used`). The count is carried in the same way across every stop that
 including a stop because the scope completed, so `maxRestarts` bounds a Service's relaunches for
 the whole run. The dependent's own `completedTasks` applies to its own scope exactly as for any
 instance that is stopped and started again: under `RERUN` the completed Tasks of its scope are
-returned to the queue (merged into the gate's `rerun` scope, so the same `Returning Step(s) …`
-path runs); under `KEEP` they stand. A dependent that gives no `completedTasks` (allowed only with
+returned to the queue (a `RERUN` observed at that stop, added to the pending plan, so the same
+`Returning Step(s) …` path runs); under `KEEP` they stand. A dependent that gives no `completedTasks` (allowed only with
 `maxRestarts` 0) is treated as `RERUN` — it has not said that its state survives a new instance —
 and the log line says `completedTasks omitted, read as RERUN`. A relaunch within the same Service
 Session keeps the same ports and requires nothing of dependents. Locally a new Session follows a
@@ -1195,14 +1188,74 @@ dependents in `GateOutcome::deferred_stops`. `RunContext::gate_services_for` the
 `exit_task_session_before_stopping`, `Ending the Task Session before stopping Service 'Front': the
 Session entered Environment 'Client', which lists it, and exits it while it still runs; the
 remaining Tasks run in a new Task Session`, and exits every Environment the Session entered, in
-reverse order, while the dependent still runs. It then runs the gate again with no holders and with
-the first pass's `RERUN` scope added to the scope being returned, so that the second pass stops and
-restarts the dependent, and holds a Service that lists a Step being returned, exactly as the first
-pass would have. The two passes' outcomes are merged (`GateOutcome::absorb`). When the gate has
+reverse order, while the dependent still runs. It then runs the gate again with no holders, so that
+the second pass stops and restarts the dependent, and holds a Service that lists a Step of the
+pending plan, exactly as the first pass would have. The two passes' outcomes are merged (`GateOutcome::absorb`). When the gate has
 finished, the runner forms a new Task Session for the remaining Tasks and enters the Environments
 again in it, with the new endpoints. It does neither when a Service failed, when the Step waits for
 the requeue (which forms the new Session itself), or when the run is stopping; and when the run is
 already stopping once the Environments have exited, it runs no second pass.
+
+**The rerun plan.** What a `RERUN` returns is decided once, when it is observed, by one function,
+`RerunGraph::plan` in `run/rerun_plan.rs`.
+
+**Invariant P.** The Steps a `RERUN` returns, and the Services handled for them, are a function of
+the run's dependency graph and the scope of the Service whose `RERUN` was observed. One function
+computes them, once, when the `RERUN` is first observed, and the result only grows until the
+requeue applies and clears it. No Service state is an input: a state decides only what the
+requeue does to a Service of the plan.
+
+The plan starts from the selected Steps in the scope and adds, until nothing is added:
+
+1. every selected Step that depends on a returned Step;
+2. every Service that lists a returned Step, or depends on a Service of the plan (a *consumer*);
+3. the selected Steps in the scope of every consumer whose `completedTasks` is `RERUN` or omitted.
+
+Each rule adds one thing because of one other, so the plan of two `RERUN`s is the union of their
+plans, and a later `RERUN` only adds to the pending one (`RerunPlan::absorb`).
+
+State is not needed, because including a Service that has not consumed a returned Step's results
+returns nothing extra. A Task in the Service's scope completes only while the Service is READY
+(lifecycle constraint 3), which is only after the Steps it lists, and those listed by the Services
+it depends on, have completed (constraint 2). So a completed Task in its scope shows that the
+results were consumed, and without one there is nothing to return. A FAILED Service, which step 7
+excludes, fails the run before any requeue. A plan computed from the Services' states instead would
+depend on when it is computed: a Service that is idle because its relaunch is held, or because it
+waits for a gate to start it in a new Service Session, looks like one that consumed nothing.
+
+`RerunGraph` is built when the Services are registered and holds no Service state, and
+`ServiceManager::observe_rerun` is the only caller of `plan`, which makes the invariant hold by
+construction. Every path that holds, stops, requeues or restarts for a `RERUN` reads the manager's
+one pending plan:
+
+| Path | How invariant P holds there |
+| --- | --- |
+| A failure during a Task (`run_task`, `begin_recovery`) | Adds the failing Service's plan to the pending one before any relaunch begins. The running Task is canceled only when its Step is in the failed Service's scope |
+| A failure a gate observes (`gate`, `poll_failures`) | The same `begin_recovery` |
+| A failure while the Task Session enters or exits an Environment (`watch_services_while`, `defer_failure`) | Adds the plan when the failure is deferred to the next gate, not at that gate |
+| Dependents of a Service that began a new Service Session (step 8, `restart_dependents`) | Which Services stop depends on which hold a live Session with old endpoints (`stale_dependents`), as step 8 says. The scope of one that is stopped under `RERUN` or an omitted policy is a `RERUN` observed then, and is added before the stops. A `Stopping` one adds nothing |
+| Starts and restarts (`start_pending`, `hold_for_returned_steps`) | Read the plan's Steps |
+| A background relaunch (`Shared::hold_instance`) | Reads the same Steps, as published (`publish_holds`) |
+| A gate's second pass after a deferred stop | Reads the same plan: there is nothing to pass from one pass to the other |
+| The gate before a Step or a Task (`gate_services_for_step`) | With a plan pending, the Step waits for the requeue when the plan returns it (`rerun_returns`) or a Service in whose scope it falls is held (`held_for_step`) |
+| The requeue (`apply_rerun_plan`) | Applies the plan to its consumers and clears it. A consumer with a Session is stopped, to start again; one stopped with its scope has its `completedTasks` applied; an idle one has nothing to stop |
+| `run_workload` | `completed`, `step_walks` and `begun_steps` drop exactly the plan's Steps |
+
+The test module `run/services/rerun_agreement.rs` checks the manager against a model of step 7 that
+shares none of this. The model tracks which run of each Step, and which Session of each Service,
+every Service Session was started with, and which Sessions each Task used, and takes from that what
+consumed a returned result. An enumerator drives the real `ServiceManager`, with scripted Service
+launches in place of processes and a paused clock, over graphs of up to 3 Services and 4 Steps,
+every `completedTasks` value, and every choice of where one or two failures are observed (during a
+Task, while an Environment is entered or exited, or at a gate), whether each relaunch stays in its
+Session, and whether it has settled when the next event comes. At every requeue it compares the
+Steps returned and the Services stopped with the model's, and at every launch it checks constraint
+2. `every_requeue_agrees_with_step_7_after_one_failure` and
+`every_requeue_agrees_with_step_7_after_two_failures` run about 67,500 interleavings; the ignored
+`every_requeue_agrees_with_step_7_over_a_wider_sample` runs about 800,000. They do not cover a failure
+that arrives while a gate waits, Environments that list Services, or an interruption, which CLI
+tests cover. `test_rerun_returns_the_steps_of_step_7_over_a_sample_of_graphs` runs the binary over
+48 combinations.
 
 **Task Sessions that hold an old endpoint** ("Service failure and restart" step 8). A Session that
 runs Tasks holds endpoint values in the `variables` and actions of the Environments it entered, so
@@ -1276,7 +1329,7 @@ decides every Service with it (`run_failure.rs`), since the run then runs no fur
 scope has completed; for every Service when the run ends without failing, before the last Step's
 Environments exit (`execute_step`'s `run_goes_on`: the run's last Task has returned, or the Tasks
 ended with an error; `run_workload` and `execute` call it again before the Job Environments exit);
-before a set is stopped (`stop_set`); when a step 8 dependent is stopped (`restart_dependents`);
+before a set is stopped (`stop_set`); when a step 7 consumer or step 8 dependent is stopped (`stop_to_restart`);
 and when the run is interrupted (the token is a child of the run's). A Service that becomes FAILED
 during a Task outside its scope lets the Task finish, and the run fails when it returns; every
 start or relaunch that has reached FAILED by the time a Step's Tasks end is collected, recorded for
@@ -1324,7 +1377,7 @@ lists X when it names X in its `dependencies` or its Sessions enter a Job Enviro
 instance failure, or a start failure) until a relaunch launches `onRun` again; a first start has
 no Service with a live Session that lists it (constraint 2). The rule is kept by construction: a
 Session whose current instance has not failed is ended only by `end_session_of`, and only from
-`stop_set` and `restart_dependents`, which each end a set of Services in `stop_order` (dependents
+`stop_set`, `restart_dependents` and `apply_rerun_plan`, which each end a set of Services in `stop_order` (dependents
 first) and take into the set every Service with a live Session that lists a member. Every other
 path that ends a Session ends that of a failed instance, which constraint 4 does not order. The
 unit tests `a_service_cut_short_at_the_gate_is_ended_before_a_service_it_lists` and
@@ -1332,18 +1385,19 @@ unit tests `a_service_cut_short_at_the_gate_is_ended_before_a_service_it_lists` 
 on the two paths a `Stopping` Session can take (`Shared::ended`);
 `a_replaced_service_that_lists_a_stale_one_is_stopped_first` checks a lister that began a new
 Session itself, `test_a_replaced_lister_holding_an_old_session_is_stopped` one whose `onRun`
-launched before the Service it lists moved to a new Session in the same gate pass, and `requeue_plan_handles_every_candidate_kind_and_cause` checks `requeue_plan`
-over every kind of candidate (READY, `Busy`, `Stopping`, replaced holding an older or the current
-Session of the Service it lists, stopped with its scope) and
-every cause (it lists a replaced Service, a stale one, or a returned Step), with the Steps a
-`RERUN` candidate returns.
+launched before the Service it lists moved to a new Session in the same gate pass, and
+`restart_dependents_handles_every_candidate_kind_and_cause` checks `restart_dependents` over every
+kind of candidate (READY, `Busy`, `Stopping`, replaced holding an older or the current Session of
+the Service it lists, stopped with its scope) and every cause (it lists a replaced Service, or a
+stale one), with the Steps a `RERUN` candidate returns.
 
 | Path that ends a Service Session | Instance | How invariant O holds there |
 | --- | --- | --- |
-| The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token by an interruption; `fail_run` cancels the tokens too, but no gate runs once the run has failed, `is_stopping`) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and ended by the gate's `restart_dependents` when a Service it lists is stopped there, or else by `stop_all` (which always follows, in `execute`) through `stop_set` |
+| The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token by an interruption; `fail_run` cancels the tokens too, but no gate runs once the run has failed, `is_stopping`) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and ended by the gate's `restart_dependents`, or the requeue's `apply_rerun_plan`, when a Service it lists is stopped there, or else by `stop_all` (which always follows, in `execute`) through `stop_set` |
 | `stop_set`, from `stop_all` | any | Every Service is in the set, so every READY Service that lists a member is in it, and `stop_order` ends it first. A `Busy` entry's task is awaited, cut short, and its Session ended in the same order (`end_session_of`) |
 | `stop_set`, from `stop_completed_scopes` | any | The set is every Service whose scope completes (`scope_completes`: active, or `State::Stopping`). A READY or `Busy` Service is active, and the scope of a Service that lists X is inside X's (Template Schemas §9.1), so a Service with a live Session that lists a member has a completed scope too and is in the set |
-| `restart_dependents` (How Jobs Are Run "Service failure and restart" steps 7 and 8) | any | It ends the stale set, which `requeue_plan` closes under every Service with a live Session (READY, `Busy` or `Stopping`) that depends on a member, in `stop_order`; a `Stopping` member is ended and not started again. A Service that began a new Service Session in the same gate pass (`replaced`) is closed over too, and being in `replaced` does not make it stale. A Service listing one of `replaced` is stale unless its READY instance holds that Service's current Session: the Session number the listed Service was READY in when the lister's Session started (`Instance::dependency_sessions`, set by `start_pending`) is the one it is READY in now (`holds_current_session`). A candidate whose instance cannot be read (a start or relaunch under way, `Busy`), or whose listed Service is not READY, counts as not holding it, so the rule errs toward stopping: at worst a restart more, never a dead endpoint kept. A `Busy` candidate that becomes READY later was already stopped in the pass that saw its listed Service replaced, or, when `defer_stops_for_task_session` deferred that pass's stops, in the next pass, by the same comparison, and one promoted READY during a Task is checked at the next gate, by the same comparison, when its listed Service's new Session is in that gate's `replaced`. A replaced Service whose new Session made the set stale is not otherwise in it: its old Session was ended by its relaunch, after a failure (next rows). `defer_stops_for_task_session` and `requeue_returns` take the same set from `requeue_plan` |
+| `apply_rerun_plan` (How Jobs Are Run "Service failure and restart" step 7) | any | It ends the plan's consumers that have a Session. The plan holds every Service that depends on a consumer, so every Service with a live Session that lists a member is a member |
+| `restart_dependents` (How Jobs Are Run "Service failure and restart" step 8) | any | It ends the stale set, which `stale_dependents` closes under every Service with a live Session (READY, `Busy` or `Stopping`) that depends on a member, in `stop_order`; a `Stopping` member is ended and not started again. A Service that began a new Service Session in the same gate pass (`replaced`) is closed over too, and being in `replaced` does not make it stale. A Service listing one of `replaced` is stale unless its READY instance holds that Service's current Session: the Session number the listed Service was READY in when the lister's Session started (`Instance::dependency_sessions`, set by `start_pending`) is the one it is READY in now (`holds_current_session`). A candidate whose instance cannot be read (a start or relaunch under way, `Busy`), or whose listed Service is not READY, counts as not holding it, so the rule errs toward stopping: at worst a restart more, never a dead endpoint kept. A `Busy` candidate that becomes READY later was already stopped in the pass that saw its listed Service replaced, or, when `defer_stops_for_task_session` deferred that pass's stops, in the next pass, by the same comparison, and one promoted READY during a Task is checked at the next gate, by the same comparison, when its listed Service's new Session is in that gate's `replaced`. A replaced Service whose new Session made the set stale is not otherwise in it: its old Session was ended by its relaunch, after a failure (next rows). `defer_stops_for_task_session` takes the same set from `stale_dependents` |
 | `start_or_recover`, FAILED (attempts exhausted) | failed | Not ordered by constraint 4. Its READY dependents are stopped as their scopes fail |
 | `start_or_recover`, a relaunch that requires a new Service Session | failed | Not ordered. Its READY dependents are stopped by `restart_dependents` at the next gate |
 | `start_or_recover`, a relaunch held for a returned Step (`Outcome::Held`) | failed | Not ordered |

@@ -16,18 +16,14 @@
 # while the same Task runs: B's relaunch is held, T's first Task finishes
 # once B's Session has ended (B's onExit creates '<Dir>/b_ended') or a later
 # launch of B is READY ('<Dir>/b_ready' reads 2 or more), and T waits for the
-# requeue. The tests replace the A_FIRST_EXIT, B_FAILS, T_WAITS and GO lines
-# so that instead A exits during the onExit of Step X's Step Environment,
-# which creates '<Dir>/go' and then waits until A's port refuses connections
-# and, on POSIX, until the run has collected the exit of A's first launch (its
-# process id, in '<Dir>/a_pid', is gone from the process table: the run reaps
-# an onRun's process when it collects its exit). The readiness gate before T,
-# which waits for the rest of the output of an onRun whose exit has been
-# collected, then observes the failure, on POSIX whatever the timing (on
-# Windows the onExit waits only for the port), and B's first start is held. They replace B's dependencies to make it list S2b instead. Each launch
-# of B and each Task of T prints how many times S1, S2 and S2b have run. Each
-# wait gives up after 60 s, so a run that never gets there ends rather than
-# hangs.
+# requeue. The tests replace the A_FIRST_EXIT, B_FAILS and T_WAITS lines, and
+# add a Service G that B lists, so that instead A fails while the readiness
+# gate before T waits for G: G creates '<Dir>/go', which ends A's first
+# launch, and becomes READY only once A has been launched again. The gate
+# observes A's failure before it starts B, and B's first start is held. They
+# replace B's dependencies to make it list S2b instead. Each launch of B and
+# each Task of T prints how many times S1, S2 and S2b have run. Each wait
+# gives up after 60 s, so a run that never gets there ends rather than hangs.
 specificationVersion: jobtemplate-2023-09
 extensions: [SERVICE, ENV_PARAMS, EXPR]
 name: RerunHoldsListerOfReturnedListersScope
@@ -43,25 +39,19 @@ services:
       actions:
         onRun:
           command: python
-          args: ["{{ Service.File.Run }}", "{{ Service.A.main.bindAddress }}", "{{ Service.A.main.port }}"]
+          args: ["{{ Service.File.Run }}"]
           cancelation: { mode: TERMINATE }
       embeddedFiles:
         - name: Run
           type: TEXT
           data: |
-            import os, socket, sys, time
+            import os, time
             d = r'{{ Param.Dir }}'
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.bind((sys.argv[1], int(sys.argv[2])))
-            s.listen(16)
             def count(f):
                 p = os.path.join(d, f)
                 return int((open(p).read() if os.path.exists(p) else '') or 0)
             n = count('a') + 1
             open(os.path.join(d, 'a'), 'w').write(str(n))
-            open(os.path.join(d, 'a_port'), 'w').write(sys.argv[1] + ' ' + sys.argv[2])
-            if n == 1:
-                open(os.path.join(d, 'a_pid'), 'w').write(str(os.getpid()))
             print('A_LAUNCH ' + str(n), flush=True)
             print('openjd_service_ready: up', flush=True)
             end = time.time() + 60
@@ -136,41 +126,6 @@ steps:
   - name: S2b
     dependencies: [{ service: E }]
     script: { actions: { onRun: { command: python, args: ["-c", "import os\nc = os.path.join(r'{{ Param.Dir }}', 's2b')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('S2b_RAN ' + str(n))"] } } }
-  - name: X
-    stepEnvironments:
-      - name: Go
-        script:
-          actions:
-            onExit:
-              command: python
-              args: ["{{ Env.File.Go }}"]
-          embeddedFiles:
-            - name: Go
-              type: TEXT
-              data: |
-                import os, socket, time
-                d = r'{{ Param.Dir }}'
-                GO = False
-                if GO:
-                    host, port = open(os.path.join(d, 'a_port')).read().split()
-                    pid = int(open(os.path.join(d, 'a_pid')).read())
-                    open(os.path.join(d, 'go'), 'w').close()
-                    end = time.time() + 60
-                    while time.time() < end:
-                        try:
-                            socket.create_connection((host, int(port)), timeout=5).close()
-                        except OSError:
-                            break
-                        time.sleep(0.05)
-                    while os.name != 'nt' and time.time() < end:
-                        try:
-                            os.kill(pid, 0)
-                        except ProcessLookupError:
-                            break
-                        except OSError:
-                            pass
-                        time.sleep(0.05)
-    script: { actions: { onRun: { command: python, args: ["-c", "print('X_RAN')"] } } }
   - name: T
     dependencies: [{ service: B }]
     parameterSpace:

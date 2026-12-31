@@ -36,28 +36,21 @@
 //! applied to its scope the same way — under `RERUN` its scope's Steps
 //! return too and it starts again when they next run; under `KEEP` they
 //! stand, and it starts again only if a Step of its scope runs again for
-//! another reason. Lifecycle constraint 2 says no action of a Service
-//! begins while a Step it lists is being returned; the run checks it at
-//! every first start, restart and relaunch, against the Steps known to be
-//! returning when the check runs, which can miss one (a local-runner
-//! limitation, `specs/service-extension-status.md` row L24b). One rule
-//! decides it, [`Holds::hold`]: a Service
-//! is held when it lists a Step being returned, or depends on a held
-//! Service. The Steps being returned are those a requeue of the known
-//! `RERUN` scopes would return as the Services stand
-//! ([`ServiceManager::requeue_returns`], through the function the requeue
-//! itself uses; the two read the Services' state at different times and can
-//! differ, a local-runner limitation recorded in
-//! `specs/service-extension-status.md` row L24b): the scopes' Steps and the Steps that
-//! depend on them, and, in turn, the scope of every Service that the
-//! requeue handles for consuming a returned Step's results and whose own
-//! `completedTasks` returns its scope. The known scopes are the one a gate
-//! is given (the requeued one, or a pending `RERUN`'s) and those of the
-//! `RERUN`s it observes itself, and, at instance failures, the scope the
-//! caller of [`ServiceManager::begin_recovery`] gives it together with the
-//! failing Services' own under `RERUN`. Every failure one poll observes is
-//! handled together, so the Steps being returned are decided, and
-//! published, before any of their relaunches begins. The manager applies
+//! another reason. The Steps a `RERUN` returns, and the Services it handles
+//! this way, are decided once, when the `RERUN` is observed, from the run's
+//! dependency graph alone ([`RerunGraph::plan`], `specs/cli/run.md`
+//! invariant P), and kept as the manager's one pending [`RerunPlan`]
+//! ([`ServiceManager::observe_rerun`]). A plan only grows, until the requeue
+//! applies it ([`ServiceManager::apply_rerun_plan`]); a Service's state
+//! decides what the requeue does to a Service of the plan, never which
+//! Services or Steps are in it. Lifecycle constraint 2 says no action of a
+//! Service begins while a Step it lists is being returned; the run checks it
+//! at every first start, restart and relaunch, against the pending plan. One
+//! rule decides it, [`Holds::hold`]: a Service is held when it lists a Step
+//! being returned, or depends on a held Service. Every failure one poll
+//! observes is handled together, so the plan holds the Steps all of them
+//! return, and is published, before any of their relaunches begins
+//! ([`ServiceManager::begin_recovery`]). The manager applies
 //! the rule to every Service it would start ([`ServiceManager::hold_for_returned_steps`],
 //! before each wave of [`ServiceManager::start_pending`] and at the
 //! requeue), and a background relaunch applies it to its own Service before
@@ -68,7 +61,9 @@
 //! A Step whose scope includes a held Service waits for the requeue before
 //! it enters any Environment or runs another Task
 //! ([`ServiceManager::held_for_step`]), and resumes after it at its first
-//! Task that has not completed unless the requeue returns it.
+//! Task that has not completed unless the requeue returns it. No Task of a
+//! Step the plan returns starts before the requeue
+//! ([`ServiceManager::rerun_returns`]).
 //!
 //! Services are keyed by [`ServiceKey`] — the document that declares a
 //! Service plus its name (Template Schemas §1.2.2 item 3: Service names are
@@ -121,8 +116,12 @@ use openjd_sessions::{
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::rerun_plan::{ConsumedThrough, RerunGraph, RerunPlan, ServiceNode, StepNode};
 use super::service_ports::{describe_endpoints, PortAllocator};
 use super::RunError;
+
+#[cfg(test)]
+mod rerun_agreement;
 
 /// What identifies one Service of the combined Job: the document that
 /// declares it and its name (Template Schemas §1.2.2 item 3). Two Services
@@ -144,7 +143,7 @@ impl ServiceKey {
     /// The Service `name` names from inside a Service of `document`: a
     /// `service: <name>` dependency on an inline Service never crosses a
     /// document boundary.
-    fn sibling(document: &Document, name: &str) -> Self {
+    pub(super) fn sibling(document: &Document, name: &str) -> Self {
         Self {
             document: document.clone(),
             name: name.to_string(),
@@ -236,13 +235,16 @@ impl std::fmt::Display for ServiceFailure {
     }
 }
 
-/// Why a Service with a Session was stopped to be started again in a new
-/// Service Session ([`ServiceManager::restart_dependents`]).
+/// Why a Service is stopped, or has its `completedTasks` applied, to be
+/// started again in a new Service Session
+/// ([`ServiceManager::restart_dependents`],
+/// [`ServiceManager::apply_rerun_plan`]).
 #[derive(Clone, Debug, PartialEq)]
 enum StaleCause {
-    /// A Service it depends on, directly or transitively, began a new
-    /// Service Session, so its endpoint values are no longer valid (How
-    /// Jobs Are Run "Service failure and restart" step 8).
+    /// A Service it depends on begins a new Service Session: its endpoint
+    /// values are no longer valid (How Jobs Are Run "Service failure and
+    /// restart" step 8), or that Service consumed the results of a returned
+    /// Step (step 7).
     Service(ServiceKey),
     /// A `RERUN` returned a Step it lists in its `dependencies` to the
     /// queue: it waited on that Step and consumed its results (step 7).
@@ -270,23 +272,8 @@ impl StaleCause {
     }
 }
 
-/// A Service [`ServiceManager::restart_dependents`] stops, or applies the
-/// `completedTasks` of, to be started again in a new Service Session.
-#[derive(Clone, Debug, PartialEq)]
-struct Stale {
-    /// Why it is stopped now (its `is stopping:` line).
-    stop: StaleCause,
-    /// What it waits for to start again (its `is starting again` line).
-    restart: StaleCause,
-    /// It lists a returned Step, or depends on a Service handled for that
-    /// reason. A Service stopped when its scope completed is handled only
-    /// then: it holds no endpoint, only results it consumed.
-    held: bool,
-}
-
-/// The union of two scopes: the Steps whose completed Tasks a set of `RERUN`
-/// relaunches return to the queue.
-pub(super) fn merge_scopes(a: Option<ServiceScope>, b: &ServiceScope) -> ServiceScope {
+/// The union of two scopes.
+fn merge_scopes(a: Option<ServiceScope>, b: &ServiceScope) -> ServiceScope {
     match (a, b) {
         (None, b) => b.clone(),
         (Some(ServiceScope::AllSteps), _) | (_, ServiceScope::AllSteps) => ServiceScope::AllSteps,
@@ -307,9 +294,8 @@ pub(super) fn merge_scopes(a: Option<ServiceScope>, b: &ServiceScope) -> Service
 /// ([`ServiceManager::publish_holds`]).
 #[derive(Debug, Default)]
 struct Holds {
-    /// The Steps being returned to the queue
-    /// ([`ServiceManager::steps_being_returned`]), as of the last time the
-    /// manager computed them.
+    /// The Steps the pending [`RerunPlan`] returns to the queue; none
+    /// without one.
     returned: BTreeSet<String>,
     /// The Services held, each with the Step it waits for: those the
     /// manager holds idle ([`Managed::held_for`]), and those a background
@@ -424,17 +410,6 @@ pub(super) struct GateOutcome {
     /// The Services that became FAILED, in the order the gate collected
     /// them; each one's scope fails, and each is named in the Results.
     pub failure: Vec<ServiceFailure>,
-    /// Services with `completedTasks: RERUN` failed since the last gate, or
-    /// were stopped to start again because a Service they depend on began a
-    /// new Service Session or because a Step they list was returned to the
-    /// queue, or had stopped when their scope completed and listed such a
-    /// Step (`RERUN`, or no `completedTasks` given;
-    /// [`ServiceManager::restart_dependents`]): the completed Tasks of every
-    /// Step in the union of their scopes return to the queue. The gate
-    /// counts the Steps these return as being returned from the moment it
-    /// records them, so it starts no Service that lists one
-    /// ([`ServiceManager::hold_for_returned_steps`]).
-    pub rerun: Option<ServiceScope>,
     /// The Services that began a new Service Session (new endpoints) since
     /// the last gate, each once: those relaunched in one, and those stopped
     /// and started again because a Service they list did. A Task Session
@@ -459,18 +434,14 @@ impl GateOutcome {
         }
     }
 
-    /// Add the failure and `RERUN` scope of the gate's second pass, run
-    /// after the Task Session exited its Environments for
-    /// [`deferred_stops`](Self::deferred_stops), to this outcome: the
-    /// failures are added to this one's, and the `RERUN` scopes are merged. The second pass's
-    /// `new_sessions` are not needed: the caller forms a new Task Session
-    /// in any case. Its `deferred_stops` is empty, since it runs with no
-    /// Task Session holders.
+    /// Add the failures of the gate's second pass, run after the Task
+    /// Session exited its Environments for
+    /// [`deferred_stops`](Self::deferred_stops), to this outcome's. The
+    /// second pass's `new_sessions` are not needed: the caller forms a new
+    /// Task Session in any case. Its `deferred_stops` is empty, since it runs
+    /// with no Task Session holders.
     pub(super) fn absorb(&mut self, later: GateOutcome) {
         self.failure.extend(later.failure);
-        if let Some(scope) = &later.rerun {
-            self.rerun = Some(merge_scopes(self.rerun.take(), scope));
-        }
     }
 }
 
@@ -657,6 +628,9 @@ struct Instance {
     /// `--preserve`: the Session's working directory is kept and its path
     /// reported when the Service stops.
     retain_working_dir: bool,
+    /// The agreement test's stand-in for `session`.
+    #[cfg(test)]
+    scripted: Option<rerun_agreement::ScriptedSession>,
 }
 
 /// How a background start/recovery ended.
@@ -734,16 +708,16 @@ struct Managed {
     /// again in a new Service Session ([`StaleCause`]): a Service it depends
     /// on began one, or a Step it lists was returned to the queue. Also set
     /// for one stopped because its scope completed once
-    /// [`restart_dependents`](ServiceManager::restart_dependents) has
+    /// [`apply_rerun_plan`](ServiceManager::apply_rerun_plan) has
     /// applied its `completedTasks` (under `KEEP` it may never start
     /// again). The gate starts it again once it is active and its
     /// dependencies are READY, and logs that it is starting again.
     restart_after: Option<StaleCause>,
     /// Set while the Service is idle because its scope completed and it was
     /// stopped ([`stop_completed_scopes`](ServiceManager::stop_completed_scopes)),
-    /// until it is started again or [`restart_dependents`](ServiceManager::restart_dependents)
-    /// has applied its `completedTasks` after a Step it lists was returned
-    /// to the queue.
+    /// until it is started again or [`apply_rerun_plan`](ServiceManager::apply_rerun_plan)
+    /// has applied its `completedTasks` after a Step whose results it
+    /// consumed was returned to the queue.
     scope_stopped: bool,
     /// Set while the Service is idle inactive because it lists a Step being
     /// returned to the queue, directly or through a Service it depends on
@@ -791,7 +765,7 @@ struct Managed {
     /// in-scope endpoints, instead of relaunching in the background with
     /// stale ones), when its relaunch was held (`Outcome::Held`), when it is
     /// stopped to start again under How Jobs Are Run "Service failure and
-    /// restart" step 7 or 8 ([`ServiceManager::restart_dependents`]; a start
+    /// restart" step 7 or 8 ([`ServiceManager::stop_to_restart`]; a start
     /// failure of that restart is the Service's own, decided by its restart
     /// policy), and when it is stopped because its scope completed
     /// ([`stop_managed`]). A new instance takes it over
@@ -814,7 +788,7 @@ struct Managed {
     /// it so it is not reported again, and `poll_failures` still gives it to
     /// the gate. Cleared wherever the instance is handled or dropped: its
     /// recovery begun (`spawn_recovery`), a stop (`stop_managed`,
-    /// `restart_dependents`), and a new instance held READY.
+    /// `stop_to_restart`), and a new instance held READY.
     deferred_failure: bool,
 }
 
@@ -843,11 +817,29 @@ impl Managed {
             // Sessions (`pending_relaunches`).
             relaunches: self.pending_relaunches,
             retain_working_dir,
+            #[cfg(test)]
+            scripted: None,
         }
     }
 
     fn is_job_wide(&self) -> bool {
         self.scope.is_all_steps()
+    }
+
+    /// Whether the Service has a Service Session, or a start or relaunch
+    /// under way that may have one.
+    fn has_session(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ready(_) | State::Busy(_) | State::Stopping(_)
+        )
+    }
+
+    /// Whether the completed Tasks of the Service's scope return to the
+    /// queue when it is stopped to start again: its `completedTasks` is
+    /// `RERUN`, or omitted (see [`policy`](Self::policy)).
+    fn returns_scope(&self) -> bool {
+        self.policy.unwrap_or(CompletedTasksPolicy::Rerun) == CompletedTasksPolicy::Rerun
     }
 
     /// The scheduler has decided to end this Service's current Service
@@ -915,6 +907,9 @@ struct Shared {
     /// that have no real Session.
     #[cfg(test)]
     ended: Mutex<Vec<String>>,
+    /// The agreement test's results for the launches of `launch_until_ready`.
+    #[cfg(test)]
+    script: Mutex<Option<rerun_agreement::Script>>,
 }
 
 impl Shared {
@@ -1021,13 +1016,26 @@ impl InstanceFailure {
 pub(super) struct ServiceManager {
     shared: Arc<Shared>,
     services: Vec<Managed>,
-    /// The Steps the run selected, in run order, each with the Steps it
-    /// lists in its `dependencies`: what [`returned_steps`](Self::returned_steps)
-    /// resolves a `RERUN` scope against.
-    run_steps: Vec<(String, Vec<String>)>,
+    /// The run's Steps and Services with the edges between them, which
+    /// decide what a `RERUN` returns.
+    rerun_graph: RerunGraph,
+    /// What the `RERUN`s observed since the last requeue return
+    /// ([`observe_rerun`](Self::observe_rerun)), until the requeue applies
+    /// it ([`apply_rerun_plan`](Self::apply_rerun_plan)). A relaunch
+    /// observed while a Task of a Step *in* the failed Service's scope runs
+    /// cancels that Task and requeues at once; one observed while a Step
+    /// outside the scope runs (or between Tasks) waits here until that Step
+    /// completes, or reaches its next Task when the plan returns it or holds
+    /// a Service of its scope, since only the Tasks in the Service's scope
+    /// are canceled (How Jobs Are Run "Service failure and restart" step 1).
+    rerun_plan: Option<RerunPlan>,
 }
 
 fn log_line(msg: impl std::fmt::Display) {
+    #[cfg(test)]
+    if rerun_agreement::QUIET.get() {
+        return;
+    }
     println!("{}\t{msg}", crate::format_log_timestamp());
 }
 
@@ -1053,9 +1061,12 @@ impl ServiceManager {
                 teardown_errors: Mutex::new(Vec::new()),
                 #[cfg(test)]
                 ended: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                script: Mutex::new(None),
             }),
             services: Vec::new(),
-            run_steps: Vec::new(),
+            rerun_graph: RerunGraph::default(),
+            rerun_plan: None,
         }
     }
 
@@ -1078,18 +1089,20 @@ impl ServiceManager {
         if !self.services.is_empty() {
             return;
         }
-        self.run_steps = steps_to_run
+        let steps = steps_to_run
             .iter()
             .map(|&i| {
                 let step = &job.steps[i];
-                let listed = step
-                    .dependencies
-                    .iter()
-                    .flatten()
-                    .filter_map(|d| d.step())
-                    .map(str::to_string)
-                    .collect();
-                (step.name.clone(), listed)
+                StepNode {
+                    name: step.name.clone(),
+                    listed_steps: step
+                        .dependencies
+                        .iter()
+                        .flatten()
+                        .filter_map(|d| d.step())
+                        .map(str::to_string)
+                        .collect(),
+                }
             })
             .collect();
         let envs: Vec<Environment> = job.job_environments.clone().unwrap_or_default();
@@ -1178,6 +1191,24 @@ impl ServiceManager {
             });
         }
         self.services = registered;
+        self.set_rerun_graph(steps);
+    }
+
+    /// Fix the graph that decides what a `RERUN` returns: the run's Steps
+    /// `steps` and the registered Services.
+    fn set_rerun_graph(&mut self, steps: Vec<StepNode>) {
+        let services = self
+            .services
+            .iter()
+            .map(|m| ServiceNode {
+                key: m.key.clone(),
+                scope: m.scope.clone(),
+                returns_scope: m.returns_scope(),
+                listed_steps: m.service.depends_on_steps().map(str::to_string).collect(),
+                depends_on: m.depends_on_services.clone(),
+            })
+            .collect();
+        self.rerun_graph = RerunGraph::new(steps, services);
     }
 
     /// The `environment_profiles` of `service`'s Session for the Job
@@ -1219,186 +1250,58 @@ impl ServiceManager {
         self.services.iter().filter(|m| m.is_job_wide()).count()
     }
 
-    /// The Steps a `RERUN` of `scope` returns to pending (How Jobs Are Run
-    /// "Service failure and restart" step 7): every Step the run selected
-    /// that is in `scope`, and every selected Step that depends on one of
-    /// them, directly or transitively.
-    pub(super) fn returned_steps(&self, scope: &ServiceScope) -> BTreeSet<String> {
-        let mut returned: BTreeSet<String> = self
-            .run_steps
-            .iter()
-            .map(|(name, _)| name)
-            .filter(|name| scope.contains(name))
-            .cloned()
-            .collect();
+    /// Observe the `RERUN` of a Service whose scope is `scope` (How Jobs Are
+    /// Run "Service failure and restart" step 7): add what it returns
+    /// ([`RerunGraph::plan`]) to the pending plan. The only place a plan is
+    /// computed (`specs/cli/run.md` invariant P). The caller publishes the
+    /// plan ([`publish_holds`](Self::publish_holds)) before it begins any
+    /// start or relaunch.
+    fn observe_rerun(&mut self, scope: &ServiceScope) {
+        let plan = self.rerun_graph.plan(scope);
+        self.rerun_plan
+            .get_or_insert_with(RerunPlan::default)
+            .absorb(plan);
+    }
+
+    /// Whether a `RERUN` has been observed whose Steps the requeue has not
+    /// yet returned.
+    pub(super) fn rerun_is_pending(&self) -> bool {
+        self.rerun_plan.is_some()
+    }
+
+    /// Whether the pending plan returns `step`: no further Task of it starts
+    /// before the requeue, which would only run it again.
+    pub(super) fn rerun_returns(&self, step: &str) -> bool {
+        self.rerun_plan
+            .as_ref()
+            .is_some_and(|plan| plan.returned().contains(step))
+    }
+
+    /// The Services with a Session that How Jobs Are Run "Service failure
+    /// and restart" step 8 stops because those of `replaced` began a new
+    /// Service Session, each with the Service it depends on that makes it
+    /// stale: it depends on one of `replaced` whose current Session it does
+    /// not hold ([`holds_current_session`](Self::holds_current_session)), or
+    /// on a Service stopped here. A Service of `replaced` is a candidate too
+    /// (lifecycle constraint 4): being in `replaced` does not make it stale.
+    fn stale_dependents(&self, replaced: &[ServiceKey]) -> BTreeMap<ServiceKey, ServiceKey> {
+        let mut stale: BTreeMap<ServiceKey, ServiceKey> = BTreeMap::new();
         loop {
-            let before = returned.len();
-            for (name, listed) in &self.run_steps {
-                if listed.iter().any(|d| returned.contains(d)) {
-                    returned.insert(name.clone());
+            let before = stale.len();
+            for m in self.services.iter().filter(|m| m.has_session()) {
+                if stale.contains_key(&m.key) {
+                    continue;
+                }
+                let depends_on = || m.depends_on_services.iter();
+                let cause = depends_on()
+                    .find(|d| replaced.contains(d) && !self.holds_current_session(m, d))
+                    .or_else(|| depends_on().find(|d| stale.contains_key(d)));
+                if let Some(cause) = cause {
+                    stale.insert(m.key.clone(), cause.clone());
                 }
             }
-            if returned.len() == before {
-                return returned;
-            }
-        }
-    }
-
-    /// The Steps being returned to the queue while `requeue` (the scope of
-    /// the `RERUN` relaunches a gate is given, [`gate`](Self::gate)) and
-    /// `rerun` (the scopes of those it observed itself) are returned: what
-    /// a requeue of their union returns
-    /// ([`requeue_returns`](Self::requeue_returns)).
-    fn steps_being_returned(
-        &self,
-        requeue: Option<&ServiceScope>,
-        rerun: Option<&ServiceScope>,
-    ) -> BTreeSet<String> {
-        let scope = match (requeue, rerun) {
-            (Some(requeue), rerun) => merge_scopes(rerun.cloned(), requeue),
-            (None, Some(rerun)) => rerun.clone(),
-            (None, None) => return BTreeSet::new(),
-        };
-        self.requeue_returns(&scope)
-    }
-
-    /// Every Step a requeue of `scope` (the union of the scopes of the
-    /// `RERUN` relaunches) returns to the queue, as the Services stand now:
-    /// the [`returned_steps`](Self::returned_steps) of `scope`, and those of
-    /// the scope of every Service whose own `completedTasks` returns its
-    /// scope's completed Tasks (`RERUN`, or none given) and that the
-    /// requeue handles because it consumed the results of a Step in the
-    /// set (it lists one) or depends on a Service so handled
-    /// ([`requeue_plan`](Self::requeue_plan), How Jobs Are Run "Service
-    /// failure and restart" step 7), repeated until no Service adds a Step.
-    /// This is the set the requeue returns
-    /// ([`stop_services_listing_returned_steps`](Self::stop_services_listing_returned_steps)
-    /// computes it with the same function), and the set lifecycle
-    /// constraint 2 holds Services for before the requeue
-    /// ([`steps_being_returned`](Self::steps_being_returned)). The two are
-    /// computed from the Services' state at different times, so they can
-    /// differ, in the cases `specs/service-extension-status.md` row L24b
-    /// records, a local-runner limitation.
-    fn requeue_returns(&self, scope: &ServiceScope) -> BTreeSet<String> {
-        self.requeue_plan(&[], self.returned_steps(scope), true).1
-    }
-
-    /// The Services [`restart_dependents`](Self::restart_dependents)
-    /// handles, each with why, and the Steps returned with them, starting
-    /// from the returned Steps `returned` and the Services `replaced` that
-    /// began a new Service Session. A Service is handled when it has a
-    /// Session (READY, `Stopping`, or a start or relaunch under way; one of
-    /// `replaced` too), or, with `stopped_listers`
-    /// (at a requeue), was stopped because its scope completed
-    /// (`scope_stopped`), and it lists a Step of `returned`, depends on one
-    /// of `replaced` whose current Session it does not hold
-    /// ([`holds_current_session`](Self::holds_current_session)), or depends on a Service handled here (a stopped one
-    /// only when that Service is handled for a returned Step: it holds no
-    /// endpoint, only results it consumed). The scope of each handled
-    /// Service whose `completedTasks` is `RERUN`, or none given, adds its
-    /// [`returned_steps`](Self::returned_steps) to `returned`, and the pass
-    /// repeats until nothing changes.
-    fn requeue_plan(
-        &self,
-        replaced: &[ServiceKey],
-        mut returned: BTreeSet<String>,
-        stopped_listers: bool,
-    ) -> (BTreeMap<ServiceKey, Stale>, BTreeSet<String>) {
-        let mut stale: BTreeMap<ServiceKey, Stale> = BTreeMap::new();
-        loop {
-            let mut changed = false;
-            for m in &self.services {
-                // A Service that began a new Service Session itself is a
-                // candidate too (lifecycle constraint 4), like any other
-                // with a live Session; being in `replaced` does not make it
-                // stale. Whether it holds the endpoints of a Service of
-                // `replaced` it lists is read from its instance
-                // ([`holds_current_session`](Self::holds_current_session)).
-                // `restart_dependents` usually runs when no Service is
-                // `Busy` (the gate and `start_pending` straight after an
-                // `await_busy` that drained every `Busy`, and
-                // `stop_services_listing_returned_steps` after a gate), so
-                // there a Service with a Session is READY; after an
-                // interrupted `await_busy` one may still be `Busy`, and
-                // `restart_dependents` ends it as `stop_managed` does
-                // (`end_session_of`). Before a requeue
-                // (`requeue_returns`, for lifecycle constraint 2) a `Busy`
-                // Service is one whose start or relaunch is under way: it
-                // was started after the Steps it lists had completed, and
-                // has consumed their results as a READY one has. For a
-                // `Busy` Service whose `completedTasks` is `RERUN` the
-                // clause adds no Step: a Service relaunching after its own
-                // `RERUN` failure has its scope among those the caller
-                // gives (`begin_recovery` adds the scope of each `RERUN`
-                // failure it handles, and a gate or the pending scope
-                // carries it to later polls). It adds Steps through a `Busy`
-                // Service handled for a returned Step (it lists one, or
-                // depends on a Service so handled) with a `RERUN` Service
-                // depending on it: there the clause adds that Service's
-                // scope, which holds a Service listing a Step in it, so it is
-                // not equivalent (`specs/service-extension-status.md` row
-                // L24b).
-                // A `Stopping` Service holds a live Session too:
-                // `restart_dependents` ends it in `stop_order`, before the
-                // Services it lists, and does not start it again.
-                let stopping = matches!(m.state, State::Stopping(_));
-                let session = stopping || matches!(m.state, State::Ready(_) | State::Busy(_));
-                let stopped = stopped_listers && m.scope_stopped;
-                if !session && !stopped {
-                    continue;
-                }
-                let listed_step = m
-                    .service
-                    .depends_on_steps()
-                    .find(|d| returned.contains(*d))
-                    .map(str::to_string);
-                let replaced_dep = m
-                    .depends_on_services
-                    .iter()
-                    .find(|d| replaced.contains(d) && !self.holds_current_session(m, d));
-                let stale_dep = m.depends_on_services.iter().find(|d| stale.contains_key(d));
-                let held = listed_step.is_some()
-                    || m.depends_on_services
-                        .iter()
-                        .any(|d| stale.get(d).is_some_and(|s| s.held));
-                let stop = if let Some(d) = replaced_dep {
-                    StaleCause::Service(d.clone())
-                } else if let Some(step) = &listed_step {
-                    StaleCause::Step(step.clone())
-                } else if let Some(d) = stale_dep {
-                    StaleCause::Service(d.clone())
-                } else {
-                    continue;
-                };
-                // A stopped Service holds no endpoint; only results it
-                // consumed from a returned Step can be stale.
-                if stopped && !held {
-                    continue;
-                }
-                let restart = match &listed_step {
-                    Some(step) => StaleCause::Step(step.clone()),
-                    None => stop.clone(),
-                };
-                let entry = Stale {
-                    stop,
-                    restart,
-                    held,
-                };
-                if stale.get(&m.key) == Some(&entry) {
-                    continue;
-                }
-                // One whose end is decided runs its scope no more.
-                if !stopping
-                    && m.policy.unwrap_or(CompletedTasksPolicy::Rerun)
-                        == CompletedTasksPolicy::Rerun
-                {
-                    returned.extend(self.returned_steps(&m.scope));
-                }
-                stale.insert(m.key.clone(), entry);
-                changed = true;
-            }
-            if !changed {
-                return (stale, returned);
+            if stale.len() == before {
+                return stale;
             }
         }
     }
@@ -1409,7 +1312,7 @@ impl ServiceManager {
     /// `start_pending`) is the number of the Session `d` is READY in now.
     /// Anything not known on either side (`m` not READY, so its instance
     /// cannot be read while a start or relaunch is under way, or `d` not
-    /// READY) counts as not holding it, so `requeue_plan` errs toward
+    /// READY) counts as not holding it, so `stale_dependents` errs toward
     /// stopping: at worst a restart more, never a dead endpoint kept.
     fn holds_current_session(&self, m: &Managed, d: &ServiceKey) -> bool {
         let State::Ready(inst) = &m.state else {
@@ -1431,9 +1334,9 @@ impl ServiceManager {
 
     /// Lifecycle constraint 2 for a Service that lists Steps: whether a
     /// Service may start now. Every active idle Service that [`Holds::hold`]
-    /// holds, given `returned` (Steps being returned to the queue, which
-    /// have not completed again) and the Services already held, is held:
-    /// it lists a Step of `returned`, or depends on a Service held here or
+    /// holds, given the Steps the pending plan returns (which have not
+    /// completed again) and the Services already held, is held:
+    /// it lists a returned Step, or depends on a Service held here or
     /// before. It returns to inactive, with [`Managed::held_for`] naming
     /// the Step, so no gate starts it, first time or again. Its scope's
     /// Steps run after the Steps it lists (`run_workload`'s implied Step
@@ -1445,13 +1348,13 @@ impl ServiceManager {
     /// to start again logs `is starting again ...: Step 'S1' has completed
     /// again` then. [`start_pending`](Self::start_pending) applies it
     /// before each wave, and the requeue
-    /// ([`stop_services_listing_returned_steps`](Self::stop_services_listing_returned_steps))
-    /// once it has stopped the Services that list a returned Step. It then
+    /// ([`apply_rerun_plan`](Self::apply_rerun_plan))
+    /// once it has stopped the Services of the plan. It then
     /// publishes the rule's inputs for the background relaunches
     /// ([`publish_holds`](Self::publish_holds)).
-    fn hold_for_returned_steps(&mut self, returned: &BTreeSet<String>) {
+    fn hold_for_returned_steps(&mut self) {
         let mut holds = Holds {
-            returned: returned.clone(),
+            returned: self.steps_being_returned(),
             held: self.held_services(),
         };
         loop {
@@ -1476,7 +1379,15 @@ impl ServiceManager {
                 break;
             }
         }
-        self.publish_holds(returned);
+        self.publish_holds();
+    }
+
+    /// The Steps the pending plan returns to the queue; none without one.
+    fn steps_being_returned(&self) -> BTreeSet<String> {
+        self.rerun_plan
+            .as_ref()
+            .map(|plan| plan.returned().clone())
+            .unwrap_or_default()
     }
 
     /// The Services the manager holds idle, each with the Step it waits
@@ -1489,15 +1400,16 @@ impl ServiceManager {
     }
 
     /// Publish the inputs of [`Holds::hold`] in [`Shared::holds`] for the
-    /// background relaunches: `returned` (the Steps being
-    /// returned to the queue, as just computed) and the held Services. A
+    /// background relaunches: the Steps the pending plan returns
+    /// and the held Services. A
     /// Service a background task held stays recorded while that task's
     /// outcome is uncollected (the Service is `Busy`); once collected, the
     /// Service's [`Managed::held_for`] records it.
-    fn publish_holds(&self, returned: &BTreeSet<String>) {
+    fn publish_holds(&self) {
+        let returned = self.steps_being_returned();
         let held = self.held_services();
         let mut holds = self.shared.holds.lock().unwrap_or_else(|p| p.into_inner());
-        holds.returned = returned.clone();
+        holds.returned = returned;
         holds.held.retain(|key, _| {
             self.services
                 .iter()
@@ -1731,8 +1643,7 @@ impl ServiceManager {
         if replaced.is_empty() || holders.is_empty() {
             return false;
         }
-        let (stale, _) = self.requeue_plan(replaced, BTreeSet::new(), false);
-        let keys: Vec<ServiceKey> = stale.keys().cloned().collect();
+        let keys: Vec<ServiceKey> = self.stale_dependents(replaced).into_keys().collect();
         let held = self.held_by(holders, &keys);
         if held.is_empty() {
             return false;
@@ -1826,20 +1737,15 @@ impl ServiceManager {
     /// whose Service dependencies are READY (constraint 2); repeat until
     /// every active Service is READY or FAILED.
     ///
-    /// `requeue` is the scope of the `RERUN` relaunches whose Steps are
-    /// being returned to the queue: when the gate runs for the requeue
-    /// (`run_workload` awaiting the restart decision), and while a `RERUN`
-    /// is pending (its completed Tasks are returned before the relaunch,
-    /// "Service failure and restart" step 3). Together with the scopes of
-    /// the `RERUN`s this gate observes itself (`outcome.rerun`), it decides
-    /// which Steps are being returned, and no Service that lists one of
-    /// them, or depends on a Service that does, is started by this gate,
-    /// first time or again (lifecycle constraint 2;
+    /// While a `RERUN` is pending, its completed Tasks are returned before
+    /// the relaunch ("Service failure and restart" step 3): no Service that
+    /// lists a Step the plan returns, or depends on a held Service, is
+    /// started by this gate, first time or again (lifecycle constraint 2;
     /// [`hold_for_returned_steps`](Self::hold_for_returned_steps)): it
     /// starts once the Step has completed again. The instance failures one
-    /// poll of it observes are handled together and given the same scopes
-    /// ([`begin_recovery`](Self::begin_recovery)), so their relaunches are
-    /// held by the same rule, decided for all of them before any begins.
+    /// poll of it observes are handled together
+    /// ([`begin_recovery`](Self::begin_recovery)), so the plan holds what
+    /// all of them return before any of their relaunches begins.
     ///
     /// `holders` are the Environments the Task Session is inside. When a
     /// Service the gate would stop under step 8 is listed by one of them,
@@ -1848,7 +1754,6 @@ impl ServiceManager {
     /// ends the Task Session and runs the gate again with no holders.
     pub(super) async fn gate(
         &mut self,
-        requeue: Option<&ServiceScope>,
         holders: &[TaskSessionHolder],
     ) -> Result<GateOutcome, RunError> {
         let mut outcome = GateOutcome::default();
@@ -1869,15 +1774,7 @@ impl ServiceManager {
             self.await_exit_drains().await;
             let detected = self.poll_failures();
             if !detected.is_empty() {
-                let returning = match requeue {
-                    Some(requeue) => Some(merge_scopes(outcome.rerun.clone(), requeue)),
-                    None => outcome.rerun.clone(),
-                };
-                for (policy, scope) in self.begin_recovery(detected, returning.as_ref()).await {
-                    if policy == Some(CompletedTasksPolicy::Rerun) {
-                        outcome.rerun = Some(merge_scopes(outcome.rerun.take(), &scope));
-                    }
-                }
+                self.begin_recovery(detected).await;
             }
             if !self.any_busy() && !self.any_startable() && !self.any_pending_replaced() {
                 break;
@@ -1889,13 +1786,13 @@ impl ServiceManager {
             if self.defer_stops_for_task_session(&settled, holders, &mut outcome) {
                 break;
             }
-            self.restart_dependents(&settled, None, &mut outcome).await;
+            self.restart_dependents(&settled, &mut outcome).await;
             if interrupted {
                 // A READY Service failed while the gate waited: handled at
                 // the top of the loop before anything is started.
                 continue;
             }
-            self.start_pending(&mut outcome, requeue, holders).await?;
+            self.start_pending(&mut outcome, holders).await?;
             if !outcome.failure.is_empty() || !outcome.deferred_stops.is_empty() {
                 break;
             }
@@ -2336,48 +2233,40 @@ impl ServiceManager {
     /// and restart"): each Service becomes UNREADY (an UNHEALTHY instance
     /// once its canceled `onRun` has exited, which the background relaunch
     /// awaits) and its relaunch (or FAILED verdict) proceeds in the
-    /// background. Returns, failure for failure, the Service's
-    /// `completedTasks` policy (`None` when it gave none, which only a
-    /// Service with `maxRestarts` 0 may: no relaunch follows, and the
-    /// failure fails the scope) and its scope, so the caller can cancel and
-    /// requeue Tasks under `RERUN`.
+    /// background. Returns the scopes of the Services among them whose
+    /// `completedTasks` is `RERUN`, so the caller can cancel a running Task
+    /// in one of them. (A Service that gave none, which only one with
+    /// `maxRestarts` 0 may, is not relaunched: the failure fails the scope.)
     ///
-    /// `returning` is the scope of the `RERUN` relaunches whose Steps are
-    /// being returned to the queue as far as the caller knows (the pending
-    /// one, the requeue's, and those its gate observed). With the scopes of
-    /// the failures of `detected` under `RERUN`, it decides the Steps being
-    /// returned ([`steps_being_returned`](Self::steps_being_returned)),
-    /// which are published for the rule ([`publish_holds`](Self::publish_holds))
-    /// once, before any of these relaunches begins, so that a relaunch is
+    /// Every such `RERUN` is added to the pending plan
+    /// ([`observe_rerun`](Self::observe_rerun)), and the plan is published
+    /// ([`publish_holds`](Self::publish_holds)), once, before any of these
+    /// relaunches begins, so that a relaunch is
     /// not begun while a Step its Service lists is being returned (lifecycle
     /// constraint 2), whatever the order of the failures in the poll. A
     /// relaunch already under way checks the same published inputs before
     /// it next launches.
-    pub(super) async fn begin_recovery(
-        &mut self,
-        detected: Vec<Detected>,
-        returning: Option<&ServiceScope>,
-    ) -> Vec<(Option<CompletedTasksPolicy>, ServiceScope)> {
-        let decided: Vec<(Option<CompletedTasksPolicy>, ServiceScope)> = detected
+    pub(super) async fn begin_recovery(&mut self, detected: Vec<Detected>) -> Vec<ServiceScope> {
+        let rerun: Vec<ServiceScope> = detected
             .iter()
-            .map(|d| {
-                (
-                    self.services[d.idx].policy,
-                    self.services[d.idx].scope.clone(),
-                )
-            })
+            .filter_map(|d| self.rerun_scope_of(d))
             .collect();
-        let own = decided
-            .iter()
-            .filter(|(policy, _)| *policy == Some(CompletedTasksPolicy::Rerun))
-            .fold(None, |acc, (_, scope)| Some(merge_scopes(acc, scope)));
-        let returned = self.steps_being_returned(returning, own.as_ref());
-        self.publish_holds(&returned);
+        for scope in &rerun {
+            self.observe_rerun(scope);
+        }
+        self.publish_holds();
         for d in detected {
             self.spawn_recovery(d);
             test_delay_after_relaunch_spawn().await;
         }
-        decided
+        rerun
+    }
+
+    /// The scope whose completed Tasks the failure `detected` returns to
+    /// the queue: its Service's, when its `completedTasks` is `RERUN`.
+    fn rerun_scope_of(&self, detected: &Detected) -> Option<ServiceScope> {
+        let m = &self.services[detected.idx];
+        (m.policy == Some(CompletedTasksPolicy::Rerun)).then(|| m.scope.clone())
     }
 
     /// Mark the Service of `detected` UNREADY and spawn its relaunch, or
@@ -2419,11 +2308,17 @@ impl ServiceManager {
     }
 
     /// Leave the instance failure `detected` to the next gate, which applies
-    /// its restart policy with the requeue it knows of: the watchers skip the
+    /// its restart policy: the watchers skip the
     /// instance from now on, so it is not reported again, and `poll_failures`
-    /// still gives it to the gate (see [`Managed::deferred_failure`]).
+    /// still gives it to the gate (see [`Managed::deferred_failure`]). Its
+    /// `RERUN` is observed now, so it is added to the pending plan now, and
+    /// published for the relaunches under way.
     pub(super) fn defer_failure(&mut self, detected: &Detected) {
         self.services[detected.idx].deferred_failure = true;
+        if let Some(scope) = self.rerun_scope_of(detected) {
+            self.observe_rerun(&scope);
+            self.publish_holds();
+        }
     }
 
     /// Whether the instance failure `detected` uses its Service's last
@@ -2725,204 +2620,186 @@ impl ServiceManager {
         Ok((replaced, false))
     }
 
-    /// How Jobs Are Run "Service failure and restart" steps 7 and 8: every
-    /// Service that holds endpoint values or results that are no longer
-    /// valid is stopped, to be started again in a new Service Session. That
-    /// is each Service with a Session (READY, or `Busy` after an interrupted
-    /// `await_busy`, which is ended through `end_session_of`) that depends on one of
-    /// `replaced` (Services that began a new Service Session), and,
-    /// transitively, each Service with a Session that depends on a Service
-    /// handled here. With `listers` (the scope being requeued,
-    /// [`stop_services_listing_returned_steps`](Self::stop_services_listing_returned_steps))
-    /// it is also each Service that lists in its `dependencies` a Step the
-    /// requeue returns, whose results it consumed: one with a Session, and
-    /// one stopped because its scope completed (`scope_stopped`), and,
-    /// transitively, a stopped one that depends on a Service handled here
-    /// for a returned Step. The returned Steps are the
-    /// [`returned_steps`](Self::returned_steps) of `listers` and
-    /// `outcome.rerun`, together with those of the scope of each Service
-    /// handled here under `RERUN`, so a Service that lists a Step of such a
-    /// scope is handled too. [`requeue_plan`](Self::requeue_plan) decides
-    /// which Services are handled and which Steps are returned, the same
-    /// function [`requeue_returns`](Self::requeue_returns) uses before the
-    /// requeue; with `listers` the returned Steps are returned.
+    /// How Jobs Are Run "Service failure and restart" step 8: stop every
+    /// Service with a Session that holds endpoint values of one of
+    /// `replaced` (Services that began a new Service Session), or depends on
+    /// a Service stopped here ([`stale_dependents`](Self::stale_dependents)),
+    /// to be started again in a new Service Session
+    /// ([`stop_to_restart`](Self::stop_to_restart)). They are stopped in the
+    /// order of constraint 4 (dependents before the Services they list).
     ///
-    /// They are handled in the order of constraint 4 among themselves
-    /// (dependents before the Services they list). This consumes none of a
-    /// Service's relaunch attempts, and its `completedTasks` applies to its
-    /// own scope: under `RERUN`, or when it gave none, the completed Tasks of
-    /// its scope are recorded on `outcome` to return to the queue; under
-    /// `KEEP` they stand. One with a Session is stopped, reported on
-    /// `outcome` as beginning a new Service Session, and returns to idle
-    /// still active, so a gate starts it again once every Service it
-    /// depends on is READY, unless
-    /// [`hold_for_returned_steps`](Self::hold_for_returned_steps) holds it
-    /// because it lists a Step being returned: the gate's
-    /// [`start_pending`](Self::start_pending) applies that rule with the
-    /// Steps the gate is returning, and with `listers` it is applied here
-    /// with the returned Steps once the stops are done. A stopped one under
-    /// `KEEP` returns nothing of its scope and stays idle inactive: it
-    /// starts again, once the Step it lists has completed again, only if a
-    /// Step of its scope runs again for another reason (a Step that depends
-    /// on a returned Step, or one another `RERUN` returns).
-    async fn restart_dependents(
-        &mut self,
-        replaced: &[ServiceKey],
-        listers: Option<&ServiceScope>,
-        outcome: &mut GateOutcome,
-    ) -> BTreeSet<String> {
-        if replaced.is_empty() && listers.is_none() {
-            return BTreeSet::new();
+    /// The `completedTasks` of each applies to its own scope: under `RERUN`,
+    /// or when it gave none, that is a `RERUN` observed now, added to the
+    /// pending plan before the stops ([`observe_rerun`](Self::observe_rerun)),
+    /// and the requeue handles the Services that list a Step it returns.
+    /// Under `KEEP` the completed Tasks stand. A `Stopping` Service's end is
+    /// decided, so it runs its scope no more and returns nothing.
+    async fn restart_dependents(&mut self, replaced: &[ServiceKey], outcome: &mut GateOutcome) {
+        let stale = self.stale_dependents(replaced);
+        if stale.is_empty() {
+            return;
         }
-        let stop_listers = listers.is_some();
-        let seed = match listers {
-            Some(scope) => self.returned_steps(&merge_scopes(outcome.rerun.clone(), scope)),
-            None => BTreeSet::new(),
-        };
-        let (stale, returned) = self.requeue_plan(replaced, seed, stop_listers);
+        let returned: Vec<ServiceScope> = self
+            .services
+            .iter()
+            .filter(|m| stale.contains_key(&m.key))
+            .filter(|m| m.returns_scope() && !matches!(m.state, State::Stopping(_)))
+            .map(|m| m.scope.clone())
+            .collect();
+        for scope in &returned {
+            self.observe_rerun(scope);
+        }
+        self.publish_holds();
         let keys: BTreeSet<ServiceKey> = stale.keys().cloned().collect();
         for idx in self.stop_order(&keys) {
-            let shared = self.shared.clone();
-            let m = &mut self.services[idx];
-            let Stale { stop, restart, .. } = stale[&m.key].clone();
-            if matches!(m.state, State::Stopping(_)) {
-                // Its end is decided (`await_busy` held it as `Stopping`):
-                // its Session is ended here, in this order, before the
-                // Services it lists, and it is not started again.
-                if let Err(e) = end_session_of(m, &shared).await {
-                    outcome.failure.push(ServiceFailure {
-                        name: m.key.name.clone(),
-                        document: m.key.document.clone(),
-                        scope: m.scope.clone(),
-                        reason: e.to_string(),
-                    });
-                    m.state = State::Failed;
-                }
-                continue;
-            }
-            let policy = m.policy.unwrap_or(CompletedTasksPolicy::Rerun);
-            if m.scope_stopped {
-                // Stopped when its scope completed: it has no Session to
-                // end, and starts again only if its scope runs again.
-                m.scope_stopped = false;
-                // Should its scope run again (a Step of it returned as
-                // depending on a returned Step, or by another `RERUN`), it
-                // starts again once the Step it lists has completed again.
-                m.restart_after = Some(restart);
-                if policy == CompletedTasksPolicy::Keep {
-                    log_line(format!(
-                        "{} {} stopped when its scope completed: {}, but completedTasks: KEEP \
-                         keeps its scope's completed Tasks; it starts again in a new Service \
-                         Session when a Step of its scope runs again",
-                        m.key,
-                        scope_label(&m.scope),
-                        stop.stopping()
-                    ));
-                    continue;
-                }
-                log_line(format!(
-                    "{} {} stopped when its scope completed and starts again in a new Service \
-                     Session when its scope runs again: {} ({}; no relaunch attempt consumed)",
-                    m.key,
-                    scope_label(&m.scope),
-                    stop.stopping(),
-                    describe_dependent_restart_policy(m.policy)
-                ));
-                outcome.rerun = Some(merge_scopes(outcome.rerun.take(), &m.scope));
-                continue;
-            }
-            log_line(format!(
-                "{} {} is stopping: {} ({}; no relaunch attempt consumed)",
-                m.key,
-                scope_label(&m.scope),
-                stop.stopping(),
-                describe_dependent_restart_policy(m.policy)
-            ));
-            if policy == CompletedTasksPolicy::Rerun {
-                outcome.rerun = Some(merge_scopes(outcome.rerun.take(), &m.scope));
-            }
-            // It starts again in a new Service Session, with new ports.
-            outcome.new_session(&m.key);
-            m.decide_end();
-            // READY, or `Busy` when a gate's wait for it was interrupted
-            // (`await_busy`): its Session is ended, a background start or
-            // relaunch first awaited and cut short through its stop token,
-            // as `stop_managed` does, and the Service returns to idle, to be
-            // started again by `start_pending`. The stop consumes none of
-            // its relaunches, and does not give back those it used: a start
-            // failure of the restart is its own.
-            m.deferred_failure = false;
-            match end_session_of(m, &shared).await {
-                Ok(None) => {}
-                Ok(Some(reason)) => {
-                    // The background task had decided FAILED before the
-                    // stop: that verdict stands, and it is not restarted.
-                    outcome.failure.push(ServiceFailure {
-                        name: m.key.name.clone(),
-                        document: m.key.document.clone(),
-                        scope: m.scope.clone(),
-                        reason,
-                    });
-                    continue;
-                }
-                Err(e) => {
-                    outcome.failure.push(ServiceFailure {
-                        name: m.key.name.clone(),
-                        document: m.key.document.clone(),
-                        scope: m.scope.clone(),
-                        reason: e.to_string(),
-                    });
-                    m.state = State::Failed;
-                    continue;
-                }
-            }
-            m.stop = shared.config.cancel_token.child_token();
-            m.restart_after = Some(restart);
+            let cause = stale[&self.services[idx].key].clone();
+            self.stop_to_restart(idx, StaleCause::Service(cause), outcome)
+                .await;
         }
-        if stop_listers {
-            self.hold_for_returned_steps(&returned);
+    }
+
+    /// Stop the Service `idx`, which has a Session (READY, or `Busy` after an
+    /// interrupted `await_busy`), because of `cause`, to be started again in
+    /// a new Service Session. This consumes none of its relaunch attempts.
+    /// It is reported on `outcome` as beginning a new Service Session, and
+    /// returns to idle still active, so a gate starts it again once every
+    /// Service it depends on is READY, unless
+    /// [`hold_for_returned_steps`](Self::hold_for_returned_steps) holds it
+    /// because it lists a Step being returned. A `Stopping` one is ended and
+    /// not started again.
+    async fn stop_to_restart(&mut self, idx: usize, cause: StaleCause, outcome: &mut GateOutcome) {
+        let shared = self.shared.clone();
+        let m = &mut self.services[idx];
+        let failure = |m: &Managed, reason: String| ServiceFailure {
+            name: m.key.name.clone(),
+            document: m.key.document.clone(),
+            scope: m.scope.clone(),
+            reason,
+        };
+        if matches!(m.state, State::Stopping(_)) {
+            // Its end is decided (`await_busy` held it as `Stopping`):
+            // its Session is ended here, in the caller's order, before the
+            // Services it lists, and it is not started again.
+            if let Err(e) = end_session_of(m, &shared).await {
+                outcome.failure.push(failure(m, e.to_string()));
+                m.state = State::Failed;
+            }
+            return;
         }
-        returned
+        log_line(format!(
+            "{} {} is stopping: {} ({}; no relaunch attempt consumed)",
+            m.key,
+            scope_label(&m.scope),
+            cause.stopping(),
+            describe_dependent_restart_policy(m.policy)
+        ));
+        // It starts again in a new Service Session, with new ports.
+        outcome.new_session(&m.key);
+        m.decide_end();
+        // READY, or `Busy` when a gate's wait for it was interrupted
+        // (`await_busy`): its Session is ended, a background start or
+        // relaunch first awaited and cut short through its stop token,
+        // as `stop_managed` does, and the Service returns to idle, to be
+        // started again by `start_pending`. The stop consumes none of
+        // its relaunches, and does not give back those it used: a start
+        // failure of the restart is its own.
+        m.deferred_failure = false;
+        match end_session_of(m, &shared).await {
+            Ok(None) => {
+                m.stop = shared.config.cancel_token.child_token();
+                m.restart_after = Some(cause);
+            }
+            // The background task had decided FAILED before the
+            // stop: that verdict stands, and it is not restarted.
+            Ok(Some(reason)) => outcome.failure.push(failure(m, reason)),
+            Err(e) => {
+                outcome.failure.push(failure(m, e.to_string()));
+                m.state = State::Failed;
+            }
+        }
     }
 
     /// How Jobs Are Run "Service failure and restart" step 7, at the
-    /// requeue of `scope` (the union of the scopes of the `RERUN`
-    /// relaunches): a Service outside those scopes that lists a Step the
-    /// requeue returns ([`requeue_returns`](Self::requeue_returns)) waited on
-    /// that Step and consumed its results, so it is stopped and started
-    /// again as a step 8 dependent is, or, if it had already stopped
-    /// because its scope completed, its `completedTasks` applies to its
-    /// scope ([`restart_dependents`](Self::restart_dependents)). Called by
-    /// `run_workload` once the gate has settled the relaunches, before the
-    /// Steps run again. The outcome's `rerun` is the union of the scopes of
-    /// the handled Services whose `completedTasks` returns their completed
-    /// Tasks, and its `new_sessions` names every stopped Service. Returned
-    /// with it are the Steps the requeue returns: those of `scope`, of
-    /// those handled Services' scopes, and every Step that depends on one
-    /// of them ([`requeue_returns`](Self::requeue_returns) computes the same
-    /// set before the requeue).
-    pub(super) async fn stop_services_listing_returned_steps(
-        &mut self,
-        scope: &ServiceScope,
-    ) -> (GateOutcome, BTreeSet<String>) {
+    /// requeue: apply the pending plan and clear it. Each Service of the
+    /// plan consumed the results of a returned Step, through the Steps it
+    /// lists or a Service it depends on, and is handled as its state now
+    /// needs, in the order of constraint 4 among themselves:
+    ///
+    /// - one with a Session is stopped, to start again once the Step has
+    ///   completed again ([`stop_to_restart`](Self::stop_to_restart));
+    /// - one stopped because its scope completed has its `completedTasks`
+    ///   applied ([`apply_completed_tasks`](Self::apply_completed_tasks));
+    /// - an idle one, held or not yet started, has nothing to stop.
+    ///
+    /// Every active idle Service that lists a returned Step is then held
+    /// ([`hold_for_returned_steps`](Self::hold_for_returned_steps)). Called
+    /// by `run_workload` once the gate has settled the relaunches, before
+    /// the Steps run again. The outcome's `new_sessions` names every stopped
+    /// Service; the caller returns the plan's Steps to the queue.
+    pub(super) async fn apply_rerun_plan(&mut self) -> (GateOutcome, RerunPlan) {
         let mut outcome = GateOutcome::default();
-        let returned = self
-            .restart_dependents(&[], Some(scope), &mut outcome)
-            .await;
-        (outcome, returned)
+        let plan = self.rerun_plan.clone().unwrap_or_default();
+        for idx in self.stop_order(plan.consumers()) {
+            let m = &self.services[idx];
+            let cause = match self.rerun_graph.consumed_through(&plan, &m.key) {
+                Some(ConsumedThrough::Step(step)) => StaleCause::Step(step),
+                Some(ConsumedThrough::Service(key)) => StaleCause::Service(key),
+                None => continue,
+            };
+            if m.scope_stopped {
+                self.apply_completed_tasks(idx, cause);
+            } else if m.has_session() {
+                self.stop_to_restart(idx, cause, &mut outcome).await;
+            }
+        }
+        self.hold_for_returned_steps();
+        self.rerun_plan = None;
+        self.publish_holds();
+        (outcome, plan)
+    }
+
+    /// Apply the `completedTasks` of the Service `idx`, stopped because its
+    /// scope completed, at the requeue of a Step whose results it consumed
+    /// (`cause`). It has no Session to end. Under `RERUN`, or when it gave
+    /// none, the plan returns its scope's Steps, and it starts again when
+    /// they next run. Under `KEEP` they stand, and it starts again, once the
+    /// Step it lists has completed again, only if a Step of its scope runs
+    /// again for another reason (a Step that depends on a returned Step, or
+    /// one another `RERUN` returns).
+    fn apply_completed_tasks(&mut self, idx: usize, cause: StaleCause) {
+        let m = &mut self.services[idx];
+        m.scope_stopped = false;
+        if m.returns_scope() {
+            log_line(format!(
+                "{} {} stopped when its scope completed and starts again in a new Service \
+                 Session when its scope runs again: {} ({}; no relaunch attempt consumed)",
+                m.key,
+                scope_label(&m.scope),
+                cause.stopping(),
+                describe_dependent_restart_policy(m.policy)
+            ));
+        } else {
+            log_line(format!(
+                "{} {} stopped when its scope completed: {}, but completedTasks: KEEP \
+                 keeps its scope's completed Tasks; it starts again in a new Service \
+                 Session when a Step of its scope runs again",
+                m.key,
+                scope_label(&m.scope),
+                cause.stopping()
+            ));
+        }
+        m.restart_after = Some(cause);
     }
 
     /// Start every active idle Service, in waves of Services whose Service
     /// dependencies are all READY (constraint 2). Each wave starts
-    /// concurrently; the next begins when the wave has settled. `requeue`
-    /// is the gate's ([`gate`](Self::gate)): before each wave, every Service
-    /// that lists a Step it and `outcome.rerun` return, or depends on one
-    /// that does, is held instead
+    /// concurrently; the next begins when the wave has settled. Before each
+    /// wave, every Service that lists a Step the pending plan returns, or
+    /// depends on a held one, is held instead
     /// ([`hold_for_returned_steps`](Self::hold_for_returned_steps)).
     async fn start_pending(
         &mut self,
         outcome: &mut GateOutcome,
-        requeue: Option<&ServiceScope>,
         holders: &[TaskSessionHolder],
     ) -> Result<(), RunError> {
         // The run is stopping: start nothing (and do not log a restart for a
@@ -2944,8 +2821,7 @@ impl ServiceManager {
             {
                 return Ok(());
             }
-            let returned = self.steps_being_returned(requeue, outcome.rerun.as_ref());
-            self.hold_for_returned_steps(&returned);
+            self.hold_for_returned_steps();
             self.publish_ready();
             let ready: BTreeMap<ServiceKey, ServiceEndpoints> = self
                 .services
@@ -3052,7 +2928,7 @@ impl ServiceManager {
             if self.defer_stops_for_task_session(&replaced, holders, outcome) {
                 return Ok(());
             }
-            self.restart_dependents(&replaced, None, outcome).await;
+            self.restart_dependents(&replaced, outcome).await;
             if interrupted {
                 // The gate handles the failure first (`gate`'s loop).
                 return Ok(());
@@ -3169,6 +3045,10 @@ fn published_failure(m: &Managed) -> Option<InstanceFailure> {
     let State::Ready(inst) = &m.state else {
         return None;
     };
+    #[cfg(test)]
+    if inst.scripted.as_ref().is_some_and(|s| s.failed) && !m.stop.is_cancelled() {
+        return Some(InstanceFailure::Exit(driver_lost_exit()));
+    }
     let session = inst.session.as_ref().filter(|s| !s.end_is_decided())?;
     watched_failure(&session.health_watch()?, &session.exit_watch()?)
 }
@@ -3436,6 +3316,10 @@ fn decide_end_of(inst: &Instance) {
 /// error is logged and recorded in `shared` (`Shared::teardown_errors`),
 /// for the run to fail with.
 async fn end_instance(inst: &mut Instance, shared: &Shared) {
+    #[cfg(test)]
+    {
+        inst.scripted = None;
+    }
     let Some(mut session) = inst.session.take() else {
         return;
     };
@@ -3746,6 +3630,10 @@ async fn launch_until_ready(
     shared: &Arc<Shared>,
     stop: &CancellationToken,
 ) -> Result<Launch, FailureKind> {
+    #[cfg(test)]
+    if let Some(result) = rerun_agreement::scripted_launch(inst, shared) {
+        return result;
+    }
     inst.action_refused.store(false, Ordering::SeqCst);
     if inst.session.is_none() {
         let endpoints = shared
@@ -3985,7 +3873,7 @@ mod tests {
             .unwrap()
     }
 
-    fn ended(manager: &ServiceManager) -> Vec<String> {
+    pub(super) fn ended(manager: &ServiceManager) -> Vec<String> {
         manager.shared.ended.lock().unwrap().clone()
     }
 
@@ -4035,7 +3923,7 @@ mod tests {
             }
             cancel.cancel();
         });
-        manager.gate(None, &[]).await.unwrap();
+        manager.gate(&[]).await.unwrap();
         assert_eq!(ended(&manager), ["S", "T"]);
         assert!(matches!(manager.services[s].state, State::Idle));
         assert!(!manager.services[s].active);
@@ -4044,13 +3932,13 @@ mod tests {
         assert!(matches!(manager.services[m].state, State::Ready(_)));
     }
 
-    /// A `Stopping` Service whose `completedTasks` reads as `RERUN` adds no
-    /// returned Step to `restart_dependents`'s plan: its end is decided, so
+    /// A `Stopping` Service whose `completedTasks` reads as `RERUN` adds
+    /// nothing to the plan in `restart_dependents`: its end is decided, so
     /// it runs its scope no more. X (cut short, `Stopping`) lists M, which
     /// begins a new Service Session; L (READY) lists Step A, the scope of X.
     /// The gate ends X, before M, and leaves L to `stop_all`.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_stopping_service_returns_no_steps_to_the_restart_plan() {
+    async fn a_stopping_service_adds_nothing_to_the_rerun_plan() {
         let mut l = listing("L", &[]);
         l["dependencies"] = serde_json::json!([{"dependsOn": "A"}]);
         let template = serde_json::json!({
@@ -4080,10 +3968,7 @@ mod tests {
         assert_eq!(manager.services[x].policy, None, "reads as RERUN");
         // The run's Steps, so a requeue of X's scope would return A, and B,
         // which lists A.
-        manager.run_steps = vec![
-            ("A".to_string(), Vec::new()),
-            ("B".to_string(), vec!["A".to_string()]),
-        ];
+        manager.set_rerun_graph(vec![step_node("A", &[]), step_node("B", &["A"])]);
         for svc in &mut manager.services {
             svc.active = true;
         }
@@ -4108,10 +3993,10 @@ mod tests {
             }
             cancel.cancel();
         });
-        let outcome = manager.gate(None, &[]).await.unwrap();
+        manager.gate(&[]).await.unwrap();
         assert_eq!(ended(&manager), ["X"]);
         assert!(matches!(manager.services[l].state, State::Ready(_)));
-        assert!(outcome.rerun.is_none());
+        assert!(!manager.rerun_is_pending());
     }
 
     /// How Jobs Are Run "Service failure and restart" step 8 with lifecycle
@@ -4139,14 +4024,13 @@ mod tests {
             svc.state = State::Ready(Box::new(inst));
         }
         let mut outcome = GateOutcome::default();
-        manager.restart_dependents(&keys, None, &mut outcome).await;
+        manager.restart_dependents(&keys, &mut outcome).await;
         assert_eq!(ended(&manager), ["L", "X"]);
     }
 
     /// A Service that lists one that did not begin a new Service Session is
     /// not stale for that, whatever the Session numbers say: with nothing
-    /// replaced and no Step returned (as `requeue_returns` calls it), no
-    /// Service is handled, though L's instance records no Session of M.
+    /// replaced, no Service is, though L's instance records no Session of M.
     #[tokio::test]
     async fn a_lister_of_a_service_not_replaced_is_not_stale() {
         let mut manager = manager_for(job_of(vec![listing("M", &[]), listing("L", &["M"])], "L"));
@@ -4155,24 +4039,23 @@ mod tests {
             let inst = svc.new_instance(false);
             svc.state = State::Ready(Box::new(inst));
         }
-        let (stale, returned) = manager.requeue_plan(&[], BTreeSet::new(), true);
+        let stale = manager.stale_dependents(&[]);
         assert!(stale.is_empty(), "{:?}", stale.keys().collect::<Vec<_>>());
-        assert!(returned.is_empty(), "{returned:?}");
     }
 
-    /// `requeue_plan` over every kind of candidate crossed with every cause
-    /// (lifecycle constraint 4 and How Jobs Are Run "Service failure and
-    /// restart" steps 7 and 8). M began a new Service Session; X lists M,
+    /// `restart_dependents` over every kind of candidate crossed with every
+    /// cause (lifecycle constraint 4 and How Jobs Are Run "Service failure
+    /// and restart" step 8). M began a new Service Session; X lists M,
     /// so X is stale; candidate C lists M ("replaced dep"), X ("stale
-    /// dep") or Step A, which is returned ("returned Step"). C is READY,
+    /// dep") or Z, which did not begin one. C is READY,
     /// `Busy`, `Stopping`, READY and itself in `replaced` holding an older
     /// or the current Session of M (`dependency_sessions`), or stopped when
-    /// its scope completed (`scope_stopped`, at a requeue). A stale C whose
-    /// `completedTasks` reads as `RERUN` returns its scope, Step B, unless
-    /// it is `Stopping` (path 5, `requeue_returns`); B is checked where C
+    /// its scope completed (`scope_stopped`), which holds no endpoint. A
+    /// stale C whose `completedTasks` reads as `RERUN` returns its scope,
+    /// Step B, unless it is `Stopping`; B is checked where C
     /// does not list X, since X's scope then holds B too.
     #[tokio::test]
-    async fn requeue_plan_handles_every_candidate_kind_and_cause() {
+    async fn restart_dependents_handles_every_candidate_kind_and_cause() {
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Kind {
             Ready,
@@ -4188,25 +4071,22 @@ mod tests {
         }
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Cause {
-            ReplacedDep,
-            StaleDep,
-            ReturnedStep,
+            ReplacedService,
+            StaleDependent,
             /// C lists Z, which did not begin a new Session, and holds no
             /// Session number of it: not a cause.
-            UnreplacedDep,
+            Unrelated,
         }
         use Cause::*;
         use Kind::*;
         for kind in [Ready, Busy, Stopping, Replaced, ReplacedAfter, ScopeStopped] {
-            for cause in [ReplacedDep, StaleDep, ReturnedStep, UnreplacedDep] {
-                let mut c = listing("C", &[]);
-                c["dependencies"] = match cause {
-                    ReplacedDep => serde_json::json!([{"service": "M"}]),
-                    StaleDep => serde_json::json!([{"service": "X"}]),
-                    ReturnedStep => serde_json::json!([{"dependsOn": "A"}]),
-                    UnreplacedDep => serde_json::json!([{"service": "Z"}]),
+            for cause in [ReplacedService, StaleDependent, Unrelated] {
+                let c = match cause {
+                    ReplacedService => listing("C", &["M"]),
+                    StaleDependent => listing("C", &["X"]),
+                    Unrelated => listing("C", &["Z"]),
                 };
-                let template = serde_json::json!({
+                let mut manager = manager_for(serde_json::json!({
                     "specificationVersion": "jobtemplate-2023-09",
                     "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
                     "name": "J",
@@ -4223,10 +4103,8 @@ mod tests {
                             "script": {"actions": {"onRun": {"command": "run"}}}
                         }
                     ]
-                });
-                let mut manager = manager_for(template);
-                manager.run_steps =
-                    vec![("A".to_string(), Vec::new()), ("B".to_string(), Vec::new())];
+                }));
+                manager.set_rerun_graph(vec![step_node("A", &[]), step_node("B", &[])]);
                 let ci = index_of(&manager, "C");
                 for svc in &mut manager.services {
                     svc.active = true;
@@ -4234,7 +4112,6 @@ mod tests {
                     svc.state = State::Ready(Box::new(inst));
                 }
                 let mi = index_of(&manager, "M");
-                let mut pending = None;
                 match kind {
                     Ready | Replaced => {}
                     ReplacedAfter => {
@@ -4246,15 +4123,7 @@ mod tests {
                             inst.dependency_sessions = [(m_key, 7)].into();
                         }
                     }
-                    Busy => {
-                        let inst = manager.services[ci].new_instance(false);
-                        let handle = tokio::spawn(async move {
-                            std::future::pending::<()>().await;
-                            (inst, Outcome::Stopped)
-                        });
-                        pending = Some(handle.abort_handle());
-                        manager.services[ci].state = State::Busy(handle);
-                    }
+                    Busy => make_busy(&mut manager, ci),
                     Stopping => {
                         let inst = manager.services[ci].new_instance(false);
                         manager.services[ci].state = State::Stopping(Box::new(inst));
@@ -4271,37 +4140,223 @@ mod tests {
                 if matches!(kind, Replaced | ReplacedAfter) {
                     replaced.push(key("C"));
                 }
-                let seed: BTreeSet<String> = match cause {
-                    ReturnedStep => ["A".to_string()].into(),
-                    _ => BTreeSet::new(),
-                };
-                let (stale, returned) = manager.requeue_plan(&replaced, seed, kind == ScopeStopped);
-                // A stopped one holds no endpoint, so only a returned Step
-                // makes it stale; one that holds M's current Session is not
-                // stale for listing M.
+                let mut outcome = GateOutcome::default();
+                manager.restart_dependents(&replaced, &mut outcome).await;
+                // A stopped one holds no endpoint; one that holds M's
+                // current Session is not stale for listing M.
                 let expect_stale = !matches!(
                     (kind, cause),
-                    (_, UnreplacedDep)
-                        | (ScopeStopped, ReplacedDep | StaleDep)
-                        | (ReplacedAfter, ReplacedDep)
+                    (_, Unrelated) | (ScopeStopped, _) | (ReplacedAfter, ReplacedService)
                 );
                 let case = format!("{kind:?} x {cause:?}");
-                assert!(stale.contains_key(&key("X")), "{case}");
-                assert_eq!(stale.contains_key(&key("C")), expect_stale, "{case}");
+                let ended = ended(&manager);
+                assert!(ended.contains(&"X".to_string()), "{case}");
+                assert_eq!(ended.contains(&"C".to_string()), expect_stale, "{case}");
+                if expect_stale && cause == StaleDependent {
+                    assert_eq!(ended, ["C", "X"], "{case}");
+                }
+                assert!(manager.rerun_returns("A"), "{case}");
                 // B is in C's scope only, unless C lists X, whose scope
                 // then holds B as well.
-                if cause != StaleDep {
+                if cause != StaleDependent {
                     assert_eq!(
-                        returned.contains("B"),
+                        manager.rerun_returns("B"),
                         expect_stale && kind != Stopping,
-                        "{case}: {returned:?}"
+                        "{case}"
                     );
                 }
-                if let Some(handle) = pending {
-                    handle.abort();
+                // The plan is published for the background relaunches.
+                assert_eq!(
+                    manager.shared.holds.lock().unwrap().returned,
+                    manager.steps_being_returned(),
+                    "{case}"
+                );
+                assert_eq!(
+                    manager.services[ci].scope_stopped,
+                    kind == ScopeStopped,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// Invariant P (specs/cli/run.md): the requeue returns the same Steps
+    /// whatever the state of the Services that consumed them, and the state
+    /// decides only what is done to each. A is relaunched under `RERUN` and
+    /// its scope is Step S. K (`KEEP`) lists S, and C, which depends on K,
+    /// has Step T as its scope, under every `completedTasks`; both are in
+    /// every state a requeue can find.
+    #[tokio::test]
+    async fn the_requeue_returns_the_same_steps_whatever_the_services_states() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kind {
+            Ready,
+            Busy,
+            Stopping,
+            ScopeStopped,
+            /// Its relaunch was held (`Outcome::Held`).
+            Held,
+            /// Between a relaunch that exited before READY and its next
+            /// start (`Outcome::Regate`).
+            Regated,
+            NotStarted,
+        }
+        use Kind::*;
+        let kinds = [
+            Ready,
+            Busy,
+            Stopping,
+            ScopeStopped,
+            Held,
+            Regated,
+            NotStarted,
+        ];
+        for policy in [Some("KEEP"), Some("RERUN"), None] {
+            for k_kind in kinds {
+                for c_kind in kinds {
+                    let mut a = listing("A", &[]);
+                    a["restartPolicy"] =
+                        serde_json::json!({"maxRestarts": 1, "completedTasks": "RERUN"});
+                    let mut k = listing("K", &[]);
+                    k["dependencies"] = serde_json::json!([{"dependsOn": "S"}]);
+                    k["restartPolicy"] =
+                        serde_json::json!({"maxRestarts": 1, "completedTasks": "KEEP"});
+                    let mut c = listing("C", &["K"]);
+                    if let Some(policy) = policy {
+                        c["restartPolicy"] =
+                            serde_json::json!({"maxRestarts": 1, "completedTasks": policy});
+                    }
+                    let mut manager = manager_for(serde_json::json!({
+                        "specificationVersion": "jobtemplate-2023-09",
+                        "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+                        "name": "J",
+                        "services": [c, k, a],
+                        "steps": [
+                            {
+                                "name": "S",
+                                "dependencies": [{"service": "A"}],
+                                "script": {"actions": {"onRun": {"command": "run"}}}
+                            },
+                            {
+                                "name": "T",
+                                "dependencies": [{"service": "C"}],
+                                "script": {"actions": {"onRun": {"command": "run"}}}
+                            }
+                        ]
+                    }));
+                    manager.set_rerun_graph(vec![step_node("S", &[]), step_node("T", &[])]);
+                    let (ki, ci) = (index_of(&manager, "K"), index_of(&manager, "C"));
+                    for (idx, kind) in [(ki, k_kind), (ci, c_kind)] {
+                        let m = &mut manager.services[idx];
+                        m.active = matches!(kind, Ready | Busy | Regated);
+                        match kind {
+                            Ready => m.state = State::Ready(Box::new(m.new_instance(false))),
+                            Busy => make_busy(&mut manager, idx),
+                            Stopping => m.state = State::Stopping(Box::new(m.new_instance(false))),
+                            ScopeStopped => m.scope_stopped = true,
+                            Held => m.held_for = Some("S".into()),
+                            Regated => m.pending_new_session = true,
+                            NotStarted => {}
+                        }
+                    }
+                    manager.observe_rerun(&ServiceScope::steps(["S"]));
+                    let (outcome, plan) = manager.apply_rerun_plan().await;
+                    let case = format!("K {k_kind:?}, C {c_kind:?} under {policy:?}");
+                    let expected: BTreeSet<String> = match policy {
+                        Some("KEEP") => ["S".to_string()].into(),
+                        _ => ["S".to_string(), "T".to_string()].into(),
+                    };
+                    assert_eq!(*plan.returned(), expected, "{case}");
+                    assert!(!manager.rerun_is_pending(), "{case}");
+                    let holds = manager.shared.holds.lock().unwrap();
+                    assert!(holds.returned.is_empty(), "{case}");
+                    drop(holds);
+                    // C, which depends on K, is ended first.
+                    let with_session = |kind| matches!(kind, Ready | Busy | Stopping);
+                    let restarts = |kind| matches!(kind, Ready | Busy);
+                    let names = |pred: &dyn Fn(Kind) -> bool| -> Vec<&str> {
+                        [("C", c_kind), ("K", k_kind)]
+                            .into_iter()
+                            .filter(|(_, kind)| pred(*kind))
+                            .map(|(n, _)| n)
+                            .collect()
+                    };
+                    assert_eq!(ended(&manager), names(&with_session), "{case}");
+                    let new_sessions: Vec<&str> = outcome
+                        .new_sessions
+                        .iter()
+                        .map(|k| k.name.as_str())
+                        .collect();
+                    assert_eq!(new_sessions, names(&restarts), "{case}");
+                    let k_held = matches!(k_kind, Ready | Busy | Regated | Held);
+                    for (idx, kind) in [(ki, k_kind), (ci, c_kind)] {
+                        let m = &manager.services[idx];
+                        assert!(matches!(m.state, State::Idle), "{case}");
+                        assert!(!m.scope_stopped, "{case}");
+                        // An active Service waits for S: K lists it, and C
+                        // depends on a K that waits.
+                        let held = matches!(kind, Ready | Busy | Regated) && (idx == ki || k_held);
+                        assert_eq!(
+                            m.held_for.as_deref() == Some("S"),
+                            held || kind == Held,
+                            "{case}"
+                        );
+                        let step = StaleCause::Step("S".into());
+                        let expected = match (idx == ki, kind) {
+                            (true, Ready | Busy | ScopeStopped) => Some(step),
+                            (false, Ready | Busy | ScopeStopped) => {
+                                Some(StaleCause::Service(manager.services[ki].key.clone()))
+                            }
+                            _ => None,
+                        };
+                        assert_eq!(m.restart_after, expected, "{case}");
+                    }
                 }
             }
         }
+    }
+
+    /// A `RERUN` failure left to the next gate (`defer_failure`) is in the
+    /// plan, and published, from the moment it is observed; a `KEEP` one
+    /// returns nothing.
+    #[tokio::test]
+    async fn a_deferred_failure_is_in_the_plan_at_once() {
+        for (policy, returns) in [("RERUN", true), ("KEEP", false)] {
+            let mut x = listing("X", &[]);
+            x["restartPolicy"] = serde_json::json!({"maxRestarts": 1, "completedTasks": policy});
+            let mut manager = manager_for(job_of(vec![x], "X"));
+            manager.set_rerun_graph(vec![step_node("A", &[])]);
+            manager.defer_failure(&Detected {
+                idx: 0,
+                failure: InstanceFailure::Exit(driver_lost_exit()),
+            });
+            assert!(manager.services[0].deferred_failure);
+            assert_eq!(manager.rerun_is_pending(), returns, "{policy}");
+            assert_eq!(manager.rerun_returns("A"), returns, "{policy}");
+            assert_eq!(
+                manager.shared.holds.lock().unwrap().returned.contains("A"),
+                returns,
+                "{policy}"
+            );
+        }
+    }
+
+    fn step_node(name: &str, listed: &[&str]) -> StepNode {
+        StepNode {
+            name: name.to_string(),
+            listed_steps: listed.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// Hold the Service `idx` as `Busy` with a start that ends only when it
+    /// is stopped.
+    fn make_busy(manager: &mut ServiceManager, idx: usize) {
+        let inst = manager.services[idx].new_instance(false);
+        let stop = manager.services[idx].stop.clone();
+        manager.services[idx].state = State::Busy(manager.shared.spawn_background(async move {
+            stop.cancelled().await;
+            (inst, Outcome::Stopped)
+        }));
     }
 
     /// A `Stopping` Service is in `stop_completed_scopes`'s set when its
@@ -4363,7 +4418,14 @@ mod tests {
             &jt.default_validation_context(),
         )
         .unwrap();
-        let mut manager = ServiceManager::new(ServiceRunConfig {
+        let mut manager = empty_manager();
+        manager.register(&job, &[], &[]);
+        manager
+    }
+
+    /// A manager with nothing registered.
+    pub(super) fn empty_manager() -> ServiceManager {
+        ServiceManager::new(ServiceRunConfig {
             job_parameter_values: JobParameterValues::new(),
             path_mapping_rules: None,
             retain_working_dir: false,
@@ -4373,9 +4435,7 @@ mod tests {
             cancel_token: CancellationToken::new(),
             teardown_cancel_token: CancellationToken::new(),
             limits: Default::default(),
-        });
-        manager.register(&job, &[], &[]);
-        manager
+        })
     }
 
     /// The start gate and the action check share one dependency set

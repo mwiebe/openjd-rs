@@ -4,12 +4,12 @@
 # launch of each exits once '<Dir>/go' exists, which the onExit of T's Step
 # Environment creates after T's Task; that onExit then waits until both
 # Services' ports refuse connections (A writes its address to '<Dir>/a_port')
-# and for 1 s more, so the readiness gate before T2 observes both instance
-# failures in one poll (How Jobs Are Run "Service failure and restart" step
-# 1). A's RERUN returns S1, so B's relaunch is not begun until S1 has
-# completed again (lifecycle constraint 2), although B's failure comes first
-# in the poll; T2 waits for the requeue, and B starts again, in a new Service
-# Session, once S1 has run again. Each launch of B, and T2, prints how many
+# and for 1 s more, so the readiness gate after T, before the requeue,
+# handles both instance failures in one poll (How Jobs Are Run "Service
+# failure and restart" step 1). A's RERUN returns S1, so B's relaunch is not
+# begun until S1 has completed again (lifecycle constraint 2), although B's
+# failure comes first in the poll; B starts again, in a new Service Session,
+# once S1 has run again, and T2 runs then. Each launch of B, and T2, prints how many
 # times S1 has run. Each wait gives up after 60 s, so a run that never gets
 # there ends rather than hangs.
 specificationVersion: jobtemplate-2023-09
