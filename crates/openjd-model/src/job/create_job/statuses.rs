@@ -232,6 +232,41 @@ pub(super) fn created_job<'a>(
     let used_external: Vec<bool> = (0..n_external)
         .map(|x| used[service_state(n_steps, &states, x)])
         .collect();
+    // A used attached Service's own `hostRequirements`, which are resolved
+    // only now (`OwnHostRequirements::WhenUsed`, Template Schemas §1.2.2),
+    // in attachment order; a failure aborts alone, naming its document, as
+    // when they were resolved at instantiation.
+    for (x, used) in used_external.iter().enumerate() {
+        if !*used {
+            continue;
+        }
+        let t = service_state(n_steps, &states, x);
+        let super::env_params::Requester::Service {
+            template: svc,
+            k,
+            attachment: Some(doc),
+        } = states[t].requester
+        else {
+            unreachable!("an attached Service's state names its attachment");
+        };
+        let att = &sub.attached[doc];
+        let att_ctx = super::attachment_context(att, sub.ctx);
+        let (requirements, discarded) = super::instantiate::resolve_service_host_requirements(
+            svc,
+            &states[t].symtab,
+            &att_ctx,
+            super::EvalBudgets::from_ctx(&att_ctx),
+            &crate::error::path_index(&path_field(&[], "services"), k),
+            ("Submission", &[]),
+        )
+        .map_err(|e| {
+            services::in_document(e, &super::environment_templates::attached_path(doc, att))
+        })?;
+        if let Some(service) = job.services.as_mut().map(|s| &mut s[x]) {
+            service.host_requirements = requirements;
+        }
+        states[t].discarded_host_requirements = discarded;
+    }
     for (buffer, used) in buffers.into_iter().zip(&used_external) {
         if *used {
             staged.absorb(buffer);

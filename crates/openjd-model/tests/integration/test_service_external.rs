@@ -3295,6 +3295,128 @@ fn an_attached_service_bound_to_a_required_service_is_used_only_when_its_scope_i
     assert_eq!(create_ets(&job, &[&x, &svc]).unwrap_err(), bogus);
 }
 
+/// An Environment Template whose Service `S` has the own
+/// `hostRequirements` attribute `custom:attr.flavor` with `anyOf: <any_of>`,
+/// and the Job Parameter `Hosts` (`STRING`, default empty).
+fn s_with_flavor(any_of: &str) -> String {
+    format!(
+        "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+parameterDefinitions:
+  - {{name: Hosts, type: STRING, default: ''}}
+services:
+  - name: S
+    hostRequirements:
+      attributes: [{{name: custom:attr.flavor, anyOf: \"{any_of}\"}}]
+    ports: [{{name: main}}]
+    script: {{actions: {{onRun: {{command: run}}}}}}
+"
+    )
+}
+
+/// `anyOf` values that read the Job Parameter `Hosts`, empty by default, so
+/// they are known only at job creation.
+const FLAVOR_FROM_HOSTS: &str = "{{ [h for h in [Param.Hosts] if h != ''] }}";
+
+/// `anyOf` values that read only `Job.EnvNames`, which holds no `nope`, so
+/// they resolve to no values. `check_environment_templates` resolves them
+/// as job creation does; template validation, not knowing `Job.EnvNames`,
+/// does not.
+const FLAVOR_NONE: &str = "{{ [h for h in Job.EnvNames if h == 'nope'] }}";
+
+/// The error for [`s_with_flavor`]'s `anyOf` resolving to no values.
+const NO_FLAVOR: &str = "Validation error: EnvironmentTemplate[0] -> services[0] -> \
+     hostRequirements -> attributes[0] -> anyOf: attribute 'custom:attr.flavor' of Service 'S' \
+     has no anyOf values after resolution. An empty list is not allowed (Template Schemas \
+     §3.3.2); an expression that resolves to null omits the field instead";
+
+/// Template Schemas §1.2.2: no `hostRequirements` are resolved for an
+/// attached Service whose scope is empty, its own included. So an
+/// Environment Template whose Service `S` has an `anyOf` that resolves to
+/// no values is accepted with a Job that does not list `S`, which then has
+/// no host requirements, and rejected with one that does. For `anyOf`
+/// values that `check_environment_templates` can resolve, it agrees with
+/// job creation in both cases; for values known only at job creation, it
+/// accepts both.
+#[test]
+fn an_unused_attached_services_own_host_requirements_are_not_resolved() {
+    for any_of in [FLAVOR_FROM_HOSTS, FLAVOR_NONE] {
+        let svc = s_with_flavor(any_of);
+        assert_eq!(agree_ets(&not_requiring(), &[&svc]), None, "{any_of}");
+        let created = create_ets(&not_requiring(), &[&svc]).unwrap();
+        let s = &created.services.as_ref().unwrap()[0];
+        assert_eq!(s.scope, ServiceScope::steps::<[&str; 0], &str>([]));
+        assert_eq!(s.host_requirements, None, "{any_of}");
+        assert!(s.discarded_host_requirements.is_empty(), "{any_of}");
+    }
+    assert_eq!(
+        agree_ets(&requiring("S"), &[&s_with_flavor(FLAVOR_NONE)]).as_deref(),
+        Some(NO_FLAVOR)
+    );
+    let svc = s_with_flavor(FLAVOR_FROM_HOSTS);
+    assert_eq!(check_ets(&requiring("S"), &[&svc]), Ok(()));
+    assert_eq!(create_ets(&requiring("S"), &[&svc]).unwrap_err(), NO_FLAVOR);
+}
+
+/// The same Service bound to the required external Service of a Job whose
+/// only Environment listing it is requested with `enableIf: Param.UseE`:
+/// with `UseE` false the scope is empty and both accept the submission;
+/// with `UseE` true the scope is known not to be empty only at job
+/// creation, which reports the error, while `check_environment_templates`,
+/// not knowing `UseE`, accepts it, whether or not it can resolve the
+/// `anyOf` values.
+#[test]
+fn an_attached_services_own_host_requirements_are_resolved_once_its_scope_is_known() {
+    for any_of in [FLAVOR_FROM_HOSTS, FLAVOR_NONE] {
+        let svc = s_with_flavor(any_of);
+        let unused = requiring_through_on_request("\"Param.UseE\"", false);
+        assert_eq!(agree_ets(&unused, &[&svc]), None, "{any_of}");
+        let used = requiring_through_on_request("\"Param.UseE\"", true);
+        assert_eq!(check_ets(&used, &[&svc]), Ok(()), "{any_of}");
+        assert_eq!(
+            create_ets(&used, &[&svc]).unwrap_err(),
+            NO_FLAVOR,
+            "{any_of}"
+        );
+    }
+}
+
+/// A used attached Service's own `hostRequirements`, resolved once its
+/// scope is known, are its host requirements in the Job, and those that
+/// resolved to nothing are recorded as discarded (§3.3).
+#[test]
+fn a_used_attached_services_own_host_requirements_are_resolved() {
+    let svc = "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+services:
+  - name: S
+    hostRequirements:
+      attributes:
+        - {name: custom:attr.flavor, anyOf: [a]}
+        - {name: custom:attr.gone, anyOf: \"{{ None }}\"}
+    ports: [{name: main}]
+    script: {actions: {onRun: {command: run}}}
+";
+    let created = create_ets(&requiring("S"), &[svc]).unwrap();
+    let s = &created.services.as_ref().unwrap()[0];
+    let attributes = &s.host_requirements.as_ref().unwrap().attributes;
+    assert_eq!(
+        attributes
+            .iter()
+            .flatten()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["custom:attr.flavor"]
+    );
+    assert_eq!(
+        s.discarded_host_requirements
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        ["custom:attr.gone"]
+    );
+}
+
 // Template Schemas §1.2.2: an attached Service whose scope is empty takes no
 // part in §7.4.1 steps 5 to 8 and has no Sessions, so no edge from its
 // Sessions is part of §3.2 constraint 12's graph. Its scope is decided from

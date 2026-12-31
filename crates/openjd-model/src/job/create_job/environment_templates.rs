@@ -959,6 +959,9 @@ fn known_steps(
     let mut aborted: Option<ModelError> = None;
     let mut own_service_aborted: Option<ModelError> = None;
     let mut attached_aborted: Option<ModelError> = None;
+    // Each attached Service's own `hostRequirements` failure, with its
+    // index into `states`, in attachment order.
+    let mut attached_aborts: Vec<(usize, ModelError)> = Vec::new();
     let n_steps = job_template.steps.len();
     let mut let_failed = Vec::with_capacity(n_steps);
     let mut own_requirements = Vec::with_capacity(n_steps);
@@ -1088,8 +1091,12 @@ fn known_steps(
                 match known_service_requirements(&sub, &state, &att_ctx) {
                     Ok(requirements) => own_requirements.push(requirements),
                     Err(e) => {
+                        // Job creation resolves them only once the Service
+                        // is used, so the abort counts only where it is
+                        // known to be (below).
                         let doc_path = attached_path(doc, att);
-                        attached_aborted.get_or_insert(super::services::in_document(e, &doc_path));
+                        attached_aborts
+                            .push((states.len(), super::services::in_document(e, &doc_path)));
                         own_requirements.push(None);
                     }
                 }
@@ -1119,6 +1126,13 @@ fn known_steps(
                     staged.absorb(buffer);
                 }
             }
+            // Job creation resolves an attached Service's own
+            // `hostRequirements` only once it is used (Template Schemas
+            // §1.2.2), so the first failure of one known to be used is its
+            // abort.
+            attached_aborted = attached_aborts
+                .into_iter()
+                .find_map(|(t, e)| used[t].then_some(e));
         }
         // Whether it is certain that no entity evaluates Environment c's
         // own `enableIf` at job creation: each that is not stopped (whose

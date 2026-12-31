@@ -472,8 +472,8 @@ document's `services` indexed once for the submission (`Submission::listed`, a `
 for each document's list). Each gets the scope
 `AllSteps` until job creation computes its final scope over the combined Job
 ([Services (SERVICE)](#services-service)). Per Service (`instantiate_service(svc, base, icx,
-path, in_scope, scope, check_errors)`, path `services[k]`, its checks re-rooted under the Job
-Template's path), in pass 8's order:
+path, in_scope, scope, own_host_requirements, check_errors)`, path `services[k]`, its checks
+re-rooted under the Job Template's path), in pass 8's order:
 
 1. **`<Service>.let`** — evaluated with pass 8's
    `check_carried_forward_let_bindings` into a clone of the scope's symbol
@@ -495,7 +495,10 @@ Template's path), in pass 8's order:
    amounts[0] -> min: hostRequirements amount min: Division by zero`, with an attachment's
    Service's document before it (`in_document`). §7.4.1 step 8 later combines them
    with those of every Environment its Sessions enter
-   ([Step 8](#step-8-combined-host-requirements)).
+   ([Step 8](#step-8-combined-host-requirements)). An attached Service is instantiated with
+   `OwnHostRequirements::WhenUsed`, so this step is skipped for it, and `created_job` resolves them
+   with the same function (`resolve_service_host_requirements`) only once its scope is known not
+   to be empty (Template Schemas §1.2.2; [Error order](#error-order) item 10).
 3. **Numeric `@fmtstring` fields** (§9.5.1) — `resolve_service_numbers` resolves, in the order
    pass 8 checks them, each port's `port`, the four `healthCheck` numeric fields
    (`readinessIntervalSeconds`, `readinessTimeoutSeconds`, `healthIntervalSeconds`,
@@ -1383,10 +1386,15 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
    and an association whose lengths differ are `DecodeValidation` errors, "Associative
    combination: all members must have the same number of values, got 3 and 2".
 10. With `SERVICE`, once the `externalServices` are matched (a failure to match is reported
-   alone, §1.2.2 item 2, and nothing after it is reached), for each attached Service in
-   attachment order, resolving its own `hostRequirements`, as in item 7, with its document's name
-   before the message: "Format string error: EnvironmentTemplate[1]: services[0] ->
-   hostRequirements -> ...".
+   alone, §1.2.2 item 2, and nothing after it is reached) and the Services' scopes are known, for
+   each used attached Service in attachment order, resolving its own `hostRequirements`, as in
+   item 7, with its document's name before the message: "Format string error:
+   EnvironmentTemplate[1]: services[0] -> hostRequirements -> ...". An attached Service whose
+   scope is empty takes no part in §7.4.1 steps 5 to 8 (Template Schemas §1.2.2), so its own
+   `hostRequirements` are not resolved: it has none in the Job, and nothing discarded. Job
+   creation computes no scopes when a Step or Service is stopped or could not be instantiated, or
+   when the graph has a cycle, so then no attached Service is used, and the errors found are
+   reported instead.
 11. A caller limit (task count, script and Environment sizes), checked only when no other error
    was found, so any other error is reported in its place: a `ModelValidation` for `Template`,
    with no path, "Total task count (3) exceeds caller limit of 2.".
@@ -1783,8 +1791,9 @@ against the operation or memory budget, which job creation, with the value concr
 With `SERVICE` it first matches the `externalServices` (reported alone on failure, as at job
 creation). Of its aborts and that failure it returns the one job creation reaches first: a Job
 Template Service's own `hostRequirements`, then a Step's own `hostRequirements` or
-`parameterSpace`, then the failure to match, then an attached Service's own `hostRequirements`
-([Error order](#error-order), items 7, 8, 9 and 10, with the match between 9 and 10). Each Job Template Service takes the same steps as a Step, after the Steps, with
+`parameterSpace`, then the failure to match, then the own `hostRequirements` of an attached
+Service it knows to be used, as for its buffered errors ([Error order](#error-order), items 7, 8,
+9 and 10, with the match between 9 and 10). Each Job Template Service takes the same steps as a Step, after the Steps, with
 its known `enableIf`s (`KnownEnableIfs::service_entry`); each attached Service takes them too,
 steps 2–7 for each (`decide_attached_service`; job creation takes steps 5–7 only for a used one), with the `enableIf`s its document's validation
 knows (`KnownInputs::attached_services`): its steps 2–4 errors are reported, and those of steps
@@ -1829,7 +1838,8 @@ creation; otherwise the single-layer
 rule, over the Environments each entity certainly enters, and §4.3 WRAP_ACTIONS constraint 6 are
 checked for the Steps and the used Services (a Job Template Service as a Step, since template
 validation does not count a grouped Job Environment as certainly entered), and step 8 for each Step
-and used Service, in the Job's order. An attached Service's own requirements resolve there under its
+and used Service, in the Job's order. An attached Service's own requirements resolve there, and their
+failure is its abort only when it is known to be used, under its
 document's context (`attachment_context`, the one job creation instantiates it under), whether or
 not that document defines an Environment, where every item reads only what is known, as a Step's
 own requirements are. The re-run of pass 8 checks the Job Template's Services' fields with the

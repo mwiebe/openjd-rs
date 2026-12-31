@@ -589,7 +589,9 @@ impl<'e, 'a> AttachedServices<'e, 'a> {
     /// Every check failure is filed with the template-validation-style
     /// errors, after every other, under the attachment's own position
     /// (`1 + doc`), at paths that start with the document's; a resolution
-    /// failure aborts alone, naming its document ([`in_document`]).
+    /// failure aborts alone, naming its document ([`in_document`]). A
+    /// Service's own `hostRequirements` are not resolved here, but only once
+    /// it is known to be used ([`instantiate::OwnHostRequirements::WhenUsed`]).
     pub(crate) fn new(
         sub: &'a super::Submission<'a>,
         envs: &'e super::env_params::Environments<'a>,
@@ -626,6 +628,8 @@ impl<'e, 'a> AttachedServices<'e, 'a> {
                     &path_index(&path_field(&[], "services"), k),
                     sub.listed.attached_services[doc].listed(svc.dependencies.as_deref()),
                     job::ServiceScope::steps::<[&str; 0], &str>([]),
+                    // Resolved only once it is used (`statuses::created_job`).
+                    instantiate::OwnHostRequirements::WhenUsed,
                     &mut doc_errors,
                 )
                 .map_err(|e| in_document(e, &doc_path))?;

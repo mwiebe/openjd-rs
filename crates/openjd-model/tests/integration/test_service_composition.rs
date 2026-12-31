@@ -7221,7 +7221,9 @@ fn a_service_whose_let_fails_has_no_number_rule_or_host_requirement_error_alike(
 /// A Service `hostRequirements` amount that fails to evaluate aborts job
 /// creation and `check_environment_templates` alike, with an error naming
 /// the amount's path below the Service and, for an attached Service, its
-/// document.
+/// document. An attached Service's own `hostRequirements` are resolved only
+/// once it is used (Template Schemas §1.2.2), so with a Job that does not
+/// list it both accept the submission.
 #[test]
 fn a_services_host_requirement_that_fails_to_evaluate_names_its_path_alike() {
     let extra = "    hostRequirements: {amounts: [{name: amount.worker.vcpu, min: \"{{ 1 // \
@@ -7241,13 +7243,24 @@ fn a_services_host_requirement_that_fails_to_evaluate_names_its_path_alike() {
          FEATURE_BUNDLE_1]\nservices:\n  - name: R\n{extra}    ports: [{{name: main}}]\n    \
          healthCheck: {{type: STDOUT}}\n    script: {{actions: {{onRun: {{command: run}}}}}}\n"
     );
-    let created = create(&one_step("", ""), &[&a, &attached])
-        .map(|_| ())
-        .unwrap_err();
+    assert_eq!(check(&one_step("", ""), &[&a, &attached]), Ok(()));
     assert_eq!(
-        check(&one_step("", ""), &[&a, &attached]).unwrap_err(),
-        created
+        create(&one_step("", ""), &[&a, &attached]).map(|_| ()),
+        Ok(())
     );
+    let using_r = "specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: J
+externalServices:
+  - name: R
+    ports: [{name: main}]
+steps:
+  - name: A
+    dependencies: [{service: R}]
+    script: {actions: {onRun: {command: run}}}
+";
+    let created = create(using_r, &[&a, &attached]).map(|_| ()).unwrap_err();
+    assert_eq!(check(using_r, &[&a, &attached]).unwrap_err(), created);
     assert_eq!(
         created,
         "Format string error: EnvironmentTemplate[1]: services[0] -> hostRequirements -> \

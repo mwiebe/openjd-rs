@@ -388,6 +388,7 @@ pub(super) fn instantiate_job_services<'a>(
             &rel,
             sub.listed.job_services.listed(svc.dependencies.as_deref()),
             job::ServiceScope::AllSteps,
+            OwnHostRequirements::Resolve,
             &mut scratch,
         )?;
         let job_path = &sub.job_path;
@@ -444,6 +445,11 @@ pub(super) fn instantiate_job_services<'a>(
 /// `Unresolved`); only a `hostRequirements` failure is returned as `Err`
 /// and aborts job creation alone.
 ///
+/// `own_host_requirements` says whether the Service's own
+/// `hostRequirements` are resolved here ([`OwnHostRequirements`]). When
+/// they are not, the Service is returned without them, and with nothing
+/// discarded.
+///
 /// Returns the Service; for a Job Template's Service (`requester`), what
 /// job creation decided about its Environments, as for a Step; and its own
 /// host requirements that resolved to nothing and were discarded (§3.3), in
@@ -456,6 +462,7 @@ pub(super) fn instantiate_service<'s>(
     path: &[PathElement],
     in_scope: impl Iterator<Item = &'s template::Service>,
     scope: job::ServiceScope,
+    own_host_requirements: OwnHostRequirements,
     check_errors: &mut ValidationErrors,
 ) -> Result<Option<InstantiatedService>, ModelError> {
     let InstantiateCtx {
@@ -514,40 +521,11 @@ pub(super) fn instantiate_service<'s>(
         return Ok(None);
     }
 
-    // With ENV_PARAMS, which SERVICE requires, requirements that resolve to
-    // nothing are discarded, and a Service left with none has none (§3.3),
-    // as for a Step.
-    let (host_requirements, discarded_host_requirements) = match &svc.host_requirements {
-        None => (None, Vec::new()),
-        Some(hr) => {
-            let resolved = super::host_requirements::resolve_host_requirements(
-                hr,
-                &service_symtab,
-                ctx,
-                &super::host_requirements::Site::owner(
-                    path,
-                    &format!(
-                        "Service '{}'",
-                        crate::template::validate_v2023_09::service::shortened_name(&svc.name)
-                    ),
-                    error_root.0,
-                    error_root.1,
-                ),
-                budgets,
-                ctx.profile
-                    .has_extension(crate::types::ModelExtension::EnvParams),
-            )?;
-            let discarded = resolved
-                .discarded
-                .into_iter()
-                .map(|(kind, name)| crate::job::DiscardedHostRequirement {
-                    environment: None,
-                    kind: kind.into(),
-                    name,
-                })
-                .collect::<Vec<_>>();
-            (resolved.requirements, discarded)
+    let (host_requirements, discarded_host_requirements) = match own_host_requirements {
+        OwnHostRequirements::Resolve => {
+            resolve_service_host_requirements(svc, &service_symtab, ctx, budgets, path, error_root)?
         }
+        OwnHostRequirements::WhenUsed => (None, Vec::new()),
     };
 
     // §9.5.1 numeric `@fmtstring` fields, then §9's rules over their
@@ -729,6 +707,76 @@ pub(super) type InstantiatedService = (
     SymbolTable,
     Vec<crate::job::DiscardedHostRequirement>,
 );
+
+/// When [`instantiate_service`] resolves a Service's own
+/// `hostRequirements`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OwnHostRequirements {
+    /// While instantiating it: a Job Template's Service, whose Sessions run
+    /// unless job creation finds its scope empty, which is then an error
+    /// (§9.1 rule 4).
+    Resolve,
+    /// Only once its scope is known not to be empty: an Environment
+    /// Template's Service, for which no `hostRequirements` are resolved
+    /// while its scope is empty, its own included (Template Schemas
+    /// §1.2.2). Job creation resolves them then, with
+    /// [`resolve_service_host_requirements`] (`statuses::created_job`).
+    WhenUsed,
+}
+
+/// The Service `svc`'s own `hostRequirements`, resolved with `symtab`, its
+/// symbol table after its `let` bindings, under `ctx` and `budgets`, at
+/// `path`, its `services[k]`, with errors rooted at `error_root`
+/// ([`InstantiateCtx::error_root`]): its requirements, and those that
+/// resolved to nothing and were discarded, in written order with amounts
+/// first. With `ENV_PARAMS`, which `SERVICE` requires, a Service left with
+/// none has none (§3.3), as for a Step. A failure is returned as `Err`,
+/// which aborts job creation alone.
+pub(super) fn resolve_service_host_requirements(
+    svc: &template::Service,
+    symtab: &SymbolTable,
+    ctx: &crate::types::ValidationContext,
+    budgets: super::EvalBudgets,
+    path: &[PathElement],
+    error_root: (&'static str, &[PathElement]),
+) -> Result<
+    (
+        Option<job::HostRequirements>,
+        Vec<crate::job::DiscardedHostRequirement>,
+    ),
+    ModelError,
+> {
+    let Some(hr) = &svc.host_requirements else {
+        return Ok((None, Vec::new()));
+    };
+    let resolved = super::host_requirements::resolve_host_requirements(
+        hr,
+        symtab,
+        ctx,
+        &super::host_requirements::Site::owner(
+            path,
+            &format!(
+                "Service '{}'",
+                crate::template::validate_v2023_09::service::shortened_name(&svc.name)
+            ),
+            error_root.0,
+            error_root.1,
+        ),
+        budgets,
+        ctx.profile
+            .has_extension(crate::types::ModelExtension::EnvParams),
+    )?;
+    let discarded = resolved
+        .discarded
+        .into_iter()
+        .map(|(kind, name)| crate::job::DiscardedHostRequirement {
+            environment: None,
+            kind: kind.into(),
+            name,
+        })
+        .collect();
+    Ok((resolved.requirements, discarded))
+}
 
 /// What is known of one of a Service's numeric `@fmtstring` fields
 /// (Template Schemas §9.5.1) once it is resolved
