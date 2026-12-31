@@ -782,7 +782,7 @@ pub(crate) async fn run_via_helper(
                     .as_ref()
                     .is_some_and(|rx| rx.has_changed().unwrap_or(false));
                 if !cancel_delivered && !watch_fired {
-                    let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                    let stop = crate::subprocess::stop_requested_state(timed_out || timeout.counts(), cancel_requested());
                     if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
                         return Ok(result);
                     }
@@ -809,7 +809,7 @@ pub(crate) async fn run_via_helper(
                 }
                 timed_out = true;
                 cancel_delivered = true;
-                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                let stop = crate::subprocess::stop_requested_state(timed_out || timeout.counts(), cancel_requested());
                 // A queued `exited` came before the timeout, so the timeout
                 // is counted only after the queue is handled.
                 if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
@@ -819,7 +819,7 @@ pub(crate) async fn run_via_helper(
                 send_cancel_command(helper, &config.cancel_method, None, session_id, tag);
             }
             resp = helper.async_reader().next_response() => {
-                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                let stop = crate::subprocess::stop_requested_state(timed_out || timeout.counts(), cancel_requested());
                 if let Some(result) = responses.handle(resp, stop)? {
                     return Ok(result);
                 }
@@ -844,6 +844,14 @@ struct TimeoutState {
 }
 
 impl TimeoutState {
+    /// Whether the timeout counts for the action's state: it came due with no
+    /// cancel first, or a cancel has been written for it. Every place that
+    /// handles the helper's responses gives this stop, so the state doesn't
+    /// depend on which of them reads `exited` (invariant S).
+    fn counts(&self) -> bool {
+        (self.due && !self.after_cancel) || self.written.is_some()
+    }
+
     /// The cancel to write for the timeout now, given the helper's report of the
     /// exit so far (`child_exited`: `Some(canceled)`), as the method to write:
     ///
@@ -885,11 +893,13 @@ fn write_timeout_stop(
     timeout: &mut TimeoutState,
     cancel_requested: &dyn Fn() -> bool,
 ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
-    // The timeout has come due and counts, unless a cancel came first: a closed
-    // stdout in the queue gives that stop, as without end-at-exit. A queued
-    // `exited` after `childExited` keeps its own state (`handle`).
+    // The same stop every other read of the responses gives
+    // (`TimeoutState::counts`): a closed stdout in the queue ends the action
+    // with it, as without end-at-exit; a queued `exited` gets it after
+    // `childExited(canceled:true)`, and its own state after `canceled:false`
+    // unless a cancel has been written for the timeout (`handle`).
     let stop = crate::subprocess::stop_requested_state(
-        responses.timed_out || !timeout.after_cancel,
+        responses.timed_out || timeout.counts(),
         cancel_requested(),
     );
     if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
@@ -2389,6 +2399,23 @@ mod run_via_helper_gate_tests {
             };
             assert_eq!(r.state, state, "{label}");
         }
+    }
+
+    /// Once the timeout has come due with no cancel first, it counts for the
+    /// action's state wherever `exited` is handled: a `canceled:true` report
+    /// (here of the timeout's own cancel) followed by `exited`, whether queued
+    /// behind the report or sent later, gives Timeout, and nothing more is
+    /// written.
+    #[test]
+    fn the_timeout_counts_once_due_with_no_cancel_first() {
+        let mut t = TimeoutState::default();
+        assert!(!t.counts());
+        t.due = true;
+        assert!(t.counts());
+        t.after_cancel = true;
+        assert!(!t.counts());
+        t.written = Some(true);
+        assert!(t.counts());
     }
 
     /// With end-at-exit, a timeout that comes due when the helper's stdout has

@@ -424,7 +424,8 @@ the exit. `run_via_helper`:
    (`write_timeout_stop`), which first handles the responses already queued and writes nothing
    behind a queued `exited` (the helper would get it while idle);
 4. at `exited` gives the action the stop's state when the helper acted on a cancel before the
-   exit: Timeout when that was the timeout's own cancel (no cancel came first), otherwise Canceled;
+   exit: Timeout when the timeout counts (`TimeoutState::counts`: it came due with no cancel first,
+   or a cancel was written for it), otherwise Canceled, at every place that reads `exited`;
    Timeout when the timeout applied during the drain; and otherwise the exit's own state, whatever
    cancel was asked for after the exit.
 
@@ -463,6 +464,7 @@ report read before the timeout, queued when it comes due, and sent after it):
 | 8. The timeout after `canceled:false` was read | `TERMINATE`, once however much output follows; Timeout | `invariant_s_path_table`, `the_timeout_s_terminate_after_the_exit_is_written_once` |
 | 9. The report read by the token branch's queue check while the timeout is due | decided at the top of the next pass, as for any read | (by construction: one decision site; no deterministic test, it needs a preemption between two branches) |
 | 10. A bare token cancel after the timeout's cancel went out | nothing more (a second notify would reset the helper's escalation deadline) | `a_token_cancel_after_the_timeout_s_cancel_writes_nothing` |
+| 12. The timeout comes due with no cancel first; a cancel registers just after, and `canceled:true` then `exited` follow, `exited` queued or later | nothing more written; Timeout wherever `exited` is read | `the_timeout_counts_once_due_with_no_cancel_first`; by construction (one `counts` for every read site) |
 | 11. The timeout with the helper's stdout already closed (with or without a queued report) | Timeout, as without `end_at_exit` (embedded-cross-user-helper.md "Helper exit during an action") | `a_timeout_behind_a_closed_stdout_is_a_timeout_with_end_at_exit` |
 
 A cancel `cancel_action` writes once the helper has seen the exit is handled by the helper alone:
