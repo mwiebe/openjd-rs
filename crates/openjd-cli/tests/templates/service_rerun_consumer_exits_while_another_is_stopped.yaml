@@ -1,0 +1,63 @@
+# Service A (completedTasks: RERUN, scope: Steps S1 and S3) fails while Step
+# S2's Task runs. Services B (completedTasks: RERUN) and C (completedTasks:
+# KEEP, maxRestarts: 0), both scoped to S2 and S4, list S1, which A's RERUN returns,
+# so the requeue stops both, B first. B's onExit creates '<Dir>/b_exits' and
+# runs for 3 s, and C's onRun exits as soon as that file exists: while B is
+# being stopped and before C's own stop, with S4 still to run. Each
+# wait gives up after 60 s, so a run that never gets there ends rather than
+# hangs.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: RerunConsumerExitsDuringTheRequeue
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: A
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 1, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'a')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('A_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    end = time.time() + 60\n    while not os.path.exists(os.path.join(d, 's2_started')) and time.time() < end: time.sleep(0.05)\n    raise SystemExit(1)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+  - name: C
+    dependencies: [{ step: S1 }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 0, completedTasks: KEEP }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'c')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint('C_LAUNCH ' + str(n), flush=True)\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile n > 1 or (not os.path.exists(os.path.join(d, 'b_exits')) and time.time() < end): time.sleep(0.05)\nprint('C_DIES', flush=True)\nraise SystemExit(9)"]
+          cancelation: { mode: TERMINATE }
+  - name: B
+    dependencies: [{ step: S1 }]
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT }
+    restartPolicy: { maxRestarts: 0, completedTasks: RERUN }
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time\nprint('B_LAUNCH', flush=True)\nprint('openjd_service_ready: up', flush=True)\nwhile True: time.sleep(0.2)"]
+          cancelation: { mode: TERMINATE }
+        onExit:
+          command: python
+          args: ["-c", "import os, time\nc = os.path.join(r'{{ Param.Dir }}', 'b_exits')\nif not os.path.exists(c):\n    open(c, 'w').close()\n    time.sleep(3)\nprint('B_EXITED')"]
+steps:
+  - name: S1
+    dependencies: [{ service: A }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S1_RAN')"] } } }
+  - name: S2
+    dependencies: [{ service: B }, { service: C }]
+    script: { actions: { onRun: { command: python, args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 's2_started'), 'w').close()\nc = os.path.join(d, 'a')\nend = time.time() + 60\nwhile int((open(c).read() if os.path.exists(c) else '') or 0) < 2 and time.time() < end: time.sleep(0.05)\nprint('S2_RAN')"] } } }
+  - name: S3
+    dependencies: [{ service: A }, { step: S2 }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S3_RAN')"] } } }
+  - name: S4
+    dependencies: [{ service: B }, { service: C }]
+    script: { actions: { onRun: { command: python, args: ["-c", "print('S4_RAN')"] } } }

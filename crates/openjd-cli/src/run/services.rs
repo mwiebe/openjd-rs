@@ -2651,10 +2651,25 @@ impl ServiceManager {
         }
         self.publish_holds();
         let keys: BTreeSet<ServiceKey> = stale.keys().cloned().collect();
+        self.decide_ends_before_stops(&keys);
         for idx in self.stop_order(&keys) {
             let cause = stale[&self.services[idx].key].clone();
             self.stop_to_restart(idx, StaleCause::Service(cause), outcome)
                 .await;
+        }
+    }
+
+    /// One decision stops every Service of `keys` (How Jobs Are Run "Service
+    /// failure and restart" steps 7 and 8), and the stops are then carried
+    /// out one at a time ([`stop_to_restart`](Self::stop_to_restart)). Decide
+    /// the end of each one's Session here, before the first stop, so that
+    /// nothing observed in one while another is being stopped is a failure
+    /// of it. A `Stopping` one's end is decided already.
+    fn decide_ends_before_stops(&self, keys: &BTreeSet<ServiceKey>) {
+        for m in self.services.iter().filter(|m| keys.contains(&m.key)) {
+            if matches!(m.state, State::Ready(_) | State::Busy(_)) {
+                m.decide_end();
+            }
         }
     }
 
@@ -2666,7 +2681,8 @@ impl ServiceManager {
     /// Service it depends on is READY, unless
     /// [`hold_for_returned_steps`](Self::hold_for_returned_steps) holds it
     /// because it lists a Step being returned. A `Stopping` one is ended and
-    /// not started again.
+    /// not started again. The caller has decided its end
+    /// ([`decide_ends_before_stops`](Self::decide_ends_before_stops)).
     async fn stop_to_restart(&mut self, idx: usize, cause: StaleCause, outcome: &mut GateOutcome) {
         let shared = self.shared.clone();
         let m = &mut self.services[idx];
@@ -2693,9 +2709,11 @@ impl ServiceManager {
             cause.stopping(),
             describe_dependent_restart_policy(m.policy)
         ));
+        // Without the caller's decision, a `Busy` one's background task would
+        // not be cut short, and the wait for it below could last forever.
+        debug_assert!(m.stop.is_cancelled(), "{}: its end is not decided", m.key);
         // It starts again in a new Service Session, with new ports.
         outcome.new_session(&m.key);
-        m.decide_end();
         // READY, or `Busy` when a gate's wait for it was interrupted
         // (`await_busy`): its Session is ended, a background start or
         // relaunch first awaited and cut short through its stop token,
@@ -2739,6 +2757,7 @@ impl ServiceManager {
     pub(super) async fn apply_rerun_plan(&mut self) -> (GateOutcome, RerunPlan) {
         let mut outcome = GateOutcome::default();
         let plan = self.rerun_plan.clone().unwrap_or_default();
+        self.decide_ends_before_stops(plan.consumers());
         for idx in self.stop_order(plan.consumers()) {
             let m = &self.services[idx];
             let cause = match self.rerun_graph.consumed_through(&plan, &m.key) {
@@ -4338,6 +4357,72 @@ mod tests {
                 returns,
                 "{policy}"
             );
+        }
+    }
+
+    /// The end of every Service that one requeue (step 7), or one gate pass
+    /// (step 8), stops is decided before the first is stopped: C's is while
+    /// L, stopped first, is ended.
+    #[tokio::test]
+    async fn every_end_is_decided_before_the_first_stop() {
+        for at_requeue in [true, false] {
+            let mut services = vec![listing("M", &[])];
+            for name in ["C", "L"] {
+                let mut s = listing(name, if at_requeue { &[] } else { &["M"] });
+                if at_requeue {
+                    s["dependencies"] = serde_json::json!([{"dependsOn": "S"}]);
+                }
+                services.push(s);
+            }
+            let run = serde_json::json!({"actions": {"onRun": {"command": "run"}}});
+            let mut manager = manager_for(serde_json::json!({
+                "specificationVersion": "jobtemplate-2023-09",
+                "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+                "name": "J",
+                "services": services,
+                "steps": [
+                    {"name": "S", "dependencies": [{"service": "M"}], "script": run},
+                    {
+                        "name": "T",
+                        "dependencies": [{"service": "C"}, {"service": "L"}],
+                        "script": run
+                    }
+                ]
+            }));
+            manager.set_rerun_graph(vec![step_node("S", &[]), step_node("T", &[])]);
+            let (c, l) = (index_of(&manager, "C"), index_of(&manager, "L"));
+            manager.services[c].state =
+                State::Ready(Box::new(manager.services[c].new_instance(false)));
+            let inst = manager.services[l].new_instance(false);
+            let (stop, c_stop) = (
+                manager.services[l].stop.clone(),
+                manager.services[c].stop.clone(),
+            );
+            let c_was_decided = Arc::new(Mutex::new(None));
+            let seen = c_was_decided.clone();
+            manager.services[l].state = State::Busy(manager.shared.spawn_background(async move {
+                stop.cancelled().await;
+                *seen.lock().unwrap() = Some(c_stop.is_cancelled());
+                (inst, Outcome::Stopped)
+            }));
+            if at_requeue {
+                manager.observe_rerun(&ServiceScope::steps(["S"]));
+                manager.apply_rerun_plan().await;
+            } else {
+                let m = manager.services[index_of(&manager, "M")].key.clone();
+                let mut outcome = GateOutcome::default();
+                manager.restart_dependents(&[m], &mut outcome).await;
+            }
+            assert_eq!(ended(&manager), ["L", "C"], "at_requeue {at_requeue}");
+            assert_eq!(
+                *c_was_decided.lock().unwrap(),
+                Some(true),
+                "at_requeue {at_requeue}"
+            );
+            // Each may start again: its next Session's end is not decided.
+            for idx in [c, l] {
+                assert!(!manager.services[idx].stop.is_cancelled());
+            }
         }
     }
 

@@ -1334,7 +1334,12 @@ decides every Service with it (`run_failure.rs`), since the run then runs no fur
 scope has completed; for every Service when the run ends without failing, before the last Step's
 Environments exit (`execute_step`'s `run_goes_on`: the run's last Task has returned, or the Tasks
 ended with an error; `run_workload` and `execute` call it again before the Job Environments exit);
-before a set is stopped (`stop_set`); when a step 7 consumer or step 8 dependent is stopped (`stop_to_restart`);
+before a set is stopped (`stop_set`); for every consumer a requeue stops (step 7) and every
+dependent a gate pass stops (step 8), before the first of them is stopped
+(`decide_ends_before_stops`), since one decision stops them all: a Service whose `onRun` exits
+while another is being stopped has not failed, uses no relaunch and starts again
+(`test_rerun_consumer_that_exits_while_another_is_stopped_has_not_failed`,
+`test_dependent_that_exits_while_another_is_stopped_has_not_failed`);
 and when the run is interrupted (the token is a child of the run's). A Service that becomes FAILED
 during a Task outside its scope lets the Task finish, and the run fails when it returns; every
 start or relaunch that has reached FAILED by the time a Step's Tasks end is collected, recorded for

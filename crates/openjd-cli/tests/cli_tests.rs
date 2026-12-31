@@ -11272,6 +11272,101 @@ services:
         assert_eq!(stdout.matches("B_LAUNCH").count(), 2, "{stdout}");
     }
 
+    /// How Jobs Are Run "Service failure and restart": once a stop under
+    /// step 7 is decided, nothing observed in that Service Session is a
+    /// failure. The requeue decides to stop B and C at once, so C's exit
+    /// while B is being stopped does not use C's (zero) relaunches: C starts
+    /// again once S1 has completed again.
+    #[test]
+    fn test_rerun_consumer_that_exits_while_another_is_stopped_has_not_failed() {
+        let (code, stdout, stderr) = run_with_dir(
+            "service_rerun_consumer_exits_while_another_is_stopped.yaml",
+            &[],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let s1 = all_pos(&stdout, "\tS1_RAN\n");
+        assert_eq!(s1.len(), 2, "{stdout}");
+        let b_exited = all_pos(&stdout, "\t[Service B] B_EXITED\n");
+        let order = [
+            pos(
+                &stdout,
+                "\tService 'B' (scope: Steps S2, S4) is stopping: Step 'S1' it lists was \
+                 returned to the queue, and it consumed that Step's results (completedTasks: \
+                 RERUN; no relaunch attempt consumed)\n",
+            ),
+            pos(&stdout, "\t[Service C] C_DIES\n"),
+            b_exited[0],
+            pos(
+                &stdout,
+                "\tService 'C' (scope: Steps S2, S4) is stopping: Step 'S1' it lists was \
+                 returned to the queue, and it consumed that Step's results (completedTasks: \
+                 KEEP; no relaunch attempt consumed)\n",
+            ),
+            pos(
+                &stdout,
+                "\tReturning Step(s) 'S1', 'S2', 'S3' to the queue (",
+            ),
+            s1[1],
+            pos(&stdout, "\t[Service C] C_LAUNCH 2\n"),
+            pos(&stdout, "\tS4_RAN\n"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert!(!stdout.contains("is FAILED"), "{stdout}");
+    }
+
+    /// The same under step 8: B and C list A, which begins a new Service
+    /// Session because its second launch exits before READY, and one gate
+    /// stops both.
+    #[test]
+    fn test_dependent_that_exits_while_another_is_stopped_has_not_failed() {
+        let (code, stdout, stderr) = run_with_dir(
+            "service_rerun_consumer_exits_while_another_is_stopped.yaml",
+            &[
+                (
+                    "restartPolicy: { maxRestarts: 1, completedTasks: RERUN }",
+                    "restartPolicy: { maxRestarts: 2, completedTasks: KEEP }",
+                ),
+                (
+                    "print('A_LAUNCH ' + str(n), flush=True)\\n",
+                    "print('A_LAUNCH ' + str(n), flush=True)\\nif n == 2: raise SystemExit(1)\\n",
+                ),
+                (
+                    "  - name: C\n    dependencies: [{ step: S1 }]",
+                    "  - name: C\n    dependencies: [{ service: A }]",
+                ),
+                (
+                    "  - name: B\n    dependencies: [{ step: S1 }]",
+                    "  - name: B\n    dependencies: [{ service: A }]",
+                ),
+                (
+                    "restartPolicy: { maxRestarts: 0, completedTasks: RERUN }",
+                    "restartPolicy: { maxRestarts: 0, completedTasks: KEEP }",
+                ),
+            ],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let b_exited = all_pos(&stdout, "\t[Service B] B_EXITED\n");
+        let order = [
+            pos(
+                &stdout,
+                "\tService 'B' (scope: Steps S2, S4) is stopping: Service 'A' began a new \
+                 Service Session (completedTasks: KEEP; no relaunch attempt consumed)\n",
+            ),
+            pos(&stdout, "\t[Service C] C_DIES\n"),
+            b_exited[0],
+            pos(
+                &stdout,
+                "\tService 'C' (scope: Steps S2, S4) is stopping: Service 'A' began a new \
+                 Service Session (completedTasks: KEEP; no relaunch attempt consumed)\n",
+            ),
+            pos(&stdout, "\t[Service C] C_LAUNCH 2\n"),
+            pos(&stdout, "\tS4_RAN\n"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert!(!stdout.contains("is FAILED"), "{stdout}");
+        assert_eq!(stdout.matches("\tS2_RAN\n").count(), 1, "{stdout}");
+    }
+
     /// The log line when A fails while S2's Step Environment is entered: B's
     /// `RERUN` returns S2, whose first Task then waits at its gate, so no
     /// Task of S2 has started and the line leaves it out.
