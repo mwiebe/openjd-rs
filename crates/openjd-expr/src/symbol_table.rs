@@ -661,8 +661,9 @@ impl std::error::Error for SerializedSymbolTableError {}
 ///
 /// `Display` names the entry and the problem on one line. It shows each
 /// piece of text it takes from the transport value (an entry's name, its
-/// `type` as written, why that does not parse, and a conflicting path
-/// component) with each character written by [`char::escape_debug`], so a
+/// `type` as written, why that does not parse, its parsed type, and a
+/// conflicting path component) with each character written by
+/// [`char::escape_debug`], so a
 /// quote, a backslash, a line break or another character that is not
 /// printable appears as an escape, and shows at most the first 128
 /// characters of each, followed by `(first 128 of N characters)` when there
@@ -693,9 +694,9 @@ pub enum SymbolTableLoadError {
     },
 }
 
-/// The most characters of one piece of text from the transport value (an
-/// entry's name, its `type` as written, or why that does not parse) that
-/// [`SymbolTableLoadError`]'s `Display` shows.
+/// The most characters of one piece of text that [`SymbolTableLoadError`]'s
+/// `Display` shows: an entry's name, its `type` as written, why that does
+/// not parse, its parsed type, or a conflicting path component.
 const SHOWN_TEXT_CHARS: usize = 128;
 
 /// Text from the transport value as [`SymbolTableLoadError`]'s `Display`
@@ -764,12 +765,17 @@ impl std::fmt::Display for SymbolTableLoadError {
             Self::Structure(E::NoValue(name)) => {
                 write!(f, "symbol {} has no 'value'", quoted(name))
             }
-            // A parsed type is at most `MAX_TYPE_DEPTH` deep, so `ty` is
-            // bounded as written.
+            // `MAX_TYPE_DEPTH` bounds a parsed type's depth but not its
+            // width (a signature takes any number of parameters), so `ty`
+            // is cut as well.
             Self::Value { name, ty, problem } => write!(
                 f,
-                "symbol {} of type {ty} has a value that does not load: {problem}",
-                quoted(name)
+                "symbol {} of type {} has a value that does not load: {problem}",
+                quoted(name),
+                ShownText {
+                    text: &ty.to_string(),
+                    quoted: false
+                }
             ),
             Self::NameConflict { name, conflict } => write!(
                 f,

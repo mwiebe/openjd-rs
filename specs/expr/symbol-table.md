@@ -212,8 +212,8 @@ The error, `SymbolTableLoadError`, names the entry (its index when it has no
 `Value` error carries a `TransportValueProblem`, such as `IntOutOfRange` or
 `FloatNotFinite`, rather than the decoder's message, which does. The message
 is one line of bounded length: it shows the text it takes from the transport
-value (an entry's name, its `type` as written, why that does not parse, and a
-conflicting path component) escaped by `char::escape_debug` and cut to the
+value (an entry's name, its `type` as written, why that does not parse, its
+parsed type, and a conflicting path component) escaped by `char::escape_debug` and cut to the
 first 128 characters of each, with `(first 128 of N characters)` after a cut
 one. The error's fields keep the text in full. A name is template text, such
 as a Job Parameter's name, so a caller whose logs must not hold template

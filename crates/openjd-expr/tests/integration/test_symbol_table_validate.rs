@@ -374,6 +374,161 @@ fn messages_never_quote_the_value() {
     }
 }
 
+/// `text` as a message shows it: each of its first 128 characters escaped
+/// by `char::escape_debug`, in single quotes when `quoted`, then
+/// ` (first 128 of N characters)` when it has more, N counting characters.
+fn shown(text: &str, quoted: bool) -> String {
+    let q = if quoted { "'" } else { "" };
+    let head: String = text
+        .chars()
+        .take(128)
+        .flat_map(char::escape_debug)
+        .collect();
+    let count = text.chars().count();
+    let tail = if count > 128 {
+        format!(" (first 128 of {count} characters)")
+    } else {
+        String::new()
+    };
+    format!("{q}{head}{q}{tail}")
+}
+
+/// Every piece of text a message takes from the symbol table, crossed with
+/// every kind of text: each is shown as [`shown`] gives it, and the
+/// message is one line of bounded length. The pieces are an entry's name
+/// in each variant that names it, the `type` as written and the parser's
+/// reason in `BadType`, the parsed type in `Value`, and the conflicting
+/// path component in `NameConflict`.
+#[test]
+fn every_shown_text_is_escaped_and_cut() {
+    let kinds: [(&str, String); 5] = [
+        ("plain", "Ab_1".to_string()),
+        (
+            "needs escaping",
+            "A'\"\\\n\r\t\u{0}\u{202E}\u{2028}é".to_string(),
+        ),
+        ("128 characters", "é".repeat(128)),
+        ("200 ASCII characters", "x".repeat(200)),
+        ("200 two-byte characters", "é".repeat(200)),
+    ];
+    // Each path: how to build a symbol table from the text, and the parts of
+    // its message, in order, with the shown text in between.
+    type Build = fn(&str) -> (serde_json::Value, Vec<String>);
+    let paths: [(&str, Build); 6] = [
+        ("NoType name", |s| {
+            (
+                serde_json::json!([{"name": s, "value": "1"}]),
+                vec![format!("symbol {} has no string 'type'", shown(s, true))],
+            )
+        }),
+        ("NoValue name", |s| {
+            (
+                serde_json::json!([{"name": s, "type": "int"}]),
+                vec![format!("symbol {} has no 'value'", shown(s, true))],
+            )
+        }),
+        ("BadType name, type text and reason", |s| {
+            // The text as the name, and inside the type text, whose parse
+            // error then quotes it in turn.
+            let type_str = format!("list[{s}]");
+            let reason = openjd_expr::ExprType::parse(&type_str).unwrap_err();
+            (
+                serde_json::json!([{"name": s, "type": type_str, "value": "1"}]),
+                vec![format!(
+                    "symbol {} has the type {}, which is not a type: {}",
+                    shown(s, true),
+                    shown(&type_str, true),
+                    shown(&reason, false)
+                )],
+            )
+        }),
+        ("Value name", |s| {
+            (
+                serde_json::json!([{"name": s, "type": "int", "value": "x"}]),
+                vec![format!(
+                    "symbol {} of type int has a value that does not load: an int value must be a base-10 integer",
+                    shown(s, true)
+                )],
+            )
+        }),
+        ("NameConflict name and component", |s| {
+            let name = format!("{s}.B");
+            (
+                serde_json::json!([
+                    {"name": s, "type": "int", "value": "1"},
+                    {"name": name, "type": "int", "value": "1"}
+                ]),
+                vec![format!(
+                    "symbol {} conflicts with an earlier entry: {} is both a symbol and a symbol table",
+                    shown(&name, true),
+                    shown(s, true)
+                )],
+            )
+        }),
+        ("NameConflict component in a long name", |s| {
+            let name = format!("{s}.{}", "y".repeat(200));
+            (
+                serde_json::json!([
+                    {"name": s, "type": "int", "value": "1"},
+                    {"name": name, "type": "int", "value": "1"}
+                ]),
+                vec![format!(
+                    "symbol {} conflicts with an earlier entry: {} is both a symbol and a symbol table",
+                    shown(&name, true),
+                    shown(s, true)
+                )],
+            )
+        }),
+    ];
+    for (path, build) in paths {
+        for (kind, text) in &kinds {
+            let (json, expected) = build(text);
+            let t = SerializedSymbolTable::from_value(json);
+            let got = message(&t);
+            assert_eq!(got, expected.concat(), "{path}, {kind}");
+            assert!(
+                !got.contains(['\n', '\r', '\0', '\u{2028}']),
+                "{path}, {kind}: {got:?}"
+            );
+            // At most 128 characters of at most three texts, each escaped
+            // to at most 10 bytes, plus at most 40 bytes of count each and
+            // the fixed words.
+            assert!(
+                got.len() <= 3 * (128 * 10 + 40) + 120,
+                "{path}, {kind}: {} bytes",
+                got.len()
+            );
+        }
+    }
+
+    // The parsed type of a `Value` error: a signature type parses at any
+    // width, so its text is cut as well.
+    for params in [1usize, 30, 100_000] {
+        let type_str = format!("({}) -> int", vec!["int"; params].join(", "));
+        let ty = openjd_expr::ExprType::parse(&type_str).unwrap();
+        let t = SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "A", "type": type_str, "value": "1"}
+        ]));
+        let Err(SymbolTableLoadError::Value {
+            ty: held, problem, ..
+        }) = t.validate()
+        else {
+            panic!("{params} parameters: not a Value error");
+        };
+        assert_eq!(held, ty, "the field keeps the type");
+        let got = message(&t);
+        assert_eq!(
+            got,
+            format!(
+                "symbol 'A' of type {} has a value that does not load: {problem}",
+                shown(&ty.to_string(), false)
+            ),
+            "{params} parameters"
+        );
+        assert!(got.len() < 400, "{params} parameters: {} bytes", got.len());
+    }
+}
+
 /// A message shows each piece of text from the transport value (a name, a
 /// `type` as written, why it does not parse, a conflicting component)
 /// escaped by `char::escape_debug` and cut to its first 128 characters, so

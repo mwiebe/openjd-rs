@@ -331,11 +331,11 @@ fn the_sweeps_allow_every_extension() {
 }
 
 /// The model crate's `tests/fixtures/env_params` templates and the CLI's
-/// `tests/templates` and `tests/templates/env_params`. Every Job Template
-/// there creates a Job, except those listed, which need a Job Parameter
-/// value or an attached Environment Template that the sweep does not give;
-/// a file added to one of the directories is either swept or added to its
-/// list.
+/// `tests/templates` and `tests/templates/env_params`. Every file there
+/// creates a Job except those listed: Environment Templates, and Job
+/// Templates that need a Job Parameter value or an attached Environment
+/// Template the sweep does not give. A file added to one of the
+/// directories either creates a Job or is added to its list.
 #[test]
 fn the_fixture_templates_write_canonical_symbol_tables() {
     const ENV: &str = "environment template";
