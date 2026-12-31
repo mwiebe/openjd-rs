@@ -529,10 +529,10 @@ fn every_shown_text_is_escaped_and_cut() {
     }
 }
 
-/// A message shows each piece of text from the transport value (a name, a
-/// `type` as written, why it does not parse, a conflicting component)
-/// escaped by `char::escape_debug` and cut to its first 128 characters, so
-/// it is one line of bounded length; the error's fields keep the text.
+/// The exact text of messages that show a name, a `type` as written and a
+/// conflicting component escaped by `char::escape_debug` and cut to their
+/// first 128 characters, and that the error's fields keep the text in full;
+/// `every_shown_text_is_escaped_and_cut` covers every piece of shown text.
 #[test]
 fn messages_escape_and_bound_transport_text() {
     let long = "x".repeat(200);

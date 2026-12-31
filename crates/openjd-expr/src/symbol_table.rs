@@ -765,9 +765,9 @@ impl std::fmt::Display for SymbolTableLoadError {
             Self::Structure(E::NoValue(name)) => {
                 write!(f, "symbol {} has no 'value'", quoted(name))
             }
-            // `MAX_TYPE_DEPTH` bounds a parsed type's depth but not its
-            // width (a signature takes any number of parameters), so `ty`
-            // is cut as well.
+            // `ExprType::parse` bounds a parsed type's depth (at most 11)
+            // but not its width (a signature takes any number of
+            // parameters), so `ty` is cut as well.
             Self::Value { name, ty, problem } => write!(
                 f,
                 "symbol {} of type {} has a value that does not load: {problem}",

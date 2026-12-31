@@ -1248,8 +1248,8 @@ to its type, or a name that `SymbolTable::set` refuses beside an earlier one
 Its `Display` names the entry, `symbol 'Param.N' of type int has a value that
 does not load: an int value must be within the 64-bit signed integer range`,
 or `entry 3 of the symbol table has no string 'name'`, and never quotes a
-value. It shows each name, `type` text, parse error and parsed type from the
-transport value escaped by `char::escape_debug` and cut to its first 128 characters,
+value. It shows each name, `type` text, parse error, parsed type and
+conflicting path component from the transport value escaped by `char::escape_debug` and cut to its first 128 characters,
 so the message is one line of bounded length; the fields keep the text in
 full. [symbol-table.md](symbol-table.md#checking-that-a-symbol-table-loads)
 gives the rules.
