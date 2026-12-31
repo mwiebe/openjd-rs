@@ -4662,6 +4662,28 @@ mod tests {
         }
     }
 
+    /// `await_busy` restores `pending_replaced` when it returns the error of
+    /// a background task that panicked, so no return path drops it; the
+    /// stop that follows the failed run clears it (`stop_managed`).
+    #[tokio::test]
+    async fn a_panicked_background_task_keeps_the_new_session_flag() {
+        let mut manager = manager_with_one_service();
+        let handle: Background = tokio::spawn(async { panic!("injected") });
+        while !handle.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        manager.services[0].state = State::Busy(handle);
+        manager.services[0].pending_replaced = true;
+        let err = manager
+            .await_busy(&mut GateOutcome::default())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("background task failed"), "{err}");
+        assert!(manager.services[0].pending_replaced);
+        manager.stop_all().await.unwrap();
+        assert!(!manager.services[0].pending_replaced);
+    }
+
     /// A background task that panicked (an internal error) is reported as
     /// a FAILED Service by the in-Task watcher, once, and left for the next
     /// gate as a FAILED outcome rather than a lost instance.
