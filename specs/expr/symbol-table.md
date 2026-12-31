@@ -219,7 +219,7 @@ The error, `SymbolTableLoadError`, names the entry (its index when it has no
 the `int` text `" 1_000 "`, which `to_json_transport` never writes, is refused
 rather than rewritten. Every symbol table job creation writes for the model
 crate's `tests/fixtures/env_params` templates, the CLI's `tests/templates`
-and, when `OPENJD_CONFORMANCE_TESTS` names them, the specification's
+and `tests/templates/env_params`, and, when `OPENJD_CONFORMANCE_TESTS` names them, the specification's
 conformance cases validates and is in canonical form
 (`crates/openjd-model/tests/integration/test_written_symbol_tables_validate.rs`).
 One value `to_json_transport` writes does not read back: an empty `range_expr`

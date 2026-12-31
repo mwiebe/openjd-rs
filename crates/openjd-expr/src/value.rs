@@ -164,9 +164,9 @@ pub enum TransportValueProblem {
     NotARangeExpr,
     /// A `nulltype` value is not `null`.
     NotNull,
-    /// The type has no transport form, so no value decodes to it: `any`,
-    /// `noreturn`, a union, a type variable, a function signature or an
-    /// `unresolved` type.
+    /// The type has no transport form, so no value decodes to it, whatever
+    /// its JSON kind: `any`, `noreturn`, a union, a type variable, a
+    /// function signature or an `unresolved` type.
     NoTransportForm,
     /// The value is a list nested more than 2 levels deep. (The decoder also
     /// stops at 10 levels of list types, a depth the type parser's own cap
@@ -1781,9 +1781,21 @@ impl ExprValue {
             return ExprValue::make_list(elements?, elem_type.clone())
                 .map_err(|e| err(problem, e.to_string()));
         }
-        let s = value
-            .as_str()
-            .ok_or_else(|| err(P::NotAString, format!("Expected string value for {target}")))?;
+        let s = value.as_str().ok_or_else(|| {
+            // A type with no transport form refuses every value, so that
+            // is the problem whatever the value's JSON kind is.
+            let problem = match target.code() {
+                TypeCode::Int
+                | TypeCode::Float
+                | TypeCode::Bool
+                | TypeCode::String
+                | TypeCode::Path
+                | TypeCode::RangeExpr
+                | TypeCode::NullType => P::NotAString,
+                _ => P::NoTransportForm,
+            };
+            err(problem, format!("Expected string value for {target}"))
+        })?;
         // Transport numbers are exact: the white space a numeric string may
         // have (Template Schemas §7.5) is not part of the transport format.
         ExprValue::parse_str_as(s, target, path_format, |t| t)

@@ -536,7 +536,7 @@ impl SerializedSymbolTable {
     ///
     /// A name may repeat; `to_symtab` keeps the last value. Each value is
     /// decoded and dropped in turn, and the names are kept, so the check
-    /// holds no more than the names at once.
+    /// holds the names and one decoded value at once.
     ///
     /// # Errors
     ///

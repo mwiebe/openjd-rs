@@ -12,8 +12,8 @@
 //! `validate` and store them as they are, with no value to rewrite. The
 //! tests run over a template with every Job Parameter type and value
 //! spellings `create_job` normalizes, over the model crate's
-//! `tests/fixtures/env_params` templates and the CLI's `tests/templates`,
-//! and over the specification's conformance cases when
+//! `tests/fixtures/env_params` templates and the CLI's `tests/templates` and
+//! `tests/templates/env_params`, and over the specification's conformance cases when
 //! `OPENJD_CONFORMANCE_TESTS` names its `conformance-tests` directory.
 
 use std::path::Path;
@@ -281,14 +281,15 @@ fn check_every_case(dir: &Path) -> (usize, usize) {
     (jobs, tables)
 }
 
-/// The repository's templates: the model crate's fixtures and the CLI's
-/// test templates.
+/// The model crate's `tests/fixtures/env_params` templates and the CLI's
+/// `tests/templates` and `tests/templates/env_params`.
 #[test]
-fn the_repository_templates_write_canonical_symbol_tables() {
+fn the_fixture_templates_write_canonical_symbol_tables() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for dir in [
         root.join("tests/fixtures/env_params"),
         root.join("../openjd-cli/tests/templates"),
+        root.join("../openjd-cli/tests/templates/env_params"),
     ] {
         let (jobs, tables) = check_every_case(&dir);
         assert!(jobs > 0 && tables > 0, "{}: {jobs} Jobs", dir.display());
