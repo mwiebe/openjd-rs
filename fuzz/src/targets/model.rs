@@ -460,6 +460,9 @@ fn attachment_label(i: usize) -> String {
 /// - A Job that job creation creates is one `check_environment_templates`
 ///   reports no error for, since it reports only violations that are
 ///   certain before any value is known.
+/// - Every values entry of every Step, in the Job with labels and the Job
+///   without, gives the symbol table
+///   [`check_environment_parameter_table`] checks.
 fn attached(
     template: &JobTemplate,
     env_templates: &[EnvironmentTemplate],

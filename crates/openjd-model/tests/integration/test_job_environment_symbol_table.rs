@@ -124,7 +124,9 @@ fn names(table: &SerializedSymbolTable) -> Vec<(String, String)> {
 
 /// A Job Template Environment and two attached Environment Templates, one
 /// labelled, one not, the labelled one named like the Job Template's, each
-/// with a parameter and a variable that reads a Job Parameter.
+/// with a parameter and a variable that reads a Job Parameter of its own
+/// (`Param.A`, `Param.B` and `Param.C`), so each has its own
+/// `resolved_symtab`.
 fn three_environments() -> Job {
     let jt = job_ok(
         "specificationVersion: jobtemplate-2023-09
@@ -132,6 +134,8 @@ extensions: [EXPR, ENV_PARAMS]
 name: J
 parameterDefinitions:
 - {name: A, type: STRING, default: a}
+- {name: B, type: STRING, default: b}
+- {name: C, type: STRING, default: c}
 jobEnvironments:
 - name: E
   envParameterDefinitions:
@@ -146,25 +150,25 @@ steps:
   script: {actions: {onRun: {command: x}}}
 ",
     );
-    let attached = |name: &str, var: &str| {
+    let attached = |name: &str, var: &str, param: &str| {
         env_ok(&format!(
             "specificationVersion: environment-2023-09
 extensions: [EXPR, ENV_PARAMS]
 parameterDefinitions:
-- {{name: A, type: STRING, default: a}}
+- {{name: {param}, type: STRING}}
 environment:
   name: {name}
   envParameterDefinitions:
   - {{name: N, type: INT, default: 5}}
-  variables: {{{var}: '{{{{Param.A}}}} {{{{Env.Param.N}}}}'}}
+  variables: {{{var}: '{{{{Param.{param}}}}} {{{{Env.Param.N}}}}'}}
 "
         ))
     };
     create(
         &jt,
         &[
-            (attached("E", "Q1"), Some("queue/one")),
-            (attached("U", "Q2"), None),
+            (attached("E", "Q1", "B"), Some("queue/one")),
+            (attached("U", "Q2", "C"), None),
         ],
         &JobParameterInputValues::new(),
     )
@@ -185,8 +189,34 @@ fn job_template_and_attached_environments() {
         ]
     );
     assert_eq!(assert_agrees_with_lookup_by_index("three", &job), 6);
+    // Each Environment is entered with its own `resolved_symtab`: the one
+    // Job Parameter its variable reads, and no other Environment's.
+    for step in &job.steps {
+        for values in step.environment_parameters.iter().flatten() {
+            let param = match (&values.document, values.environment.as_str()) {
+                (Document::JobTemplate, "E") => "Param.A",
+                (Document::EnvironmentTemplate { index: 0, .. }, "E") => "Param.B",
+                (Document::EnvironmentTemplate { index: 1, .. }, "U") => "Param.C",
+                other => panic!("{other:?}"),
+            };
+            let table = job.job_environment_symbol_table(values).unwrap();
+            let params: Vec<_> = names(&table)
+                .into_iter()
+                .map(|(name, _)| name)
+                .filter(|name| name.starts_with("Param."))
+                .collect();
+            assert_eq!(
+                params,
+                [param],
+                "step {} entering {} {}",
+                step.name,
+                values.document,
+                values.environment
+            );
+        }
+    }
     // S1 gives the Job Template's E the value 2 and leaves the attached E,
-    // of the same name, its default 5: each is entered with its own base.
+    // of the same name, its default 5.
     let s1 = &job.steps[0];
     let job_template_e = s1
         .environment_parameters_for(&Document::JobTemplate, "E")
@@ -212,7 +242,7 @@ fn job_template_and_attached_environments() {
         [
             ("Env.Param.N".to_string(), "\"5\"".to_string()),
             ("Env.RawParam.N".to_string(), "\"5\"".to_string()),
-            ("Param.A".to_string(), "\"a\"".to_string()),
+            ("Param.B".to_string(), "\"b\"".to_string()),
         ]
     );
 }
