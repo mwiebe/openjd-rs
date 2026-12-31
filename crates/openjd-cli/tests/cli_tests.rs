@@ -13622,6 +13622,103 @@ steps:
         assert_eq!(read_trace(&trace), vec!["service exit"]);
     }
 
+    /// An interruption while the entry of an Environment waits for the
+    /// daemon of one entered before it (Template Schemas §4.6 item 2) stops
+    /// the run there: 'Next' is not entered, no setup error is reported for
+    /// it, and the run exits 1 after exiting 'Slow'. The daemon says it has
+    /// started, then waits half a second, so the interruption lands during
+    /// the wait rather than before it begins.
+    #[test]
+    fn test_interrupt_during_a_daemon_wait_enters_nothing() {
+        let dir = TempDir::new().unwrap();
+        let template = dir.path().join("job.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+steps:
+- name: T
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "import time\ntime.sleep(0.5)\nprint('SLOW_STARTED', flush=True)\ntime.sleep(60)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#,
+        )
+        .unwrap();
+        let mut child = spawn_run_piped(&template, &[]);
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (tx, rx) = mpsc::channel::<String>();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut collected = String::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(line) => {
+                    let hit = line.contains("SLOW_STARTED");
+                    collected.push_str(&line);
+                    collected.push('\n');
+                    if hit {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    kill_tree(&mut child);
+                    panic!("the daemon never started. output so far:\n{collected}");
+                }
+            }
+        }
+        if !send_interrupt(&child) {
+            kill_tree(&mut child);
+            #[cfg(windows)]
+            {
+                eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
+                return;
+            }
+            #[cfg(not(windows))]
+            panic!("failed to deliver SIGINT to the CLI process");
+        }
+        loop {
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(line) => {
+                    collected.push_str(&line);
+                    collected.push('\n');
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    kill_tree(&mut child);
+                    panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
+                }
+            }
+        }
+        reader.join().unwrap();
+        let mut stderr = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            use std::io::Read;
+            let _ = e.read_to_string(&mut stderr);
+        }
+        let status = child.wait().unwrap();
+        let out = format!("{collected}\n{stderr}");
+        assert_eq!(status.code(), Some(1), "{out}");
+        assert!(out.contains("Interruption signal received."), "{out}");
+        assert!(out.contains("Exiting Environment: Slow"), "{out}");
+        assert!(!out.contains("Entering Environment: Next"), "{out}");
+        assert!(!out.contains("Environment setup failed"), "{out}");
+        assert!(!out.contains("NEXT_ENTERED"), "{out}");
+        assert!(!out.contains("T_RAN"), "{out}");
+    }
+
     /// An interruption during the readiness gate's second pass, which runs
     /// after the Task Session has exited Client for a deferred stop of
     /// Front, ends the run without forming a new Task Session for the
