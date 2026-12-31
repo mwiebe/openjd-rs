@@ -16499,9 +16499,10 @@ steps:
     /// An error of the daemon wait before an entry is still reported as the
     /// entry's own when the run has stopped during that wait. Service X,
     /// with no relaunch, exits once the daemon of 'Slow' has started, so X
-    /// is FAILED during the wait for 'Next'; the daemon then exits before it
-    /// is READY, with no restart, so the wait fails. The run reports the
-    /// setup error, does not enter 'Next', and exits 1.
+    /// is FAILED during the wait for 'Next'; two seconds later the daemon
+    /// prints `SLOW_EXITING` and exits before it is READY, with no restart,
+    /// so the wait fails. The run reports the setup error, does not enter
+    /// 'Next', and exits 1.
     #[test]
     fn an_error_of_the_daemon_wait_is_reported_when_the_run_stopped_during_it() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -16526,7 +16527,7 @@ steps:
     healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
     script:
       actions:
-        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\ntime.sleep(2)\nraise SystemExit(1)"] }
+        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\ntime.sleep(2)\nprint('SLOW_EXITING', flush=True)\nraise SystemExit(1)"] }
   - name: Next
     script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
   script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
@@ -16542,16 +16543,20 @@ steps:
         ]);
         let out = format!("{stdout}\n{stderr}");
         assert_eq!(code, 1, "{out}");
-        let failed = out
+        let failed = stdout
             .find("Service 'X' (scope: Step T) is FAILED")
             .unwrap_or_else(|| panic!("X was not FAILED:\n{out}"));
-        let error = out
-            .find(
+        let exiting = stdout
+            .find("SLOW_EXITING")
+            .unwrap_or_else(|| panic!("the daemon did not exit:\n{out}"));
+        assert!(failed < exiting, "X failed after the wait:\n{out}");
+        assert!(
+            stderr.contains(
                 "ERROR: Environment setup failed: The daemon of Environment 'Slow' is FAILED: \
-                 onDaemonRun exited before it was READY",
-            )
-            .unwrap_or_else(|| panic!("the wait's error was not reported:\n{out}"));
-        assert!(failed < error, "{out}");
+                 onDaemonRun exited before it was READY"
+            ),
+            "the wait's error was not reported:\n{out}"
+        );
         assert!(!out.contains("Entering Environment: Next"), "{out}");
         assert!(!out.contains("NEXT_ENTERED"), "{out}");
         assert!(!out.contains("T_RAN"), "{out}");
