@@ -904,9 +904,10 @@ struct Shared {
     /// run (specs/cli/run.md "Error Handling"), though it is not a failure
     /// of the Service.
     teardown_errors: Mutex<Vec<String>>,
-    /// The Services whose live Session `end_session_of` ended, in order, so
-    /// the unit tests can check the stop order with instances that have no
-    /// real Session.
+    /// The Services whose instance `end_session_of` ended, in order (with
+    /// a live Session, or after a `Regate` or `Held` outcome whose Session
+    /// had ended already), so the unit tests can check the stop order with
+    /// instances that have no real Session.
     #[cfg(test)]
     ended: Mutex<Vec<String>>,
 }
@@ -1327,9 +1328,9 @@ impl ServiceManager {
                 // scope, which holds a Service listing a Step in it, so it is
                 // not equivalent (`specs/service-extension-status.md` row
                 // L24b).
-                // A `Stopping` Service holds a live Session too: it is ended
-                // here, in `stop_order`, before the Services it lists, and is
-                // not started again (`restart_dependents`).
+                // A `Stopping` Service holds a live Session too:
+                // `restart_dependents` ends it in `stop_order`, before the
+                // Services it lists, and does not start it again.
                 let stopping = matches!(m.state, State::Stopping(_));
                 let session = stopping || matches!(m.state, State::Ready(_) | State::Busy(_));
                 let stopped = stopped_listers && m.scope_stopped;
@@ -3892,8 +3893,6 @@ mod tests {
         }
     }
 
-    /// A manager with the one Service `X` of a minimal Job Template
-    /// registered (scope: Step A), started by nothing.
     /// A Job Template Service named `name` that lists the Services `lists`.
     fn listing(name: &str, lists: &[&str]) -> serde_json::Value {
         let deps: Vec<_> = lists
@@ -3994,6 +3993,76 @@ mod tests {
         assert!(matches!(manager.services[m].state, State::Ready(_)));
     }
 
+    /// A `Stopping` Service whose `completedTasks` reads as `RERUN` adds no
+    /// returned Step to `restart_dependents`'s plan: its end is decided, so
+    /// it runs its scope no more. X (cut short, `Stopping`) lists M, which
+    /// begins a new Service Session; L (READY) lists Step A, the scope of X.
+    /// The gate ends X, before M, and leaves L to `stop_all`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopping_service_returns_no_steps_to_the_restart_plan() {
+        let mut l = listing("L", &[]);
+        l["dependencies"] = serde_json::json!([{"dependsOn": "A"}]);
+        let template = serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+            "name": "J",
+            "services": [listing("M", &[]), listing("X", &["M"]), l],
+            "steps": [
+                {
+                    "name": "A",
+                    "dependencies": [{"service": "X"}],
+                    "script": {"actions": {"onRun": {"command": "run"}}}
+                },
+                {
+                    "name": "B",
+                    "dependencies": [{"service": "L"}, {"dependsOn": "A"}],
+                    "script": {"actions": {"onRun": {"command": "run"}}}
+                }
+            ]
+        });
+        let mut manager = manager_for(template);
+        let (m, x, l) = (
+            index_of(&manager, "M"),
+            index_of(&manager, "X"),
+            index_of(&manager, "L"),
+        );
+        assert_eq!(manager.services[x].policy, None, "reads as RERUN");
+        // The run's Steps, so a requeue of X's scope would return A, and B,
+        // which lists A.
+        manager.run_steps = vec![
+            ("A".to_string(), Vec::new()),
+            ("B".to_string(), vec!["A".to_string()]),
+        ];
+        for svc in &mut manager.services {
+            svc.active = true;
+        }
+        let inst = manager.services[l].new_instance(false);
+        manager.services[l].state = State::Ready(Box::new(inst));
+        let inst = manager.services[m].new_instance(false);
+        manager.services[m].state = State::Busy(
+            manager
+                .shared
+                .spawn_background(async move { (inst, Outcome::Ready { replaced: true }) }),
+        );
+        let inst = manager.services[x].new_instance(false);
+        let stop = manager.services[x].stop.clone();
+        manager.services[x].state = State::Busy(manager.shared.spawn_background(async move {
+            stop.cancelled().await;
+            (inst, Outcome::Stopped)
+        }));
+        let cancel = manager.shared.config.cancel_token.clone();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            cancel.cancel();
+        });
+        let outcome = manager.gate(None, &[]).await.unwrap();
+        assert_eq!(ended(&manager), ["X"]);
+        assert!(matches!(manager.services[l].state, State::Ready(_)));
+        assert!(outcome.rerun.is_none());
+    }
+
     /// A `Stopping` Service is in `stop_completed_scopes`'s set when its
     /// scope completes (`scope_completes`), so it is ended before X, the
     /// READY Service it lists whose scope completes with it.
@@ -4017,6 +4086,8 @@ mod tests {
         assert!(matches!(manager.services[x].state, State::Idle));
     }
 
+    /// A manager with the one Service `X` of a minimal Job Template
+    /// registered (scope: Step A), started by nothing.
     fn manager_with_one_service() -> ServiceManager {
         manager_for(serde_json::json!({
             "specificationVersion": "jobtemplate-2023-09",

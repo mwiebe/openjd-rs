@@ -151,7 +151,8 @@ a count.
    entry as `Service 'Name'`) when it lists any. Then, indented under the Service, the
    [Environment sections](#environment-sections-env_params) from the Service's
    `job::Service::environment_statuses`, `job::Service::host_requirements` (combined
-   from the Service's own and its entered Environments', Template Schemas §9 item 5) and
+   from the Service's own and its entered Environments', Template Schemas §9 item 5; none
+   for an attached Service whose scope is empty, §1.2.2) and
    `job::Service::discarded_host_requirements`, with `(Service)` for its own discarded
    requirement, and its `Environment parameters:` (`job::Service::environment_parameters`,
    Template Schemas §9 item 4). A Service selects Environments exactly as a Step does

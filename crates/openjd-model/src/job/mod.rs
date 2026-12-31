@@ -1151,7 +1151,11 @@ pub struct Service {
     /// those of every Environment its Sessions enter, each Environment's
     /// resolved with this Service's effective values, normalized per
     /// capability, as for a [`Step`]. A scheduler places the Service only
-    /// on a host that satisfies them.
+    /// on a host that satisfies them. An attached (Environment Template)
+    /// Service whose scope is empty is never started and takes no part in
+    /// §7.4.1 steps 5 to 8 (Template Schemas §1.2.2), so it has none, and
+    /// no [`discarded_host_requirements`](Self::discarded_host_requirements),
+    /// whatever it declares.
     pub host_requirements: Option<HostRequirements>,
     /// The effective Environment parameter values of this Service
     /// (`ENV_PARAMS`, Template Schemas §3.2.2 applied to a Service, §9 item

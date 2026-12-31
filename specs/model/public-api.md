@@ -386,7 +386,8 @@ Sessions enter (`job::Job::service_entered_job_environments`), its effective val
 (`job::Service::environment_parameters`), its Environment statuses
 (`job::Service::environment_statuses`), and its combined host
 requirements (`job::Service::host_requirements`, its discards in
-`job::Service::discarded_host_requirements`). A Job Template's Service
+`job::Service::discarded_host_requirements`; an attached Service whose scope
+is empty has neither, Template Schemas §1.2.2). A Job Template's Service
 chooses among every Environment of the combined Job; an Environment
 Template's, by the same rules, among its own document's and the earlier
 attachments' only, and an enabled entry of it for an earlier attachment's

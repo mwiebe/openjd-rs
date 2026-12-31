@@ -1330,7 +1330,7 @@ on the two paths a `Stopping` Session can take (`Shared::ended`).
 
 | Path that ends a Service Session | Instance | How invariant O holds there |
 | --- | --- | --- |
-| The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token: an interruption, or `fail_run`'s `complete_all_scopes` before the gate) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and ended by the gate's `restart_dependents` when a Service it lists is stopped there, or else by `stop_all` (which always follows, in `execute`) through `stop_set` |
+| The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token by an interruption; `fail_run` cancels the tokens too, but no gate runs once the run has failed, `is_stopping`) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and ended by the gate's `restart_dependents` when a Service it lists is stopped there, or else by `stop_all` (which always follows, in `execute`) through `stop_set` |
 | `stop_set`, from `stop_all` | any | Every Service is in the set, so every READY Service that lists a member is in it, and `stop_order` ends it first. A `Busy` entry's task is awaited, cut short, and its Session ended in the same order (`end_session_of`) |
 | `stop_set`, from `stop_completed_scopes` | any | The set is every Service whose scope completes (`scope_completes`: active, or `State::Stopping`). A READY or `Busy` Service is active, and the scope of a Service that lists X is inside X's (Template Schemas §9.1), so a Service with a live Session that lists a member has a completed scope too and is in the set |
 | `restart_dependents` (How Jobs Are Run "Service failure and restart" steps 7 and 8) | any | It ends the stale set, which `requeue_plan` closes under every Service with a live Session (READY, `Busy` or `Stopping`) that depends on a member, in `stop_order`; a `Stopping` member is ended and not started again. The Service whose new Service Session made the set stale is not in it: its old Session was ended by its relaunch, after a failure (next rows) |
@@ -1366,8 +1366,9 @@ cancelled (and starts nothing more), so a Service left idle waiting for a relaun
 dependency terminates the gate rather than erroring or spinning; teardown then runs
 through `stop_all`. A relaunch or start the gate was awaiting when the interrupt arrived returns
 `Outcome::Stopped`, and the gate does not end its Session: it holds the instance as
-`State::Stopping`, and `stop_all` ends it in `stop_order`, after the READY Services that list it,
-whose `onExit` therefore runs first (invariant O below;
+`State::Stopping`, and it is ended in `stop_order`, after every Service with a live Session that
+lists it, whose `onExit` therefore runs first: by the gate's `restart_dependents` when a Service it
+lists is stopped there, and otherwise by `stop_all` (invariant O below;
 `test_interrupt_during_a_relaunch_stops_a_ready_dependent_first`).
 
 **A second interruption.** The signal handler (`install_signal_handler`) keeps its signals

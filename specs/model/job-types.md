@@ -853,7 +853,10 @@ crate's `ServiceSessionConfig::environment_parameters`); there is no Job-wide de
 `host_requirements` are the Service's **combined** host requirements (Template Schemas §9 item 5,
 §3.3.3): its own and those of every Environment its Sessions enter, each resolved with the Service's
 effective values and normalized per capability as for a Step; a conflict rejects the submission
-naming the Service. A scheduler places the Service only on a host that satisfies them.
+naming the Service. A scheduler places the Service only on a host that satisfies them. An attached
+Service whose scope is empty is never started and takes no part in §7.4.1 steps 5 to 8 (Template
+Schemas §1.2.2): its `host_requirements` are `None` and its `discarded_host_requirements` empty,
+whatever it declares.
 
 `dependencies` are the Steps and Services the Service depends on, as written (§9 item 4); its
 `environment:` entries are not kept here (they become `environment_statuses` and
