@@ -4341,6 +4341,48 @@ mod tests {
         }
     }
 
+    /// A published hold lasts no longer than the Service is held, so a
+    /// Service that depends on it is relaunched after a later failure. One a
+    /// background relaunch recorded lasts while that relaunch is uncollected.
+    #[tokio::test]
+    async fn a_hold_is_published_only_while_its_service_is_held() {
+        let mut k = listing("K", &[]);
+        k["dependencies"] = serde_json::json!([{"dependsOn": "S"}]);
+        let run = serde_json::json!({"actions": {"onRun": {"command": "run"}}});
+        let mut manager = manager_for(serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+            "name": "J",
+            "services": [k, listing("C", &["K"])],
+            "steps": [
+                {"name": "S", "script": run},
+                {"name": "T", "dependencies": [{"service": "C"}], "script": run}
+            ]
+        }));
+        let (ki, ci) = (index_of(&manager, "K"), index_of(&manager, "C"));
+        let held = |manager: &ServiceManager| -> Vec<String> {
+            let holds = manager.shared.holds.lock().unwrap();
+            holds.held.keys().map(|key| key.name.clone()).collect()
+        };
+        manager.services[ki].held_for = Some("S".into());
+        manager.publish_holds();
+        assert_eq!(held(&manager), ["K"]);
+
+        // C's relaunch is held in the background, since C depends on K.
+        make_busy(&mut manager, ci);
+        let c = manager.services[ci].new_instance(false);
+        assert_eq!(manager.shared.hold_instance(&c).unwrap().step, "S");
+        manager.services[ki].held_for = None;
+        manager.publish_holds();
+        assert_eq!(held(&manager), ["C"]);
+
+        manager.services[ci].stop.cancel();
+        manager.services[ci].state = State::Idle;
+        manager.publish_holds();
+        assert!(held(&manager).is_empty());
+        assert_eq!(manager.shared.hold_instance(&c), None);
+    }
+
     fn step_node(name: &str, listed: &[&str]) -> StepNode {
         StepNode {
             name: name.to_string(),
