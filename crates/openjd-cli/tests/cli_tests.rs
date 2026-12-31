@@ -13205,6 +13205,89 @@ steps:
         );
     }
 
+    /// Lifecycle constraint 4 on an interruption: when the run is
+    /// interrupted while the readiness gate waits for a relaunch of X whose
+    /// `onRun` has been launched but is not READY, X's current instance has
+    /// not failed, so D, a READY Service that lists X, is stopped first: D's
+    /// `onExit` runs before X's. The gate leaves X's Session to `stop_set`,
+    /// which stops in `stop_order` (`State::Stopping`).
+    #[test]
+    fn test_interrupt_during_a_relaunch_stops_a_ready_dependent_first() {
+        let dir = TempDir::new().unwrap();
+        let template = templates_dir()
+            .join("service_interrupt_during_relaunch_stops_ready_dependent_first.yaml");
+        let mut child =
+            spawn_run_piped(&template, &["-p", &format!("Dir={}", dir.path().display())]);
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (tx, rx) = mpsc::channel::<String>();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut collected = String::new();
+        // Wait until X's relaunch has launched onRun again, in the gate
+        // before A's Task.
+        loop {
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(line) => {
+                    let hit = line.contains("X_LAUNCH_2");
+                    collected.push_str(&line);
+                    collected.push('\n');
+                    if hit {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    kill_tree(&mut child);
+                    panic!("X never relaunched. output so far:\n{collected}");
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        if !send_interrupt(&child) {
+            kill_tree(&mut child);
+            #[cfg(windows)]
+            {
+                eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
+                return;
+            }
+            #[cfg(not(windows))]
+            panic!("failed to deliver SIGINT to the CLI process");
+        }
+        loop {
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(line) => {
+                    collected.push_str(&line);
+                    collected.push('\n');
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    kill_tree(&mut child);
+                    panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
+                }
+            }
+        }
+        reader.join().unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(1), "{collected}");
+        assert!(
+            collected.contains("Interruption signal received."),
+            "{collected}"
+        );
+        assert!(!collected.contains("TASK_A_RAN"), "{collected}");
+        assert!(collected.contains("Service 'D' is READY"), "{collected}");
+        assert!(
+            pos(&collected, "Stopping Service: D") < pos(&collected, "Stopping Service: X"),
+            "{collected}"
+        );
+        let trace = std::fs::read_to_string(dir.path().join("trace")).unwrap();
+        assert_eq!(trace, "D onExit\nX onExit\n", "{collected}");
+    }
+
     /// The RFC's Valkey example adapted: the Service's `onEnter` puts a fake
     /// `valkey-server` on PATH with `openjd_env` (the RFC's `conda create`),
     /// the Service's bare `valkey-server` `onRun` resolves through it, and

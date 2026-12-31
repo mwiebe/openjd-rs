@@ -697,6 +697,14 @@ enum State {
     Busy(Background),
     /// READY; the Session is held here and watched for an exit.
     Ready(Box<Instance>),
+    /// Its start or relaunch was cut short by its stop token
+    /// (`Outcome::Stopped`) while a gate awaited it: its end is decided, and
+    /// the Service Session it had begun, if any, is held here, still live,
+    /// until [`stop_set`](ServiceManager::stop_set) ends it in
+    /// [`stop_order`](ServiceManager::stop_order), after every READY
+    /// Service that lists it (lifecycle constraint 4). Never started or
+    /// watched again.
+    Stopping(Box<Instance>),
     /// FAILED; the Session has ended.
     Failed,
 }
@@ -852,10 +860,11 @@ impl Managed {
         self.stop.cancel();
     }
 
-    /// Whether this Service is active, scoped to some Steps, and none of
+    /// Whether this Service is active, or holds a Session whose end is
+    /// decided ([`State::Stopping`]), is scoped to some Steps, and none of
     /// them is in `remaining`: its scope completes (constraint 6).
     fn scope_completes(&self, remaining: &BTreeSet<String>) -> bool {
-        self.active
+        (self.active || matches!(self.state, State::Stopping(_)))
             && !self.is_job_wide()
             && self
                 .scope
@@ -2606,10 +2615,12 @@ impl ServiceManager {
                     m.state = State::Failed;
                 }
                 Outcome::Stopped => {
-                    let mut inst = inst;
+                    // Its end is decided (the run is stopping), but its
+                    // Session, live when `onRun` was launched, is ended
+                    // by `stop_set`, in `stop_order`, after the READY
+                    // Services that list it (lifecycle constraint 4).
                     m.pending_relaunches = inst.relaunches;
-                    end_instance(&mut inst, &self.shared).await;
-                    m.state = State::Idle;
+                    m.state = State::Stopping(Box::new(inst));
                     m.active = false;
                 }
                 Outcome::Regate { relaunches } => {
@@ -3304,7 +3315,7 @@ async fn end_session_of(m: &mut Managed, shared: &Shared) -> Result<Option<Strin
                 }
             }
         }
-        State::Ready(mut inst) => {
+        State::Ready(mut inst) | State::Stopping(mut inst) => {
             m.pending_relaunches = inst.relaunches;
             end_instance(&mut inst, shared).await;
             Ok(None)

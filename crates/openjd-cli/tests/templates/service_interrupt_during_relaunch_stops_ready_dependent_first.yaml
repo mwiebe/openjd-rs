@@ -1,0 +1,72 @@
+# Lifecycle constraint 4 on an interruption: X's onRun exits while no Task
+# runs (during Step A's slow Step Environment onEnter), so the readiness gate
+# before A's Task relaunches X, whose second onRun is launched but never
+# READY. D, which lists X, stays READY. An interruption while the gate waits
+# for X's relaunch stops D, whose onExit runs, before X, whose current
+# instance has not failed: X's onExit runs after D's.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: InterruptDuringRelaunchStopsReadyDependentFirst
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: X
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 2
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - -c
+            - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'x_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nprint(f'X_LAUNCH_{n}', flush=True)\nif n == 1:\n    print('openjd_service_ready: up', flush=True)\n    time.sleep(1)\n    raise SystemExit(1)\ntime.sleep(120)"
+          cancelation:
+            mode: TERMINATE
+        onExit:
+          command: python
+          args:
+            - -c
+            - "import os\nopen(os.path.join(r'{{ Param.Dir }}', 'trace'), 'a').write('X onExit\\n')"
+  - name: D
+    dependencies:
+      - service: X
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import time; print('D_LAUNCHED', flush=True); print('openjd_service_ready: up', flush=True); time.sleep(120)"]
+          cancelation:
+            mode: TERMINATE
+        onExit:
+          command: python
+          args:
+            - -c
+            - "import os\nopen(os.path.join(r'{{ Param.Dir }}', 'trace'), 'a').write('D onExit\\n')"
+steps:
+  - name: A
+    dependencies:
+      - service: D
+    stepEnvironments:
+      - name: Slow
+        script:
+          actions:
+            onEnter:
+              command: python
+              args: ["-c", "import time; print('SLOW_ENTERED', flush=True); time.sleep(3)"]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_A_RAN')"]
