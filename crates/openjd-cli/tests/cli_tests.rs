@@ -13205,6 +13205,45 @@ steps:
         );
     }
 
+    /// "Service failure and restart" step 8 for a Service that began a new
+    /// Service Session itself: L's onRun launched against M's first
+    /// Session, then M moved to a new Session (new port) before L was READY,
+    /// both settling in one gate pass. L holds M's old port
+    /// (`Instance::dependency_sessions`), so the gate stops it and starts it
+    /// again, and its third launch sees M's new port.
+    #[test]
+    fn test_a_replaced_lister_holding_an_old_session_is_stopped() {
+        let dir = TempDir::new().unwrap();
+        let (code, stdout, stderr) = run_service_template(
+            "service_replaced_lister_holding_an_old_session_is_stopped.yaml",
+            &["-p", &format!("Dir={}", dir.path().display())],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let trace = read_trace(&dir.path().join("trace"));
+        let port = |prefix: &str| {
+            trace
+                .iter()
+                .find_map(|l| l.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("no '{prefix}' in {trace:?}\n{stdout}"))
+                .to_string()
+        };
+        let m1 = port("M launch 1 port ");
+        let m3 = port("M launch 3 port ");
+        assert_ne!(m1, m3, "{trace:?}");
+        assert_eq!(port("L launch 2 sees M port "), m1, "{trace:?}");
+        assert_eq!(port("L launch 3 sees M port "), m3, "{trace:?}\n{stdout}");
+        assert!(
+            stdout.contains(
+                "Service 'L' (scope: Step S) is stopping: Service 'M' began a new Service Session"
+            ),
+            "{stdout}"
+        );
+        assert!(
+            pos(&stdout, "is stopping: Service 'M' began") < pos(&stdout, "TASK_S_RAN"),
+            "{stdout}"
+        );
+    }
+
     /// Lifecycle constraint 4 on an interruption: when the run is
     /// interrupted while the readiness gate waits for a relaunch of X whose
     /// `onRun` has been launched but is not READY, X's current instance has

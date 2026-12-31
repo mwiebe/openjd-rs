@@ -1,0 +1,61 @@
+# How Jobs Are Run "Service failure and restart" step 8, for a Service that
+# began a new Service Session itself: L lists M. L's first launch exits before
+# READY, so the gate starts L again in a new Session, against M's first one.
+# Once L's onRun has launched, M's READY instance exits, its relaunch exits
+# before READY, and M's third launch runs in a new Service Session with a new
+# port. L becomes READY in the same gate pass, holding M's old port, so it is
+# stopped and starts again, and its third launch sees M's new port.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: ReplacedListerHoldingAnOldSessionIsStopped
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: M
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 3
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - -c
+            - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'm_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'trace'), 'a').write(f'M launch {n} port {{ Service.M.main.port }}\\n')\nif n == 2:\n    raise SystemExit(2)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    end = time.time() + 30\n    while time.time() < end and not os.path.exists(os.path.join(d, 'l2')): time.sleep(0.05)\n    raise SystemExit(1)\ntime.sleep(120)"
+          cancelation:
+            mode: TERMINATE
+  - name: L
+    dependencies:
+      - service: M
+    ports:
+      - name: main
+    healthCheck:
+      type: STDOUT
+      readinessTimeoutSeconds: 60
+    restartPolicy:
+      maxRestarts: 2
+      completedTasks: KEEP
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - -c
+            - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'l_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'trace'), 'a').write(f'L launch {n} sees M port {{ Service.M.main.port }}\\n')\nif n == 1:\n    raise SystemExit(3)\nif n == 2:\n    open(os.path.join(d, 'l2'), 'w').close()\n    mc = os.path.join(d, 'm_launches')\n    end = time.time() + 30\n    while time.time() < end and not (os.path.exists(mc) and open(mc).read() == '3'): time.sleep(0.05)\n    time.sleep(0.5)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(120)"
+          cancelation:
+            mode: TERMINATE
+steps:
+  - name: S
+    dependencies:
+      - service: L
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "print('TASK_S_RAN')"]

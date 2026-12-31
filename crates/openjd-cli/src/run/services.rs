@@ -1285,10 +1285,11 @@ impl ServiceManager {
     /// from the returned Steps `returned` and the Services `replaced` that
     /// began a new Service Session. A Service is handled when it has a
     /// Session (READY, `Stopping`, or a start or relaunch under way; one of
-    /// `replaced` too, though not for listing another of them), or, with `stopped_listers`
+    /// `replaced` too), or, with `stopped_listers`
     /// (at a requeue), was stopped because its scope completed
     /// (`scope_stopped`), and it lists a Step of `returned`, depends on one
-    /// of `replaced`, or depends on a Service handled here (a stopped one
+    /// of `replaced` whose current Session it does not hold
+    /// ([`holds_current_session`](Self::holds_current_session)), or depends on a Service handled here (a stopped one
     /// only when that Service is handled for a returned Step: it holds no
     /// endpoint, only results it consumed). The scope of each handled
     /// Service whose `completedTasks` is `RERUN`, or none given, adds its
@@ -1305,14 +1306,11 @@ impl ServiceManager {
             let mut changed = false;
             for m in &self.services {
                 // A Service that began a new Service Session itself is a
-                // candidate too (lifecycle constraint 4): not for that, nor
-                // for listing another of `replaced` (it started only once
-                // they were READY, and `action_check` refuses a start against
-                // a Service READY in another Session, so its endpoints for
-                // them are current), but like any other Service with a live
-                // Session when it lists a Service handled here or a
-                // returned Step.
-                let is_replaced = replaced.contains(&m.key);
+                // candidate too (lifecycle constraint 4), like any other
+                // with a live Session; being in `replaced` does not make it
+                // stale. Whether it holds the endpoints of a Service of
+                // `replaced` it lists is read from its instance
+                // ([`holds_current_session`](Self::holds_current_session)).
                 // `restart_dependents` usually runs when no Service is
                 // `Busy` (the gate and `start_pending` straight after an
                 // `await_busy` that drained every `Busy`, and
@@ -1354,7 +1352,7 @@ impl ServiceManager {
                 let replaced_dep = m
                     .depends_on_services
                     .iter()
-                    .find(|d| !is_replaced && replaced.contains(d));
+                    .find(|d| replaced.contains(d) && !self.holds_current_session(m, d));
                 let stale_dep = m.depends_on_services.iter().find(|d| stale.contains_key(d));
                 let held = listed_step.is_some()
                     || m.depends_on_services
@@ -1400,6 +1398,32 @@ impl ServiceManager {
                 return (stale, returned);
             }
         }
+    }
+
+    /// Whether `m`'s READY instance holds the endpoints of `d`'s current
+    /// Service Session: the Session number `d` was READY in when `m`'s
+    /// Session started (`Instance::dependency_sessions`, set by
+    /// `start_pending`) is the number of the Session `d` is READY in now.
+    /// Anything not known on either side (`m` not READY, so its instance
+    /// cannot be read while a start or relaunch is under way, or `d` not
+    /// READY) counts as not holding it, so `requeue_plan` errs toward
+    /// stopping: at worst a restart more, never a dead endpoint kept.
+    fn holds_current_session(&self, m: &Managed, d: &ServiceKey) -> bool {
+        let State::Ready(inst) = &m.state else {
+            return false;
+        };
+        let current = self
+            .services
+            .iter()
+            .find(|o| &o.key == d)
+            .and_then(|o| match &o.state {
+                State::Ready(dep) => dep.session_number,
+                _ => None,
+            });
+        matches!(
+            (inst.dependency_sessions.get(d), current),
+            (Some(held), Some(now)) if *held == now
+        )
     }
 
     /// Lifecycle constraint 2 for a Service that lists Steps: whether a
@@ -4109,7 +4133,8 @@ mod tests {
     /// restart" steps 7 and 8). M began a new Service Session; X lists M,
     /// so X is stale; candidate C lists M ("replaced dep"), X ("stale
     /// dep") or Step A, which is returned ("returned Step"). C is READY,
-    /// `Busy`, `Stopping`, READY and itself in `replaced`, or stopped when
+    /// `Busy`, `Stopping`, READY and itself in `replaced` holding an older
+    /// or the current Session of M (`dependency_sessions`), or stopped when
     /// its scope completed (`scope_stopped`, at a requeue). A stale C whose
     /// `completedTasks` reads as `RERUN` returns its scope, Step B, unless
     /// it is `Stopping` (path 5, `requeue_returns`); B is checked where C
@@ -4121,7 +4146,12 @@ mod tests {
             Ready,
             Busy,
             Stopping,
+            /// In `replaced`, started before M's new Session: it holds
+            /// an older Session of M.
             Replaced,
+            /// In `replaced`, started after M's new Session: it holds M's
+            /// current one (`dependency_sessions`).
+            ReplacedAfter,
             ScopeStopped,
         }
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4132,7 +4162,7 @@ mod tests {
         }
         use Cause::*;
         use Kind::*;
-        for kind in [Ready, Busy, Stopping, Replaced, ScopeStopped] {
+        for kind in [Ready, Busy, Stopping, Replaced, ReplacedAfter, ScopeStopped] {
             for cause in [ReplacedDep, StaleDep, ReturnedStep] {
                 let mut c = listing("C", &[]);
                 c["dependencies"] = match cause {
@@ -4167,9 +4197,19 @@ mod tests {
                     let inst = svc.new_instance(false);
                     svc.state = State::Ready(Box::new(inst));
                 }
+                let mi = index_of(&manager, "M");
                 let mut pending = None;
                 match kind {
                     Ready | Replaced => {}
+                    ReplacedAfter => {
+                        let m_key = manager.services[mi].key.clone();
+                        if let State::Ready(inst) = &mut manager.services[mi].state {
+                            inst.session_number = Some(7);
+                        }
+                        if let State::Ready(inst) = &mut manager.services[ci].state {
+                            inst.dependency_sessions = [(m_key, 7)].into();
+                        }
+                    }
                     Busy => {
                         let inst = manager.services[ci].new_instance(false);
                         let handle = tokio::spawn(async move {
@@ -4192,7 +4232,7 @@ mod tests {
                 }
                 let key = |n: &str| manager.services[index_of(&manager, n)].key.clone();
                 let mut replaced = vec![key("M")];
-                if kind == Replaced {
+                if matches!(kind, Replaced | ReplacedAfter) {
                     replaced.push(key("C"));
                 }
                 let seed: BTreeSet<String> = match cause {
@@ -4201,11 +4241,11 @@ mod tests {
                 };
                 let (stale, returned) = manager.requeue_plan(&replaced, seed, kind == ScopeStopped);
                 // A stopped one holds no endpoint, so only a returned Step
-                // makes it stale; a replaced one is not stale for listing
-                // another replaced Service.
+                // makes it stale; one that holds M's current Session is not
+                // stale for listing M.
                 let expect_stale = !matches!(
                     (kind, cause),
-                    (ScopeStopped, ReplacedDep | StaleDep) | (Replaced, ReplacedDep)
+                    (ScopeStopped, ReplacedDep | StaleDep) | (ReplacedAfter, ReplacedDep)
                 );
                 let case = format!("{kind:?} x {cause:?}");
                 assert!(stale.contains_key(&key("X")), "{case}");
