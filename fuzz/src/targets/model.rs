@@ -538,7 +538,16 @@ fn attached(
     );
     let created = create_job(template, &plain, values, ctx);
     let job = match (created, create_job(template, &labelled, values, ctx)) {
-        (Ok(_), Ok(job)) => job,
+        (Ok(plain_job), Ok(job)) => {
+            // The values of unlabelled attachments, which the labelled Job
+            // below does not have.
+            for step in &plain_job.steps {
+                for v in step.environment_parameters.iter().flatten() {
+                    check_environment_parameter_table(&plain_job, step, v);
+                }
+            }
+            job
+        }
         (Err(e), Err(el)) => {
             oracle!(
                 !renamable || rename(&e.to_string()) == el.to_string(),
