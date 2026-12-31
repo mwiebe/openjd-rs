@@ -462,6 +462,8 @@ pub fn assert_statuses_agree_with(jt: &JobTemplate, envs: &[EnvironmentTemplate]
             document: job
                 .job_environment_documents
                 .as_ref()
+                // Read by index here, not with `job_environments_with_documents`,
+                // so the check stays independent of the code it checks.
                 .map_or(Document::JobTemplate, |d| d[i].clone()),
             environment: e.name.clone(),
         })

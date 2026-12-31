@@ -884,6 +884,8 @@ pub(super) fn check_caller_limits(
             .into_iter()
             .flatten()
             .enumerate()
+            // The Job is not built yet, so this pairs Environments with
+            // documents as `Job::job_environments_with_documents` does.
             .map(|(k, env)| (env, documents.and_then(|d| d.get(k))));
         for (env, document) in step_envs.chain(job_envs) {
             let size = serde_json::to_string(env).map(|s| s.len()).unwrap_or(0);

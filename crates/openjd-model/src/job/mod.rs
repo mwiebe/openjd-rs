@@ -274,6 +274,8 @@ impl Job {
     /// [`Document::JobTemplate`] when that is `None` or has no entry for it.
     /// A consumer keys a Job Environment on `(document, name)`, since names
     /// repeat across documents (Template Schemas §3.2.1 item 4).
+    /// `create_job`'s caller-limit check pairs them the same way before the
+    /// Job exists.
     pub fn job_environments_with_documents(
         &self,
     ) -> impl Iterator<Item = (&Document, &Environment)> {
@@ -301,8 +303,14 @@ impl Job {
     /// For an entry of the [`environment_parameters`](Step::environment_parameters)
     /// of one of this Job's Steps from [`create_job`](crate::create_job()),
     /// it succeeds (the fuzz crate's model target checks this on every Job
-    /// it creates), and its result is the full symbol table to pass to
-    /// `Session::enter_environment` for that Environment and Step.
+    /// it creates, with and without attachments), and its result is the full
+    /// symbol table to pass to `Session::enter_environment` for that
+    /// Environment and Step. An Environment the Step enters that has no
+    /// entry (it declares no parameters) is entered with its own
+    /// `resolved_symtab`: to enter every Job Environment of a Step, walk
+    /// [`entered_job_environments`](Self::entered_job_environments) and call
+    /// this for those with an entry
+    /// ([`Step::environment_parameters_for`]).
     ///
     /// # Errors
     ///

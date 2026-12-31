@@ -638,6 +638,11 @@ fn attached(
                 r.document
             );
         }
+        // The values of attached Environments, labelled, as well as the
+        // Job Template's.
+        for v in step.environment_parameters.iter().flatten() {
+            check_environment_parameter_table(&job, step, v);
+        }
     }
 }
 

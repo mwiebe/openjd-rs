@@ -155,13 +155,7 @@ async fn run_step(sub: &Submitted, step_name: &str, rules: Vec<PathMappingRule>)
     let step = step(&sub.job, step_name);
     let mut out = Vec::new();
     let mut ids = Vec::new();
-    for (env, doc) in sub
-        .job
-        .job_environments
-        .iter()
-        .flatten()
-        .zip(&sub.documents)
-    {
+    for (doc, env) in sub.job.job_environments_with_documents() {
         let values = step.environment_parameters_for(doc, &env.name);
         let (id, stdout) = session
             .enter_environment_with_output(env, &entry_table(env, None, values), None, None)

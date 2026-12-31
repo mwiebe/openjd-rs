@@ -68,7 +68,7 @@ execute(args)
   │     common::caller_limits() layered on, as for `openjd run` (see
   │     run.md § Session Configuration / check.md § Caller-Limits Policy).
   │     The Job's job_environments are filtered back to the Job Template's
-  │     own (by Job::job_environment_documents)
+  │     own (by Job::job_environments_with_documents)
   │
   └── Dispatch on --step
       ├── Some(step_name) → output_step_summary(&job, step_name, output_format)
