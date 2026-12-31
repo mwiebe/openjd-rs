@@ -6243,16 +6243,15 @@ steps:
         assert!(err.contains("so it has no iteration 7"), "{err}");
     }
 
-    /// The work of an iteration does not grow with the strand count: every
-    /// iteration of every strand shares the values its inputs hold, here
-    /// `P`'s `TaskParam` lists with a value per strand, with the run's
-    /// inputs, so starting one costs a pointer per producer rather than a
-    /// copy of the lists. It grew with the strand count when each iteration
-    /// copied the lists. The same value is held from the loop's start to its
-    /// end, so no iteration rebuilds it either.
+    /// Every iteration of every strand shares the values its inputs hold
+    /// with the run's inputs, here `P`'s `TaskParam` lists with a value per
+    /// strand: at the start of each iteration both hold the value, at the
+    /// same address, that the run's inputs held when the loop began. So
+    /// starting an iteration costs a pointer per producer, and its work
+    /// would grow with the strand count if it copied or rebuilt the lists.
     #[test]
     fn every_iteration_shares_the_values_of_the_loops_inputs() {
-        const LONG: &str = r#"
+        const STRAND_LOOP: &str = r#"
 specificationVersion: jobtemplate-2023-09
 extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
 name: J
@@ -6275,7 +6274,7 @@ steps:
     - name: B
       script: {actions: {onRun: {command: x}}}
 "#;
-        let mut sim = simulator(LONG, None);
+        let mut sim = simulator(STRAND_LOOP, None);
         let Begin::Run(_) = sim.begin_step(0, false).unwrap() else {
             panic!("P runs")
         };
