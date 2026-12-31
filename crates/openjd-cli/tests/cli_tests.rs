@@ -18153,4 +18153,96 @@ steps:
             "stdout: {stdout}"
         );
     }
+
+    // ------------------------------------------------------------------
+    // What a `RERUN` returns, with every Service `WITH_CONSUMERS`.
+    // ------------------------------------------------------------------
+
+    /// Run the `services` CLI fixture `name` with `replacements` made, as
+    /// its `services` tests do, but with `COLOCATED_SERVICE` and every
+    /// Service `placement: WITH_CONSUMERS`, passing a new work directory
+    /// as `Dir`. A `RERUN`'s plan is built from the same graph whatever the
+    /// placement (`ServiceManager::set_rerun_graph`), so these runs are
+    /// expected to return what the `ANY_HOST` ones do.
+    fn run_fixture_with_consumers(
+        name: &str,
+        replacements: &[(&str, &str)],
+    ) -> (i32, String, String) {
+        let mut template = std::fs::read_to_string(templates_dir().join(name)).unwrap();
+        for (from, to) in replacements {
+            assert_eq!(template.matches(from).count(), 1, "{from}\n{template}");
+            template = template.replace(from, to);
+        }
+        let from = "extensions: [SERVICE,";
+        assert_eq!(template.matches(from).count(), 1, "{template}");
+        template = template.replace(from, "extensions: [SERVICE, COLOCATED_SERVICE,");
+        let (head, rest) = template.split_once("\nservices:\n").unwrap();
+        let (services, steps) = rest.split_once("\nsteps:\n").unwrap();
+        let mut placed = String::new();
+        for line in services.split_inclusive('\n') {
+            placed.push_str(line);
+            if line.starts_with("  - name: ") {
+                placed.push_str("    placement: WITH_CONSUMERS\n");
+            }
+        }
+        let template = format!("{head}\nservices:\n{placed}\nsteps:\n{steps}");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = write(&dir, "job.yaml", &template);
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        run_cli(&["run", &path, "-p", &format!("Dir={}", work.display())])
+    }
+
+    /// The values after `prefix` on each line of `stdout` that has it.
+    fn values_after<'a>(stdout: &'a str, prefix: &str) -> Vec<&'a str> {
+        stdout
+            .lines()
+            .filter_map(|l| l.split_once(prefix).map(|(_, v)| v))
+            .collect()
+    }
+
+    /// How Jobs Are Run "Service failure and restart" step 7 with every
+    /// Service `WITH_CONSUMERS`: Service R (`RERUN`) depends on Service B
+    /// (`KEEP`), which lists Step S1, which Service A's `RERUN` returns. B
+    /// fails while A's `RERUN` is pending, so its relaunch is held, and R
+    /// had stopped when its scope completed. The requeue returns R's scope,
+    /// Step U, whatever B's state is, as the `ANY_HOST` run of the fixture
+    /// does (`services::test_rerun_returns_the_scope_of_a_held_consumer_s_stopped_dependent`).
+    #[test]
+    fn a_rerun_returns_the_scope_of_a_held_consumer_s_stopped_dependent() {
+        let (code, stdout, stderr) = run_fixture_with_consumers(
+            "service_rerun_returns_scope_of_a_held_consumer_s_dependent.yaml",
+            &[],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        for name in ["A", "B", "R"] {
+            assert!(stdout.contains(&banner(name, WITH_CONSUMERS)), "{stdout}");
+        }
+        for service in ["B", "R"] {
+            assert_eq!(
+                values_after(&stdout, &format!("[Service {service}] {service}_LAUNCH ")),
+                ["1 s1runs=1", "2 s1runs=2"],
+                "{stdout}"
+            );
+        }
+        let held = offset(
+            &stdout,
+            "\tService 'B' (scope: Steps T, U) is not relaunched until Step 'S1' has completed \
+             again: Step 'S1' it lists is being returned to the queue (relaunch 1 of 1 used); \
+             it starts again in a new Service Session then\n",
+        );
+        let returning = offset(
+            &stdout,
+            "\tReturning Step(s) 'S1', 'S3', 'U' to the queue (their completed Tasks run \
+             again): Service(s) with completedTasks: RERUN covering them were relaunched\n",
+        );
+        let s1_again = offset(&stdout, "\tS1_RAN 2\n");
+        let b_again = offset(&stdout, "\t[Service B] B_LAUNCH 2 ");
+        let r_again = offset(&stdout, "\t[Service R] R_LAUNCH 2 ");
+        let u_again = offset(&stdout, "\tU_RAN 2\n");
+        let t2 = offset(&stdout, "\tT_RAN 2\n");
+        let order = [held, returning, s1_again, b_again, r_again, u_again, t2];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert_eq!(stdout.matches("\tT_RAN 1\n").count(), 1, "{stdout}");
+    }
 }

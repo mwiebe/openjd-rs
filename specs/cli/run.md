@@ -661,7 +661,10 @@ lifecycle constraints as RFC 0014 adapts them) and what `openjd run` does for ea
 8. **Item 5: a host instance is relaunched on the same host; `RERUN` returns only this host's
    completed Tasks of the scope, and the Steps that depend on them on every host.** Already does
    it: a relaunch never moves, and `RERUN` returns the scope's completed Tasks and the Steps that
-   depend on them (`RerunGraph::plan`); on one host this host's Tasks are all of them.
+   depend on them (`RerunGraph::plan`); on one host this host's Tasks are all of them. The plan is
+   built from the same graph whatever the placement, so a `RERUN` returns the scope of a
+   `WITH_CONSUMERS` dependent of a held consumer as for `ANY_HOST` (CLI test
+   `colocated_service::a_rerun_returns_the_scope_of_a_held_consumer_s_stopped_dependent`).
 9. **Item 6: a host instance with no restarts left makes the Service FAILED everywhere.**
    Already does it: FAILED fails the scope, and the run exits 1 naming the Service. That one
    host's failure fails the scope on the others cannot be shown on one host.
