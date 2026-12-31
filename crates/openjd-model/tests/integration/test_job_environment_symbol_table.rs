@@ -389,6 +389,70 @@ fn environments_without_a_document_are_the_job_templates() {
     );
 }
 
+/// A Job with no attached Environment Templates, so no
+/// `job_environment_documents`, and two Job Template Environments with
+/// parameters, each reading its own Job Parameter: each values entry is
+/// entered with its own Environment's `resolved_symtab`, found by name
+/// within the one document.
+#[test]
+fn job_template_environments_without_attachments() {
+    let jt = job_ok(
+        "specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS]
+name: J
+parameterDefinitions:
+- {name: A, type: STRING, default: a}
+- {name: B, type: STRING, default: b}
+jobEnvironments:
+- name: E1
+  envParameterDefinitions:
+  - {name: N, type: INT, default: 1}
+  variables: {V: '{{Param.A}} {{Env.Param.N}}'}
+- name: E2
+  envParameterDefinitions:
+  - {name: N, type: INT, default: 2}
+  variables: {V: '{{Param.B}} {{Env.Param.N}}'}
+steps:
+- name: S
+  dependencies:
+  - {environment: E2, parameters: {N: 3}}
+  script: {actions: {onRun: {command: x}}}
+",
+    );
+    let job = create(&jt, &[], &JobParameterInputValues::new()).unwrap();
+    assert_eq!(job.job_environment_documents, None);
+    assert_eq!(
+        assert_agrees_with_lookup_by_index("no attachments", &job),
+        2
+    );
+    let tables: Vec<_> = job.steps[0]
+        .environment_parameters
+        .iter()
+        .flatten()
+        .map(|values| {
+            assert_eq!(values.document, Document::JobTemplate);
+            (
+                values.environment.clone(),
+                names(&job.job_environment_symbol_table(values).unwrap()),
+            )
+        })
+        .collect();
+    let entry = |n: &str, param: &str, value: &str| {
+        vec![
+            ("Env.Param.N".to_string(), format!("\"{n}\"")),
+            ("Env.RawParam.N".to_string(), format!("\"{n}\"")),
+            (format!("Param.{param}"), format!("\"{value}\"")),
+        ]
+    };
+    assert_eq!(
+        tables,
+        [
+            ("E1".to_string(), entry("1", "A", "a")),
+            ("E2".to_string(), entry("3", "B", "b")),
+        ]
+    );
+}
+
 /// With an Environment repeated by (document, name), the first is used. Only
 /// a Job built by hand has one: a Job Template's Environment names are
 /// unique, and each Environment Template declares one Environment.
