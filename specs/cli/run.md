@@ -1055,6 +1055,7 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   for the run's last Step, whose dependencies run before it, so a `RERUN` observed while it runs
   comes from a Service whose scope includes it, and the requeue returns it. CLI tests
   `test_rerun_stops_and_restarts_a_service_listing_a_returned_step`,
+  `test_rerun_line_leaves_out_a_step_returned_before_and_not_begun_since`,
   `test_rerun_restarts_a_keep_service_listing_a_returned_step_keeping_its_tasks`,
   `test_rerun_restarts_the_dependents_of_a_service_listing_a_returned_step`,
   `test_rerun_stops_each_service_in_a_chain_listing_returned_steps`,

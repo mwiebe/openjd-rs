@@ -11232,8 +11232,48 @@ services:
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
     }
 
-    /// The same with Steps S2 and S4 listing Service C, which lists B: C
-    /// depends on B, which is stopped, so C is stopped too, before B
+    /// The log line of a second requeue, when A fails again while S1 runs
+    /// again: B's `RERUN` returns S2 both times, but no Task of S2 has
+    /// started since the first requeue returned it, so only the first line
+    /// names it.
+    #[test]
+    fn test_rerun_line_leaves_out_a_step_returned_before_and_not_begun_since() {
+        let (code, stdout, stderr) = run_rerun_listed_step(&[
+            (
+                "restartPolicy: { maxRestarts: 1, completedTasks: RERUN }",
+                "restartPolicy: { maxRestarts: 2, completedTasks: RERUN }",
+            ),
+            (
+                "raise SystemExit(1)\\nwhile True: time.sleep(0.2)",
+                "raise SystemExit(1)\\nif n == 2:\\n    end = time.time() + 60\\n    while not \
+                 os.path.exists(os.path.join(d, 's1_again')) and time.time() < end: \
+                 time.sleep(0.05)\\n    raise SystemExit(1)\\nwhile True: time.sleep(0.2)",
+            ),
+            (
+                "print('S1_RAN')",
+                "import os, time\\nd = r'{{ Param.Dir }}'\\nc = os.path.join(d, 's1')\\nn = \
+                 int(open(c).read()) + 1 if os.path.exists(c) else 1\\nopen(c, \
+                 'w').write(str(n))\\nif n == 2:\\n    open(os.path.join(d, 's1_again'), \
+                 'w').close()\\n    time.sleep(60)\\nprint('S1_RAN ' + str(n))",
+            ),
+        ]);
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let first = pos(
+            &stdout,
+            "\tReturning Step(s) 'S1', 'S2', 'S3' to the queue (",
+        );
+        let second = pos(&stdout, "\tReturning Step(s) 'S1', 'S3' to the queue (");
+        let s1 = pos(&stdout, "\tS1_RAN 3\n");
+        let s2 = all_pos(&stdout, "\tS2_RAN\n");
+        assert_eq!(s2.len(), 2, "{stdout}");
+        let order = [s2[0], first, second, s1, s2[1]];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert!(!stdout.contains("\tS1_RAN 2\n"), "{stdout}");
+        assert_eq!(stdout.matches("B_LAUNCH").count(), 2, "{stdout}");
+    }
+
+    /// As `test_rerun_stops_and_restarts_a_service_listing_a_returned_step`,
+    /// with Steps S2 and S4 listing Service C, which lists B: C depends on B, which is stopped, so C is stopped too, before B
     /// (constraint 4), and both start again once S1 has completed again, B
     /// first (constraint 2).
     #[test]
