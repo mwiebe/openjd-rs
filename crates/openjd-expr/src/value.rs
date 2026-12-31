@@ -145,7 +145,9 @@ fn i64_from_number_text(text: &str, s: &str) -> Result<i64, TransportValueError>
 pub enum TransportValueProblem {
     /// The type is a list type and the value is not a JSON array.
     NotAList,
-    /// The type is not a list type and the value is not a JSON string.
+    /// The type has a string transport form (`int`, `float`, `bool`,
+    /// `string`, `path`, `range_expr` or `nulltype`) and the value is not a
+    /// JSON string.
     NotAString,
     /// An `int` value is not a base-10 integer with an optional sign and no
     /// white space.
@@ -193,6 +195,31 @@ impl std::fmt::Display for TransportValueProblem {
             Self::NestedTooDeeply => "the value is nested too deeply",
             Self::NullInList => "a list value must not hold null",
         })
+    }
+}
+
+/// Whether a value of a type with this code is a JSON string in transport
+/// form: the types [`ExprValue::parse_str_as`] decodes from a string. Every
+/// code is named, so a new one must be placed here; change both together.
+fn has_string_transport_form(code: TypeCode) -> bool {
+    match code {
+        TypeCode::NullType
+        | TypeCode::Bool
+        | TypeCode::Int
+        | TypeCode::Float
+        | TypeCode::String
+        | TypeCode::Path
+        | TypeCode::RangeExpr => true,
+        TypeCode::List
+        | TypeCode::Any
+        | TypeCode::Union
+        | TypeCode::NoReturn
+        | TypeCode::Unresolved
+        | TypeCode::TypeVarT
+        | TypeCode::TypeVarT1
+        | TypeCode::TypeVarT2
+        | TypeCode::TypeVarT3
+        | TypeCode::Signature => false,
     }
 }
 
@@ -1016,7 +1043,9 @@ impl ExprValue {
     /// [`Self::from_str_coerce`], with `number_text` choosing the text an
     /// `int` or `float` target parses: [`str::trim`] for a numeric string,
     /// the identity for the JSON transport, whose numbers are written by
-    /// [`Self::to_json_transport`] and so never padded.
+    /// [`Self::to_json_transport`] and so never padded. The codes it
+    /// decodes are those `has_string_transport_form` names; change both
+    /// together.
     fn parse_str_as(
         s: &str,
         target: &ExprType,
@@ -1784,15 +1813,10 @@ impl ExprValue {
         let s = value.as_str().ok_or_else(|| {
             // A type with no transport form refuses every value, so that
             // is the problem whatever the value's JSON kind is.
-            let problem = match target.code() {
-                TypeCode::Int
-                | TypeCode::Float
-                | TypeCode::Bool
-                | TypeCode::String
-                | TypeCode::Path
-                | TypeCode::RangeExpr
-                | TypeCode::NullType => P::NotAString,
-                _ => P::NoTransportForm,
+            let problem = if has_string_transport_form(target.code()) {
+                P::NotAString
+            } else {
+                P::NoTransportForm
             };
             err(problem, format!("Expected string value for {target}"))
         })?;

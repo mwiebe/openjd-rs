@@ -167,6 +167,8 @@ fn value_problems_by_type() {
         ("any", json!("x"), Some(P::NoTransportForm)),
         ("int | string", json!("1"), Some(P::NoTransportForm)),
         ("any", json!(5), Some(P::NoTransportForm)),
+        ("range_expr", json!(5), Some(P::NotAString)),
+        ("nulltype", json!(null), Some(P::NotAString)),
         ("unresolved[list[int]]", json!([]), Some(P::NoTransportForm)),
         // Lists: a JSON array, each element by its element type.
         ("list[int]", json!(["1", "2"]), None),
