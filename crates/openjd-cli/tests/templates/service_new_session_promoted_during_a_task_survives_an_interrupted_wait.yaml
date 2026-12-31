@@ -1,0 +1,61 @@
+# How Jobs Are Run "Service failure and restart" step 8 across an interrupted
+# gate wait: during Task 1, D moves to a new Service Session (launch 1 exits,
+# launch 2 exits before READY, launch 3 starts in a new Session), and the
+# in-Task watcher promotes it. D's launch 3 then exits, so a same-Session
+# relaunch is under way when Task 1 ends. While the gate awaits D, E's onRun
+# exits, which interrupts the wait. L, which lists D, still holds D's first
+# Session's port, so it is stopped and starts again before Task 2.
+specificationVersion: jobtemplate-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+name: NewSessionPromotedDuringATaskSurvivesAnInterruptedWait
+parameterDefinitions:
+  - name: Dir
+    type: STRING
+services:
+  - name: D
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT, readinessTimeoutSeconds: 60}
+    restartPolicy: {maxRestarts: 4, completedTasks: KEEP}
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - -c
+            - "import os, time\nd = r'{{ Param.Dir }}'\nex = lambda n: os.path.exists(os.path.join(d, n))\nwait = lambda n: [time.sleep(0.05) for _ in range(600) if not ex(n)]\nc = os.path.join(d, 'd_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'trace'), 'a').write(f'D launch {n} port {{ Service.D.main.port }}\\n')\nif n == 2:\n    raise SystemExit(2)\nif n == 4:\n    open(os.path.join(d, 'd4'), 'w').close()\n    wait('e2')\n    time.sleep(1.0)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    wait('t1start')\n    time.sleep(0.3)\n    raise SystemExit(1)\nif n == 3:\n    time.sleep(1.5)\n    raise SystemExit(1)\ntime.sleep(120)"
+          cancelation: {mode: TERMINATE}
+  - name: L
+    dependencies: [{service: D}]
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT, readinessTimeoutSeconds: 60}
+    restartPolicy: {maxRestarts: 2, completedTasks: KEEP}
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - -c
+            - "import os, time\nd = r'{{ Param.Dir }}'\nc = os.path.join(d, 'l_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'trace'), 'a').write(f'L launch {n} sees D port {{ Service.D.main.port }}\\n')\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(120)"
+          cancelation: {mode: TERMINATE}
+  - name: E
+    ports: [{name: main}]
+    healthCheck: {type: STDOUT, readinessTimeoutSeconds: 60}
+    restartPolicy: {maxRestarts: 2, completedTasks: KEEP}
+    script:
+      actions:
+        onRun:
+          command: python
+          args:
+            - -c
+            - "import os, time\nd = r'{{ Param.Dir }}'\nex = lambda n: os.path.exists(os.path.join(d, n))\nc = os.path.join(d, 'e_launches')\nn = int(open(c).read()) + 1 if os.path.exists(c) else 1\nopen(c, 'w').write(str(n))\nopen(os.path.join(d, 'trace'), 'a').write(f'E launch {n}\\n')\nif n == 2:\n    open(os.path.join(d, 'e2'), 'w').close()\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    [time.sleep(0.05) for _ in range(600) if not ex('t1done')]\n    time.sleep(1.0)\n    raise SystemExit(1)\ntime.sleep(120)"
+          cancelation: {mode: TERMINATE}
+steps:
+  - name: S
+    parameterSpace:
+      taskParameterDefinitions: [{name: N, type: INT, range: [1, 2]}]
+    dependencies: [{service: L}, {service: E}]
+    script:
+      actions:
+        onRun:
+          command: python
+          args: ["-c", "import os, time\nd = r'{{ Param.Dir }}'\nn = {{ Task.Param.N }}\nopen(os.path.join(d, 'trace'), 'a').write(f'Task {n}\\n')\nif n == 1:\n    open(os.path.join(d, 't1start'), 'w').close()\n    [time.sleep(0.05) for _ in range(600) if not os.path.exists(os.path.join(d, 'd4'))]\n    open(os.path.join(d, 't1done'), 'w').close()\nprint('TASK_RAN', n)"]

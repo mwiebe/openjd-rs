@@ -13205,6 +13205,48 @@ steps:
         );
     }
 
+    /// "Service failure and restart" step 8 across an interrupted gate wait:
+    /// D's new Service Session, promoted by the in-Task watcher during Task
+    /// 1, is still accounted for when the gate's wait for D's later
+    /// same-Session relaunch is interrupted by E's failure (`await_busy`
+    /// restores `pending_replaced`). So L, which lists D and holds the port
+    /// of D's first Session, is stopped and starts again before Task 2, and
+    /// its second launch sees D's current port.
+    #[test]
+    fn test_a_new_session_promoted_during_a_task_survives_an_interrupted_wait() {
+        let dir = TempDir::new().unwrap();
+        let (code, stdout, stderr) = run_service_template(
+            "service_new_session_promoted_during_a_task_survives_an_interrupted_wait.yaml",
+            &["-p", &format!("Dir={}", dir.path().display())],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let trace = read_trace(&dir.path().join("trace"));
+        let port = |prefix: &str| {
+            trace
+                .iter()
+                .find_map(|l| l.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("no '{prefix}' in {trace:?}\n{stdout}"))
+                .to_string()
+        };
+        let d1 = port("D launch 1 port ");
+        let d3 = port("D launch 3 port ");
+        assert_ne!(d1, d3, "{trace:?}");
+        assert_eq!(port("L launch 1 sees D port "), d1, "{trace:?}");
+        let l2 = trace
+            .iter()
+            .position(|l| l.starts_with("L launch 2 sees D port "))
+            .unwrap_or_else(|| panic!("L never started again: {trace:?}\n{stdout}"));
+        assert_eq!(port("L launch 2 sees D port "), d3, "{trace:?}");
+        let task2 = trace.iter().position(|l| l == "Task 2").unwrap();
+        assert!(l2 < task2, "{trace:?}");
+        assert!(
+            stdout.contains(
+                "Service 'L' (scope: Step S) is stopping: Service 'D' began a new Service Session"
+            ),
+            "{stdout}"
+        );
+    }
+
     /// "Service failure and restart" step 8 for a Service that began a new
     /// Service Session itself: L's onRun launched against M's first
     /// Session, then M moved to a new Session (new port) before L was READY,

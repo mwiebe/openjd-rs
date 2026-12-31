@@ -777,6 +777,9 @@ struct Managed {
     /// it; the next gate consumes it as it would the `replaced` flag of a
     /// `Ready` outcome it awaited itself — also when the instance has
     /// failed again by then and the gate awaits a later relaunch of it.
+    /// `await_busy` takes it at the start of a Service's turn and restores
+    /// it on each early return (an interrupted wait, a panicked task), so it
+    /// is consumed only by an outcome the gate has decided.
     pending_replaced: bool,
     /// The relaunches the Service has used, carried into its next Service
     /// Session while it has none: `restartPolicy.maxRestarts` bounds them
@@ -2596,7 +2599,8 @@ impl ServiceManager {
             // since have failed again and be relaunching (`Busy`, possibly
             // in the same Session): its dependents still hold the endpoints
             // of the Session before, so the flag carries over to whatever
-            // outcome is awaited below. A Service no longer running (its
+            // outcome is awaited below, and is put back when the wait
+            // returns before deciding one. A Service no longer running (its
             // scope completed, or FAILED) has nothing to restart.
             let promoted = std::mem::take(&mut m.pending_replaced);
             if promoted && matches!(m.state, State::Ready(_)) {
@@ -2633,13 +2637,24 @@ impl ServiceManager {
             };
             let m = &mut self.services[idx];
             let Some(joined) = joined else {
+                // Put back as it was, the promotion's flag included, for the
+                // next pass to consume: the task's own outcome may say
+                // `replaced: false`.
+                m.pending_replaced |= promoted;
                 m.state = State::Busy(handle);
                 self.publish_ready();
                 return Ok((replaced, true));
             };
             self.shared.forget_background(id);
-            let (inst, result) =
-                joined.map_err(|e| format!("{}: background task failed: {e}", m.key))?;
+            let (inst, result) = match joined {
+                Ok(joined) => joined,
+                Err(e) => {
+                    // The run fails with this internal error; the flag is
+                    // kept all the same, so no return path drops it.
+                    m.pending_replaced |= promoted;
+                    return Err(format!("{}: background task failed: {e}", m.key).into());
+                }
+            };
             match result {
                 Outcome::Ready { replaced: r } => {
                     // `r`: this Session began anew along the way.
@@ -4128,6 +4143,23 @@ mod tests {
         assert_eq!(ended(&manager), ["L", "X"]);
     }
 
+    /// A Service that lists one that did not begin a new Service Session is
+    /// not stale for that, whatever the Session numbers say: with nothing
+    /// replaced and no Step returned (as `requeue_returns` calls it), no
+    /// Service is handled, though L's instance records no Session of M.
+    #[tokio::test]
+    async fn a_lister_of_a_service_not_replaced_is_not_stale() {
+        let mut manager = manager_for(job_of(vec![listing("M", &[]), listing("L", &["M"])], "L"));
+        for svc in &mut manager.services {
+            svc.active = true;
+            let inst = svc.new_instance(false);
+            svc.state = State::Ready(Box::new(inst));
+        }
+        let (stale, returned) = manager.requeue_plan(&[], BTreeSet::new(), true);
+        assert!(stale.is_empty(), "{:?}", stale.keys().collect::<Vec<_>>());
+        assert!(returned.is_empty(), "{returned:?}");
+    }
+
     /// `requeue_plan` over every kind of candidate crossed with every cause
     /// (lifecycle constraint 4 and How Jobs Are Run "Service failure and
     /// restart" steps 7 and 8). M began a new Service Session; X lists M,
@@ -4159,26 +4191,30 @@ mod tests {
             ReplacedDep,
             StaleDep,
             ReturnedStep,
+            /// C lists Z, which did not begin a new Session, and holds no
+            /// Session number of it: not a cause.
+            UnreplacedDep,
         }
         use Cause::*;
         use Kind::*;
         for kind in [Ready, Busy, Stopping, Replaced, ReplacedAfter, ScopeStopped] {
-            for cause in [ReplacedDep, StaleDep, ReturnedStep] {
+            for cause in [ReplacedDep, StaleDep, ReturnedStep, UnreplacedDep] {
                 let mut c = listing("C", &[]);
                 c["dependencies"] = match cause {
                     ReplacedDep => serde_json::json!([{"service": "M"}]),
                     StaleDep => serde_json::json!([{"service": "X"}]),
                     ReturnedStep => serde_json::json!([{"dependsOn": "A"}]),
+                    UnreplacedDep => serde_json::json!([{"service": "Z"}]),
                 };
                 let template = serde_json::json!({
                     "specificationVersion": "jobtemplate-2023-09",
                     "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
                     "name": "J",
-                    "services": [listing("M", &[]), listing("X", &["M"]), c],
+                    "services": [listing("M", &[]), listing("X", &["M"]), listing("Z", &[]), c],
                     "steps": [
                         {
                             "name": "A",
-                            "dependencies": [{"service": "X"}],
+                            "dependencies": [{"service": "X"}, {"service": "Z"}],
                             "script": {"actions": {"onRun": {"command": "run"}}}
                         },
                         {
@@ -4245,7 +4281,9 @@ mod tests {
                 // stale for listing M.
                 let expect_stale = !matches!(
                     (kind, cause),
-                    (ScopeStopped, ReplacedDep | StaleDep) | (ReplacedAfter, ReplacedDep)
+                    (_, UnreplacedDep)
+                        | (ScopeStopped, ReplacedDep | StaleDep)
+                        | (ReplacedAfter, ReplacedDep)
                 );
                 let case = format!("{kind:?} x {cause:?}");
                 assert!(stale.contains_key(&key("X")), "{case}");
