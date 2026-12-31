@@ -422,6 +422,13 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   `FailureKind::DaemonFailedAfterFailure` when a relaunch in the same Service Session after a
   failed instance finds a daemon FAILED, which uses no restart and begins a new Service
   Session once lifecycle constraint 2 allows it, as any relaunch (`hold_relaunch`, below).
+  Each of the three begins a new Service Session, which step 8 applies to through the same
+  `restart_dependents` as any other ("Stopping", invariant O, below). Tests: the start failure,
+  `a_daemon_failure_before_the_first_launch_is_a_start_failure`; step 8 after the second and the
+  third, `a_lister_of_a_service_whose_daemon_failed_is_stopped_and_sees_its_new_session` and
+  `a_lister_is_stopped_when_a_daemon_failure_after_the_instance_failed_begins_a_new_session`,
+  and after a relaunch the in-Task watcher promotes (`Managed::pending_replaced`),
+  `a_lister_is_stopped_when_a_daemon_relaunch_promoted_during_a_task_began_a_new_session`.
 - The `Entering Environment` and `Running Task` banners follow the daemon gate (§4.6 item 2):
   before each, the runner calls `Session::wait_for_daemon_gate`, for an entry inside
   `watch_services_while` and for a Task inside the future the in-Task watcher polls, so the

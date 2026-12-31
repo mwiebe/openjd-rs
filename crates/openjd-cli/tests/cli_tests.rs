@@ -16008,6 +16008,333 @@ steps:
         );
     }
 
+    /// The ports each line of `trace` (under `dir`) gives after `prefix`,
+    /// in order: one per launch that wrote it.
+    fn traced_ports(dir: &std::path::Path, prefix: &str) -> Vec<String> {
+        std::fs::read_to_string(dir.join("trace"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix(prefix).map(str::to_string))
+            .collect()
+    }
+
+    /// How Jobs Are Run "Service failure and restart" step 8 when a daemon
+    /// failure moves a Service to a new Service Session: `Store`'s Service
+    /// Session enters `Helper`, whose daemon fails during Task 1, so `Store`
+    /// is relaunched in a new Service Session with a new port (Template
+    /// Schemas §4.6 item 11). `Cache`, a `WITH_CONSUMERS` Service that lists
+    /// `Store`, still holds `Store`'s first Session, so it is stopped before
+    /// Task 2 and starts again against `Store`'s new port.
+    #[test]
+    fn a_lister_of_a_service_whose_daemon_failed_is_stopped_and_sees_its_new_session() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("job.yaml"),
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nprint('openjd_service_ready: up', flush=True)\nfor _ in range(1200):\n    if os.path.exists(os.path.join(d, 'helper-exit')):\n        break\n    time.sleep(0.1)\nos.remove(os.path.join(d, 'helper-exit'))\nraise SystemExit(1)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'trace'), 'a').write('Store port ' + '{{ Service.Store.main.port }}' + '\\n')\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+- name: Cache
+  placement: WITH_CONSUMERS
+  dependencies: [{ service: Store }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nopen(os.path.join(sys.argv[1], 'trace'), 'a').write('Cache sees Store port ' + sys.argv[2] + '\\n')\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)", "{{ Param.Shared }}", "{{ Service.Store.main.port }}"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: Use
+  dependencies: [{ service: Cache }]
+  parameterSpace:
+    taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nd = sys.argv[2]\nif sys.argv[1] == '1':\n    open(os.path.join(d, 'helper-exit'), 'w').close()\n    for _ in range(1200):\n        if len(open(os.path.join(d, 'helpers.txt')).read().split()) >= 2:\n            break\n        time.sleep(0.1)\nprint('Task', sys.argv[1], 'Ran')", "{{ Task.Param.N }}", "{{ Param.Shared }}"] } } }
+"#,
+        )
+        .unwrap();
+        let d = dir.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &format!("{d}/job.yaml"),
+            "-p",
+            &format!("Shared={d}"),
+        ]);
+        let out = format!("{stdout}\n{stderr}");
+        assert_eq!(code, 0, "{out}");
+        let store = traced_ports(dir.path(), "Store port ");
+        let cache = traced_ports(dir.path(), "Cache sees Store port ");
+        assert_eq!(store.len(), 2, "{store:?}\n{out}");
+        assert_ne!(store[0], store[1], "{out}");
+        assert_eq!(cache, store, "{out}");
+        let stopping = out
+            .find(
+                "Service 'Cache' (scope: Step Use) is stopping: Service 'Store' began a new \
+                 Service Session",
+            )
+            .unwrap_or_else(|| panic!("Cache was not stopped:\n{out}"));
+        let task2 = out
+            .find("Task 2 Ran")
+            .unwrap_or_else(|| panic!("no Task 2:\n{out}"));
+        assert!(stopping < task2, "{out}");
+        assert!(
+            out.contains(
+                "Relaunching Service 'Store' in a new Service Session (relaunch 1 of 1): the \
+                 daemon of Environment 'Helper' is FAILED"
+            ),
+            "{out}"
+        );
+    }
+
+    /// Step 8 for the new Service Session a daemon failure begins after the
+    /// instance failed, which uses no restart (Template Schemas §4.6 item
+    /// 11, `start_or_recover`'s own branch for it): `Store`'s `onRun` exits,
+    /// and while its relaunch in the same Session waits for `Helper`'s
+    /// daemon, the daemon fails, so the relaunch begins a new Service
+    /// Session with a new port. `Front`, which lists `Store` and holds its
+    /// first Session, is stopped before Task 2 and starts again against the
+    /// new port.
+    #[test]
+    fn a_lister_is_stopped_when_a_daemon_failure_after_the_instance_failed_begins_a_new_session() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("job.yaml"),
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT, readinessTimeoutSeconds: 2 }
+  restartPolicy: { maxRestarts: 1 }
+  script:
+    actions:
+      onEnter: { command: python, args: ["-c", "import os; open(os.path.join(os.environ['SHARED_DIR'], 'sessions.txt'), 'a').write('x\\n')"] }
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nn = len(open(os.path.join(d, 'helpers.txt')).read().split())\nif n == 2:\n    time.sleep(600)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    for _ in range(1200):\n        if os.path.exists(os.path.join(d, 'helper-exit')):\n            break\n        time.sleep(0.1)\n    open(os.path.join(d, 'helper-gone'), 'w').close()\n    raise SystemExit(1)\ntime.sleep(600)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nsession = len(open(os.path.join(d, 'sessions.txt')).read().split())\nopen(os.path.join(d, 'trace'), 'a').write('Store session ' + str(session) + ' port ' + '{{ Service.Store.main.port }}' + '\\n')\nprint('openjd_service_ready: up', flush=True)\nif session == 1:\n    for _ in range(1200):\n        if os.path.exists(os.path.join(d, 'store-fail')):\n            break\n        time.sleep(0.1)\n    open(os.path.join(d, 'helper-exit'), 'w').close()\n    for _ in range(1200):\n        if os.path.exists(os.path.join(d, 'helper-gone')):\n            break\n        time.sleep(0.1)\n    time.sleep(0.5)\n    raise SystemExit(1)\ntime.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+- name: Front
+  dependencies: [{ service: Store }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nopen(os.path.join(sys.argv[1], 'trace'), 'a').write('Front sees Store port ' + sys.argv[2] + '\\n')\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)", "{{ Param.Shared }}", "{{ Service.Store.main.port }}"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: Use
+  dependencies: [{ service: Front }]
+  parameterSpace:
+    taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nd = sys.argv[2]\nif sys.argv[1] == '1':\n    open(os.path.join(d, 'store-fail'), 'w').close()\n    for _ in range(1200):\n        if len(open(os.path.join(d, 'sessions.txt')).read().split()) >= 2:\n            break\n        time.sleep(0.1)\nprint('Task', sys.argv[1], 'Ran')", "{{ Task.Param.N }}", "{{ Param.Shared }}"] } } }
+"#,
+        )
+        .unwrap();
+        let d = dir.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &format!("{d}/job.yaml"),
+            "-p",
+            &format!("Shared={d}"),
+        ]);
+        let out = format!("{stdout}\n{stderr}");
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "Relaunching Service 'Store' in a new Service Session (1 of 1 relaunch(es) \
+                 used): the daemon of Environment 'Helper' is FAILED"
+            ),
+            "{out}"
+        );
+        let store = traced_ports(dir.path(), "Store session ");
+        // The relaunch in the first Session never launched `onRun`: its
+        // daemon failed first.
+        assert_eq!(store.len(), 2, "{store:?}\n{out}");
+        let port = |s: &str| s.split(" port ").nth(1).unwrap().to_string();
+        assert!(
+            store[0].starts_with("1 ") && store[1].starts_with("2 "),
+            "{store:?}"
+        );
+        assert_ne!(port(&store[0]), port(&store[1]), "{store:?}");
+        let front = traced_ports(dir.path(), "Front sees Store port ");
+        assert_eq!(front, vec![port(&store[0]), port(&store[1])], "{out}");
+        let stopping = out
+            .find(
+                "Service 'Front' (scope: Step Use) is stopping: Service 'Store' began a new \
+                 Service Session",
+            )
+            .unwrap_or_else(|| panic!("Front was not stopped:\n{out}"));
+        let task2 = out
+            .find("Task 2 Ran")
+            .unwrap_or_else(|| panic!("no Task 2:\n{out}"));
+        assert!(stopping < task2, "{out}");
+    }
+
+    /// The same as
+    /// `a_lister_of_a_service_whose_daemon_failed_is_stopped_and_sees_its_new_session`,
+    /// but Task 1 runs until `Store` is READY in its new Service Session, so
+    /// the in-Task watcher promotes the relaunch, and it reaches the next
+    /// gate through `Managed::pending_replaced` rather than through the
+    /// relaunch's own outcome there. `Cache` is stopped before Task 2 all
+    /// the same.
+    #[test]
+    fn a_lister_is_stopped_when_a_daemon_relaunch_promoted_during_a_task_began_a_new_session() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("job.yaml"),
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, COLOCATED_SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nprint('openjd_service_ready: up', flush=True)\nfor _ in range(1200):\n    if os.path.exists(os.path.join(d, 'helper-exit')):\n        break\n    time.sleep(0.1)\nos.remove(os.path.join(d, 'helper-exit'))\nraise SystemExit(1)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'trace'), 'a').write('Store port ' + '{{ Service.Store.main.port }}' + '\\n')\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+- name: Cache
+  placement: WITH_CONSUMERS
+  dependencies: [{ service: Store }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { completedTasks: KEEP }
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nopen(os.path.join(sys.argv[1], 'trace'), 'a').write('Cache sees Store port ' + sys.argv[2] + '\\n')\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)", "{{ Param.Shared }}", "{{ Service.Store.main.port }}"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: Use
+  dependencies: [{ service: Cache }]
+  parameterSpace:
+    taskParameterDefinitions: [{ name: N, type: INT, range: "1-2" }]
+  script: { actions: { onRun: { command: python, args: ["-c", "import os,sys,time\nd = sys.argv[2]\nif sys.argv[1] == '1':\n    open(os.path.join(d, 'helper-exit'), 'w').close()\n    for _ in range(1200):\n        t = os.path.join(d, 'trace')\n        if os.path.exists(t) and sum(l.startswith('Store port ') for l in open(t)) >= 2:\n            break\n        time.sleep(0.1)\n    time.sleep(2)\nprint('Task', sys.argv[1], 'Ran')", "{{ Task.Param.N }}", "{{ Param.Shared }}"] } } }
+"#,
+        )
+        .unwrap();
+        let d = dir.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &format!("{d}/job.yaml"),
+            "-p",
+            &format!("Shared={d}"),
+        ]);
+        let out = format!("{stdout}\n{stderr}");
+        assert_eq!(code, 0, "{out}");
+        let store = traced_ports(dir.path(), "Store port ");
+        let cache = traced_ports(dir.path(), "Cache sees Store port ");
+        assert_eq!(store.len(), 2, "{store:?}\n{out}");
+        assert_ne!(store[0], store[1], "{out}");
+        assert_eq!(cache, store, "{out}");
+        // Store was READY again before Task 1 ended: the watcher promoted it.
+        let ready_again = out
+            .match_indices("Service 'Store' is READY")
+            .nth(1)
+            .map(|(i, _)| i)
+            .unwrap_or_else(|| panic!("Store was not READY twice:\n{out}"));
+        let task1 = out
+            .find("Task 1 Ran")
+            .unwrap_or_else(|| panic!("no Task 1:\n{out}"));
+        assert!(ready_again < task1, "{out}");
+        let stopping = out
+            .find(
+                "Service 'Cache' (scope: Step Use) is stopping: Service 'Store' began a new \
+                 Service Session",
+            )
+            .unwrap_or_else(|| panic!("Cache was not stopped:\n{out}"));
+        let task2 = out
+            .find("Task 2 Ran")
+            .unwrap_or_else(|| panic!("no Task 2:\n{out}"));
+        assert!(task1 < stopping && stopping < task2, "{out}");
+    }
+
+    /// A daemon that becomes FAILED in a new Service Session before the
+    /// Service's `onRun` has been launched there is a start failure of the
+    /// Service, which uses a restart, not the failure after an instance
+    /// failure that uses none (Template Schemas §4.6 item 11). `Helper`'s
+    /// first daemon is READY when `Store`'s own `onEnter` begins, and exits
+    /// while it runs; its relaunch never becomes READY, so the launch of
+    /// `onRun`, which waits for it, fails. `Store` relaunches
+    /// in a new Service Session with relaunch 1 of 1 used, where the next
+    /// daemon becomes READY and the Task runs.
+    #[test]
+    fn a_daemon_failure_before_the_first_launch_is_a_start_failure() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("job.yaml"),
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Shared, type: PATH }
+jobEnvironments:
+- name: Helper
+  activation: ON_REQUEST
+  variables: { SHARED_DIR: "{{ Param.Shared }}" }
+  healthCheck: { type: STDOUT, readinessTimeoutSeconds: 6 }
+  restartPolicy: { maxRestarts: 1 }
+  script:
+    actions:
+      onDaemonRun: { command: python, args: ["-c", "import os,time\nd = os.environ['SHARED_DIR']\nopen(os.path.join(d, 'helpers.txt'), 'a').write('x\\n')\nn = len(open(os.path.join(d, 'helpers.txt')).read().split())\nif n == 2:\n    time.sleep(600)\nprint('openjd_service_ready: up', flush=True)\nif n == 1:\n    time.sleep(1)\n    raise SystemExit(1)\ntime.sleep(600)"] }
+services:
+- name: Store
+  dependencies: [{ environment: Helper }]
+  healthCheck: { type: STDOUT }
+  ports: [{ name: main }]
+  restartPolicy: { maxRestarts: 1, completedTasks: KEEP }
+  script: { actions: { onEnter: { command: python, args: ["-c", "import time; time.sleep(3)"] }, onRun: { command: python, args: ["-c", "import time; print('openjd_service_ready: up', flush=True); time.sleep(600)"], cancelation: { mode: TERMINATE } } } }
+steps:
+- name: Use
+  dependencies: [{ service: Store }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('Task Ran')"] } } }
+"#,
+        )
+        .unwrap();
+        let d = dir.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &format!("{d}/job.yaml"),
+            "-p",
+            &format!("Shared={d}"),
+        ]);
+        let out = format!("{stdout}\n{stderr}");
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "Relaunching Service 'Store' in a new Service Session (relaunch 1 of 1): failed \
+                 to start: could not launch onRun:"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("after the instance had failed"), "{out}");
+        assert!(out.contains("Task Ran"), "{out}");
+    }
+
     /// A daemon Environment that no Session enters, an `ON_REQUEST` one no
     /// Step requests or an attached one only a Service with no Step in its
     /// scope would enter, does not stop the run.
