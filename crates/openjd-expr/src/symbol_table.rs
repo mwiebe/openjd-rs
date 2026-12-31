@@ -542,7 +542,9 @@ impl SerializedSymbolTable {
     ///
     /// A [`SymbolTableLoadError`] naming the entry (by its index when it has
     /// no `name`) and the problem. Neither it nor its message quotes a value,
-    /// so a caller can report it without exposing the values.
+    /// so a caller can report it without exposing the values; the message
+    /// shows names and type text escaped and cut to a bounded length (see
+    /// [`SymbolTableLoadError`]).
     pub fn validate(&self) -> Result<(), SymbolTableLoadError> {
         let mut names = SymbolTable::new();
         for entry in self.entries().map_err(SymbolTableLoadError::Structure)? {
@@ -656,6 +658,15 @@ impl std::error::Error for SerializedSymbolTableError {}
 
 /// Why [`SerializedSymbolTable::validate`] refused a symbol table: the
 /// entry, and what is wrong with it. It never holds or quotes a value.
+///
+/// `Display` names the entry and the problem on one line. It shows each
+/// piece of text it takes from the transport value (an entry's name, its
+/// `type` as written, why that does not parse, and a conflicting path
+/// component) with each character written by [`char::escape_debug`], so a
+/// quote, a backslash, a line break or another character that is not
+/// printable appears as an escape, and shows at most the first 128
+/// characters of each, followed by `(first 128 of N characters)` when there
+/// are more. The fields hold the text in full.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SymbolTableLoadError {
@@ -682,6 +693,45 @@ pub enum SymbolTableLoadError {
     },
 }
 
+/// The most characters of one piece of text from the transport value (an
+/// entry's name, its `type` as written, or why that does not parse) that
+/// [`SymbolTableLoadError`]'s `Display` shows.
+const SHOWN_TEXT_CHARS: usize = 128;
+
+/// Text from the transport value as [`SymbolTableLoadError`]'s `Display`
+/// shows it: its first [`SHOWN_TEXT_CHARS`] characters, each written with
+/// [`char::escape_debug`], in single quotes when `quoted`, followed by
+/// ` (first 128 of N characters)` when the text is longer.
+struct ShownText<'a> {
+    text: &'a str,
+    quoted: bool,
+}
+
+impl std::fmt::Display for ShownText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.quoted {
+            f.write_str("'")?;
+        }
+        let mut chars = self.text.chars();
+        for c in chars.by_ref().take(SHOWN_TEXT_CHARS) {
+            write!(f, "{}", c.escape_debug())?;
+        }
+        if self.quoted {
+            f.write_str("'")?;
+        }
+        if chars.next().is_some() {
+            let total = self.text.chars().count();
+            write!(f, " (first {SHOWN_TEXT_CHARS} of {total} characters)")?;
+        }
+        Ok(())
+    }
+}
+
+/// `text` quoted, as [`ShownText`] shows it.
+fn quoted(text: &str) -> ShownText<'_> {
+    ShownText { text, quoted: true }
+}
+
 impl std::fmt::Display for SymbolTableLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use SerializedSymbolTableError as E;
@@ -694,22 +744,38 @@ impl std::fmt::Display for SymbolTableLoadError {
             Self::Structure(E::NoName(index)) => {
                 write!(f, "entry {index} of the symbol table has no string 'name'")
             }
-            Self::Structure(E::NoType(name)) => write!(f, "symbol '{name}' has no string 'type'"),
+            Self::Structure(E::NoType(name)) => {
+                write!(f, "symbol {} has no string 'type'", quoted(name))
+            }
             Self::Structure(E::BadType {
                 name,
                 type_str,
                 reason,
             }) => write!(
                 f,
-                "symbol '{name}' has the type '{type_str}', which is not a type: {reason}"
+                "symbol {} has the type {}, which is not a type: {}",
+                quoted(name),
+                quoted(type_str),
+                ShownText {
+                    text: reason,
+                    quoted: false
+                }
             ),
-            Self::Structure(E::NoValue(name)) => write!(f, "symbol '{name}' has no 'value'"),
-            Self::Value { name, ty, problem } => {
-                write!(f, "symbol '{name}' of type {ty} has a value that does not load: {problem}")
+            Self::Structure(E::NoValue(name)) => {
+                write!(f, "symbol {} has no 'value'", quoted(name))
             }
+            // A parsed type is at most `MAX_TYPE_DEPTH` deep, so `ty` is
+            // bounded as written.
+            Self::Value { name, ty, problem } => write!(
+                f,
+                "symbol {} of type {ty} has a value that does not load: {problem}",
+                quoted(name)
+            ),
             Self::NameConflict { name, conflict } => write!(
                 f,
-                "symbol '{name}' conflicts with an earlier entry: '{conflict}' is both a symbol and a symbol table"
+                "symbol {} conflicts with an earlier entry: {} is both a symbol and a symbol table",
+                quoted(name),
+                quoted(conflict)
             ),
         }
     }

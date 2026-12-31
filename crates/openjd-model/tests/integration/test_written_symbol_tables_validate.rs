@@ -28,7 +28,19 @@ use openjd_model::{
     PathParameterOptions,
 };
 
-use crate::env_params_common::{env_ok, job_ok, ALLOW};
+use crate::env_params_common::{env_ok, job_ok};
+
+/// Every extension the model supports (`ModelExtension::ALL`, which
+/// `the_sweeps_allow_every_extension` compares it with), so the sweeps
+/// create the Job of every template the model can.
+const ALLOW: &[&str] = &[
+    "ENV_PARAMS",
+    "EXPR",
+    "WRAP_ACTIONS",
+    "FEATURE_BUNDLE_1",
+    "TASK_CHUNKING",
+    "REDACTED_ENV_VARS",
+];
 
 fn path_options() -> PathParameterOptions<'static> {
     let mut opts = PathParameterOptions::new("/templates", "/work");
@@ -231,26 +243,48 @@ fn case_inputs(case: &serde_json::Value) -> JobParameterInputValues {
         .collect()
 }
 
+/// What [`check_every_case`] did with the files of one directory.
+#[derive(Debug, Default)]
+struct Sweep {
+    /// The Jobs created and checked.
+    jobs: usize,
+    /// The symbol tables checked.
+    tables: usize,
+    /// Each file that created no Job, by file name, with why: it is an
+    /// `environment template`, or the stage that refused it, `parse`,
+    /// `template`, `environment` or `create_job`.
+    skipped: Vec<(String, &'static str)>,
+}
+
 /// Create the Job of every case under `dir` that template validation and
-/// job creation accept, and check its symbol tables. Returns the number of
-/// Jobs and of symbol tables checked.
-fn check_every_case(dir: &Path) -> (usize, usize) {
+/// job creation accept, and check its symbol tables.
+fn check_every_case(dir: &Path) -> Sweep {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "json"))
         .collect();
     paths.sort();
-    let (mut jobs, mut tables) = (0, 0);
+    let mut sweep = Sweep::default();
     for path in &paths {
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
         let src = std::fs::read_to_string(path).unwrap();
         let Ok(doc) = openjd_model::template::parse::document_string_to_object(
             &src,
             openjd_model::template::parse::DocumentType::Yaml,
             &CallerLimits::default(),
         ) else {
+            sweep.skipped.push((file, "parse"));
             continue;
         };
+        if doc
+            .get("specificationVersion")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|v| v.starts_with("environment-"))
+        {
+            sweep.skipped.push((file, "environment template"));
+            continue;
+        }
         let (template, environments, input) = match doc.get("template") {
             Some(t) => (
                 t.clone(),
@@ -263,6 +297,7 @@ fn check_every_case(dir: &Path) -> (usize, usize) {
             None => (doc.clone(), Vec::new(), JobParameterInputValues::new()),
         };
         let Ok(jt) = decode_job_template(template, Some(ALLOW), &CallerLimits::default()) else {
+            sweep.skipped.push((file, "template"));
             continue;
         };
         let Ok(attached) = environments
@@ -270,29 +305,96 @@ fn check_every_case(dir: &Path) -> (usize, usize) {
             .map(|e| decode_environment_template(e, Some(ALLOW), &CallerLimits::default()))
             .collect::<Result<Vec<_>, _>>()
         else {
+            sweep.skipped.push((file, "environment"));
             continue;
         };
         let Ok(job) = create(&jt, &attached, &input) else {
+            sweep.skipped.push((file, "create_job"));
             continue;
         };
-        jobs += 1;
-        tables += assert_job_canonical(&path.display().to_string(), &job);
+        sweep.jobs += 1;
+        sweep.tables += assert_job_canonical(&path.display().to_string(), &job);
     }
-    (jobs, tables)
+    sweep
+}
+
+#[test]
+fn the_sweeps_allow_every_extension() {
+    let mut all: Vec<&str> = openjd_model::ModelExtension::ALL
+        .iter()
+        .map(|e| e.as_str())
+        .collect();
+    let mut allowed = ALLOW.to_vec();
+    all.sort_unstable();
+    allowed.sort_unstable();
+    assert_eq!(allowed, all);
 }
 
 /// The model crate's `tests/fixtures/env_params` templates and the CLI's
-/// `tests/templates` and `tests/templates/env_params`.
+/// `tests/templates` and `tests/templates/env_params`. Every Job Template
+/// there creates a Job, except those listed, which need a Job Parameter
+/// value or an attached Environment Template that the sweep does not give;
+/// a file added to one of the directories is either swept or added to its
+/// list.
 #[test]
 fn the_fixture_templates_write_canonical_symbol_tables() {
+    const ENV: &str = "environment template";
+    const NO_VALUES: &str = "create_job";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for dir in [
-        root.join("tests/fixtures/env_params"),
-        root.join("../openjd-cli/tests/templates"),
-        root.join("../openjd-cli/tests/templates/env_params"),
-    ] {
-        let (jobs, tables) = check_every_case(&dir);
-        assert!(jobs > 0 && tables > 0, "{}: {jobs} Jobs", dir.display());
+    // A directory, the Jobs it creates, and the files that create none.
+    type Expected<'a> = (&'a str, usize, &'a [(&'a str, &'a str)]);
+    let dirs: [Expected; 3] = [
+        (
+            "tests/fixtures/env_params",
+            1,
+            &[
+                ("conda-env-params.yaml", ENV),
+                ("docker-env-params.yaml", ENV),
+            ],
+        ),
+        (
+            "../openjd-cli/tests/templates",
+            21,
+            &[
+                // Each needs a value for its Job Parameter J.
+                ("basic.yaml", NO_VALUES),
+                ("basic_dependency_job.yaml", NO_VALUES),
+                ("env_1.yaml", ENV),
+                ("env_2.yaml", ENV),
+                ("env_fails_enter.yaml", ENV),
+                ("env_fails_exit.yaml", ENV),
+                ("env_with_param.yaml", ENV),
+                ("job_sleep_exit_normal.yaml", NO_VALUES),
+                ("simple_with_j_param.yaml", NO_VALUES),
+                ("simple_with_j_param_exit_1.yaml", NO_VALUES),
+                ("wrap_env_failing_enter.yaml", ENV),
+                ("wrap_env_second.yaml", ENV),
+                ("wrap_env_with_param.yaml", ENV),
+            ],
+        ),
+        (
+            "../openjd-cli/tests/templates/env_params",
+            4,
+            &[
+                ("conda-env-params.yaml", ENV),
+                ("docker-env-params.yaml", ENV),
+                ("licenses-env.yaml", ENV),
+                // Its Step depends on licenses-env.yaml's Environment.
+                ("requires_licenses.yaml", NO_VALUES),
+                ("seats-env.yaml", ENV),
+            ],
+        ),
+    ];
+    for (dir, jobs, skipped) in dirs {
+        let sweep = check_every_case(&root.join(dir));
+        let got: Vec<(&str, &str)> = sweep
+            .skipped
+            .iter()
+            .map(|(file, why)| (file.as_str(), *why))
+            .collect();
+        assert_eq!(got, skipped, "{dir}: the files that created no Job");
+        assert_eq!(sweep.jobs, jobs, "{dir}: Jobs created");
+        assert!(sweep.tables >= sweep.jobs, "{dir}: {sweep:?}");
     }
 }
 
@@ -317,10 +419,16 @@ fn the_conformance_cases_write_canonical_symbol_tables() {
         for sub in ["jobs", "job_templates"] {
             let dir = folder.join(sub);
             if dir.is_dir() {
-                let (j, t) = check_every_case(&dir);
-                eprintln!("{}: {j} Jobs, {t} symbol tables", dir.display());
-                jobs += j;
-                tables += t;
+                let sweep = check_every_case(&dir);
+                eprintln!(
+                    "{}: {} Jobs, {} symbol tables, {} files skipped",
+                    dir.display(),
+                    sweep.jobs,
+                    sweep.tables,
+                    sweep.skipped.len()
+                );
+                jobs += sweep.jobs;
+                tables += sweep.tables;
             }
         }
     }

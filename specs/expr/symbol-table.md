@@ -210,7 +210,14 @@ names, in a `SymbolTable` of `null` placeholders, so that rule 3 is
 The error, `SymbolTableLoadError`, names the entry (its index when it has no
 `name`) and the problem, and neither it nor its message quotes a value: a
 `Value` error carries a `TransportValueProblem`, such as `IntOutOfRange` or
-`FloatNotFinite`, rather than the decoder's message, which does. The tests in
+`FloatNotFinite`, rather than the decoder's message, which does. The message
+is one line of bounded length: it shows the text it takes from the transport
+value (an entry's name, its `type` as written, why that does not parse, and a
+conflicting path component) escaped by `char::escape_debug` and cut to the
+first 128 characters of each, with `(first 128 of N characters)` after a cut
+one. The error's fields keep the text in full. A name is template text, such
+as a Job Parameter's name, so a caller whose logs must not hold template
+text logs the variant rather than the message. The tests in
 `tests/integration/test_symbol_table_validate.rs` compare `validate` with
 `to_symtab` over each type and value kind.
 

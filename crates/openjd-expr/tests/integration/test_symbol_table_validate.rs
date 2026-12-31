@@ -374,6 +374,90 @@ fn messages_never_quote_the_value() {
     }
 }
 
+/// A message shows each piece of text from the transport value (a name, a
+/// `type` as written, why it does not parse, a conflicting component)
+/// escaped by `char::escape_debug` and cut to its first 128 characters, so
+/// it is one line of bounded length; the error's fields keep the text.
+#[test]
+fn messages_escape_and_bound_transport_text() {
+    let long = "x".repeat(200);
+    let cut = "x".repeat(128);
+    let cases: Vec<(serde_json::Value, String)> = vec![
+        // A quote, a backslash, a line break, a carriage return, a tab and a
+        // right-to-left override are escaped; other characters are kept.
+        (
+            serde_json::json!([{"name": "A'\\\n\r\t\u{202E}é😀", "type": "int"}]),
+            r"symbol 'A\'\\\n\r\t\u{202e}é😀' has no 'value'".to_string(),
+        ),
+        (
+            serde_json::json!([{"name": "A\"B", "value": "1"}]),
+            r#"symbol 'A\"B' has no string 'type'"#.to_string(),
+        ),
+        // 128 characters are shown in full, with no count.
+        (
+            serde_json::json!([{"name": cut, "type": "int"}]),
+            format!("symbol '{cut}' has no 'value'"),
+        ),
+        (
+            serde_json::json!([{"name": long, "type": "int"}]),
+            format!("symbol '{cut}' (first 128 of 200 characters) has no 'value'"),
+        ),
+        (
+            serde_json::json!([{"name": long, "type": "int", "value": "x"}]),
+            format!(
+                "symbol '{cut}' (first 128 of 200 characters) of type int has a value that does not load: an int value must be a base-10 integer"
+            ),
+        ),
+        (
+            serde_json::json!([
+                {"name": format!("{long}.a"), "type": "int", "value": "1"},
+                {"name": format!("{long}.a.b"), "type": "int", "value": "1"}
+            ]),
+            format!(
+                "symbol '{cut}' (first 128 of 204 characters) conflicts with an earlier entry: 'a' is both a symbol and a symbol table"
+            ),
+        ),
+    ];
+    for (json, expected) in &cases {
+        let t = SerializedSymbolTable::from_value(json.clone());
+        assert_agrees_with_to_symtab(&t);
+        assert_eq!(&message(&t), expected, "{json}");
+    }
+
+    // The type text and the parser's reason are each cut, and the message
+    // stays one line, however long and however written the type is.
+    for type_str in [
+        format!("int\n{}", "y".repeat(100_000)),
+        format!("list[{}]", "\u{0}".repeat(100_000)),
+    ] {
+        let t = SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "A", "type": type_str, "value": "1"}
+        ]));
+        assert_agrees_with_to_symtab(&t);
+        let Err(SymbolTableLoadError::Structure(SerializedSymbolTableError::BadType {
+            type_str: held,
+            ..
+        })) = t.validate()
+        else {
+            panic!("{type_str:?}: not a BadType");
+        };
+        assert_eq!(held, type_str, "the field keeps the text in full");
+        let text = message(&t);
+        let count = type_str.chars().count();
+        assert!(
+            text.starts_with("symbol 'A' has the type '")
+                && text.contains(&format!(
+                    "' (first 128 of {count} characters), which is not a type: "
+                )),
+            "{text}"
+        );
+        assert!(!text.contains(['\n', '\0']), "{text:?}");
+        // At most 128 characters of each of three texts, each escaped to at
+        // most 10 bytes (`\u{10ffff}`), plus the fixed words.
+        assert!(text.len() < 3 * 128 * 10 + 200, "{} bytes", text.len());
+    }
+}
+
 #[test]
 fn repeated_names_load() {
     let t = table(
