@@ -467,6 +467,13 @@ impl RunContext {
         if service_failed {
             self.collect_finished_service_failures().await;
         }
+        // A Service that became FAILED during the wait has failed the run,
+        // and an interruption during it stops the run: as when either comes
+        // while an earlier Environment is entered, this one is not entered
+        // (invariant W). An error of the wait is still reported below.
+        if waited.is_ok() && self.is_stopping() {
+            return;
+        }
         let (entered, resolved, service_failed) = if let Err(e) = waited {
             (Err(e), resolved, false)
         } else {

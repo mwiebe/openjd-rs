@@ -435,6 +435,9 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   Services are watched during the wait as during the call (invariant W). An error of the wait
   is reported as the call's own, with no banner and without making the call
   (`the_banners_follow_the_daemon_gate`, `a_failed_re_entry_in_the_gate_is_the_calls_error`).
+  When the run stops during the wait for an entry (a Service FAILED, or an interruption), the
+  Environment is not entered, as when the run stops while an earlier one is entered
+  (`a_service_failed_during_the_daemon_wait_before_an_entry_stops_the_entry`).
   The wait can exit an Environment: a re-entry (§4.6 item 4) whose `onExit` fails leaves the
   Environment off the Session's stack. After each wait the runner drops from `entered_envs`
   every Environment the Session no longer lists (`forget_environments_the_session_exited`),

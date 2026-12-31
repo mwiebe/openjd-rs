@@ -16335,6 +16335,70 @@ steps:
         assert!(out.contains("Task Ran"), "{out}");
     }
 
+    /// Invariant W during the daemon wait before an Environment is entered
+    /// (Template Schemas §4.6 item 2): Service X, which has no relaunch,
+    /// exits once Step T's daemon in 'Slow' has started, and that daemon
+    /// becomes READY a second later, so X is FAILED while the entry of
+    /// 'Next' waits for it. The run fails, and 'Next' is not entered, as
+    /// when a Service fails while an earlier Environment is entered
+    /// (`services::test_a_service_failed_during_an_enter_fails_the_run_before_the_next_enter`).
+    /// Unwatched, the wait would end, 'Next' would be entered, and only the
+    /// gate before the Task would see the failure.
+    #[test]
+    fn a_service_failed_during_the_daemon_wait_before_an_entry_stops_the_entry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("job.yaml"),
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Dir, type: STRING }
+services:
+- name: X
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'slow_started')) and time.time() < end: time.sleep(0.05)\nopen(os.path.join(d, 'x_failing'), 'w').close()\nraise SystemExit(1)"], cancelation: { mode: TERMINATE } }
+steps:
+- name: T
+  dependencies: [{ service: X }]
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'x_failing')) and time.time() < end: time.sleep(0.05)\ntime.sleep(1)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#,
+        )
+        .unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let d = dir.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &format!("{d}/job.yaml"),
+            "-p",
+            &format!("Dir={}", work.display()),
+        ]);
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let failed = stdout
+            .find("Service 'X' (scope: Step T) is FAILED")
+            .unwrap_or_else(|| panic!("X was not FAILED:\n{stdout}"));
+        let ready = stdout
+            .find("[Slow onDaemonRun] openjd_service_ready: up")
+            .unwrap_or_else(|| panic!("the daemon was not READY:\n{stdout}"));
+        assert!(failed < ready, "{stdout}");
+        assert!(!stdout.contains("Entering Environment: Next"), "{stdout}");
+        assert!(!stdout.contains("NEXT_ENTERED"), "{stdout}");
+        assert!(!stdout.contains("T_RAN"), "{stdout}");
+    }
+
     /// A daemon Environment that no Session enters, an `ON_REQUEST` one no
     /// Step requests or an attached one only a Service with no Step in its
     /// scope would enter, does not stop the run.
