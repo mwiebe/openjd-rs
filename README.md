@@ -54,7 +54,7 @@ cargo test --workspace
 cargo test -p openjd-sessions
 ```
 
-The workspace has 10,500+ unit and integration tests across all crates (10,923 passing and 67 ignored by
+The workspace has 11,000+ unit and integration tests across all crates (11,367 passing and 69 ignored by
 `cargo test --workspace` on Linux at the time of writing).
 
 ### Cross-user tests (Docker)
@@ -81,26 +81,26 @@ Current coverage: 87.3% line coverage (see [COVERAGE_REPORT.md](COVERAGE_REPORT.
 
 ## Conformance
 
-Against the `rfc-control-flow` branch of openjd-specifications at commit `4cd2a3dc`, which adds the draft `CONTROL_FLOW` extension's tests, and the `ENV_PARAMS` tests of its Template Schemas §7.4.2, to the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) on `mainline` at `837221a4`, all 2,626 tests that run on Linux pass with `--include-unreleased`, with 25 Windows-only tests skipped. Neither set is on `mainline` yet, so its counts differ.
+Against the `rfc-control-flow` branch of openjd-specifications at commit `bcd005fb`, which adds the draft `CONTROL_FLOW` extension's tests, and the `ENV_PARAMS` tests of its Template Schemas §7.4.2, to the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) on `mainline` at `3f0b756a`, all 2,666 tests that run on Linux pass with `--include-unreleased`, with 25 Windows-only tests skipped. Neither set is on `mainline` yet, so its counts differ.
 
 | Category | Passed | Tests |
 |----------|--------|-------|
-| Template validation (base) | 482 | 482 |
-| Template validation (EXPR) | 268 | 268 |
+| Template validation (base) | 483 | 483 |
+| Template validation (EXPR) | 276 | 276 |
 | Template validation (FEATURE_BUNDLE_1) | 42 | 42 |
 | Template validation (TASK_CHUNKING) | 12 | 12 |
 | Template validation (ENV_PARAMS) | 224 | 224 |
-| Template validation (CONTROL_FLOW) | 332 | 332 |
-| Environment template validation (all extensions, including 52 for ENV_PARAMS and 4 for CONTROL_FLOW) | 139 | 139 |
-| Job execution (base) | 207 | 207 |
-| Job execution (EXPR) | 257 | 257 |
+| Template validation (CONTROL_FLOW) | 334 | 334 |
+| Environment template validation (all extensions, including 52 for ENV_PARAMS and 4 for CONTROL_FLOW) | 140 | 140 |
+| Job execution (base) | 225 | 225 |
+| Job execution (EXPR) | 263 | 263 |
 | Job execution (FEATURE_BUNDLE_1) | 19 | 19 |
 | Job execution (TASK_CHUNKING) | 19 | 19 |
 | Job execution (REDACTED_ENV_VARS) | 8 | 8 |
 | Job execution (WRAP_ACTIONS) | 75 | 75 |
 | Job execution (ENV_PARAMS) | 217 | 217 |
-| Job execution (CONTROL_FLOW) | 325 | 325 |
-| **Total** | **2,626** | **2,626** |
+| Job execution (CONTROL_FLOW) | 329 | 329 |
+| **Total** | **2,666** | **2,666** |
 
 ## Architecture
 

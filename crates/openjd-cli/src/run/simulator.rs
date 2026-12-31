@@ -6242,4 +6242,75 @@ steps:
         );
         assert!(err.contains("so it has no iteration 7"), "{err}");
     }
+
+    /// The work of an iteration does not grow with the strand count: every
+    /// iteration of every strand shares the values its inputs hold, here
+    /// `P`'s `TaskParam` lists with a value per strand, with the run's
+    /// inputs, so starting one costs a pointer per producer rather than a
+    /// copy of the lists. It grew with the strand count when each iteration
+    /// copied the lists. The same value is held from the loop's start to its
+    /// end, so no iteration rebuilds it either.
+    #[test]
+    fn every_iteration_shares_the_values_of_the_loops_inputs() {
+        const LONG: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, ENV_PARAMS, CONTROL_FLOW]
+name: J
+steps:
+- name: P
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: I, type: INT, range: "1-3"}
+    - {name: S, type: STRING, range: ["xxxxxxxx"]}
+  script: {actions: {onRun: {command: x}}}
+- name: L
+  dependencies: [{dependsOn: P}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: I, type: INT, range: "{{Steps.P.TaskParam.I}}"}
+  loop:
+    until: "Loop.Iteration >= 2"
+    maxIterations: 4
+    steps:
+    - name: B
+      script: {actions: {onRun: {command: x}}}
+"#;
+        let mut sim = simulator(LONG, None);
+        let Begin::Run(_) = sim.begin_step(0, false).unwrap() else {
+            panic!("P runs")
+        };
+        sim.finish_step(Slot::Top(0), false, true).unwrap();
+        let LoopBegin::Run = sim.begin_loop(0).unwrap() else {
+            panic!("L runs")
+        };
+        let symbols = ["Steps.P.TaskParam.I", "Steps.P.TaskParam.S"];
+        let held: Vec<*const ExprValue> = symbols
+            .iter()
+            .map(|s| std::ptr::from_ref(sim.inputs.get(s).unwrap()))
+            .collect();
+        let mut iterations = 0;
+        loop {
+            assert_eq!(sim.start_next_iteration(0).unwrap(), None);
+            for (symbol, &value) in symbols.iter().zip(&held) {
+                assert!(
+                    std::ptr::eq(sim.iteration_inputs.get(symbol).unwrap(), value),
+                    "iteration {iterations} copied {symbol}"
+                );
+                assert!(std::ptr::eq(sim.inputs.get(symbol).unwrap(), value));
+            }
+            iterations += 1;
+            run_iteration(&mut sim);
+            match sim.end_iteration(0).unwrap() {
+                IterationEnd::Continue => {}
+                end => {
+                    assert_eq!(end, IterationEnd::Succeeded);
+                    break;
+                }
+            }
+        }
+        sim.end_loop(0);
+        // 3 strands of 3 iterations each.
+        assert_eq!(iterations, 9);
+        assert_eq!(sim.loop_records[0].state, SimStepState::Succeeded);
+    }
 }
