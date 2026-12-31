@@ -1326,14 +1326,19 @@ first) and take into the set every Service with a live Session that lists a memb
 path that ends a Session ends that of a failed instance, which constraint 4 does not order. The
 unit tests `a_service_cut_short_at_the_gate_is_ended_before_a_service_it_lists` and
 `a_stopping_service_is_ended_with_its_completed_scope_before_a_service_it_lists` check the order
-on the two paths a `Stopping` Session can take (`Shared::ended`).
+on the two paths a `Stopping` Session can take (`Shared::ended`);
+`a_replaced_service_that_lists_a_stale_one_is_stopped_first` checks a lister that began a new
+Session itself, and `requeue_plan_handles_every_candidate_kind_and_cause` checks `requeue_plan`
+over every kind of candidate (READY, `Busy`, `Stopping`, replaced, stopped with its scope) and
+every cause (it lists a replaced Service, a stale one, or a returned Step), with the Steps a
+`RERUN` candidate returns.
 
 | Path that ends a Service Session | Instance | How invariant O holds there |
 | --- | --- | --- |
 | The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token by an interruption; `fail_run` cancels the tokens too, but no gate runs once the run has failed, `is_stopping`) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and ended by the gate's `restart_dependents` when a Service it lists is stopped there, or else by `stop_all` (which always follows, in `execute`) through `stop_set` |
 | `stop_set`, from `stop_all` | any | Every Service is in the set, so every READY Service that lists a member is in it, and `stop_order` ends it first. A `Busy` entry's task is awaited, cut short, and its Session ended in the same order (`end_session_of`) |
 | `stop_set`, from `stop_completed_scopes` | any | The set is every Service whose scope completes (`scope_completes`: active, or `State::Stopping`). A READY or `Busy` Service is active, and the scope of a Service that lists X is inside X's (Template Schemas §9.1), so a Service with a live Session that lists a member has a completed scope too and is in the set |
-| `restart_dependents` (How Jobs Are Run "Service failure and restart" steps 7 and 8) | any | It ends the stale set, which `requeue_plan` closes under every Service with a live Session (READY, `Busy` or `Stopping`) that depends on a member, in `stop_order`; a `Stopping` member is ended and not started again. The Service whose new Service Session made the set stale is not in it: its old Session was ended by its relaunch, after a failure (next rows) |
+| `restart_dependents` (How Jobs Are Run "Service failure and restart" steps 7 and 8) | any | It ends the stale set, which `requeue_plan` closes under every Service with a live Session (READY, `Busy` or `Stopping`) that depends on a member, in `stop_order`; a `Stopping` member is ended and not started again. A Service that began a new Service Session in the same gate pass (`replaced`) is closed over too: it is not stale for that, nor for listing another such Service (it started once they were READY, in their current Sessions), but it is when it lists a member or a returned Step. A replaced Service whose new Session made the set stale is not otherwise in it: its old Session was ended by its relaunch, after a failure (next rows). `defer_stops_for_task_session` and `requeue_returns` take the same set from `requeue_plan` |
 | `start_or_recover`, FAILED (attempts exhausted) | failed | Not ordered by constraint 4. Its READY dependents are stopped as their scopes fail |
 | `start_or_recover`, a relaunch that requires a new Service Session | failed | Not ordered. Its READY dependents are stopped by `restart_dependents` at the next gate |
 | `start_or_recover`, a relaunch held for a returned Step (`Outcome::Held`) | failed | Not ordered |

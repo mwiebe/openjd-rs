@@ -904,10 +904,12 @@ struct Shared {
     /// run (specs/cli/run.md "Error Handling"), though it is not a failure
     /// of the Service.
     teardown_errors: Mutex<Vec<String>>,
-    /// The Services whose instance `end_session_of` ended, in order (with
-    /// a live Session, or after a `Regate` or `Held` outcome whose Session
-    /// had ended already), so the unit tests can check the stop order with
-    /// instances that have no real Session.
+    /// The Services whose instance `end_session_of` ended, in order: every
+    /// READY or `Stopping` instance, whether or not it has a Session, and a
+    /// `Busy` one whose task returned anything but FAILED (`Ready`,
+    /// `Stopped`, `Regate` or `Held`, the last two with their Session ended
+    /// already), so the unit tests can check the stop order with instances
+    /// that have no real Session.
     #[cfg(test)]
     ended: Mutex<Vec<String>>,
 }
@@ -1282,7 +1284,8 @@ impl ServiceManager {
     /// handles, each with why, and the Steps returned with them, starting
     /// from the returned Steps `returned` and the Services `replaced` that
     /// began a new Service Session. A Service is handled when it has a
-    /// Session or a start or relaunch under way, or, with `stopped_listers`
+    /// Session (READY, `Stopping`, or a start or relaunch under way; one of
+    /// `replaced` too, though not for listing another of them), or, with `stopped_listers`
     /// (at a requeue), was stopped because its scope completed
     /// (`scope_stopped`), and it lists a Step of `returned`, depends on one
     /// of `replaced`, or depends on a Service handled here (a stopped one
@@ -1301,9 +1304,15 @@ impl ServiceManager {
         loop {
             let mut changed = false;
             for m in &self.services {
-                if replaced.contains(&m.key) {
-                    continue;
-                }
+                // A Service that began a new Service Session itself is a
+                // candidate too (lifecycle constraint 4): not for that, nor
+                // for listing another of `replaced` (it started only once
+                // they were READY, and `action_check` refuses a start against
+                // a Service READY in another Session, so its endpoints for
+                // them are current), but like any other Service with a live
+                // Session when it lists a Service handled here or a
+                // returned Step.
+                let is_replaced = replaced.contains(&m.key);
                 // `restart_dependents` usually runs when no Service is
                 // `Busy` (the gate and `start_pending` straight after an
                 // `await_busy` that drained every `Busy`, and
@@ -1342,7 +1351,10 @@ impl ServiceManager {
                     .depends_on_steps()
                     .find(|d| returned.contains(*d))
                     .map(str::to_string);
-                let replaced_dep = m.depends_on_services.iter().find(|d| replaced.contains(d));
+                let replaced_dep = m
+                    .depends_on_services
+                    .iter()
+                    .find(|d| !is_replaced && replaced.contains(d));
                 let stale_dep = m.depends_on_services.iter().find(|d| stale.contains_key(d));
                 let held = listed_step.is_some()
                     || m.depends_on_services
@@ -4061,6 +4073,157 @@ mod tests {
         assert_eq!(ended(&manager), ["X"]);
         assert!(matches!(manager.services[l].state, State::Ready(_)));
         assert!(outcome.rerun.is_none());
+    }
+
+    /// How Jobs Are Run "Service failure and restart" step 8 with lifecycle
+    /// constraint 4: M and L began new Service Sessions in the same gate
+    /// pass, X lists M, and L lists X. X holds M's old endpoints, so it is
+    /// stopped; L holds X's, which X's restart replaces, so L is stopped
+    /// too, and first, though it began a new Session itself.
+    #[tokio::test]
+    async fn a_replaced_service_that_lists_a_stale_one_is_stopped_first() {
+        let mut manager = manager_for(job_of(
+            vec![
+                listing("M", &[]),
+                listing("X", &["M"]),
+                listing("L", &["X"]),
+            ],
+            "L",
+        ));
+        let keys: Vec<ServiceKey> = ["M", "L"]
+            .iter()
+            .map(|n| manager.services[index_of(&manager, n)].key.clone())
+            .collect();
+        for svc in &mut manager.services {
+            svc.active = true;
+            let inst = svc.new_instance(false);
+            svc.state = State::Ready(Box::new(inst));
+        }
+        let mut outcome = GateOutcome::default();
+        manager.restart_dependents(&keys, None, &mut outcome).await;
+        assert_eq!(ended(&manager), ["L", "X"]);
+    }
+
+    /// `requeue_plan` over every kind of candidate crossed with every cause
+    /// (lifecycle constraint 4 and How Jobs Are Run "Service failure and
+    /// restart" steps 7 and 8). M began a new Service Session; X lists M,
+    /// so X is stale; candidate C lists M ("replaced dep"), X ("stale
+    /// dep") or Step A, which is returned ("returned Step"). C is READY,
+    /// `Busy`, `Stopping`, READY and itself in `replaced`, or stopped when
+    /// its scope completed (`scope_stopped`, at a requeue). A stale C whose
+    /// `completedTasks` reads as `RERUN` returns its scope, Step B, unless
+    /// it is `Stopping` (path 5, `requeue_returns`); B is checked where C
+    /// does not list X, since X's scope then holds B too.
+    #[tokio::test]
+    async fn requeue_plan_handles_every_candidate_kind_and_cause() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kind {
+            Ready,
+            Busy,
+            Stopping,
+            Replaced,
+            ScopeStopped,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Cause {
+            ReplacedDep,
+            StaleDep,
+            ReturnedStep,
+        }
+        use Cause::*;
+        use Kind::*;
+        for kind in [Ready, Busy, Stopping, Replaced, ScopeStopped] {
+            for cause in [ReplacedDep, StaleDep, ReturnedStep] {
+                let mut c = listing("C", &[]);
+                c["dependencies"] = match cause {
+                    ReplacedDep => serde_json::json!([{"service": "M"}]),
+                    StaleDep => serde_json::json!([{"service": "X"}]),
+                    ReturnedStep => serde_json::json!([{"dependsOn": "A"}]),
+                };
+                let template = serde_json::json!({
+                    "specificationVersion": "jobtemplate-2023-09",
+                    "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+                    "name": "J",
+                    "services": [listing("M", &[]), listing("X", &["M"]), c],
+                    "steps": [
+                        {
+                            "name": "A",
+                            "dependencies": [{"service": "X"}],
+                            "script": {"actions": {"onRun": {"command": "run"}}}
+                        },
+                        {
+                            "name": "B",
+                            "dependencies": [{"service": "C"}],
+                            "script": {"actions": {"onRun": {"command": "run"}}}
+                        }
+                    ]
+                });
+                let mut manager = manager_for(template);
+                manager.run_steps =
+                    vec![("A".to_string(), Vec::new()), ("B".to_string(), Vec::new())];
+                let ci = index_of(&manager, "C");
+                for svc in &mut manager.services {
+                    svc.active = true;
+                    let inst = svc.new_instance(false);
+                    svc.state = State::Ready(Box::new(inst));
+                }
+                let mut pending = None;
+                match kind {
+                    Ready | Replaced => {}
+                    Busy => {
+                        let inst = manager.services[ci].new_instance(false);
+                        let handle = tokio::spawn(async move {
+                            std::future::pending::<()>().await;
+                            (inst, Outcome::Stopped)
+                        });
+                        pending = Some(handle.abort_handle());
+                        manager.services[ci].state = State::Busy(handle);
+                    }
+                    Stopping => {
+                        let inst = manager.services[ci].new_instance(false);
+                        manager.services[ci].state = State::Stopping(Box::new(inst));
+                        manager.services[ci].active = false;
+                    }
+                    ScopeStopped => {
+                        manager.services[ci].state = State::Idle;
+                        manager.services[ci].active = false;
+                        manager.services[ci].scope_stopped = true;
+                    }
+                }
+                let key = |n: &str| manager.services[index_of(&manager, n)].key.clone();
+                let mut replaced = vec![key("M")];
+                if kind == Replaced {
+                    replaced.push(key("C"));
+                }
+                let seed: BTreeSet<String> = match cause {
+                    ReturnedStep => ["A".to_string()].into(),
+                    _ => BTreeSet::new(),
+                };
+                let (stale, returned) = manager.requeue_plan(&replaced, seed, kind == ScopeStopped);
+                // A stopped one holds no endpoint, so only a returned Step
+                // makes it stale; a replaced one is not stale for listing
+                // another replaced Service.
+                let expect_stale = !matches!(
+                    (kind, cause),
+                    (ScopeStopped, ReplacedDep | StaleDep) | (Replaced, ReplacedDep)
+                );
+                let case = format!("{kind:?} x {cause:?}");
+                assert!(stale.contains_key(&key("X")), "{case}");
+                assert_eq!(stale.contains_key(&key("C")), expect_stale, "{case}");
+                // B is in C's scope only, unless C lists X, whose scope
+                // then holds B as well.
+                if cause != StaleDep {
+                    assert_eq!(
+                        returned.contains("B"),
+                        expect_stale && kind != Stopping,
+                        "{case}: {returned:?}"
+                    );
+                }
+                if let Some(handle) = pending {
+                    handle.abort();
+                }
+            }
+        }
     }
 
     /// A `Stopping` Service is in `stop_completed_scopes`'s set when its
