@@ -11314,9 +11314,34 @@ services:
         assert!(!stdout.contains("is FAILED"), "{stdout}");
     }
 
-    /// The same under step 8: B and C list A, which begins a new Service
-    /// Session because its second launch exits before READY, and one gate
-    /// stops both.
+    /// C's end is decided before B is stopped, so an `openjd_fail` line C
+    /// prints meanwhile does not cancel its `onRun`, which runs until C's
+    /// own stop.
+    #[test]
+    fn test_rerun_consumer_keeps_running_while_another_is_stopped() {
+        let (code, stdout, stderr) = run_with_dir(
+            "service_rerun_consumer_exits_while_another_is_stopped.yaml",
+            &[(
+                "print('C_DIES', flush=True)\\nraise SystemExit(9)",
+                "print('openjd_fail: C gives up', flush=True)\\ntime.sleep(1)\\n\
+                 print('C_RUNS_ON', flush=True)\\nwhile True: time.sleep(0.2)",
+            )],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let order = [
+            pos(&stdout, "\tService 'B' (scope: Steps S2, S4) is stopping: "),
+            pos(&stdout, "\t[Service C] C_RUNS_ON\n"),
+            pos(&stdout, "\tService 'C' (scope: Steps S2, S4) is stopping: "),
+            pos(&stdout, "\t[Service C] C_LAUNCH 2\n"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+        assert!(!stdout.contains("is FAILED"), "{stdout}");
+    }
+
+    /// As `test_rerun_consumer_that_exits_while_another_is_stopped_has_not_failed`,
+    /// under step 8: B and C list A, which begins a new Service Session
+    /// because its second launch exits before READY, and one gate stops
+    /// both.
     #[test]
     fn test_dependent_that_exits_while_another_is_stopped_has_not_failed() {
         let (code, stdout, stderr) = run_with_dir(

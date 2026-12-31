@@ -1336,8 +1336,10 @@ Environments exit (`execute_step`'s `run_goes_on`: the run's last Task has retur
 ended with an error; `run_workload` and `execute` call it again before the Job Environments exit);
 before a set is stopped (`stop_set`); for every consumer a requeue stops (step 7) and every
 dependent a gate pass stops (step 8), before the first of them is stopped
-(`decide_ends_before_stops`), since one decision stops them all: a Service whose `onRun` exits
-while another is being stopped has not failed, uses no relaunch and starts again
+(`decide_ends_before_stops`, unit test `every_end_is_decided_before_the_first_stop`), since one
+decision stops them all: while another is being stopped, no `openjd_fail` line or failed probe
+cancels a Service's `onRun` (`test_rerun_consumer_keeps_running_while_another_is_stopped`), and one
+whose `onRun` exits has not failed, uses no relaunch and starts again
 (`test_rerun_consumer_that_exits_while_another_is_stopped_has_not_failed`,
 `test_dependent_that_exits_while_another_is_stopped_has_not_failed`);
 and when the run is interrupted (the token is a child of the run's). A Service that becomes FAILED
