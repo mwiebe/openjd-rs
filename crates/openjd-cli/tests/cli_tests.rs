@@ -11272,10 +11272,38 @@ services:
         assert_eq!(stdout.matches("B_LAUNCH").count(), 2, "{stdout}");
     }
 
+    /// The log line when A fails while S2's Step Environment is entered: B's
+    /// `RERUN` returns S2, whose first Task then waits at its gate, so no
+    /// Task of S2 has started and the line leaves it out.
+    #[test]
+    fn test_rerun_line_leaves_out_a_step_returned_at_its_first_task_s_gate() {
+        let (code, stdout, stderr) = run_rerun_listed_step(&[(
+            "  - name: S2\n    dependencies: [{ service: B }]\n",
+            "  - name: S2\n    dependencies: [{ service: B }]\n    stepEnvironments:\n      - \
+             name: E\n        script: { actions: { onEnter: { command: python, args: [\"-c\", \
+             \"import os, time\\nc = os.path.join(r'{{ Param.Dir }}', 's2_started')\\nif not \
+             os.path.exists(c):\\n    open(c, 'w').close()\\n    \
+             time.sleep(1.5)\\nprint('E_ENTERED')\"] } } }\n",
+        )]);
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        let entered = all_pos(&stdout, "\tE_ENTERED\n");
+        assert_eq!(entered.len(), 2, "{stdout}");
+        let returning = pos(
+            &stdout,
+            "\tReturning Step(s) 'S1', 'S3' to the queue (their completed Tasks run again): \
+             Service(s) with completedTasks: RERUN covering them were relaunched\n",
+        );
+        let s2 = all_pos(&stdout, "\tS2_RAN\n");
+        assert_eq!(s2.len(), 1, "{stdout}");
+        let order = [entered[0], returning, entered[1], s2[0]];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{stdout}");
+    }
+
     /// As `test_rerun_stops_and_restarts_a_service_listing_a_returned_step`,
-    /// with Steps S2 and S4 listing Service C, which lists B: C depends on B, which is stopped, so C is stopped too, before B
-    /// (constraint 4), and both start again once S1 has completed again, B
-    /// first (constraint 2).
+    /// with Steps S2 and S4 listing Service C, which lists B: C depends on
+    /// B, which is stopped, so C is stopped too, before B (constraint 4),
+    /// and both start again once S1 has completed again, B first
+    /// (constraint 2).
     #[test]
     fn test_rerun_restarts_the_dependents_of_a_service_listing_a_returned_step() {
         let (code, stdout, stderr) = run_rerun_listed_step(&[

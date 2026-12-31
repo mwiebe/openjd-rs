@@ -1056,6 +1056,7 @@ On an instance failure the Service becomes UNREADY (an UNHEALTHY one is logged a
   comes from a Service whose scope includes it, and the requeue returns it. CLI tests
   `test_rerun_stops_and_restarts_a_service_listing_a_returned_step`,
   `test_rerun_line_leaves_out_a_step_returned_before_and_not_begun_since`,
+  `test_rerun_line_leaves_out_a_step_returned_at_its_first_task_s_gate`,
   `test_rerun_restarts_a_keep_service_listing_a_returned_step_keeping_its_tasks`,
   `test_rerun_restarts_the_dependents_of_a_service_listing_a_returned_step`,
   `test_rerun_stops_each_service_in_a_chain_listing_returned_steps`,
@@ -1220,9 +1221,12 @@ returns nothing extra. A Task in the Service's scope completes only while the Se
 (lifecycle constraint 3), which is only after the Steps it lists, and those listed by the Services
 it depends on, have completed (constraint 2). So a completed Task in its scope shows that the
 results were consumed, and without one there is nothing to return. A FAILED Service, which step 7
-excludes, fails the run before any requeue. A plan computed from the Services' states instead would
-depend on when it is computed: a Service that is idle because its relaunch is held, or because it
-waits for a gate to start it in a new Service Session, looks like one that consumed nothing.
+excludes, fails the run before any requeue: the gate before the requeue records the failure
+(`RunContext::gate_services_for`), and `run_workload` then returns before `apply_rerun_plan` (CLI
+test `test_rerun_failed_service_does_not_announce_a_requeue`). A plan computed from the Services'
+states instead would depend on when it is computed: a Service that is idle because its relaunch is
+held, or because it waits for a gate to start it in a new Service Session, looks like one that
+consumed nothing.
 
 `RerunGraph` is built when the Services are registered and holds no Service state, and
 `ServiceManager::observe_rerun` is the only caller of `plan`, which makes the invariant hold by
