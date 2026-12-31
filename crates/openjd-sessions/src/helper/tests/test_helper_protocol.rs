@@ -841,3 +841,115 @@ fn test_helper_does_not_spin_after_its_stdin_closes() {
         assert!(used < 20, "endAtExit {end_at_exit}: {used} ticks in 1 s");
     }
 }
+
+/// The helper's responses on a thread, so a test can wait for them with a
+/// deadline rather than block on a helper that never answers.
+#[cfg(unix)]
+fn responses_on_a_thread(
+    stdout: std::process::ChildStdout,
+) -> std::sync::mpsc::Receiver<serde_json::Value> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let line = read_line(&mut reader);
+            if line.is_empty() {
+                return;
+            }
+            let Ok(v) = serde_json::from_str(&line) else {
+                return;
+            };
+            if tx.send(v).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The responses up to `exited`, each within `limit` of the start; `None`
+/// when the deadline passes first.
+#[cfg(unix)]
+fn responses_to_exit_within(
+    rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+    limit: Duration,
+) -> Option<Vec<serde_json::Value>> {
+    let deadline = Instant::now() + limit;
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let v = rx.recv_timeout(left).ok()?;
+        let done = v.get("exited").is_some() || v.get("error").is_some();
+        seen.push(v);
+        if done {
+            return Some(seen);
+        }
+    }
+}
+
+/// A cancel that arrives in the same write as its Run command sits in the
+/// helper's stdin reader, not in the pipe, so `poll(2)` won't report it; the
+/// runner must read it from the buffer. A `TERMINATE` sent that way ends a
+/// `sleep 300` at once, with and without `endAtExit`.
+#[cfg(unix)]
+#[test]
+fn test_helper_acts_on_a_cancel_buffered_with_its_run() {
+    for end_at_exit in [false, true] {
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = responses_on_a_thread(child.stdout.take().unwrap());
+        let both = format!(
+            "{}\n{{\"token\":\"{TEST_TOKEN}\",\"cancel\":\"TERMINATE\"}}\n",
+            script_cmd_json(TEST_TOKEN, "sleep 300", "", end_at_exit)
+        );
+        stdin.write_all(both.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+        let seen = responses_to_exit_within(&rx, Duration::from_secs(5));
+        if seen.is_none() {
+            let _ = child.kill();
+        }
+        drop(stdin);
+        let _ = child.wait();
+        assert!(
+            seen.is_some(),
+            "endAtExit {end_at_exit}: the buffered cancel was not read"
+        );
+    }
+}
+
+/// After a `TERMINATE`, the helper flushes a last line that has no newline,
+/// which the command wrote before it was killed.
+#[cfg(unix)]
+#[test]
+fn test_helper_flushes_a_partial_line_after_a_terminate() {
+    for end_at_exit in [false, true] {
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = responses_on_a_thread(child.stdout.take().unwrap());
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(
+                TEST_TOKEN,
+                "printf partial; exec sleep 300",
+                "",
+                end_at_exit,
+            ),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        send_cmd(
+            &mut stdin,
+            &format!(r#"{{"token":"{TEST_TOKEN}","cancel":"TERMINATE"}}"#),
+        );
+        let seen = responses_to_exit_within(&rx, Duration::from_secs(5));
+        if seen.is_none() {
+            let _ = child.kill();
+        }
+        send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+        let _ = child.wait();
+        let seen = seen.expect("no exit after the terminate");
+        assert!(
+            seen.contains(&serde_json::json!({"out": "partial"})),
+            "endAtExit {end_at_exit}: {seen:?}"
+        );
+    }
+}

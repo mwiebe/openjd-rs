@@ -1946,6 +1946,45 @@ mod run_via_helper_gate_tests {
         }
     }
 
+    /// The timeout after a cancel that was asked for before the helper
+    /// reported the exit depends on whether the helper acted on that cancel:
+    /// when it did (`"canceled":true`), the cancel decides and the timeout
+    /// stays off, so nothing is written and the action is Canceled; when it
+    /// did not (it reached the helper after the exit), the timeout applies
+    /// during the drain, as with no cancel at all: `TERMINATE` is written and
+    /// the action is a Timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_after_a_cancel_follows_whether_the_helper_acted_on_it() {
+        for acted in [true, false] {
+            let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+            s.config.end_at_exit = true;
+            // `cancel_action` fired the watch and wrote the cancel itself, then
+            // canceled the token, so this loop writes nothing for it.
+            s.cancel_tx.send(None).unwrap();
+            let token = tokio_util::sync::CancellationToken::new();
+            token.cancel();
+            s.helper.reader.exit_after_cancel = Some(0);
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            s.responses.send(child_exited(acted)).unwrap();
+            let responses = s.responses.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let _ = responses.send(serde_json::json!({"exited": 143}));
+            });
+            let r = run(&mut s, None, &token).await;
+            if acted {
+                assert_eq!(pipe(&s), [run_line()]);
+                assert_eq!((r.state, r.exit_code), (ActionState::Canceled, Some(143)));
+            } else {
+                assert_eq!(
+                    pipe(&s),
+                    [run_line(), cancel(&CancelMethod::Terminate, None)]
+                );
+                assert_eq!((r.state, r.exit_code), (ActionState::Timeout, Some(0)));
+            }
+        }
+    }
+
     /// A timeout whose cancel is written before the helper reports the exit
     /// is a Timeout whether the helper acted on it before the exit or got it
     /// after (the latter is a timeout during the drain); the cancel is the
