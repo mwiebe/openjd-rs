@@ -13622,103 +13622,6 @@ steps:
         assert_eq!(read_trace(&trace), vec!["service exit"]);
     }
 
-    /// An interruption while the entry of an Environment waits for the
-    /// daemon of one entered before it (Template Schemas §4.6 item 2) stops
-    /// the run there: 'Next' is not entered, no setup error is reported for
-    /// it, and the run exits 1 after exiting 'Slow'. The daemon says it has
-    /// started, then waits half a second, so the interruption lands during
-    /// the wait rather than before it begins.
-    #[test]
-    fn test_interrupt_during_a_daemon_wait_enters_nothing() {
-        let dir = TempDir::new().unwrap();
-        let template = dir.path().join("job.yaml");
-        std::fs::write(
-            &template,
-            r#"specificationVersion: jobtemplate-2023-09
-extensions: [ENV_DAEMON, EXPR]
-name: J
-steps:
-- name: T
-  stepEnvironments:
-  - name: Slow
-    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
-    script:
-      actions:
-        onDaemonRun: { command: python, args: ["-c", "import time\ntime.sleep(0.5)\nprint('SLOW_STARTED', flush=True)\ntime.sleep(60)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
-  - name: Next
-    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
-  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
-"#,
-        )
-        .unwrap();
-        let mut child = spawn_run_piped(&template, &[]);
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let (tx, rx) = mpsc::channel::<String>();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut collected = String::new();
-        loop {
-            match rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(line) => {
-                    let hit = line.contains("SLOW_STARTED");
-                    collected.push_str(&line);
-                    collected.push('\n');
-                    if hit {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    kill_tree(&mut child);
-                    panic!("the daemon never started. output so far:\n{collected}");
-                }
-            }
-        }
-        if !send_interrupt(&child) {
-            kill_tree(&mut child);
-            #[cfg(windows)]
-            {
-                eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
-                return;
-            }
-            #[cfg(not(windows))]
-            panic!("failed to deliver SIGINT to the CLI process");
-        }
-        loop {
-            match rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(line) => {
-                    collected.push_str(&line);
-                    collected.push('\n');
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    kill_tree(&mut child);
-                    panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
-                }
-            }
-        }
-        reader.join().unwrap();
-        let mut stderr = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            use std::io::Read;
-            let _ = e.read_to_string(&mut stderr);
-        }
-        let status = child.wait().unwrap();
-        let out = format!("{collected}\n{stderr}");
-        assert_eq!(status.code(), Some(1), "{out}");
-        assert!(out.contains("Interruption signal received."), "{out}");
-        assert!(out.contains("Exiting Environment: Slow"), "{out}");
-        assert!(!out.contains("Entering Environment: Next"), "{out}");
-        assert!(!out.contains("Environment setup failed"), "{out}");
-        assert!(!out.contains("NEXT_ENTERED"), "{out}");
-        assert!(!out.contains("T_RAN"), "{out}");
-    }
-
     /// An interruption during the readiness gate's second pass, which runs
     /// after the Task Session has exited Client for a deferred stop of
     /// Front, ends the run without forming a new Task Session for the
@@ -16494,6 +16397,164 @@ steps:
         assert!(!stdout.contains("Entering Environment: Next"), "{stdout}");
         assert!(!stdout.contains("NEXT_ENTERED"), "{stdout}");
         assert!(!stdout.contains("T_RAN"), "{stdout}");
+    }
+
+    /// An interruption while the entry of an Environment waits for the
+    /// daemon of one entered before it (Template Schemas §4.6 item 2) stops
+    /// the run there: 'Next' is not entered, no setup error is reported for
+    /// it, and the run exits 1 after exiting 'Slow'. The daemon waits half a
+    /// second before it prints `SLOW_STARTED`, so the interruption lands
+    /// during the wait rather than before it begins.
+    #[test]
+    fn an_interruption_during_the_daemon_wait_before_an_entry_stops_the_entry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let template = dir.path().join("job.yaml");
+        std::fs::write(
+            &template,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+steps:
+- name: T
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "import time\ntime.sleep(0.5)\nprint('SLOW_STARTED', flush=True)\ntime.sleep(60)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#,
+        )
+        .unwrap();
+        let mut child = spawn_run_piped(&template, &[]);
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let reader = std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut collected = String::new();
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(line) => {
+                    let hit = line.contains("SLOW_STARTED");
+                    collected.push_str(&line);
+                    collected.push('\n');
+                    if hit {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    kill_tree(&mut child);
+                    panic!("the daemon never started. output so far:\n{collected}");
+                }
+            }
+        }
+        if !send_interrupt(&child) {
+            kill_tree(&mut child);
+            #[cfg(windows)]
+            {
+                eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
+                return;
+            }
+            #[cfg(not(windows))]
+            panic!("failed to deliver SIGINT to the CLI process");
+        }
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(line) => {
+                    collected.push_str(&line);
+                    collected.push('\n');
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    kill_tree(&mut child);
+                    panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
+                }
+            }
+        }
+        reader.join().unwrap();
+        let mut stderr = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            use std::io::Read;
+            let _ = e.read_to_string(&mut stderr);
+        }
+        let status = child.wait().unwrap();
+        let out = format!("{collected}\n{stderr}");
+        assert_eq!(status.code(), Some(1), "{out}");
+        assert!(out.contains("Interruption signal received."), "{out}");
+        assert!(out.contains("Exiting Environment: Slow"), "{out}");
+        assert!(!out.contains("Entering Environment: Next"), "{out}");
+        assert!(!out.contains("Environment setup failed"), "{out}");
+        assert!(!out.contains("NEXT_ENTERED"), "{out}");
+        assert!(!out.contains("T_RAN"), "{out}");
+    }
+
+    /// An error of the daemon wait before an entry is still reported as the
+    /// entry's own when the run has stopped during that wait. Service X,
+    /// with no relaunch, exits once the daemon of 'Slow' has started, so X
+    /// is FAILED during the wait for 'Next'; the daemon then exits before it
+    /// is READY, with no restart, so the wait fails. The run reports the
+    /// setup error, does not enter 'Next', and exits 1.
+    #[test]
+    fn an_error_of_the_daemon_wait_is_reported_when_the_run_stopped_during_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("job.yaml"), r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Dir, type: STRING }
+services:
+- name: X
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'slow_started')) and time.time() < end: time.sleep(0.05)\nraise SystemExit(1)"], cancelation: { mode: TERMINATE } }
+steps:
+- name: T
+  dependencies: [{ service: X }]
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\ntime.sleep(2)\nraise SystemExit(1)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#).unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let d = dir.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            &format!("{d}/job.yaml"),
+            "-p",
+            &format!("Dir={}", work.display()),
+        ]);
+        let out = format!("{stdout}\n{stderr}");
+        assert_eq!(code, 1, "{out}");
+        let failed = out
+            .find("Service 'X' (scope: Step T) is FAILED")
+            .unwrap_or_else(|| panic!("X was not FAILED:\n{out}"));
+        let error = out
+            .find(
+                "ERROR: Environment setup failed: The daemon of Environment 'Slow' is FAILED: \
+                 onDaemonRun exited before it was READY",
+            )
+            .unwrap_or_else(|| panic!("the wait's error was not reported:\n{out}"));
+        assert!(failed < error, "{out}");
+        assert!(!out.contains("Entering Environment: Next"), "{out}");
+        assert!(!out.contains("NEXT_ENTERED"), "{out}");
+        assert!(!out.contains("T_RAN"), "{out}");
     }
 
     /// A daemon Environment that no Session enters, an `ON_REQUEST` one no

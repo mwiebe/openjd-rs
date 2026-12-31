@@ -438,9 +438,13 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   When the run stops during the wait for an entry (a Service FAILED, or an interruption), the
   Environment is not entered, as when the run stops while an earlier one is entered
   (`a_service_failed_during_the_daemon_wait_before_an_entry_stops_the_entry`,
-  `test_interrupt_during_a_daemon_wait_enters_nothing`). A FAILED does not end the wait itself:
-  the run waits until the daemon is READY or its `readinessTimeoutSeconds` passes, and then
-  enters nothing.
+  `an_interruption_during_the_daemon_wait_before_an_entry_stops_the_entry`). A FAILED does not
+  end the wait: it goes on until each daemon of the Environments entered before is READY or
+  FAILED, and re-enters an Environment whose daemon exits before READY while restarts remain,
+  running its `onExit` and `onEnter` after the run has failed
+  ([daemons.md, "The wait"](../sessions/daemons.md#the-wait)). A FAILED daemon's error is then
+  reported as the entry's, and nothing is entered
+  (`an_error_of_the_daemon_wait_is_reported_when_the_run_stopped_during_it`).
   The wait can exit an Environment: a re-entry (§4.6 item 4) whose `onExit` fails leaves the
   Environment off the Session's stack. After each wait the runner drops from `entered_envs`
   every Environment the Session no longer lists (`forget_environments_the_session_exited`),
