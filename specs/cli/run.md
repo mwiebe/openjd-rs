@@ -435,13 +435,46 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   Services are watched during the wait as during the call (invariant W). An error of the wait
   is reported as the call's own, with no banner and without making the call
   (`the_banners_follow_the_daemon_gate`, `a_failed_re_entry_in_the_gate_is_the_calls_error`).
-  When the run stops during the wait for an entry (a Service FAILED, or an interruption), the
-  Environment is not entered, as when the run stops while an earlier one is entered
-  (`a_service_failed_during_the_daemon_wait_before_an_entry_stops_the_entry`,
-  `an_interruption_during_the_daemon_wait_before_an_entry_stops_the_entry`). A FAILED does not
-  end the wait, which ends as [daemons.md, "The wait"](../sessions/daemons.md#the-wait) says; an
-  error of the wait is then reported as the entry's, and nothing is entered
-  (`an_error_of_the_daemon_wait_is_reported_when_the_run_stopped_during_it`).
+  How the wait before an entry or a Task ends, by what `wait_for_daemon_gate` returns
+  (`DaemonWait`, [daemons.md, "The stop"](../sessions/daemons.md#the-stop)); each case holds on
+  both paths, and each test runs both:
+  1. `Err(SessionError::EnvironmentDaemonFailed)`: a daemon FAILED refuses the call before any
+     action runs. The error is the call's, with no `Process exited with code` line, which would
+     be an earlier action's (`a_daemon_failed_in_the_wait_prints_no_earlier_actions_exit_code`).
+     The runner reports it whether or not the run has stopped.
+  2. `ReentryFailed` with `canceled: false`: a re-entry's `onEnter` or `onExit` (§4.6 item 4)
+     failed on its own. Its error is the call's, with that action's exit code, whether or not
+     the run has stopped (`a_failed_re_entry_in_the_gate_is_the_calls_error`,
+     `a_failed_re_entry_on_exit_is_not_exited_again`, and mode "exitfail" of
+     `a_stop_in_a_re_entry_action_during_the_daemon_wait`: an `onExit` the stop let finish,
+     which then exits 5).
+  3. `Canceled`: an interruption canceled the wait through the Session-wide token. Nothing is
+     entered; the Task ends canceled at once, as the Session's own wait ends it
+     (`an_interruption_during_the_daemon_wait_before_an_entry_stops_the_entry`).
+  4. `Stopped`: a Service became FAILED during the wait, and the runner stopped the daemon gate
+     through `SessionCancelHandle::stop_daemon_gate`, for an entry in `watch_services_while`
+     (`cancel_on_failure`) and for a Task in the in-Task watcher. For a Task it does so for a
+     Service in any scope while the Task is still in the wait, and for one in the Step's scope
+     once the Task runs, where the stop cancels the Task as a daemon's FAILED would; a Task that
+     has begun finishes when a Service outside the Step's scope fails. Nothing is entered and
+     the Task does not run; no error is reported
+     (`a_service_failed_during_the_daemon_wait_before_an_entry_stops_the_entry`,
+     `a_service_failed_outside_the_steps_scope_stops_the_daemon_wait`,
+     `a_failed_run_does_not_enter_an_environment_again_during_the_daemon_wait`, and mode "exit"
+     of `a_stop_in_a_re_entry_action_during_the_daemon_wait`: a re-entry's `onExit` runs to
+     completion and the Environment is not entered again).
+  5. `ReentryFailed` with `canceled: true`: the stop or a cancel ended a re-entry's action, such
+     as an `onEnter` the stop came during. It is no error of the call, and the run stops as in
+     case 4 (mode "enter" of `a_stop_in_a_re_entry_action_during_the_daemon_wait`). On the Task
+     path, one that a `RERUN`'s cancel ended is the Task's error, since the Session, now
+     ending-only, cannot run the returned Task.
+  6. `Clear`: the call is made, unless the run stopped during the wait (a Service FAILED whose
+     stop came after the wait ended, or an interruption), in which case nothing is entered, as
+     when the run stops while an earlier Environment is entered (invariant W).
+
+  A `RERUN` still cancels a Task in its wait with `SessionCancelHandle::cancel`, which can be
+  lost if it comes as a daemon change wakes the wait; the Task then runs to its end before it
+  returns to the queue.
   The wait can exit an Environment: a re-entry (§4.6 item 4) whose `onExit` fails leaves the
   Environment off the Session's stack. After each wait the runner drops from `entered_envs`
   every Environment the Session no longer lists (`forget_environments_the_session_exited`),

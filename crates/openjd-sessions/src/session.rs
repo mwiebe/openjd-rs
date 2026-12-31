@@ -293,6 +293,10 @@ pub(crate) struct ActionStatusFields {
     pub(crate) exit_code: Option<i32>,
     pub(crate) started_at: Option<std::time::SystemTime>,
     pub(crate) ended_at: Option<std::time::SystemTime>,
+    /// How many times [`reset`](Self::reset) has begun a new action, so a
+    /// caller can tell whether a call it made began one (RFC 0014: a
+    /// re-entry's error is its action's only if it did).
+    pub(crate) begun: u64,
 }
 
 impl ActionStatusFields {
@@ -305,11 +309,13 @@ impl ActionStatusFields {
             exit_code: None,
             started_at: None,
             ended_at: None,
+            begun: 0,
         }
     }
 
     /// Reset all fields for a new action.
     pub(crate) fn reset(&mut self) {
+        self.begun = self.begun.wrapping_add(1);
         self.state = Some(ActionState::Running);
         self.started_at = Some(std::time::SystemTime::now());
         self.ended_at = None;
@@ -369,6 +375,23 @@ pub(crate) struct CancelShared {
     /// wraps it), and never for an `onExit`, which runs to completion.
     /// Cleared with each new registration.
     cancel_on_daemon_failure: bool,
+    /// RFC 0014: whether the registered action is the daemon gate's own
+    /// wait or a re-entry's wait for the old owner to end (§4.6 items 2 and
+    /// 4), which [`SessionCancelHandle::stop_daemon_gate`] cancels. Cleared
+    /// with each new registration.
+    gate_wait: bool,
+    /// RFC 0014: set by [`SessionCancelHandle::stop_daemon_gate`] and never
+    /// cleared: from then on every wait for the daemons returns
+    /// [`DaemonWait::Stopped`](crate::DaemonWait::Stopped), and no re-entry
+    /// begins or goes on to its `onEnter`.
+    gate_stopped: bool,
+    /// RFC 0014: a cancel through a [`SessionCancelHandle`] (`cancel` or
+    /// `stop_daemon_gate`) reached the registered action, or a wait for the
+    /// daemons ended canceled or stopped. Cleared with each new
+    /// registration only, so it is read after the action has ended: a
+    /// re-entry's action that fails with it set was canceled
+    /// ([`DaemonWait::ReentryFailed`](crate::DaemonWait::ReentryFailed)).
+    canceled_on_request: bool,
 }
 
 /// One cancelation target: the state a [`SessionCancelHandle`] delivers a
@@ -401,6 +424,9 @@ impl ActionCancelSlot {
                 run_gate: None,
                 mark_failed: false,
                 cancel_on_daemon_failure: false,
+                gate_wait: false,
+                gate_stopped: false,
+                canceled_on_request: false,
             })),
             helper_routed,
             #[cfg(any(test, feature = "test-utils"))]
@@ -442,13 +468,51 @@ impl ActionCancelSlot {
         // `set_cancel_method` once the action to run is resolved.
         shared.cancel_method = None;
         shared.cancel_on_daemon_failure = false;
+        shared.gate_wait = false;
+        shared.canceled_on_request = false;
         run_gate
     }
 
+    /// [`set_action`](Self::set_action) for a wait of the daemon gate,
+    /// marked so (see [`CancelShared::gate_wait`]) under the same lock.
+    /// Returns the gate, and whether the gate was stopped by then: a stop
+    /// that came before the mark found nothing to cancel, so the caller
+    /// ends the wait at once.
+    pub(crate) fn set_gate_wait_action(
+        &self,
+        token: CancellationToken,
+        request_tx: tokio::sync::watch::Sender<Option<Duration>>,
+    ) -> (Arc<crate::cross_user_helper::HelperRunGate>, bool) {
+        let run_gate = self.set_action(token, request_tx);
+        let mut shared = self.lock();
+        shared.gate_wait = true;
+        (run_gate, shared.gate_stopped)
+    }
+
+    /// Whether [`SessionCancelHandle::stop_daemon_gate`] has been called.
+    pub(crate) fn gate_stopped(&self) -> bool {
+        self.lock().gate_stopped
+    }
+
+    /// See [`CancelShared::canceled_on_request`].
+    pub(crate) fn canceled_on_request(&self) -> bool {
+        self.lock().canceled_on_request
+    }
+
+    /// Record that a wait for the daemons ended canceled or stopped (see
+    /// [`CancelShared::canceled_on_request`]).
+    pub(crate) fn note_wait_canceled(&self) {
+        self.lock().canceled_on_request = true;
+    }
+
     /// Mark the registered action as one a FAILED daemon cancels (see
-    /// [`CancelShared::cancel_on_daemon_failure`]).
-    pub(crate) fn set_cancel_on_daemon_failure(&self) {
-        self.lock().cancel_on_daemon_failure = true;
+    /// [`CancelShared::cancel_on_daemon_failure`]). Returns whether the
+    /// daemon gate was stopped by then, under the same lock: a stop that
+    /// came before the mark did not cancel the action.
+    pub(crate) fn set_cancel_on_daemon_failure(&self) -> bool {
+        let mut shared = self.lock();
+        shared.cancel_on_daemon_failure = true;
+        shared.gate_stopped
     }
 
     /// Record the effective action's cancel method. Called after
@@ -466,6 +530,7 @@ impl ActionCancelSlot {
         shared.run_gate = None;
         shared.mark_failed = false;
         shared.cancel_on_daemon_failure = false;
+        shared.gate_wait = false;
     }
 
     /// A handle that cancels whatever action is registered in this slot.
@@ -524,9 +589,39 @@ impl CancelFields {
         self.slot.reset();
     }
 
+    /// See [`ActionCancelSlot::set_gate_wait_action`].
+    pub(crate) fn set_gate_wait_action(
+        &self,
+        token: CancellationToken,
+        request_tx: tokio::sync::watch::Sender<Option<Duration>>,
+    ) -> (Arc<crate::cross_user_helper::HelperRunGate>, bool) {
+        self.slot.set_gate_wait_action(token, request_tx)
+    }
+
+    /// See [`ActionCancelSlot::gate_stopped`].
+    pub(crate) fn gate_stopped(&self) -> bool {
+        self.slot.gate_stopped()
+    }
+
+    /// Whether the registered action or the last wait for the daemons was
+    /// canceled on request ([`CancelShared::canceled_on_request`]), or the
+    /// Session-wide token is canceled.
+    pub(crate) fn canceled_on_request(&self) -> bool {
+        self.slot.canceled_on_request()
+            || self
+                .parent_token
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// See [`ActionCancelSlot::note_wait_canceled`].
+    pub(crate) fn note_wait_canceled(&self) {
+        self.slot.note_wait_canceled();
+    }
+
     /// See [`ActionCancelSlot::set_cancel_on_daemon_failure`].
-    pub(crate) fn set_cancel_on_daemon_failure(&self) {
-        self.slot.set_cancel_on_daemon_failure();
+    pub(crate) fn set_cancel_on_daemon_failure(&self) -> bool {
+        self.slot.set_cancel_on_daemon_failure()
     }
 }
 
@@ -576,7 +671,7 @@ impl SessionCancelHandle {
             .shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.deliver(shared, time_limit, mark_action_failed)
+        self.deliver_on_request(shared, time_limit, mark_action_failed)
     }
 
     /// RFC 0014: cancel the registered action, which then fails, if it is
@@ -593,6 +688,43 @@ impl SessionCancelHandle {
             return false;
         }
         self.deliver(shared, None, true)
+    }
+
+    /// RFC 0014: stop the daemon gate for good (Template Schemas §4.6 items
+    /// 2 and 4), for a caller whose run has failed while it waits for the
+    /// daemons or runs a Task, as `openjd run` does when a Service becomes
+    /// FAILED. What the stop ends is in `specs/sessions/daemons.md`, "The
+    /// stop". In short: every later wait for the daemons returns
+    /// [`DaemonWait::Stopped`](crate::DaemonWait::Stopped), the registered
+    /// action is canceled if it is such a wait, a Task or an `onEnter`, and
+    /// an `onExit` runs to completion. Unlike a cancel, the stop is not lost
+    /// when it comes as the wait is woken for another reason, or before the
+    /// next action is registered. Returns `true` if an action was canceled.
+    pub fn stop_daemon_gate(&self) -> bool {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        shared.gate_stopped = true;
+        if !(shared.gate_wait || shared.cancel_on_daemon_failure) {
+            return false;
+        }
+        self.deliver_on_request(shared, None, false)
+    }
+
+    /// [`deliver`](Self::deliver) for a cancel the caller asked for (not a
+    /// daemon's FAILED), recorded as such
+    /// ([`CancelShared::canceled_on_request`]) when it reaches an action.
+    fn deliver_on_request(
+        &self,
+        mut shared: std::sync::MutexGuard<'_, CancelShared>,
+        time_limit: Option<Duration>,
+        mark_action_failed: bool,
+    ) -> bool {
+        if shared.token.is_some() {
+            shared.canceled_on_request = true;
+        }
+        self.deliver(shared, time_limit, mark_action_failed)
     }
 
     /// Deliver a cancel to the action registered in `shared`, whose lock
@@ -925,7 +1057,8 @@ struct DaemonPort {
     number: u16,
 }
 
-/// What a wait for the daemons to be READY ended with.
+/// What a wait for the daemons to be READY ended with: the crate's form of
+/// [`crate::DaemonWait`], which keeps a cancel's `mark_action_failed`.
 enum DaemonGate {
     /// No daemon holds the Session back.
     Clear,
@@ -933,6 +1066,11 @@ enum DaemonGate {
     /// Session-wide cancel token. `mark_failed` is the cancel's
     /// `mark_action_failed`.
     Canceled { mark_failed: bool },
+    /// The daemon gate is stopped ([`SessionCancelHandle::stop_daemon_gate`]).
+    Stopped,
+    /// A re-entry's `onExit` or `onEnter` (§4.6 item 4) failed, and whether
+    /// a cancel or the stop ended it.
+    ReentryFailed { error: SessionError, canceled: bool },
 }
 
 impl Session {
@@ -2191,16 +2329,20 @@ impl Session {
 
         // RFC 0014 (Template Schemas §4.6 item 2): no Environment is entered
         // while the daemon of one entered before it is not READY.
-        if let DaemonGate::Canceled { .. } = self.wait_for_daemons().await? {
-            let banner = format!("Entering Environment: {}", env.name);
-            return Err(self.fail_action_before_start(
-                &banner,
-                SessionError::Runtime(format!(
-                    "canceled while waiting for a daemon to be READY before entering \
-                     Environment '{}'",
-                    env.name
-                )),
-            ));
+        match self.wait_for_daemons().await? {
+            DaemonGate::Clear => {}
+            DaemonGate::ReentryFailed { error, .. } => return Err(error),
+            DaemonGate::Canceled { .. } | DaemonGate::Stopped => {
+                let banner = format!("Entering Environment: {}", env.name);
+                return Err(self.fail_action_before_start(
+                    &banner,
+                    SessionError::Runtime(format!(
+                        "canceled while waiting for a daemon to be READY before entering \
+                         Environment '{}'",
+                        env.name
+                    )),
+                ));
+            }
         }
 
         let identifier = match identifier {
@@ -3039,8 +3181,13 @@ impl Session {
         }
         // RFC 0014 (Template Schemas §4.6 item 2): no Task starts while a
         // daemon of an entered Environment is not READY.
-        if let DaemonGate::Canceled { mark_failed } = self.wait_for_daemons().await? {
-            return Ok(self.task_canceled_before_start(mark_failed));
+        match self.wait_for_daemons().await? {
+            DaemonGate::Clear => {}
+            DaemonGate::ReentryFailed { error, .. } => return Err(error),
+            DaemonGate::Canceled { mark_failed } => {
+                return Ok(self.task_canceled_before_start(mark_failed));
+            }
+            DaemonGate::Stopped => return Ok(self.task_canceled_before_start(false)),
         }
 
         self.action.reset();
@@ -4896,28 +5043,41 @@ impl Session {
     /// READY in an Environment with ports is re-entered on the way (item
     /// 4), as in the call's own wait.
     ///
-    /// A cancel of the wait (through [`cancel_action`](Self::cancel_action),
-    /// a [`SessionCancelHandle`] or the Session-wide token) returns
-    /// `Ok(())`, and the next call then ends as one canceled in its own wait
-    /// does: `run_task` with a `Canceled` (or `Failed`) result, an entry
-    /// with an error before it starts. Without daemons it returns at once.
+    /// Returns how the wait ended ([`DaemonWait`](crate::DaemonWait)), for
+    /// the caller to report from: `Clear`, `Canceled` (and the next call
+    /// then ends as one canceled in its own wait does: `run_task` with a
+    /// `Canceled` or `Failed` result, an entry with an error before it
+    /// starts; `exit_environment` clears that), `Stopped`, or
+    /// `ReentryFailed` with a re-entry action's error and whether a cancel
+    /// or the stop ended that action. After a `ReentryFailed` the Session is
+    /// ending-only, and the call would return `InvalidState`. Without
+    /// daemons it returns `Clear` at once, or `Stopped` once the gate is
+    /// stopped.
     ///
     /// # Errors
     ///
     /// [`SessionError::EnvironmentDaemonFailed`] when a daemon is FAILED,
-    /// which makes the Session ending-only; an error of a re-entry's
-    /// `onExit` or `onEnter`. The caller handles it as the error of the
-    /// call it waited for, and does not make that call: after a failed
-    /// re-entry the Session is ending-only, and the call would return
-    /// `InvalidState` instead.
-    pub async fn wait_for_daemon_gate(&mut self) -> Result<(), SessionError> {
+    /// which makes the Session ending-only; no action ran. The caller
+    /// handles it as the error of the call it waited for, and does not make
+    /// that call.
+    pub async fn wait_for_daemon_gate(&mut self) -> Result<crate::DaemonWait, SessionError> {
+        if self.cancel.gate_stopped() {
+            return Ok(crate::DaemonWait::Stopped);
+        }
         if self.gate_canceled.is_some() {
-            return Ok(());
+            return Ok(crate::DaemonWait::Canceled);
         }
-        if let DaemonGate::Canceled { mark_failed } = self.wait_for_daemons().await? {
-            self.gate_canceled = Some(mark_failed);
-        }
-        Ok(())
+        Ok(match self.wait_for_daemons().await? {
+            DaemonGate::Clear => crate::DaemonWait::Clear,
+            DaemonGate::Canceled { mark_failed } => {
+                self.gate_canceled = Some(mark_failed);
+                crate::DaemonWait::Canceled
+            }
+            DaemonGate::Stopped => crate::DaemonWait::Stopped,
+            DaemonGate::ReentryFailed { error, canceled } => {
+                crate::DaemonWait::ReentryFailed { error, canceled }
+            }
+        })
     }
 
     /// Wait for every daemon of the entered Environments to be READY
@@ -4926,12 +5086,13 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// As [`wait_for_daemons`](Self::wait_for_daemons), and
-    /// [`SessionError::Runtime`] when the wait is canceled.
+    /// As [`wait_for_daemons`](Self::wait_for_daemons), a re-entry's error,
+    /// and [`SessionError::Runtime`] when the wait is canceled or stopped.
     pub(crate) async fn wait_for_daemons_ready(&mut self) -> Result<(), SessionError> {
         match self.wait_for_daemons().await? {
             DaemonGate::Clear => Ok(()),
-            DaemonGate::Canceled { .. } => Err(SessionError::Runtime(
+            DaemonGate::ReentryFailed { error, .. } => Err(error),
+            DaemonGate::Canceled { .. } | DaemonGate::Stopped => Err(SessionError::Runtime(
                 "canceled while waiting for a daemon to be READY".to_string(),
             )),
         }
@@ -4985,14 +5146,17 @@ impl Session {
     }
 
     /// Mark the action just registered in the cancel slot as one a FAILED
-    /// daemon cancels (§4.6 item 5). A daemon that became FAILED after the
-    /// wait for the daemons, before the mark, found nothing to cancel, so
-    /// that case is checked here and the action canceled now, before its
-    /// process starts.
+    /// daemon cancels (§4.6 item 5), and the stop of the daemon gate. A
+    /// daemon that became FAILED after the wait for the daemons, before the
+    /// mark, found nothing to cancel, so that case is checked here and the
+    /// action canceled now, before its process starts; so is a stop that
+    /// came before the mark.
     pub(crate) fn cancel_on_daemon_failure(&mut self) {
-        self.cancel.set_cancel_on_daemon_failure();
+        let stopped = self.cancel.set_cancel_on_daemon_failure();
         if self.failed_daemon().is_some() {
             self.cancel_handle().cancel_for_daemon_failure();
+        } else if stopped {
+            self.cancel_handle().stop_daemon_gate();
         }
     }
 
@@ -5037,7 +5201,13 @@ impl Session {
 
     /// See [`wait_for_daemons`](Self::wait_for_daemons).
     async fn wait_for_daemons_unboxed(&mut self) -> Result<DaemonGate, SessionError> {
+        // The stop is read first, so a stopped gate ends every wait, one
+        // with no daemon included.
+        if self.cancel.gate_stopped() {
+            return Ok(self.gate_stopped_now());
+        }
         if let Some(mark_failed) = self.gate_canceled.take() {
+            self.cancel.note_wait_canceled();
             return Ok(DaemonGate::Canceled { mark_failed });
         }
         if self.daemons.is_empty() {
@@ -5046,6 +5216,11 @@ impl Session {
         let mut changes = self.daemon_changes.subscribe();
         let mut announced: Option<String> = None;
         loop {
+            // A stop that came as a change woke the last pass is seen
+            // here, though that pass's token is gone.
+            if self.cancel.gate_stopped() {
+                return Ok(self.gate_stopped_now());
+            }
             // Mark the current count seen before reading the states, so a
             // change after the reading wakes the wait below. One reading of
             // every state decides this pass: a daemon that becomes FAILED
@@ -5096,7 +5271,14 @@ impl Session {
             }
             let token = self.new_action_cancel_token();
             let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(None);
-            let _gate = self.cancel.set_action(token.clone(), cancel_tx);
+            // Marked under the lock the stop takes, and the stop read after
+            // the mark: a stop between this pass's first reading and the
+            // mark found no wait to cancel, and ends the wait here.
+            let (_gate, stopped) = self.cancel.set_gate_wait_action(token.clone(), cancel_tx);
+            if stopped {
+                self.cancel.reset();
+                return Ok(self.gate_stopped_now());
+            }
             let canceled = tokio::select! {
                 // The Session holds the sender, so the channel never closes.
                 _ = changes.changed() => false,
@@ -5105,6 +5287,9 @@ impl Session {
             let mark_failed = self.cancel.lock().mark_failed;
             self.cancel.reset();
             if canceled {
+                if self.cancel.gate_stopped() {
+                    return Ok(self.gate_stopped_now());
+                }
                 crate::session_tagged_log!(
                     info,
                     &self.session_id,
@@ -5115,9 +5300,27 @@ impl Session {
                     LogContent::PROCESS_CONTROL,
                     "Canceled while waiting for a daemon to be READY"
                 );
+                self.cancel.note_wait_canceled();
                 return Ok(DaemonGate::Canceled { mark_failed });
             }
         }
+    }
+
+    /// The daemon gate was stopped ([`SessionCancelHandle::stop_daemon_gate`]):
+    /// log it, and end the wait as a stopped one.
+    fn gate_stopped_now(&mut self) -> DaemonGate {
+        crate::session_tagged_log!(
+            info,
+            &self.session_id,
+            crate::logging::LogTag {
+                session: self.log_tag.as_deref(),
+                action: None,
+            },
+            LogContent::PROCESS_CONTROL,
+            "The wait for the daemons was stopped"
+        );
+        self.cancel.note_wait_canceled();
+        DaemonGate::Stopped
     }
 
     /// The result of a Task canceled while it waited for the daemons
@@ -5166,10 +5369,14 @@ impl Session {
         // time limit kills the old instance's process trees.
         let token = self.new_action_cancel_token();
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(None);
-        let gate = self.cancel.set_action(token.clone(), cancel_tx);
-        let mut canceled = false;
+        // Marked and checked as the gate's own wait is.
+        let (gate, stopped) = self.cancel.set_gate_wait_action(token.clone(), cancel_tx);
+        let mut canceled = stopped;
         let mut limits_open = true;
         let mut join = daemon.join.take();
+        if canceled {
+            daemon.stop();
+        }
         while let Some(handle) = join.as_mut() {
             let limit = tokio::select! {
                 biased;
@@ -5200,11 +5407,16 @@ impl Session {
             }
         }
         drop(gate);
+        // A stop that came as the owner ended is not lost.
+        let stopped = self.cancel.gate_stopped();
         let mark_failed = self.cancel.lock().mark_failed;
         self.cancel.reset();
         let last = daemon.published();
-        if canceled || matches!(last, Supervision::Stopping) {
+        if canceled || stopped || matches!(last, Supervision::Stopping) {
             self.daemons.insert(index, daemon);
+            if stopped {
+                return Ok(Some(self.gate_stopped_now()));
+            }
             crate::session_tagged_log!(
                 info,
                 &self.session_id,
@@ -5216,6 +5428,7 @@ impl Session {
                 "Canceled while waiting to enter Environment '{}' again",
                 self.daemons[index].environment
             );
+            self.cancel.note_wait_canceled();
             return Ok(Some(DaemonGate::Canceled { mark_failed }));
         }
         let Supervision::Reenter {
@@ -5274,18 +5487,56 @@ impl Session {
             "Entering Environment '{}' again with new port numbers (restart {restarts_used}): {reason}",
             env.name
         );
-        self.exit_environment(&identifier, None, true, os_env_vars.as_ref())
-            .await?;
-        self.enter_environment_impl(
-            &env,
-            &resolved_symtab,
-            Some(&identifier),
-            os_env_vars.as_ref(),
-            profile.as_ref(),
-            restarts_used,
-        )
-        .await
-        .map(|_| None)
+        let begun = self.action.begun;
+        if let Err(error) = self
+            .exit_environment(&identifier, None, true, os_env_vars.as_ref())
+            .await
+        {
+            return self.reentry_failed(error, begun).map(Some);
+        }
+        if self.cancel.gate_stopped() {
+            // Stopped during the onExit, which ran to completion: the
+            // Environment is not entered again.
+            return Ok(Some(self.gate_stopped_now()));
+        }
+        let begun = self.action.begun;
+        match self
+            .enter_environment_impl(
+                &env,
+                &resolved_symtab,
+                Some(&identifier),
+                os_env_vars.as_ref(),
+                profile.as_ref(),
+                restarts_used,
+            )
+            .await
+        {
+            Ok(_) => Ok(None),
+            Err(error) => self.reentry_failed(error, begun).map(Some),
+        }
+    }
+
+    /// A re-entry's `onExit` or `onEnter` (§4.6 item 4) returned `error`.
+    /// If the call began an action (its status count has moved on from
+    /// `begun`), the error is that action's: [`DaemonGate::ReentryFailed`],
+    /// with whether a cancel or the stop ended it
+    /// ([`CancelFields::canceled_on_request`], read now that the action has
+    /// ended and before anything else registers). Otherwise it was refused
+    /// before any action began, as a FAILED daemon refuses an entry (§4.6
+    /// item 5), and the error is the wait's own, with the Session's last
+    /// action status an earlier action's.
+    fn reentry_failed(
+        &mut self,
+        error: SessionError,
+        begun: u64,
+    ) -> Result<DaemonGate, SessionError> {
+        if self.action.begun == begun {
+            return Err(error);
+        }
+        Ok(DaemonGate::ReentryFailed {
+            canceled: self.cancel.canceled_on_request(),
+            error,
+        })
     }
 
     /// Stop the daemon of the Environment `identifier`, if it has one, and
@@ -6858,6 +7109,54 @@ mod wrap_actions_tests {
             symtab.get_value("WrappedAction.Cancelation.NotifyPeriodInSeconds"),
             Some(&ExprValue::Null)
         );
+    }
+}
+
+#[cfg(test)]
+mod daemon_gate_stop_tests {
+    //! The stop of the daemon gate at the cancel slot (RFC 0014,
+    //! `specs/sessions/daemons.md` "The stop" item 3): a stop that comes
+    //! before a wait or a Task is marked is seen when it is marked.
+    use super::*;
+
+    /// A stop with nothing registered cancels nothing; the gate wait
+    /// registered after it reads it at its mark, as the Task's
+    /// `cancel_on_daemon_failure` mark does, and the stop delivered to a
+    /// marked wait records the cancel as one on request, which the next
+    /// registration clears.
+    #[test]
+    fn a_stop_before_the_mark_is_seen_at_the_mark() {
+        let slot = ActionCancelSlot::new(false);
+        let handle = slot.handle(None, None);
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let (_gate, stopped) = slot.set_gate_wait_action(CancellationToken::new(), tx);
+        assert!(!stopped);
+        slot.reset();
+        assert!(!handle.stop_daemon_gate(), "nothing was registered");
+        assert!(!slot.canceled_on_request());
+
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let token = CancellationToken::new();
+        let (_gate, stopped) = slot.set_gate_wait_action(token.clone(), tx);
+        assert!(stopped, "the stop before the mark was not seen at it");
+        assert!(!token.is_cancelled());
+
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let _gate = slot.set_action(CancellationToken::new(), tx);
+        assert!(slot.set_cancel_on_daemon_failure());
+
+        // A stop that reaches a marked wait cancels it, on request.
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let token = CancellationToken::new();
+        let _ = slot.set_gate_wait_action(token.clone(), tx);
+        assert!(handle.stop_daemon_gate());
+        assert!(token.is_cancelled());
+        assert!(slot.canceled_on_request());
+        slot.reset();
+        assert!(slot.canceled_on_request(), "reset keeps it for the reader");
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let _gate = slot.set_action(CancellationToken::new(), tx);
+        assert!(!slot.canceled_on_request(), "a registration clears it");
     }
 }
 

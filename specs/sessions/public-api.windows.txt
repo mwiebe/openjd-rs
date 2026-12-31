@@ -540,12 +540,13 @@ pub fn openjd_sessions::session::Session::with_path_mapping(self, alloc::vec::Ve
 pub fn openjd_sessions::session::Session::with_profile(self, openjd_model::types::ModelProfile) -> Self
 pub fn openjd_sessions::session::Session::working_directory(&self) -> &std::path::Path
 impl openjd_sessions::session::Session
-pub async fn openjd_sessions::session::Session::wait_for_daemon_gate(&mut self) -> core::result::Result<(), openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::wait_for_daemon_gate(&mut self) -> core::result::Result<openjd_sessions::DaemonWait, openjd_sessions::error::SessionError>
 impl core::ops::drop::Drop for openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::drop(&mut self)
 pub struct openjd_sessions::session::SessionCancelHandle
 impl openjd_sessions::session::SessionCancelHandle
 pub fn openjd_sessions::session::SessionCancelHandle::cancel(&self, core::option::Option<core::time::Duration>, bool) -> bool
+pub fn openjd_sessions::session::SessionCancelHandle::stop_daemon_gate(&self) -> bool
 pub struct openjd_sessions::session::SessionConfig
 pub openjd_sessions::session::SessionConfig::callback: core::option::Option<openjd_sessions::session::SessionCallbackType>
 pub openjd_sessions::session::SessionConfig::cancel_token: core::option::Option<tokio_util::sync::cancellation_token::CancellationToken>
@@ -724,6 +725,15 @@ pub fn openjd_sessions::DaemonState::fmt(&self, &mut core::fmt::Formatter<'_>) -
 impl core::fmt::Display for openjd_sessions::DaemonState
 pub fn openjd_sessions::DaemonState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for openjd_sessions::DaemonState
+pub enum openjd_sessions::DaemonWait
+pub openjd_sessions::DaemonWait::Canceled
+pub openjd_sessions::DaemonWait::Clear
+pub openjd_sessions::DaemonWait::ReentryFailed
+pub openjd_sessions::DaemonWait::ReentryFailed::canceled: bool
+pub openjd_sessions::DaemonWait::ReentryFailed::error: openjd_sessions::error::SessionError
+pub openjd_sessions::DaemonWait::Stopped
+impl core::fmt::Debug for openjd_sessions::DaemonWait
+pub fn openjd_sessions::DaemonWait::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum openjd_sessions::ScriptRunnerState
 pub openjd_sessions::ScriptRunnerState::Canceled
 pub openjd_sessions::ScriptRunnerState::Canceling
@@ -1144,12 +1154,13 @@ pub fn openjd_sessions::session::Session::with_path_mapping(self, alloc::vec::Ve
 pub fn openjd_sessions::session::Session::with_profile(self, openjd_model::types::ModelProfile) -> Self
 pub fn openjd_sessions::session::Session::working_directory(&self) -> &std::path::Path
 impl openjd_sessions::session::Session
-pub async fn openjd_sessions::session::Session::wait_for_daemon_gate(&mut self) -> core::result::Result<(), openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::wait_for_daemon_gate(&mut self) -> core::result::Result<openjd_sessions::DaemonWait, openjd_sessions::error::SessionError>
 impl core::ops::drop::Drop for openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::drop(&mut self)
 pub struct openjd_sessions::SessionCancelHandle
 impl openjd_sessions::session::SessionCancelHandle
 pub fn openjd_sessions::session::SessionCancelHandle::cancel(&self, core::option::Option<core::time::Duration>, bool) -> bool
+pub fn openjd_sessions::session::SessionCancelHandle::stop_daemon_gate(&self) -> bool
 pub struct openjd_sessions::SessionConfig
 pub openjd_sessions::SessionConfig::callback: core::option::Option<openjd_sessions::session::SessionCallbackType>
 pub openjd_sessions::SessionConfig::cancel_token: core::option::Option<tokio_util::sync::cancellation_token::CancellationToken>

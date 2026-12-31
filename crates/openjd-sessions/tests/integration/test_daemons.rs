@@ -25,7 +25,7 @@ use openjd_model::types::JobParameterValues;
 use openjd_sessions::action::ActionState;
 use openjd_sessions::error::SessionError;
 use openjd_sessions::session::{Session, SessionConfig, SessionState};
-use openjd_sessions::{DaemonState, HostPorts};
+use openjd_sessions::{DaemonState, DaemonWait, HostPorts};
 use tempfile::TempDir;
 
 pub(super) fn fs(s: &str) -> FormatString {
@@ -242,7 +242,10 @@ async fn the_daemon_gate_wait_holds_and_cancels_the_next_call() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::write(go, "").unwrap();
     });
-    s.wait_for_daemon_gate().await.unwrap();
+    assert!(matches!(
+        s.wait_for_daemon_gate().await.unwrap(),
+        DaemonWait::Clear
+    ));
     writer.await.unwrap();
     assert!(started.elapsed() >= Duration::from_millis(300));
     assert_eq!(
@@ -268,7 +271,10 @@ async fn the_daemon_gate_wait_holds_and_cancels_the_next_call() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         cancel.cancel(None, false);
     });
-    s.wait_for_daemon_gate().await.unwrap();
+    assert!(matches!(
+        s.wait_for_daemon_gate().await.unwrap(),
+        DaemonWait::Canceled
+    ));
     canceler.await.unwrap();
     assert_eq!(task(&mut s, "touch ran").await.0, ActionState::Canceled);
     assert!(!s.working_directory().join("ran").exists());
@@ -292,7 +298,10 @@ async fn the_daemon_gate_wait_holds_and_cancels_the_next_call() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         cancel.cancel(None, false);
     });
-    s.wait_for_daemon_gate().await.unwrap();
+    assert!(matches!(
+        s.wait_for_daemon_gate().await.unwrap(),
+        DaemonWait::Canceled
+    ));
     canceler.await.unwrap();
     s.exit_environment(&id, None, true, None).await.unwrap();
     s.enter_environment(
@@ -4870,5 +4879,340 @@ async fn a_daemon_carries_the_orphan_token() {
     assert_eq!(task(&mut s, "true").await.0, ActionState::Success);
     assert_eq!(read(&s, "token.txt").trim(), crate::orphans::run_token());
     s.exit_environment(&id, None, false, None).await.unwrap();
+    s.cleanup();
+}
+
+/// `SessionCancelHandle::stop_daemon_gate`, which `openjd run` calls when a
+/// Service becomes FAILED during the daemon wait or a Task, and the
+/// `DaemonWait` each stopped wait returns (specs/sessions/daemons.md, "The
+/// stop"). The daemon of 'Slow' (ports, three restarts) exits before READY
+/// once `die` exists, writing `dying` just before, so the wait re-enters
+/// 'Slow' (§4.6 item 4) unless the stop comes first.
+///
+/// - The stop comes while the wait is not polled, after the daemon has
+///   exited, so the daemon change and the stop are both ready at its next
+///   poll (a plain cancel was then lost in about a third of runs, since the
+///   wait's unbiased `select!` took the change and the next pass made a new
+///   token). Run 20 times: every run ends `Stopped`, and 'Slow' is neither
+///   exited nor entered again. The stop is kept: a second wait ends
+///   `Stopped`, and so does one after 'Slow' is exited, with no daemon left
+///   and the canceled-wait flag cleared; the next Task ends canceled.
+/// - The stop comes during the re-entry's onExit: the onExit runs to
+///   completion and 'Slow' is not entered again (`Stopped`); an onExit that
+///   then fails on its own is `ReentryFailed` with `canceled: false`.
+/// - The stop, or a plain cancel, comes during the re-entry's onEnter: it is
+///   canceled, `ReentryFailed` with `canceled: true`.
+/// - A wait that nothing else would end: the stop cancels it, `Stopped`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_of_the_daemon_gate_is_kept_and_lets_an_on_exit_finish() {
+    let env = || {
+        with_max_restarts(
+            with_actions(
+                with_ports(
+                    daemon_env(
+                        "Slow",
+                        "while [ ! -e die ]; do sleep 0.02; done; touch dying; exit 1",
+                        serde_json::json!({ "type": "STDOUT" }),
+                    ),
+                    serde_json::json!([{ "name": "main" }]),
+                ),
+                |a| {
+                    a.on_enter = Some(action(
+                        "echo e >> entries; if [ -e enter_mode ] && [ \"$(wc -l < entries)\" -ge 2 ]; then touch entering; sleep 5; touch entered_again; fi",
+                    ));
+                    a.on_exit = Some(action(
+                        "echo x >> exits; if [ -e exit_mode ]; then touch exiting; sleep 1; touch exited; exit \"$(cat exit_mode)\"; fi",
+                    ));
+                },
+            ),
+            "3",
+        )
+    };
+    let wait_for = |path: std::path::PathBuf| async move {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !path.exists() && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(path.exists(), "{} never appeared", path.display());
+    };
+    let lines = |dir: &std::path::Path, name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    // How the stop (or, for "enter-cancel", a plain cancel) reaches the
+    // wait: "race", "exit 0", "exit 5", "enter-stop" or "enter-cancel".
+    let cases =
+        std::iter::repeat_n("race", 20).chain(["exit 0", "exit 5", "enter-stop", "enter-cancel"]);
+    for case in cases {
+        let root = TempDir::new().unwrap();
+        let mut s = session(&root);
+        let id = s
+            .enter_environment(
+                &env(),
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let dir = s.working_directory().to_path_buf();
+        match case {
+            "exit 0" => std::fs::write(dir.join("exit_mode"), "0").unwrap(),
+            "exit 5" => std::fs::write(dir.join("exit_mode"), "5").unwrap(),
+            "enter-stop" | "enter-cancel" => std::fs::write(dir.join("enter_mode"), "").unwrap(),
+            _ => {}
+        }
+        let handle = s.cancel_handle();
+        let outcome = {
+            let mut wait = Box::pin(s.wait_for_daemon_gate());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), &mut wait)
+                    .await
+                    .is_err(),
+                "{case}: the wait did not hold"
+            );
+            std::fs::write(dir.join("die"), "").unwrap();
+            match case {
+                "race" => {
+                    // Not polling the wait: the daemon exits, and its owner
+                    // publishes the change, before the stop.
+                    wait_for(dir.join("dying")).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                "exit 0" | "exit 5" => tokio::select! {
+                    r = &mut wait => panic!("{case}: the wait ended before the onExit: {r:?}"),
+                    () = wait_for(dir.join("exiting")) => {}
+                },
+                _ => tokio::select! {
+                    r = &mut wait => panic!("{case}: the wait ended before the onEnter: {r:?}"),
+                    () = wait_for(dir.join("entering")) => {}
+                },
+            }
+            if case == "enter-cancel" {
+                assert!(handle.cancel(None, false), "{case}: nothing to cancel");
+            } else {
+                handle.stop_daemon_gate();
+            }
+            tokio::time::timeout(Duration::from_secs(30), &mut wait)
+                .await
+                .expect("the stopped wait did not end")
+        };
+        match case {
+            "race" => {
+                assert!(
+                    matches!(outcome, Ok(DaemonWait::Stopped)),
+                    "{case}: {outcome:?}"
+                );
+                assert!(dir.join("dying").exists());
+                assert_eq!(lines(&dir, "entries"), 1, "{case}");
+                assert_eq!(lines(&dir, "exits"), 0, "{case}");
+                // The stop is kept, past the canceled-wait flag's clearing.
+                assert!(matches!(
+                    s.wait_for_daemon_gate().await,
+                    Ok(DaemonWait::Stopped)
+                ));
+                s.exit_environment(&id, None, true, None).await.unwrap();
+                assert!(matches!(
+                    s.wait_for_daemon_gate().await,
+                    Ok(DaemonWait::Stopped)
+                ));
+                assert_eq!(task(&mut s, "touch ran").await.0, ActionState::Canceled);
+                assert!(!dir.join("ran").exists());
+            }
+            "exit 0" => {
+                assert!(
+                    matches!(outcome, Ok(DaemonWait::Stopped)),
+                    "{case}: {outcome:?}"
+                );
+                assert!(dir.join("exited").exists(), "{case}");
+                assert_eq!(lines(&dir, "entries"), 1, "{case}");
+                assert_eq!(lines(&dir, "exits"), 1, "{case}");
+            }
+            "exit 5" => {
+                match &outcome {
+                    Ok(DaemonWait::ReentryFailed {
+                        error: SessionError::EnvironmentScriptFailed { action, reason, .. },
+                        canceled: false,
+                    }) => {
+                        assert_eq!(action, "onExit", "{outcome:?}");
+                        assert!(reason.contains('5'), "{outcome:?}");
+                    }
+                    other => panic!("{case}: {other:?}"),
+                }
+                assert!(dir.join("exited").exists(), "{case}");
+                assert_eq!(s.action_status().unwrap().exit_code, Some(5));
+                assert_eq!(lines(&dir, "entries"), 1, "{case}");
+            }
+            _ => {
+                match &outcome {
+                    Ok(DaemonWait::ReentryFailed {
+                        error: SessionError::EnvironmentScriptFailed { action, .. },
+                        canceled: true,
+                    }) => assert_eq!(action, "onEnter", "{outcome:?}"),
+                    other => panic!("{case}: {other:?}"),
+                }
+                assert!(!dir.join("entered_again").exists(), "{case}");
+                assert_eq!(lines(&dir, "entries"), 2, "{case}");
+                assert_eq!(s.action_status().unwrap().state, ActionState::Canceled);
+            }
+        }
+        s.cleanup();
+    }
+
+    // A daemon that is never READY and never exits: only the stop's cancel
+    // of the gate's wait ends it, well before the readiness timeout.
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    s.enter_environment(
+        &daemon_env(
+            "Hold",
+            "sleep 600",
+            serde_json::json!({ "type": "STDOUT", "readinessTimeoutSeconds": 120 }),
+        ),
+        &crate::symbol_tables::empty_symbol_table(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let stop = s.cancel_handle();
+    let stopper = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop.stop_daemon_gate()
+    });
+    let result = tokio::time::timeout(Duration::from_secs(20), s.wait_for_daemon_gate())
+        .await
+        .expect("the stop did not end the wait");
+    assert!(matches!(result, Ok(DaemonWait::Stopped)), "{result:?}");
+    assert!(stopper.await.unwrap(), "the stop canceled nothing");
+    s.cleanup();
+}
+
+/// A re-entry (§4.6 item 4) whose `onEnter` is refused before it begins is
+/// the wait's own error, not a `DaemonWait::ReentryFailed`: the Session's
+/// last action status is then the re-entry's `onExit`, which succeeded, so
+/// a caller reporting a `ReentryFailed` with its action's exit code would
+/// print that one. The daemon of 'A' (no ports, no restart) is READY; the
+/// daemon of 'B' (ports, two restarts) exits before READY, so the wait
+/// re-enters 'B', and B's `onExit` makes A's daemon exit, so A is FAILED
+/// when B would be entered again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_re_entry_refused_before_its_on_enter_is_the_waits_error() {
+    let a = daemon_env(
+        "A",
+        "echo 'openjd_service_ready: up'; while [ ! -e a_die ]; do sleep 0.02; done; exit 1",
+        serde_json::json!({ "type": "STDOUT" }),
+    );
+    let b = with_max_restarts(
+        with_actions(
+            with_ports(
+                daemon_env(
+                    "B",
+                    "while [ ! -e b_die ]; do sleep 0.02; done; exit 1",
+                    serde_json::json!({ "type": "STDOUT" }),
+                ),
+                serde_json::json!([{ "name": "main" }]),
+            ),
+            |x| {
+                x.on_enter = Some(action("echo e >> entries"));
+                x.on_exit = Some(action("touch a_die; sleep 1; echo x >> exits"));
+            },
+        ),
+        "2",
+    );
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let table = crate::symbol_tables::empty_symbol_table();
+    s.enter_environment(&a, &table, None, None).await.unwrap();
+    s.enter_environment(&b, &table, None, None).await.unwrap();
+    let dir = s.working_directory().to_path_buf();
+    std::fs::write(dir.join("b_die"), "").unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(30), s.wait_for_daemon_gate())
+        .await
+        .expect("the wait did not end");
+    match &outcome {
+        Err(SessionError::EnvironmentDaemonFailed { environment, .. }) => {
+            assert_eq!(environment, "A", "{outcome:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(read(&s, "exits").lines().count(), 1);
+    assert_eq!(read(&s, "entries").lines().count(), 1);
+    assert_eq!(s.action_status().unwrap().exit_code, Some(0));
+    s.cleanup();
+}
+
+/// A stop that comes while a re-entry's `onEnter` waits for an earlier
+/// daemon (§4.6 items 2 and 4) ends that wait, and the re-entry is a
+/// `DaemonWait::ReentryFailed` with `canceled: true`: the `onEnter` did not
+/// fail on its own. The daemon of 'A' (no ports, one restart) is READY
+/// until B's `onExit` makes it exit; its relaunch is never READY. The
+/// daemon of 'B' (ports, two restarts) exits before READY, so the wait
+/// re-enters 'B', whose entry then waits for A, and the stop comes there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_a_re_entry_waits_for_an_earlier_daemon_cancels_the_re_entry() {
+    let a = with_max_restarts(
+        daemon_env(
+            "A",
+            "if [ -e a_second ]; then sleep 600; fi; touch a_second; echo 'openjd_service_ready: up'; while [ ! -e a_die ]; do sleep 0.02; done; exit 1",
+            serde_json::json!({ "type": "STDOUT" }),
+        ),
+        "1",
+    );
+    let b = with_max_restarts(
+        with_actions(
+            with_ports(
+                daemon_env(
+                    "B",
+                    "while [ ! -e b_die ]; do sleep 0.02; done; exit 1",
+                    serde_json::json!({ "type": "STDOUT" }),
+                ),
+                serde_json::json!([{ "name": "main" }]),
+            ),
+            |x| {
+                x.on_enter = Some(action("echo e >> entries"));
+                x.on_exit = Some(action("touch a_die; sleep 1; echo x >> exits"));
+            },
+        ),
+        "2",
+    );
+    let root = TempDir::new().unwrap();
+    let mut s = session(&root);
+    let table = crate::symbol_tables::empty_symbol_table();
+    s.enter_environment(&a, &table, None, None).await.unwrap();
+    s.enter_environment(&b, &table, None, None).await.unwrap();
+    let dir = s.working_directory().to_path_buf();
+    std::fs::write(dir.join("b_die"), "").unwrap();
+    let stop = s.cancel_handle();
+    let exits = dir.join("exits");
+    let stopper = tokio::spawn(async move {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !exits.exists() && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The onExit has ended: the entry waits for A's relaunch now.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        stop.stop_daemon_gate()
+    });
+    let outcome = tokio::time::timeout(Duration::from_secs(30), s.wait_for_daemon_gate())
+        .await
+        .expect("the wait did not end");
+    assert!(stopper.await.unwrap(), "the stop canceled nothing");
+    assert!(
+        matches!(
+            outcome,
+            Ok(DaemonWait::ReentryFailed {
+                error: SessionError::Runtime(_),
+                canceled: true
+            })
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(read(&s, "exits").lines().count(), 1);
+    assert_eq!(read(&s, "entries").lines().count(), 1);
+    assert!(dir.join("a_second").exists());
     s.cleanup();
 }

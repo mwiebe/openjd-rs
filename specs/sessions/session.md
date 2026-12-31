@@ -925,6 +925,11 @@ Every action installs fresh cancel state, so a cancel never poisons later action
 (contrast with `SessionConfig::cancel_token`, whose cancellation is permanent) and
 the same handle works for the life of the session.
 
+`SessionCancelHandle::stop_daemon_gate() -> bool` (RFC 0014) is the one permanent
+request a handle can make: a flag in the shared state that no new action clears. What it
+ends is in [daemons.md, "The stop"](daemons.md#the-stop). `openjd run` calls it when a
+Service becomes FAILED during a daemon wait or a Task in the Service's scope.
+
 The per-action cancel state is one `ActionCancelSlot` (crate-internal), owned by the
 Session's `CancelFields` alongside the optional parent token. A `Session` has exactly
 one slot because it runs one action at a time. The slot type exists on its own so a

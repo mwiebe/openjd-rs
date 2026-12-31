@@ -15401,7 +15401,7 @@ steps:
     /// An error of the daemon gate's wait is reported as the call's own: a
     /// re-entry (§4.6 item 4) whose onEnter fails names that failure, for a
     /// Task (with no "Running Task" banner) and for the next entry (with no
-    /// "Entering Environment" banner for it).
+    /// "Entering Environment" banner for it, and the onEnter's exit code).
     #[test]
     fn a_failed_re_entry_in_the_gate_is_the_calls_error() {
         let env = r#"  ports: [{ name: main }]
@@ -15438,6 +15438,11 @@ steps:
             assert!(all.contains(expect), "{all}");
             assert!(!stdout.contains(banner), "{stdout}");
             assert!(!stdout.contains("TaskBody Ran"), "{stdout}");
+            if jobenv {
+                // The failed action is the re-entry's onEnter: the entry
+                // prints its exit code, as for any failed onEnter.
+                assert!(stdout.contains("Process exited with code: 7"), "{all}");
+            }
         }
     }
 
@@ -16335,178 +16340,43 @@ steps:
         assert!(out.contains("Task Ran"), "{out}");
     }
 
+    /// The Step Environment 'Next' of the daemon-wait tests below: with it,
+    /// the wait is the one before its entry; without it, the one before
+    /// Step T's Task.
+    const WAIT_NEXT: &str = "  - name: Next\n    script: { actions: { onEnter: { command: python, args: [\"-c\", \"print('NEXT_ENTERED')\"] } } }\n";
+
+    /// `template` for the wait before an entry (`entry`, with 'Next') or
+    /// before the Task (without it), and what the run must not print for
+    /// the call the wait held back: that call's banner and its output.
+    fn daemon_wait_path(template: &str, entry: bool) -> (String, [&'static str; 2]) {
+        assert!(template.contains(WAIT_NEXT), "{template}");
+        if entry {
+            (
+                template.to_string(),
+                ["Entering Environment: Next", "NEXT_ENTERED"],
+            )
+        } else {
+            (template.replace(WAIT_NEXT, ""), ["Running Task", "T_RAN"])
+        }
+    }
+
     /// Invariant W during the daemon wait before an Environment is entered
-    /// (Template Schemas §4.6 item 2): Service X, which has no relaunch,
-    /// exits once Step T's daemon in 'Slow' has started, and that daemon
-    /// becomes READY a second later, so X is FAILED while the entry of
-    /// 'Next' waits for it. The run fails, and 'Next' is not entered, as
-    /// when a Service fails while an earlier Environment is entered
+    /// or a Task runs (Template Schemas §4.6 item 2): Service X, which has
+    /// no relaunch and Step T in its scope, exits once the daemon of 'Slow'
+    /// has started, so X is FAILED while the entry of 'Next', or Step T's
+    /// Task, waits for that daemon, which would be READY only after its
+    /// 60 s readiness timeout fails it. The run fails, the FAILED stops the
+    /// daemon gate (`DaemonWait::Stopped`), so the wait ends at once, and
+    /// neither 'Next' nor the Task begins, as when a Service fails while an
+    /// earlier Environment is entered
     /// (`services::test_a_service_failed_during_an_enter_fails_the_run_before_the_next_enter`).
-    /// Unwatched, the wait would end, 'Next' would be entered, and only the
-    /// gate before the Task would see the failure.
+    /// The wait's end is no error of the call: no error line and no exit
+    /// code line. Unwatched, 'Next' would be entered after the wait;
+    /// watched but not stopped, the run would wait the 60 s and then report
+    /// the daemon's readiness timeout as the call's error.
     #[test]
     fn a_service_failed_during_the_daemon_wait_before_an_entry_stops_the_entry() {
-        let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(
-            dir.path().join("job.yaml"),
-            r#"specificationVersion: jobtemplate-2023-09
-extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
-name: J
-parameterDefinitions:
-- { name: Dir, type: STRING }
-services:
-- name: X
-  ports: [{ name: main }]
-  healthCheck: { type: STDOUT }
-  restartPolicy: { maxRestarts: 0 }
-  script:
-    actions:
-      onRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'slow_started')) and time.time() < end: time.sleep(0.05)\nopen(os.path.join(d, 'x_failing'), 'w').close()\nraise SystemExit(1)"], cancelation: { mode: TERMINATE } }
-steps:
-- name: T
-  dependencies: [{ service: X }]
-  stepEnvironments:
-  - name: Slow
-    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
-    script:
-      actions:
-        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'x_failing')) and time.time() < end: time.sleep(0.05)\ntime.sleep(1)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
-  - name: Next
-    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
-  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
-"#,
-        )
-        .unwrap();
-        let work = dir.path().join("work");
-        std::fs::create_dir(&work).unwrap();
-        let d = dir.path().to_str().unwrap();
-        let (code, stdout, stderr) = run_cli(&[
-            "run",
-            &format!("{d}/job.yaml"),
-            "-p",
-            &format!("Dir={}", work.display()),
-        ]);
-        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
-        let failed = stdout
-            .find("Service 'X' (scope: Step T) is FAILED")
-            .unwrap_or_else(|| panic!("X was not FAILED:\n{stdout}"));
-        let ready = stdout
-            .find("[Slow onDaemonRun] openjd_service_ready: up")
-            .unwrap_or_else(|| panic!("the daemon was not READY:\n{stdout}"));
-        assert!(failed < ready, "{stdout}");
-        assert!(!stdout.contains("Entering Environment: Next"), "{stdout}");
-        assert!(!stdout.contains("NEXT_ENTERED"), "{stdout}");
-        assert!(!stdout.contains("T_RAN"), "{stdout}");
-    }
-
-    /// An interruption while the entry of an Environment waits for the
-    /// daemon of one entered before it (Template Schemas §4.6 item 2) stops
-    /// the run there: 'Next' is not entered, no setup error is reported for
-    /// it, and the run exits 1 after exiting 'Slow'. The daemon waits half a
-    /// second before it prints `SLOW_STARTED`, so the interruption lands
-    /// during the wait rather than before it begins.
-    #[test]
-    fn an_interruption_during_the_daemon_wait_before_an_entry_stops_the_entry() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let template = dir.path().join("job.yaml");
-        std::fs::write(
-            &template,
-            r#"specificationVersion: jobtemplate-2023-09
-extensions: [ENV_DAEMON, EXPR]
-name: J
-steps:
-- name: T
-  stepEnvironments:
-  - name: Slow
-    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
-    script:
-      actions:
-        onDaemonRun: { command: python, args: ["-c", "import time\ntime.sleep(0.5)\nprint('SLOW_STARTED', flush=True)\ntime.sleep(60)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
-  - name: Next
-    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
-  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
-"#,
-        )
-        .unwrap();
-        let mut child = spawn_run_piped(&template, &[]);
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let reader = std::thread::spawn(move || {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut collected = String::new();
-        loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
-                Ok(line) => {
-                    let hit = line.contains("SLOW_STARTED");
-                    collected.push_str(&line);
-                    collected.push('\n');
-                    if hit {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    kill_tree(&mut child);
-                    panic!("the daemon never started. output so far:\n{collected}");
-                }
-            }
-        }
-        if !send_interrupt(&child) {
-            kill_tree(&mut child);
-            #[cfg(windows)]
-            {
-                eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
-                return;
-            }
-            #[cfg(not(windows))]
-            panic!("failed to deliver SIGINT to the CLI process");
-        }
-        loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
-                Ok(line) => {
-                    collected.push_str(&line);
-                    collected.push('\n');
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    kill_tree(&mut child);
-                    panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
-                }
-            }
-        }
-        reader.join().unwrap();
-        let mut stderr = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            use std::io::Read;
-            let _ = e.read_to_string(&mut stderr);
-        }
-        let status = child.wait().unwrap();
-        let out = format!("{collected}\n{stderr}");
-        assert_eq!(status.code(), Some(1), "{out}");
-        assert!(out.contains("Interruption signal received."), "{out}");
-        assert!(out.contains("Exiting Environment: Slow"), "{out}");
-        assert!(!out.contains("Entering Environment: Next"), "{out}");
-        assert!(!out.contains("Environment setup failed"), "{out}");
-        assert!(!out.contains("NEXT_ENTERED"), "{out}");
-        assert!(!out.contains("T_RAN"), "{out}");
-    }
-
-    /// An error of the daemon wait before an entry is still reported as the
-    /// entry's own when the run has stopped during that wait. Service X,
-    /// with no relaunch, exits once the daemon of 'Slow' has started, so X
-    /// is FAILED during the wait for 'Next'; two seconds later the daemon
-    /// prints `SLOW_EXITING` and exits before it is READY, with no restart,
-    /// so the wait fails. The run reports the setup error, does not enter
-    /// 'Next', and exits 1.
-    #[test]
-    fn an_error_of_the_daemon_wait_is_reported_when_the_run_stopped_during_it() {
-        let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join("job.yaml"), r#"specificationVersion: jobtemplate-2023-09
+        let template = r#"specificationVersion: jobtemplate-2023-09
 extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
 name: J
 parameterDefinitions:
@@ -16527,39 +16397,482 @@ steps:
     healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
     script:
       actions:
-        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\ntime.sleep(2)\nprint('SLOW_EXITING', flush=True)\nraise SystemExit(1)"] }
+        onEnter: { command: python, args: ["-c", "print('SLOW_ENTERED')"] }
+        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\ntime.sleep(600)"] }
   - name: Next
     script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
   script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
-"#).unwrap();
-        let work = dir.path().join("work");
-        std::fs::create_dir(&work).unwrap();
-        let d = dir.path().to_str().unwrap();
-        let (code, stdout, stderr) = run_cli(&[
-            "run",
-            &format!("{d}/job.yaml"),
-            "-p",
-            &format!("Dir={}", work.display()),
-        ]);
-        let out = format!("{stdout}\n{stderr}");
-        assert_eq!(code, 1, "{out}");
-        let failed = stdout
-            .find("Service 'X' (scope: Step T) is FAILED")
-            .unwrap_or_else(|| panic!("X was not FAILED:\n{out}"));
-        let exiting = stdout
-            .find("SLOW_EXITING")
-            .unwrap_or_else(|| panic!("the daemon did not exit:\n{out}"));
-        assert!(failed < exiting, "X failed after the wait:\n{out}");
-        assert!(
-            stderr.contains(
-                "ERROR: Environment setup failed: The daemon of Environment 'Slow' is FAILED: \
-                 onDaemonRun exited before it was READY"
+"#;
+        for entry in [true, false] {
+            let (text, held) = daemon_wait_path(template, entry);
+            let dir = tempfile::TempDir::new().unwrap();
+            std::fs::write(dir.path().join("job.yaml"), text).unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let d = dir.path().to_str().unwrap();
+            let started = std::time::Instant::now();
+            let (code, stdout, stderr) = run_cli(&[
+                "run",
+                &format!("{d}/job.yaml"),
+                "-p",
+                &format!("Dir={}", work.display()),
+            ]);
+            let elapsed = started.elapsed();
+            let out = format!("entry {entry}:\n{stdout}\n{stderr}");
+            assert_eq!(code, 1, "{out}");
+            assert!(stdout.contains("SLOW_ENTERED"), "{out}");
+            assert!(
+                stdout.contains("Service 'X' (scope: Step T) is FAILED"),
+                "X was not FAILED:\n{out}"
+            );
+            assert!(stdout.contains("Exiting Environment: Slow"), "{out}");
+            assert!(!stderr.contains("ERROR"), "{out}");
+            assert!(!out.contains("Process exited with code"), "{out}");
+            for text in held {
+                assert!(!out.contains(text), "{text}: {out}");
+            }
+            assert!(!out.contains("T_RAN"), "{out}");
+            assert!(stdout.contains("Failed Service: X"), "{out}");
+            assert!(
+                elapsed < std::time::Duration::from_secs(40),
+                "the run waited {elapsed:?} for the daemon after it failed:\n{out}"
+            );
+        }
+    }
+
+    /// A Service FAILED outside Step Between's scope during the daemon wait
+    /// before Between's Task, or before the entry of its Step Environment
+    /// 'Next', stops that wait, as one in the scope does: the run has failed,
+    /// and the Task does not begin (a Task that has begun would finish, as
+    /// `test_service_failed_during_a_task_outside_its_scope_lets_the_task_finish`
+    /// pins). Service S, scoped to Steps A and C, exits once the daemon of
+    /// Between's 'Slow', never READY before its 60 s readiness timeout, has
+    /// started. Not stopped, the wait would run the 60 s, and then report the
+    /// readiness timeout as the call's error.
+    #[test]
+    fn a_service_failed_outside_the_steps_scope_stops_the_daemon_wait() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Dir, type: STRING }
+services:
+- name: S
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'slow_started')) and time.time() < end: time.sleep(0.05)\nraise SystemExit(1)"], cancelation: { mode: TERMINATE } }
+steps:
+- name: A
+  dependencies: [{ service: S }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('A_RAN')"] } } }
+- name: T
+  dependencies: [{ step: A }]
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\ntime.sleep(600)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+- name: C
+  dependencies: [{ step: T }, { service: S }]
+  script: { actions: { onRun: { command: python, args: ["-c", "print('C_RAN')"] } } }
+"#;
+        for entry in [true, false] {
+            let (text, held) = daemon_wait_path(template, entry);
+            let dir = tempfile::TempDir::new().unwrap();
+            std::fs::write(dir.path().join("job.yaml"), text).unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let d = dir.path().to_str().unwrap();
+            let started = std::time::Instant::now();
+            let (code, stdout, stderr) = run_cli(&[
+                "run",
+                &format!("{d}/job.yaml"),
+                "-p",
+                &format!("Dir={}", work.display()),
+            ]);
+            let elapsed = started.elapsed();
+            let out = format!("entry {entry}:\n{stdout}\n{stderr}");
+            assert_eq!(code, 1, "{out}");
+            assert!(stdout.contains("A_RAN"), "{out}");
+            assert!(
+                stdout.contains("Service 'S' (scope: Steps A, C) is FAILED"),
+                "S was not FAILED:\n{out}"
+            );
+            assert!(!stderr.contains("ERROR"), "{out}");
+            assert!(!out.contains("Canceling the running Task"), "{out}");
+            // Step A's Task runs before the wait.
+            for text in held {
+                let before = usize::from(text == "Running Task");
+                assert_eq!(out.matches(text).count(), before, "{text}: {out}");
+            }
+            assert!(!out.contains("T_RAN") && !out.contains("C_RAN"), "{out}");
+            assert!(stdout.contains("Failed Service: S"), "{out}");
+            assert!(
+                elapsed < std::time::Duration::from_secs(40),
+                "the run waited {elapsed:?} for the daemon after it failed:\n{out}"
+            );
+        }
+    }
+
+    /// An interruption while the entry of an Environment, or Step T's Task,
+    /// waits for the daemon of one entered before it (Template Schemas §4.6
+    /// item 2) cancels the wait (`DaemonWait::Canceled`), and the run stops
+    /// there: 'Next' is not entered and the Task does not run, no error is
+    /// reported for either, and the run exits 1 after exiting 'Slow'. On the
+    /// Task path the canceled wait ends the Task canceled at once, as the
+    /// Session's own wait would. The daemon waits half a second before it
+    /// prints `SLOW_STARTED`, so the interruption lands during the wait
+    /// rather than before it begins.
+    #[test]
+    fn an_interruption_during_the_daemon_wait_before_an_entry_stops_the_entry() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+steps:
+- name: T
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 90 }
+    script:
+      actions:
+        onDaemonRun: { command: python, args: ["-c", "import time\ntime.sleep(0.5)\nprint('SLOW_STARTED', flush=True)\ntime.sleep(60)\nprint('openjd_service_ready: up', flush=True)\ntime.sleep(600)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#;
+        for entry in [true, false] {
+            let (text, _) = daemon_wait_path(template, entry);
+            let dir = tempfile::TempDir::new().unwrap();
+            let template = dir.path().join("job.yaml");
+            std::fs::write(&template, text).unwrap();
+            let mut child = spawn_run_piped(&template, &[]);
+            let stdout = child.stdout.take().expect("stdout is piped");
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            let reader = std::thread::spawn(move || {
+                for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut collected = String::new();
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                    Ok(line) => {
+                        let hit = line.contains("SLOW_STARTED");
+                        collected.push_str(&line);
+                        collected.push('\n');
+                        if hit {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        kill_tree(&mut child);
+                        panic!("the daemon never started. output so far:\n{collected}");
+                    }
+                }
+            }
+            if !send_interrupt(&child) {
+                kill_tree(&mut child);
+                #[cfg(windows)]
+                {
+                    eprintln!("SKIPPED: no console available to deliver CTRL_BREAK_EVENT");
+                    return;
+                }
+                #[cfg(not(windows))]
+                panic!("failed to deliver SIGINT to the CLI process");
+            }
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                    Ok(line) => {
+                        collected.push_str(&line);
+                        collected.push('\n');
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        kill_tree(&mut child);
+                        panic!("CLI did not exit within 60s of interruption. output:\n{collected}");
+                    }
+                }
+            }
+            reader.join().unwrap();
+            let mut stderr = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                use std::io::Read;
+                let _ = e.read_to_string(&mut stderr);
+            }
+            let status = child.wait().unwrap();
+            let out = format!("entry {entry}:\n{collected}\n{stderr}");
+            assert_eq!(status.code(), Some(1), "{out}");
+            assert!(out.contains("Interruption signal received."), "{out}");
+            assert!(out.contains("Exiting Environment: Slow"), "{out}");
+            assert!(!out.contains("Entering Environment: Next"), "{out}");
+            assert!(!stderr.contains("ERROR"), "{out}");
+            assert!(!out.contains("NEXT_ENTERED"), "{out}");
+            assert!(!out.contains("T_RAN"), "{out}");
+        }
+    }
+
+    /// A failed run enters no Environment again during the daemon wait
+    /// (§4.6 item 4), before an entry or a Task. Service X, with no
+    /// relaunch, exits once the daemon of 'Slow' has started, so X is FAILED
+    /// during the wait; five seconds after X began to fail, that daemon
+    /// exits before it is READY, and 'Slow' declares ports and three
+    /// restarts. The wait is stopped at X's FAILED, so 'Slow' is entered
+    /// once (its onEnter counts each entry in a file) and exited once, with
+    /// no re-entry, no error and no exit code line. Not stopped, the wait
+    /// would re-enter 'Slow' for each restart after the run had failed, and
+    /// then report the daemon's FAILED as the call's error.
+    #[test]
+    fn a_failed_run_does_not_enter_an_environment_again_during_the_daemon_wait() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Dir, type: STRING }
+services:
+- name: X
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'slow_started')) and time.time() < end: time.sleep(0.05)\nopen(os.path.join(d, 'x_failing'), 'w').close()\nraise SystemExit(1)"], cancelation: { mode: TERMINATE } }
+steps:
+- name: T
+  dependencies: [{ service: X }]
+  stepEnvironments:
+  - name: Slow
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
+    restartPolicy: { maxRestarts: 3 }
+    script:
+      actions:
+        onEnter: { command: python, args: ["-c", "import os\nd = r'{{ Param.Dir }}'\nwith open(os.path.join(d, 'entries'), 'a') as f: f.write('e\\n')"] }
+        onDaemonRun: { command: python, args: ["-c", "import os,time\nd = r'{{ Param.Dir }}'\nopen(os.path.join(d, 'slow_started'), 'w').close()\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'x_failing')) and time.time() < end: time.sleep(0.05)\ntime.sleep(5)\nprint('SLOW_EXITING', flush=True)\nraise SystemExit(1)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#;
+        for entry in [true, false] {
+            let (text, held) = daemon_wait_path(template, entry);
+            let dir = tempfile::TempDir::new().unwrap();
+            std::fs::write(dir.path().join("job.yaml"), text).unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let d = dir.path().to_str().unwrap();
+            let (code, stdout, stderr) = run_cli(&[
+                "run",
+                &format!("{d}/job.yaml"),
+                "-p",
+                &format!("Dir={}", work.display()),
+            ]);
+            let out = format!("entry {entry}:\n{stdout}\n{stderr}");
+            assert_eq!(code, 1, "{out}");
+            assert!(
+                stdout.contains("Service 'X' (scope: Step T) is FAILED"),
+                "X was not FAILED:\n{out}"
+            );
+            let entries = std::fs::read_to_string(work.join("entries")).unwrap_or_default();
+            assert_eq!(entries.lines().count(), 1, "entries {entries:?}:\n{out}");
+            assert!(!out.contains("again with new port numbers"), "{out}");
+            assert_eq!(
+                stdout.matches("Exiting Environment: Slow").count(),
+                1,
+                "{out}"
+            );
+            assert!(!stderr.contains("ERROR"), "{out}");
+            assert!(!out.contains("Process exited with code"), "{out}");
+            for text in held {
+                assert!(!out.contains(text), "{text}: {out}");
+            }
+            assert!(!out.contains("T_RAN"), "{out}");
+        }
+    }
+
+    /// The stop a Service's FAILED sends to the daemon wait, before an entry
+    /// or a Task, can come during a re-entry's onExit or onEnter (§4.6 item
+    /// 4) rather than in the wait itself. The daemon of 'Slow' (ports, three
+    /// restarts) exits before READY in its first instance, so the wait
+    /// re-enters 'Slow'; the re-entry's onExit or its onEnter writes the
+    /// marker that makes Service X fail, then sleeps 6 s. By mode:
+    ///
+    /// - "exit": the onExit runs to completion and exits 0, and the
+    ///   Environment is not entered again (`DaemonWait::Stopped`): no error
+    ///   and no exit code line;
+    /// - "exitfail": the onExit runs to completion and then fails on its own
+    ///   (exit 5, `ReentryFailed` with `canceled: false`): its failure is the
+    ///   call's error, with its exit code, as before the stop existed;
+    /// - "enter": the onEnter is canceled (`ReentryFailed` with `canceled:
+    ///   true`): no error and no exit code line, and the Results are printed.
+    #[test]
+    fn a_stop_in_a_re_entry_action_during_the_daemon_wait() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, SERVICE, ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- { name: Dir, type: STRING }
+- { name: Mode, type: STRING }
+services:
+- name: X
+  ports: [{ name: main }]
+  healthCheck: { type: STDOUT }
+  restartPolicy: { maxRestarts: 0 }
+  script:
+    actions:
+      onRun: { command: python, args: ["{{ Param.Dir }}/x.py", "{{ Param.Dir }}"], cancelation: { mode: TERMINATE } }
+steps:
+- name: T
+  dependencies: [{ service: X }]
+  stepEnvironments:
+  - name: Slow
+    ports: [{ name: main }]
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
+    restartPolicy: { maxRestarts: 3 }
+    script:
+      actions:
+        onEnter: { command: python, args: ["{{ Param.Dir }}/enter.py", "{{ Param.Dir }}", "{{ Param.Mode }}"] }
+        onExit: { command: python, args: ["{{ Param.Dir }}/exit.py", "{{ Param.Dir }}", "{{ Param.Mode }}"] }
+        onDaemonRun: { command: python, args: ["{{ Param.Dir }}/daemon.py", "{{ Param.Dir }}"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#;
+        let scripts = [
+            (
+                "x.py",
+                "import os, sys, time\nd = sys.argv[1]\nprint('openjd_service_ready: up', flush=True)\nend = time.time() + 60\nwhile not os.path.exists(os.path.join(d, 'go')) and time.time() < end:\n    time.sleep(0.05)\nraise SystemExit(1)\n",
             ),
-            "the wait's error was not reported:\n{out}"
-        );
-        assert!(!out.contains("Entering Environment: Next"), "{out}");
-        assert!(!out.contains("NEXT_ENTERED"), "{out}");
-        assert!(!out.contains("T_RAN"), "{out}");
+            (
+                "daemon.py",
+                "import os, sys, time\nd = sys.argv[1]\nn = len(open(os.path.join(d, 'entries')).read().splitlines())\nif n == 1:\n    time.sleep(0.5)\n    raise SystemExit(1)\ntime.sleep(600)\n",
+            ),
+            (
+                "enter.py",
+                "import os, sys, time\nd, mode = sys.argv[1], sys.argv[2]\nwith open(os.path.join(d, 'entries'), 'a') as f:\n    f.write('e\\n')\nn = len(open(os.path.join(d, 'entries')).read().splitlines())\nif mode == 'enter' and n == 2:\n    open(os.path.join(d, 'go'), 'w').close()\n    time.sleep(6)\n    print('ENTER_SLEEP_DONE', flush=True)\n",
+            ),
+            (
+                "exit.py",
+                "import os, sys, time\nd, mode = sys.argv[1], sys.argv[2]\nif mode.startswith('exit') and not os.path.exists(os.path.join(d, 'go')):\n    open(os.path.join(d, 'go'), 'w').close()\n    time.sleep(6)\n    print('EXIT_SLEEP_DONE', flush=True)\n    if mode == 'exitfail':\n        raise SystemExit(5)\n",
+            ),
+        ];
+        for entry in [true, false] {
+            for (mode, entries, finished) in [
+                ("exit", 1, true),
+                ("exitfail", 1, true),
+                ("enter", 2, false),
+            ] {
+                let (text, held) = daemon_wait_path(template, entry);
+                let dir = tempfile::TempDir::new().unwrap();
+                std::fs::write(dir.path().join("job.yaml"), text).unwrap();
+                let work = dir.path().join("work");
+                std::fs::create_dir(&work).unwrap();
+                for (name, text) in scripts {
+                    std::fs::write(work.join(name), text).unwrap();
+                }
+                let (code, stdout, stderr) = run_cli(&[
+                    "run",
+                    dir.path().join("job.yaml").to_str().unwrap(),
+                    "-p",
+                    &format!("Dir={}", work.display()),
+                    "-p",
+                    &format!("Mode={mode}"),
+                ]);
+                let out = format!("entry {entry}, {mode}:\n{stdout}\n{stderr}");
+                assert_eq!(code, 1, "{out}");
+                assert!(
+                    stdout.contains("Service 'X' (scope: Step T) is FAILED"),
+                    "X was not FAILED:\n{out}"
+                );
+                let seen = std::fs::read_to_string(work.join("entries")).unwrap_or_default();
+                assert_eq!(seen.lines().count(), entries, "entries {seen:?}:\n{out}");
+                // The marker is written only by the re-entry's action.
+                assert!(work.join("go").exists(), "{out}");
+                assert_eq!(out.contains("SLEEP_DONE"), finished, "{out}");
+                for text in held {
+                    assert!(!out.contains(text), "{text}: {out}");
+                }
+                assert!(!out.contains("T_RAN"), "{out}");
+                if mode == "exitfail" {
+                    let expect = if entry {
+                        "ERROR: Environment setup failed: Environment 'Slow' onExit failed: exit code: 5"
+                    } else {
+                        "ERROR: Step 'T': Environment 'Slow' onExit failed: exit code: 5"
+                    };
+                    assert_eq!(stderr.matches(expect).count(), 1, "{out}");
+                    assert_eq!(
+                        stdout.contains("Process exited with code: 5"),
+                        entry,
+                        "{out}"
+                    );
+                } else {
+                    assert!(!stderr.contains("ERROR"), "{out}");
+                    assert!(!out.contains("Process exited with code"), "{out}");
+                    assert!(stdout.contains("Failed Service: X"), "{out}");
+                }
+            }
+        }
+    }
+
+    /// A daemon that becomes FAILED during the wait before an entry or a
+    /// Task refuses the call with no action run (§4.6 item 5), so the run
+    /// prints no `Process exited with code` line for it: the Session's last
+    /// action status is then the onEnter of 'Slow', which succeeded. The
+    /// daemon of 'Slow' has no ports, so its exit before READY makes it
+    /// FAILED.
+    #[test]
+    fn a_daemon_failed_in_the_wait_prints_no_earlier_actions_exit_code() {
+        let template = r#"specificationVersion: jobtemplate-2023-09
+extensions: [ENV_DAEMON, EXPR]
+name: J
+steps:
+- name: T
+  stepEnvironments:
+  - name: Slow
+    healthCheck: { type: STDOUT, readinessTimeoutSeconds: 60 }
+    script:
+      actions:
+        onEnter: { command: python, args: ["-c", "print('SLOW_ENTERED')"] }
+        onDaemonRun: { command: python, args: ["-c", "import time\ntime.sleep(0.5)\nraise SystemExit(3)"] }
+  - name: Next
+    script: { actions: { onEnter: { command: python, args: ["-c", "print('NEXT_ENTERED')"] } } }
+  script: { actions: { onRun: { command: python, args: ["-c", "print('T_RAN')"] } } }
+"#;
+        for entry in [true, false] {
+            let (text, held) = daemon_wait_path(template, entry);
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("job.yaml");
+            std::fs::write(&path, text).unwrap();
+            let (code, stdout, stderr) = run_cli(&["run", path.to_str().unwrap()]);
+            let out = format!("entry {entry}:\n{stdout}\n{stderr}");
+            assert_eq!(code, 1, "{out}");
+            assert!(stdout.contains("SLOW_ENTERED"), "{out}");
+            let prefix = if entry {
+                "ERROR: Environment setup failed: "
+            } else {
+                "ERROR: Step 'T': "
+            };
+            assert!(
+                stderr.contains(&format!(
+                    "{prefix}The daemon of Environment 'Slow' is FAILED: \
+                     onDaemonRun exited before it was READY (exit code: 3)"
+                )),
+                "{out}"
+            );
+            assert!(!out.contains("Process exited with code"), "{out}");
+            for text in held {
+                assert!(!out.contains(text), "{text}: {out}");
+            }
+            assert!(!out.contains("T_RAN"), "{out}");
+        }
     }
 
     /// A daemon Environment that no Session enters, an `ON_REQUEST` one no

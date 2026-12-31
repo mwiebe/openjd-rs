@@ -27,6 +27,7 @@ use openjd_model::StepDependencyGraph;
 use openjd_sessions::action::ActionState;
 use openjd_sessions::path_mapping::PathMappingRule;
 use openjd_sessions::session::Session;
+use openjd_sessions::DaemonWait;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -211,6 +212,28 @@ enum TaskRun {
     /// The run is stopping (a Service failed, or an interruption); no Task
     /// ran.
     Aborted,
+}
+
+/// An entry's error, and whether an action ran for it: a FAILED daemon
+/// refuses an entry before any action runs (Template Schemas §4.6 item 5),
+/// so the Session's last action status is then an earlier action's, and the
+/// run prints no exit code for it.
+/// What the Task future of [`RunContext::run_task`] ended with.
+enum TaskAttempt {
+    /// The Task ran, with this result (canceled at once after a canceled
+    /// daemon wait).
+    Ran(openjd_sessions::action::ActionResult),
+    /// The daemon wait ended otherwise than clear or canceled, and the Task
+    /// did not run.
+    Held(DaemonWait),
+}
+
+enum EntryError {
+    /// Refused before any action ran.
+    Refused(openjd_sessions::SessionError),
+    /// The error of an action: the entry's, or a re-entry's (§4.6 item 4)
+    /// in the daemon wait.
+    Action(openjd_sessions::SessionError),
 }
 
 struct RunContext {
@@ -451,8 +474,12 @@ impl RunContext {
         // RFC 0014 (Template Schemas §4.6 item 2): the entry waits for the
         // daemons of the Environments entered before it to be READY; the
         // banner follows that wait. The Services are watched during it
-        // (invariant W). An error of the wait is the entry's own error: it
-        // is handled below as the entry's, and nothing is entered.
+        // (invariant W), and a Service that becomes FAILED during it, in any
+        // scope, fails the run and stops the daemon gate, so a failed run
+        // waits for no daemon and enters no Environment again (§4.6 item
+        // 4). How the wait ended decides what is reported and whether the
+        // Environment is entered (specs/cli/run.md, "How the wait before an
+        // entry or a Task ends").
         let (waited, service_failed) = {
             let Self {
                 session,
@@ -460,20 +487,42 @@ impl RunContext {
                 session_failed,
                 ..
             } = self;
+            let cancel = session.cancel_handle();
             let mut wait = Box::pin(session.wait_for_daemon_gate());
-            watch_services_while(&mut wait, services, session_failed).await
+            watch_services_while(&mut wait, services, session_failed, Some(&cancel)).await
         };
         self.forget_environments_the_session_exited();
         if service_failed {
             self.collect_finished_service_failures().await;
         }
-        // A Service that became FAILED during the wait has failed the run,
-        // and an interruption during it stops the run: as when either comes
-        // while an earlier Environment is entered, this one is not entered
-        // (invariant W). An error of the wait is still reported below.
-        if waited.is_ok() && self.is_stopping() {
-            return;
-        }
+        let waited = match waited {
+            // A Service FAILED, or an interruption, during a wait that
+            // ended clear: the run has stopped, and, as when either comes
+            // while an earlier Environment is entered, this one is not
+            // entered (invariant W).
+            Ok(DaemonWait::Clear) if self.is_stopping() => return,
+            Ok(DaemonWait::Clear) => Ok(()),
+            // The stop, or a cancel: the run has stopped, and the wait's
+            // end is not an error of the entry.
+            Ok(DaemonWait::Stopped | DaemonWait::Canceled) => {
+                self.fail_run();
+                return;
+            }
+            // A re-entry's action that a cancel or the stop ended is no
+            // error of the entry either.
+            Ok(DaemonWait::ReentryFailed { canceled: true, .. }) => {
+                self.fail_run();
+                return;
+            }
+            // A re-entry's action that failed on its own is the entry's
+            // error, with that action's exit code.
+            Ok(DaemonWait::ReentryFailed {
+                error,
+                canceled: false,
+            }) => Err(EntryError::Action(error)),
+            // A FAILED daemon refused the entry before any action ran.
+            Err(e) => Err(EntryError::Refused(e)),
+        };
         let (entered, resolved, service_failed) = if let Err(e) = waited {
             (Err(e), resolved, false)
         } else {
@@ -517,7 +566,9 @@ impl RunContext {
                 let mut enter = Box::pin(
                     session.enter_environment_with_profile(env, &resolved, None, None, profile),
                 );
-                watch_services_while(&mut enter, services, session_failed).await
+                let (entered, service_failed) =
+                    watch_services_while(&mut enter, services, session_failed, None).await;
+                (entered.map_err(EntryError::Action), service_failed)
             };
             (entered, resolved, service_failed)
         };
@@ -537,8 +588,27 @@ impl RunContext {
                 job_index,
             }),
             Err(e) => {
+                let (e, ran) = match e {
+                    EntryError::Refused(e) => (e, false),
+                    EntryError::Action(e) => (e, true),
+                };
                 eprintln!("ERROR: Environment setup failed: {e}");
-                if let Some(code) = self.session.action_status().and_then(|s| s.exit_code) {
+                // A FAILED daemon refuses the entry before any action runs
+                // (§4.6 item 5), in the wait or in the entry's own, so the
+                // Session's last action status is an earlier action's and
+                // has no exit code line here; a re-entry's onEnter or onExit
+                // that failed in the wait has its own.
+                let refused = !ran
+                    || matches!(
+                        e,
+                        openjd_sessions::SessionError::EnvironmentDaemonFailed { .. }
+                    );
+                if let Some(code) = self
+                    .session
+                    .action_status()
+                    .and_then(|s| s.exit_code)
+                    .filter(|_| !refused)
+                {
                     println!("{}\tProcess exited with code: {code}", self.timestamp());
                 }
 
@@ -613,7 +683,7 @@ impl RunContext {
                     true,
                     None,
                 ));
-                watch_services_while(&mut exit, services, session_failed).await
+                watch_services_while(&mut exit, services, session_failed, None).await
             };
             if service_failed {
                 self.collect_finished_service_failures().await;
@@ -1070,6 +1140,10 @@ impl RunContext {
         let mut rerun = false;
         let mut failed_by_service = false;
         let mut failed_out_of_scope = false;
+        // Whether the Task has passed the daemon wait: a Service FAILED
+        // outside the Step's scope stops the wait, but lets a Task that has
+        // begun finish.
+        let past_the_wait = std::cell::Cell::new(false);
         let result = {
             let Self {
                 session, services, ..
@@ -1078,10 +1152,17 @@ impl RunContext {
             // the daemons to be READY, and the banner follows that wait.
             // Both are inside the one future the Services are watched over,
             // so a Service event during the wait is handled as during the
-            // Task. An error of the wait is the Task's own error, and the
-            // Task does not run.
+            // Task. How the wait ended decides what follows
+            // (specs/cli/run.md, "How the wait before an entry or a Task
+            // ends"): a wait that ended clear or canceled goes on to the
+            // Task, which a canceled wait ends canceled at once; any other
+            // end is returned, and the Task does not run.
             let mut task = Box::pin(async {
-                session.wait_for_daemon_gate().await?;
+                match session.wait_for_daemon_gate().await? {
+                    DaemonWait::Clear | DaemonWait::Canceled => {}
+                    held => return Ok(TaskAttempt::Held(held)),
+                }
+                past_the_wait.set(true);
                 print_banner("Running Task");
                 if !param_lines.is_empty() {
                     println!("{}\tParameter values:", crate::format_log_timestamp());
@@ -1092,6 +1173,7 @@ impl RunContext {
                 session
                     .run_task(&step.name, &step.script, task_values, &symtab, None)
                     .await
+                    .map(TaskAttempt::Ran)
             });
             loop {
                 let event =
@@ -1104,12 +1186,17 @@ impl RunContext {
                     services::InTaskEvent::Failed(scope) => {
                         if !scope.contains(&step.name) {
                             // A Service outside this Step's scope is FAILED:
-                            // the Task finishes ("Service failure and
-                            // restart" step 4 fails only the Tasks in the
-                            // scope), and the run fails when it returns,
-                            // before this Step starts another Task or its
-                            // Environments exit.
+                            // a Task that has begun finishes ("Service
+                            // failure and restart" step 4 fails only the
+                            // Tasks in the scope), and the run fails when it
+                            // returns, before this Step starts another Task
+                            // or its Environments exit. A Task still in the
+                            // daemon wait does not begin: the wait is
+                            // stopped, as before an entry.
                             failed_out_of_scope = true;
+                            if !past_the_wait.get() {
+                                cancel.stop_daemon_gate();
+                            }
                             continue;
                         }
                         println!(
@@ -1118,7 +1205,11 @@ impl RunContext {
                             crate::format_log_timestamp(),
                             step.name
                         );
-                        cancel.cancel(None, false);
+                        // The stop cancels the Task, or its daemon wait or a
+                        // re-entry's onEnter there, and lets a re-entry's
+                        // onExit finish; it is kept, so it is not lost when
+                        // it comes as the wait is woken for another reason.
+                        cancel.stop_daemon_gate();
                         failed_by_service = true;
                         break task.await;
                     }
@@ -1150,7 +1241,25 @@ impl RunContext {
         if failed_out_of_scope {
             self.collect_finished_service_failures().await;
         }
-        let result = result.map_err(|e| format!("Step '{}': {e}", step.name))?;
+        let result = match result.map_err(|e| format!("Step '{}': {e}", step.name))? {
+            TaskAttempt::Ran(result) => result,
+            // A re-entry's action (§4.6 item 4) that failed on its own is the
+            // Task's error, as before the Task runs; so is one a `RERUN`'s
+            // cancel ended, since the Session, now ending-only, cannot run
+            // the returned Task.
+            TaskAttempt::Held(DaemonWait::ReentryFailed { error, canceled })
+                if !canceled || rerun =>
+            {
+                return Err(format!("Step '{}': {error}", step.name).into());
+            }
+            // The stop (a Service FAILED, in any scope) or a cancel ended the
+            // wait, or a re-entry's action in it: the run has failed, the
+            // Task did not run, and the wait's end is not its error.
+            TaskAttempt::Held(_) => {
+                self.fail_run();
+                return Ok(TaskRun::Aborted);
+            }
+        };
         let task_duration = task_start.elapsed().as_secs_f64();
         if failed_by_service {
             println!(
@@ -1234,7 +1343,8 @@ fn gate_before_enter(readiness: services::ListedReadiness, gated: bool) -> bool 
     }
 }
 
-/// Run `action`, a Task Session Environment's enter or exit, while watching
+/// Run `action`, a Task Session Environment's enter or exit or the daemon
+/// wait before an entry, while watching
 /// the Services (invariant W, specs/sessions/service-session.md): a FAILED
 /// fails the run at once ([`RunFailure::set`](run_failure::RunFailure::set),
 /// the flag [`RunContext::fail_run`] sets), so every Service's end is decided
@@ -1244,6 +1354,9 @@ fn gate_before_enter(readiness: services::ListedReadiness, gated: bool) -> bool 
 /// gate ([`ServiceManager::defer_failure`](services::ServiceManager::defer_failure)),
 /// which applies its restart policy, and the
 /// watchers skip that instance from then on and go on watching the others.
+/// With `cancel_on_failure`, a FAILED also stops the daemon gate through that
+/// handle ([`SessionCancelHandle::stop_daemon_gate`](openjd_sessions::SessionCancelHandle::stop_daemon_gate)),
+/// as for the daemon wait, after which the failed run runs nothing.
 /// Returns the action's output, and whether a FAILED was seen, for the caller
 /// to collect ([`RunContext::collect_finished_service_failures`]) so the
 /// Results name it.
@@ -1251,6 +1364,7 @@ async fn watch_services_while<F>(
     action: &mut F,
     services: &mut ServiceManager,
     session_failed: &mut run_failure::RunFailure,
+    cancel_on_failure: Option<&openjd_sessions::SessionCancelHandle>,
 ) -> (F::Output, bool)
 where
     F: std::future::Future + Unpin,
@@ -1265,6 +1379,13 @@ where
             services::InTaskEvent::Failed(_) => {
                 service_failed = true;
                 session_failed.set(services);
+                if let Some(cancel) = cancel_on_failure {
+                    // The stop ends the daemon wait, or a re-entry's owner
+                    // wait or onEnter, and lets a re-entry's onExit run to
+                    // completion; it is kept, so the wait ends at its next
+                    // pass whatever woke it.
+                    cancel.stop_daemon_gate();
+                }
             }
             services::InTaskEvent::Instance(d) if services.uses_last_attempt(&d) => {
                 services.begin_recovery(vec![d]).await;

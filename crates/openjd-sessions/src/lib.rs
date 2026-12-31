@@ -132,7 +132,7 @@ pub use openjd_expr::path_mapping;
 
 pub use action::{ActionMessage, ActionResult, ActionState};
 pub use action_status::ActionStatus;
-pub use daemon::DaemonState;
+pub use daemon::{DaemonState, DaemonWait};
 pub use error::SessionError;
 pub use host_ports::HostPorts;
 pub use limits::SessionLimits;

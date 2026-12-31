@@ -71,7 +71,7 @@ safety argument).
 openjd_sessions                 — crate root (most public items re-exported here)
 ├── action                      — ActionState, ActionMessage, ActionResult
 ├── action_status               — ActionStatus
-├── (daemon, crate-internal)    — DaemonState, re-exported at the root (RFC 0014)
+├── (daemon, crate-internal)    — DaemonState, DaemonWait, re-exported at the root (RFC 0014)
 ├── embedded_files              — EmbeddedFiles, EndOfLine re-export
 ├── error                       — SessionError
 ├── (host_ports, crate-internal)— HostPorts, re-exported at the root (RFC 0014)
@@ -463,12 +463,13 @@ impl Session {
     /// Wait until no daemon holds back the next `enter_environment` or
     /// `run_task` (§4.6 item 2), re-entering on the way as that call would;
     /// for a caller that logs the call and wants the log line after the
-    /// wait (`openjd run`). A canceled wait returns `Ok(())` and makes the
-    /// next of those calls end canceled at once; an `exit_environment`
-    /// clears that. Errors as that call's wait (`EnvironmentDaemonFailed`,
-    /// a re-entry's `onExit` or `onEnter`); the caller treats one as the
-    /// call's error and does not make the call.
-    pub async fn wait_for_daemon_gate(&mut self) -> Result<(), SessionError>;
+    /// wait (`openjd run`). Returns how the wait ended, for the caller to
+    /// report from; a `Canceled` wait makes the next of those calls end
+    /// canceled at once, which an `exit_environment` clears.
+    /// `EnvironmentDaemonFailed` when a daemon is FAILED, with no action
+    /// run; the caller treats it as the call's error and does not make the
+    /// call.
+    pub async fn wait_for_daemon_gate(&mut self) -> Result<DaemonWait, SessionError>;
 
     /// The session-wide log tag (`SessionConfig::log_tag`).
     pub fn log_tag(&self) -> Option<&str>;
@@ -1688,6 +1689,20 @@ pub enum DaemonState {
     /// Environment, or an earlier daemon is FAILED and this one's pending
     /// launch was dropped.
     Stopping,
+}
+
+/// How a wait for the daemons ended (`Session::wait_for_daemon_gate`);
+/// what each end means is in daemons.md, "The stop".
+pub enum DaemonWait {
+    /// No daemon holds back the next call.
+    Clear,
+    /// Canceled through the cancel slot, a handle, or the Session token.
+    Canceled,
+    /// The daemon gate was stopped (`SessionCancelHandle::stop_daemon_gate`).
+    Stopped,
+    /// A re-entry's `onExit` or `onEnter` (§4.6 item 4) failed; `canceled`
+    /// when a cancel or the stop ended it rather than the action itself.
+    ReentryFailed { error: SessionError, canceled: bool },
 }
 
 /// A shared record of the port numbers in use on one host, per protocol.

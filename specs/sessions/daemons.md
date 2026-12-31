@@ -311,9 +311,10 @@ asks its `action_check` about an Environment, so the check is asked just before 
 begins, as for `onEnter` and `onRun` (`action_check_for_an_environment_follows_the_daemon_wait`).
 A caller that logs an entry or a Task before it makes the call, as `openjd run` logs
 "Entering Environment" and "Running Task", calls the public `Session::wait_for_daemon_gate`
-first (`the_daemon_gate_wait_holds_and_cancels_the_next_call`): it runs the same wait, and a
-cancel of it is kept (`gate_canceled`) and makes the next wait return canceled at once, so the
-call ends as if its own wait had been canceled; `exit_environment` clears it. Each pass reads every daemon's state once, so a
+first (`the_daemon_gate_wait_holds_and_cancels_the_next_call`): it runs the same wait and
+returns how it ended ([The stop](#the-stop)), and a cancel of it is kept (`gate_canceled`) and
+makes the next wait return canceled at once, so the call ends as if its own wait had been
+canceled; `exit_environment` clears it. Each pass reads every daemon's state once, so a
 change between two readings cannot be missed, and then:
 
 - a `Failed` daemon fails the Session: the failure is kept (`daemon_failure`), the Session is
@@ -321,21 +322,60 @@ change between two readings cannot be missed, and then:
 - a `Reenter` daemon is re-entered (`reenter_daemon_environment`): the Session waits for the
   owner's task to end, under its cancel slot, then reads the owner's final snapshot. If a
   cancel came during the wait, or the final state is `Stopping`, the re-entry is dropped and
-  the wait returns as a canceled one. Otherwise the Session exits the Environment (its
+  the wait returns as a canceled one (a stopped one after [the stop](#the-stop)). Otherwise the Session exits the Environment (its
   `onExit`, then the numbers are released), enters it again under the same identifier, with
   the stored Environment's symbol table and its stored Environment parameter entries put back
   into it (ENV_PARAMS), its profile and its `os_env_vars` (new numbers, variables, `let` and
   embedded files, `onEnter`), and starts a new owner with the restarts used so far. The Environment is always the innermost one, since nothing is entered after a daemon
   that has not been READY; should it not be, the daemon is recorded as FAILED instead. A
-  failure of the re-entry's `onExit` or `onEnter` is returned, as from those calls;
+  failure of the re-entry's `onExit` or `onEnter` ends the wait with `ReentryFailed`, which the
+  call's own wait returns as that call's error;
 - an `Unready` daemon is waited for. The wait registers a token in the Session's cancel slot,
   so a cancel through `cancel_action` or a `SessionCancelHandle`, or of the Session-wide
   token, ends it: `run_task` then returns a `Canceled` result (`Failed` when the cancel marked
   it so) without running the Task, and an entry fails before it starts;
 - otherwise (every daemon READY, or its exit begun) the wait is over.
 
+A cancel that comes at the moment a daemon change wakes the wait, or an owner ends, can go to
+a token the wait has already let go of, and is then lost. A stop is not; see [The
+stop](#the-stop).
+
 A daemon whose exit the Session has asked for reads as `Stopping` from that moment
 (`effective`), unless it had already FAILED or its process had exited first.
+
+## The stop
+
+`SessionCancelHandle::stop_daemon_gate` stops the daemon gate for good, for a caller whose run
+has failed (`openjd run` calls it when a Service becomes FAILED during the wait before an entry
+or a Task, or during a Task in the Service's scope). It is a flag in the cancel slot
+(`gate_stopped`) that no registration clears. This section is the one home of what it ends:
+
+1. Every later wait for the daemons, of `wait_for_daemon_gate`, `enter_environment`,
+   `run_task` and a Service Session, returns `DaemonGate::Stopped` (`DaemonWait::Stopped`), one
+   with no daemon left included: the flag is read before anything else, at the start of each
+   pass, after a re-entry's owner wait and after its `onExit`. `run_task` then ends `Canceled`
+   without running the Task, and an entry fails before it starts.
+2. The action registered when the stop comes is canceled if it is such a wait (the gate's own,
+   or a re-entry's owner wait, both marked `gate_wait`) or an action a FAILED daemon cancels
+   (a Task, or an `onEnter`, marked `cancel_on_daemon_failure`). An `onExit` is not: it runs to
+   completion, and the Environment is not entered again.
+3. A stop that comes between a wait's reading of the flag and its registration is not lost:
+   the registration marks the wait and then reads the flag, under the lock the stop takes to
+   set the flag and read the mark (`set_gate_wait_action`), and so does the mark of a Task or
+   `onEnter` (`set_cancel_on_daemon_failure`), which then cancels it. The first of these is
+   pinned at the slot (`a_stop_before_the_mark_is_seen_at_the_mark`).
+
+`wait_for_daemon_gate` returns how the wait ended as a `DaemonWait`: `Clear`, `Canceled`,
+`Stopped`, or `ReentryFailed` with a re-entry's `onExit` or `onEnter` error and whether a cancel
+or the stop ended that action (`canceled`). `canceled` is read from the slot's
+`canceled_on_request` once the action has ended: a cancel through a `SessionCancelHandle`
+(`cancel` or the stop) reached the action, the Session-wide token is canceled, or the `onEnter`'s
+own wait ended canceled or stopped; a daemon's FAILED that canceled an `onEnter` does not set
+it. A re-entry's call refused before it began an action (the Session's action count,
+`ActionStatusFields::begun`, has not moved) is an `Err`, as a FAILED daemon's refusal is, since
+the Session's last action status is then an earlier action's
+(`a_stop_of_the_daemon_gate_is_kept_and_lets_an_on_exit_finish`, which runs the race of a
+daemon change and the stop 20 times).
 
 ## Failure
 

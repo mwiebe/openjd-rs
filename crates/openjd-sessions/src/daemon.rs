@@ -84,6 +84,43 @@ pub enum DaemonState {
     Stopping,
 }
 
+/// How a wait for the daemons of a Session's entered Environments ended
+/// (Template Schemas §4.6 items 2 and 4), as
+/// [`Session::wait_for_daemon_gate`](crate::Session::wait_for_daemon_gate)
+/// returns it. A FAILED daemon, which refuses the call before any action
+/// runs, is an `Err(SessionError::EnvironmentDaemonFailed)` instead.
+#[derive(Debug)]
+pub enum DaemonWait {
+    /// No daemon holds back the next `enter_environment` or `run_task`:
+    /// each is READY, or its exit has begun.
+    Clear,
+    /// The wait was canceled, through the Session's cancel slot, a
+    /// [`SessionCancelHandle`], or the Session-wide cancel token. The next
+    /// `enter_environment` or `run_task` ends as one canceled in its own
+    /// wait.
+    Canceled,
+    /// The daemon gate was stopped
+    /// ([`SessionCancelHandle::stop_daemon_gate`]), before this wait or
+    /// during it. Every later wait ends so too.
+    Stopped,
+    /// A re-entry (§4.6 item 4) that the wait ran failed: its `onExit` or
+    /// its `onEnter` ended other than `Success`, or could not start. The
+    /// Session is then ending-only, with the action's status, exit code
+    /// included, in [`Session::action_status`](crate::Session::action_status).
+    ReentryFailed {
+        /// The action's error, as from `exit_environment` or
+        /// `enter_environment`.
+        error: SessionError,
+        /// Whether a cancel or the stop ended the action, rather than the
+        /// action itself: a cancel or stop through a `SessionCancelHandle`
+        /// reached it, the Session-wide cancel token was canceled, or the
+        /// re-entry's `onEnter` was canceled or stopped in its own wait. A
+        /// daemon's FAILED that canceled an `onEnter` is not such a cancel
+        /// (§4.6 item 5): the action failed with the Session.
+        canceled: bool,
+    },
+}
+
 impl std::fmt::Display for DaemonState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

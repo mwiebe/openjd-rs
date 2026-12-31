@@ -33,7 +33,7 @@ src/
 ├── session.rs              # Session struct, state machine, lifecycle
 ├── service_session.rs      # ServiceSession: RFC 0009 Service Session runtime (composes Session),
 │                           #   its onRun driver and the health check it shares with daemons
-├── daemon.rs               # RFC 0014 daemon owner (DaemonOwner, Core, effective) and DaemonState; see daemons.md
+├── daemon.rs               # RFC 0014 daemon owner (DaemonOwner, Core, effective) and DaemonState, DaemonWait; see daemons.md
 ├── host_ports.rs           # HostPorts: the host's record of port numbers in use (RFC 0014)
 ├── action.rs               # ActionState, ActionMessage, ActionResult types
 ├── action_status.rs        # ActionStatus struct (progress, status, fail, exit_code)

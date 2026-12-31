@@ -1056,7 +1056,14 @@ impl ServiceSession {
             // the Environments entered before it to be READY. Wait first, so
             // the check below is asked just before the entry begins, as it
             // is for `onEnter` and `onRun`, not before that wait.
-            if let Err(e) = self.session.wait_for_daemon_gate().await {
+            // A canceled or stopped wait is left to the entry's own, which
+            // ends canceled at once; a re-entry's error is the entry's.
+            let waited = match self.session.wait_for_daemon_gate().await {
+                Ok(crate::DaemonWait::ReentryFailed { error, .. }) => Err(error),
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = waited {
                 self.environments = environments;
                 return Err(e);
             }
