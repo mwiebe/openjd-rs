@@ -1394,7 +1394,9 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
    `hostRequirements` are not resolved: it has none in the Job, and nothing discarded. Job
    creation computes no scopes when a Step or Service is stopped or could not be instantiated, or
    when the graph has a cycle, so then no attached Service is used, and the errors found are
-   reported instead.
+   reported instead. Nor is one resolved for an attached Service whose own checks fail (a numeric
+   field out of range, say): it is not instantiated, so it is not in the Job, and its check failure
+   is reported.
 11. A caller limit (task count, script and Environment sizes), checked only when no other error
    was found, so any other error is reported in its place: a `ModelValidation` for `Template`,
    with no path, "Total task count (3) exceeds caller limit of 2.".

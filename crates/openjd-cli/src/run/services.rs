@@ -700,10 +700,11 @@ enum State {
     /// Its start or relaunch was cut short by its stop token
     /// (`Outcome::Stopped`) while a gate awaited it: its end is decided, and
     /// the Service Session it had begun, if any, is held here, still live,
-    /// until [`stop_set`](ServiceManager::stop_set) ends it in
-    /// [`stop_order`](ServiceManager::stop_order), after every READY
-    /// Service that lists it (lifecycle constraint 4). Never started or
-    /// watched again.
+    /// until [`stop_set`](ServiceManager::stop_set) or
+    /// [`restart_dependents`](ServiceManager::restart_dependents) ends it in
+    /// [`stop_order`](ServiceManager::stop_order), before the Services it
+    /// lists and after every Service with a live Session that lists it
+    /// (lifecycle constraint 4). Never started or watched again.
     Stopping(Box<Instance>),
     /// FAILED; the Session has ended.
     Failed,
@@ -903,6 +904,11 @@ struct Shared {
     /// run (specs/cli/run.md "Error Handling"), though it is not a failure
     /// of the Service.
     teardown_errors: Mutex<Vec<String>>,
+    /// The Services whose live Session `end_session_of` ended, in order, so
+    /// the unit tests can check the stop order with instances that have no
+    /// real Session.
+    #[cfg(test)]
+    ended: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -1039,6 +1045,8 @@ impl ServiceManager {
                 holds: Mutex::new(Holds::default()),
                 ready: Mutex::new(BTreeMap::new()),
                 teardown_errors: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                ended: Mutex::new(Vec::new()),
             }),
             services: Vec::new(),
             run_steps: Vec::new(),
@@ -1319,7 +1327,11 @@ impl ServiceManager {
                 // scope, which holds a Service listing a Step in it, so it is
                 // not equivalent (`specs/service-extension-status.md` row
                 // L24b).
-                let session = matches!(m.state, State::Ready(_) | State::Busy(_));
+                // A `Stopping` Service holds a live Session too: it is ended
+                // here, in `stop_order`, before the Services it lists, and is
+                // not started again (`restart_dependents`).
+                let stopping = matches!(m.state, State::Stopping(_));
+                let session = stopping || matches!(m.state, State::Ready(_) | State::Busy(_));
                 let stopped = stopped_listers && m.scope_stopped;
                 if !session && !stopped {
                     continue;
@@ -1361,7 +1373,11 @@ impl ServiceManager {
                 if stale.get(&m.key) == Some(&entry) {
                     continue;
                 }
-                if m.policy.unwrap_or(CompletedTasksPolicy::Rerun) == CompletedTasksPolicy::Rerun {
+                // One whose end is decided runs its scope no more.
+                if !stopping
+                    && m.policy.unwrap_or(CompletedTasksPolicy::Rerun)
+                        == CompletedTasksPolicy::Rerun
+                {
                     returned.extend(self.returned_steps(&m.scope));
                 }
                 stale.insert(m.key.clone(), entry);
@@ -2616,9 +2632,10 @@ impl ServiceManager {
                 }
                 Outcome::Stopped => {
                     // Its end is decided (the run is stopping), but its
-                    // Session, live when `onRun` was launched, is ended
-                    // by `stop_set`, in `stop_order`, after the READY
-                    // Services that list it (lifecycle constraint 4).
+                    // Session, live once `onRun` was launched, is ended in
+                    // `stop_order` by `stop_set` or `restart_dependents`,
+                    // after the Services with a live Session that list it
+                    // (lifecycle constraint 4).
                     m.pending_relaunches = inst.relaunches;
                     m.state = State::Stopping(Box::new(inst));
                     m.active = false;
@@ -2716,6 +2733,21 @@ impl ServiceManager {
             let shared = self.shared.clone();
             let m = &mut self.services[idx];
             let Stale { stop, restart, .. } = stale[&m.key].clone();
+            if matches!(m.state, State::Stopping(_)) {
+                // Its end is decided (`await_busy` held it as `Stopping`):
+                // its Session is ended here, in this order, before the
+                // Services it lists, and it is not started again.
+                if let Err(e) = end_session_of(m, &shared).await {
+                    outcome.failure.push(ServiceFailure {
+                        name: m.key.name.clone(),
+                        document: m.key.document.clone(),
+                        scope: m.scope.clone(),
+                        reason: e.to_string(),
+                    });
+                    m.state = State::Failed;
+                }
+                continue;
+            }
             let policy = m.policy.unwrap_or(CompletedTasksPolicy::Rerun);
             if m.scope_stopped {
                 // Stopped when its scope completed: it has no Session to
@@ -3310,6 +3342,7 @@ async fn end_session_of(m: &mut Managed, shared: &Shared) -> Result<Option<Strin
                 | Outcome::Regate { .. }
                 | Outcome::Held { .. } => {
                     m.pending_relaunches = inst.relaunches;
+                    record_end(m, shared);
                     end_instance(&mut inst, shared).await;
                     Ok(None)
                 }
@@ -3317,11 +3350,25 @@ async fn end_session_of(m: &mut Managed, shared: &Shared) -> Result<Option<Strin
         }
         State::Ready(mut inst) | State::Stopping(mut inst) => {
             m.pending_relaunches = inst.relaunches;
+            record_end(m, shared);
             end_instance(&mut inst, shared).await;
             Ok(None)
         }
         State::Idle | State::Failed => Ok(None),
     }
+}
+
+/// Record, for the unit tests, that `m`'s Session is being ended
+/// (`Shared::ended`); nothing outside them.
+fn record_end(m: &Managed, shared: &Shared) {
+    #[cfg(test)]
+    shared
+        .ended
+        .lock()
+        .expect("ended lock")
+        .push(m.key.name.clone());
+    #[cfg(not(test))]
+    let _ = (m, shared);
 }
 
 /// The scheduler has decided to end `inst`'s Service Session, if one is
@@ -3847,8 +3894,131 @@ mod tests {
 
     /// A manager with the one Service `X` of a minimal Job Template
     /// registered (scope: Step A), started by nothing.
+    /// A Job Template Service named `name` that lists the Services `lists`.
+    fn listing(name: &str, lists: &[&str]) -> serde_json::Value {
+        let deps: Vec<_> = lists
+            .iter()
+            .map(|l| serde_json::json!({"service": l}))
+            .collect();
+        let mut svc = serde_json::json!({
+            "name": name,
+            "ports": [{"name": "main"}],
+            "healthCheck": {"type": "STDOUT"},
+            "script": {"actions": {"onRun": {"command": "run"}}}
+        });
+        if !deps.is_empty() {
+            svc["dependencies"] = serde_json::Value::Array(deps);
+        }
+        svc
+    }
+
+    /// A Job of the Services `services` and one Step, A, that lists `step_lists`.
+    fn job_of(services: Vec<serde_json::Value>, step_lists: &str) -> serde_json::Value {
+        serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
+            "name": "J",
+            "services": services,
+            "steps": [{
+                "name": "A",
+                "dependencies": [{"service": step_lists}],
+                "script": {"actions": {"onRun": {"command": "run"}}}
+            }]
+        })
+    }
+
+    fn index_of(manager: &ServiceManager, name: &str) -> usize {
+        manager
+            .services
+            .iter()
+            .position(|m| m.key.name == name)
+            .unwrap()
+    }
+
+    fn ended(manager: &ServiceManager) -> Vec<String> {
+        manager.shared.ended.lock().unwrap().clone()
+    }
+
+    /// Lifecycle constraint 4 (specs/cli/run.md invariant O) at the gate: M
+    /// relaunches in a new Service Session, T (READY) lists M, and S, whose
+    /// start the gate awaits, lists T. The run is interrupted while the gate
+    /// waits for S, so `await_busy` holds S as `Stopping`, and
+    /// `restart_dependents`, which stops T because M began a new Session,
+    /// ends S's live Session first, and does not start S again.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_service_cut_short_at_the_gate_is_ended_before_a_service_it_lists() {
+        let mut manager = manager_for(job_of(
+            vec![
+                listing("M", &[]),
+                listing("T", &["M"]),
+                listing("S", &["T"]),
+            ],
+            "S",
+        ));
+        let (m, t, s) = (
+            index_of(&manager, "M"),
+            index_of(&manager, "T"),
+            index_of(&manager, "S"),
+        );
+        for svc in &mut manager.services {
+            svc.active = true;
+        }
+        let inst = manager.services[t].new_instance(false);
+        manager.services[t].state = State::Ready(Box::new(inst));
+        let inst = manager.services[m].new_instance(false);
+        manager.services[m].state = State::Busy(
+            manager
+                .shared
+                .spawn_background(async move { (inst, Outcome::Ready { replaced: true }) }),
+        );
+        let inst = manager.services[s].new_instance(false);
+        let stop = manager.services[s].stop.clone();
+        manager.services[s].state = State::Busy(manager.shared.spawn_background(async move {
+            stop.cancelled().await;
+            (inst, Outcome::Stopped)
+        }));
+        // Interrupt once the gate is waiting.
+        let cancel = manager.shared.config.cancel_token.clone();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            cancel.cancel();
+        });
+        manager.gate(None, &[]).await.unwrap();
+        assert_eq!(ended(&manager), ["S", "T"]);
+        assert!(matches!(manager.services[s].state, State::Idle));
+        assert!(!manager.services[s].active);
+        assert!(manager.services[s].restart_after.is_none());
+        assert!(matches!(manager.services[t].state, State::Idle));
+        assert!(matches!(manager.services[m].state, State::Ready(_)));
+    }
+
+    /// A `Stopping` Service is in `stop_completed_scopes`'s set when its
+    /// scope completes (`scope_completes`), so it is ended before X, the
+    /// READY Service it lists whose scope completes with it.
+    #[tokio::test]
+    async fn a_stopping_service_is_ended_with_its_completed_scope_before_a_service_it_lists() {
+        let mut manager = manager_for(job_of(vec![listing("X", &[]), listing("S", &["X"])], "S"));
+        let (x, s) = (index_of(&manager, "X"), index_of(&manager, "S"));
+        let inst = manager.services[x].new_instance(false);
+        manager.services[x].state = State::Ready(Box::new(inst));
+        manager.services[x].active = true;
+        let inst = manager.services[s].new_instance(false);
+        manager.services[s].state = State::Stopping(Box::new(inst));
+        manager.services[s].active = false;
+        let failures = manager
+            .stop_completed_scopes(&BTreeSet::new())
+            .await
+            .unwrap();
+        assert!(failures.is_empty());
+        assert_eq!(ended(&manager), ["S", "X"]);
+        assert!(matches!(manager.services[s].state, State::Idle));
+        assert!(matches!(manager.services[x].state, State::Idle));
+    }
+
     fn manager_with_one_service() -> ServiceManager {
-        let template = serde_json::json!({
+        manager_for(serde_json::json!({
             "specificationVersion": "jobtemplate-2023-09",
             "extensions": ["SERVICE", "ENV_PARAMS", "EXPR"],
             "name": "J",
@@ -3863,7 +4033,11 @@ mod tests {
                 "dependencies": [{"service": "X"}],
                 "script": {"actions": {"onRun": {"command": "run"}}}
             }]
-        });
+        }))
+    }
+
+    /// A manager with the Services of the Job of `template`, registered.
+    fn manager_for(template: serde_json::Value) -> ServiceManager {
         let jt = openjd_model::decode_job_template(
             template,
             Some(&["SERVICE", "ENV_PARAMS", "EXPR"]),

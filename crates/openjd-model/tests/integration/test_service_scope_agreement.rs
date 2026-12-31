@@ -20,7 +20,11 @@
 //!   validation accepts;
 //! - a Job Template with two attached Environment Templates of Services:
 //!   `check_environment_templates` and job creation give the same result,
-//!   cycles included, so neither counts an edge the other does not.
+//!   cycles included, so neither counts an edge the other does not, and
+//!   neither rejects an attached Service's own `hostRequirements` while its
+//!   scope is empty (Template Schemas §1.2.2): some attached Services have
+//!   an `anyOf` that resolves to no values, which both resolve, and which
+//!   rejects the submission only when the Service is used.
 
 use openjd_model::job::{self, ServiceScope};
 use openjd_model::template::{compute_service_scopes, EnvironmentTemplate, JobTemplate};
@@ -219,10 +223,19 @@ fn environment_template(
         }
         s.push_str(&format!("  - name: {name}\n"));
         s.push_str(&dependencies(&entries, "    "));
+        if rng.chance(40) {
+            s.push_str(NO_FLAVOR);
+        }
         s.push_str(&format!("    ports: [{{name: main}}]\n    {SCRIPT}\n"));
     }
     (s, activation, with_p)
 }
+
+/// A Service's own `hostRequirements` whose `anyOf` reads only
+/// `Job.EnvNames`, which `check_environment_templates` knows, and resolves
+/// to no values: an error wherever it is resolved.
+const NO_FLAVOR: &str = "    hostRequirements: {attributes: [{name: custom:attr.flavor, anyOf: \
+     \"{{ [h for h in Job.EnvNames if h == 'nope'] }}\"}]}\n";
 
 fn yaml(s: &str) -> serde_json::Value {
     serde_saphyr::from_str(s).unwrap()

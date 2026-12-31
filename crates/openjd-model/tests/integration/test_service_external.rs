@@ -3381,6 +3381,34 @@ fn an_attached_services_own_host_requirements_are_resolved_once_its_scope_is_kno
     }
 }
 
+/// A used attached Service whose own checks fail, here a port that
+/// resolves out of range, is not instantiated, so it is not in the Job and
+/// its own `hostRequirements`, whose `anyOf` resolves to no values, are not
+/// resolved: `check_environment_templates` and job creation report the
+/// check failure (specs/model/job-creation.md Error order item 10).
+#[test]
+fn a_used_attached_service_with_a_check_failure_reports_it_and_not_its_host_requirements() {
+    let svc = format!(
+        "specificationVersion: environment-2023-09
+extensions: [SERVICE, ENV_PARAMS, EXPR]
+services:
+  - name: S
+    hostRequirements:
+      attributes: [{{name: custom:attr.flavor, anyOf: \"{FLAVOR_NONE}\"}}]
+    ports: [{{name: main, port: \"{{{{ len(Job.EnvNames) + 70000 }}}}\"}}]
+    script: {{actions: {{onRun: {{command: run}}}}}}
+"
+    );
+    assert_eq!(
+        agree_ets(&requiring("S"), &[&svc]).as_deref(),
+        Some(
+            "Model validation error: 1 validation error for Submission\n\
+             EnvironmentTemplate[0] -> services[0] -> ports[0] -> port:\n\t\
+             must be between 1 and 65535."
+        )
+    );
+}
+
 /// A used attached Service's own `hostRequirements`, resolved once its
 /// scope is known, are its host requirements in the Job, and those that
 /// resolved to nothing are recorded as discarded (§3.3).

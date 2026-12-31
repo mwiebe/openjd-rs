@@ -232,10 +232,10 @@ pub(super) fn created_job<'a>(
     let used_external: Vec<bool> = (0..n_external)
         .map(|x| used[service_state(n_steps, &states, x)])
         .collect();
-    // A used attached Service's own `hostRequirements`, which are resolved
-    // only now (`OwnHostRequirements::WhenUsed`, Template Schemas §1.2.2),
-    // in attachment order; a failure aborts alone, naming its document, as
-    // when they were resolved at instantiation.
+    // Each used attached Service's own `hostRequirements`, in attachment
+    // order: they are resolved only once its scope is known not to be empty
+    // (`OwnHostRequirements::WhenUsed`, Template Schemas §1.2.2). A failure
+    // aborts job creation alone, naming the Service's document.
     for (x, used) in used_external.iter().enumerate() {
         if !*used {
             continue;

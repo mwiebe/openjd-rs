@@ -1314,26 +1314,30 @@ which the public interface cannot provoke).
 
 **Invariant O (stop order, How Jobs Are Run "Service lifecycle" constraint 4).** Whenever the
 runner ends the Service Session of a Service whose current instance has not failed, it has first
-ended the Session of every READY Service that lists it. A Service lists X when it names X in its
-`dependencies` or its Sessions enter a Job Environment that names X (`Managed::depends_on_services`).
-An instance has failed from the failure the runner observes (an instance failure, or a start
-failure) until a relaunch launches `onRun` again; a first start has no READY dependent (constraint
-2). The rule is kept by construction: a Session whose current instance has not failed is ended only
-by `end_session_of`, and only from `stop_set` and `restart_dependents`, which each end a set of
-Services in `stop_order` (dependents first) and take into the set every READY Service that lists a
-member. Every other path that ends a Session ends that of a failed instance, which constraint 4
-does not order.
+ended the Session of every Service that lists it and holds a live Session: one READY, one whose
+start or relaunch is under way (`Busy`), or one cut short at the gate (`Stopping`). A Service
+lists X when it names X in its `dependencies` or its Sessions enter a Job Environment that names X
+(`Managed::depends_on_services`). An instance has failed from the failure the runner observes (an
+instance failure, or a start failure) until a relaunch launches `onRun` again; a first start has
+no Service with a live Session that lists it (constraint 2). The rule is kept by construction: a
+Session whose current instance has not failed is ended only by `end_session_of`, and only from
+`stop_set` and `restart_dependents`, which each end a set of Services in `stop_order` (dependents
+first) and take into the set every Service with a live Session that lists a member. Every other
+path that ends a Session ends that of a failed instance, which constraint 4 does not order. The
+unit tests `a_service_cut_short_at_the_gate_is_ended_before_a_service_it_lists` and
+`a_stopping_service_is_ended_with_its_completed_scope_before_a_service_it_lists` check the order
+on the two paths a `Stopping` Session can take (`Shared::ended`).
 
 | Path that ends a Service Session | Instance | How invariant O holds there |
 | --- | --- | --- |
-| The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token: an interruption, or `fail_run`'s `complete_all_scopes`) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and `stop_all` (which always follows, in `execute`) ends it through `stop_set` |
+| The gate's `await_busy`, `Outcome::Stopped` arm (a start or relaunch cut short by its stop token: an interruption, or `fail_run`'s `complete_all_scopes` before the gate) | not failed once the relaunch has launched `onRun` | It ends nothing: the instance, with its live Session, is held as `State::Stopping`, never started or watched again, and ended by the gate's `restart_dependents` when a Service it lists is stopped there, or else by `stop_all` (which always follows, in `execute`) through `stop_set` |
 | `stop_set`, from `stop_all` | any | Every Service is in the set, so every READY Service that lists a member is in it, and `stop_order` ends it first. A `Busy` entry's task is awaited, cut short, and its Session ended in the same order (`end_session_of`) |
-| `stop_set`, from `stop_completed_scopes` | any | The set is every Service whose scope completes (`scope_completes`: active, or `State::Stopping`). A READY Service is active, and the scope of a Service that lists X is inside X's (Template Schemas §9.1), so a READY Service that lists a member has a completed scope too and is in the set |
-| `restart_dependents` (How Jobs Are Run "Service failure and restart" steps 7 and 8) | any | It ends the stale set, which `requeue_plan` closes under every Service with a Session that depends on a member, in `stop_order`. The Service whose new Service Session made the set stale is not in it: its old Session was ended by its relaunch, after a failure (next rows) |
+| `stop_set`, from `stop_completed_scopes` | any | The set is every Service whose scope completes (`scope_completes`: active, or `State::Stopping`). A READY or `Busy` Service is active, and the scope of a Service that lists X is inside X's (Template Schemas §9.1), so a Service with a live Session that lists a member has a completed scope too and is in the set |
+| `restart_dependents` (How Jobs Are Run "Service failure and restart" steps 7 and 8) | any | It ends the stale set, which `requeue_plan` closes under every Service with a live Session (READY, `Busy` or `Stopping`) that depends on a member, in `stop_order`; a `Stopping` member is ended and not started again. The Service whose new Service Session made the set stale is not in it: its old Session was ended by its relaunch, after a failure (next rows) |
 | `start_or_recover`, FAILED (attempts exhausted) | failed | Not ordered by constraint 4. Its READY dependents are stopped as their scopes fail |
 | `start_or_recover`, a relaunch that requires a new Service Session | failed | Not ordered. Its READY dependents are stopped by `restart_dependents` at the next gate |
 | `start_or_recover`, a relaunch held for a returned Step (`Outcome::Held`) | failed | Not ordered |
-| `start_or_recover`, `Launch::Regate` (an Action refused because a Service of the dependency set is not READY) | failed, or a first start | Refused before this attempt's `onRun` was launched, so a relaunch's current instance is still the failed one, and a first start has no READY dependent |
+| `start_or_recover`, `Launch::Regate` (an Action refused because a Service of the dependency set is not READY) | failed; a first start; or a start again after a stop (steps 7 and 8, or a scope that completed) | Refused before this attempt's `onRun` was launched, so a relaunch's current instance is still the failed one. A first start has no Service with a live Session that lists it (constraint 2), and a start again after a stop has none either: the Services that list it were stopped with it, and start only once it is READY |
 
 **Teardown errors.** A Service Session's teardown (`ServiceSession::end`) fails when its `onExit`
 fails, or the exit of an Environment it entered fails. That is a failed action, so the run fails
