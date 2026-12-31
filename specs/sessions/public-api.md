@@ -944,7 +944,7 @@ impl ServiceSession {
     pub fn exit_watch(&self) -> Option<tokio::sync::watch::Receiver<Option<ServiceRunExit>>>;
     /// `true` once the current instance's onRun process has exited, before
     /// its exit is published on `exit_watch` (the post-exit drain); stays
-    /// `true`. Stays `false` for a cross-user onRun.
+    /// `true`. For a cross-user onRun, set when the helper reports the exit.
     pub fn run_process_exit_watch(&self) -> Option<tokio::sync::watch::Receiver<bool>>;
     /// Cancels whichever action of this Session is running in its main slot
     /// (onEnter, onRun, onExit, or an Environment action) with its own

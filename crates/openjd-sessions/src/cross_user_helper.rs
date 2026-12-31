@@ -715,6 +715,9 @@ pub(crate) async fn run_via_helper(
         child_exited: None,
         timed_out: false,
     };
+    // Whether a `TERMINATE` for the timeout has gone to the helper after it
+    // reported the exit.
+    let mut timeout_terminate_sent = false;
     // The slot holds the helper's report of the exit only while this action
     // runs, as `run_subprocess`'s guard clears it when it returns.
     let _slot_clear = SlotClear(config.pid_slot.as_ref());
@@ -790,6 +793,7 @@ pub(crate) async fn run_via_helper(
                 }
                 responses.timed_out = true;
                 if responses.child_exited.is_some() {
+                    timeout_terminate_sent = true;
                     // A timeout during the drain after the exit: the helper
                     // acts on a `TERMINATE` only, which kills what is left
                     // and ends the drain within a second.
@@ -808,6 +812,25 @@ pub(crate) async fn run_via_helper(
                 let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
                 if let Some(result) = responses.handle(resp, stop)? {
                     return Ok(result);
+                }
+                // The timeout's cancel went out as the action's own method before
+                // the helper reported the exit, and the helper had not acted on any
+                // cancel by then: it got that cancel after the exit, and acts on a
+                // `TERMINATE` only. Follow it with one, so the timeout during the
+                // drain is acted on (subprocess.md "Ending at the process's exit").
+                if responses.child_exited == Some(false)
+                    && responses.timed_out
+                    && !timeout_terminate_sent
+                    && wire_notify_period_secs(&config.cancel_method, None) != 0
+                {
+                    timeout_terminate_sent = true;
+                    send_cancel_command(
+                        helper,
+                        &crate::runner::CancelMethod::Terminate,
+                        None,
+                        session_id,
+                        tag,
+                    );
                 }
             }
         }
@@ -933,14 +956,23 @@ impl HelperResponses<'_> {
             return Ok(None);
         }
 
-        if resp.get("childExited").and_then(|v| v.as_bool()) == Some(true) {
+        if resp.get("childExited").is_some() {
             // The helper reports the exit before it drains what is left of
             // the output, so a caller learns of it from the process, not
-            // the drain's end (How Jobs Are Run lifecycle constraint 10).
-            let canceled = resp
-                .get("canceled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            // the drain's end (How Jobs Are Run lifecycle constraint 10). It
+            // sends one, for a Run with `endAtExit`, with a bool `canceled`;
+            // anything else is a protocol error.
+            let canceled = resp.get("canceled").and_then(|v| v.as_bool());
+            let (true, Some(true), None, Some(canceled)) = (
+                self.config.end_at_exit,
+                resp.get("childExited").and_then(|v| v.as_bool()),
+                self.child_exited,
+                canceled,
+            ) else {
+                return Err(SessionError::HelperCommunication(format!(
+                    "Unexpected helper response: {resp}"
+                )));
+            };
             self.child_exited = Some(canceled);
             if let Some(slot) = &self.config.pid_slot {
                 slot.mark_exited();
@@ -1987,22 +2019,76 @@ mod run_via_helper_gate_tests {
 
     /// A timeout whose cancel is written before the helper reports the exit
     /// is a Timeout whether the helper acted on it before the exit or got it
-    /// after (the latter is a timeout during the drain); the cancel is the
-    /// action's own method.
+    /// after (the latter is a timeout during the drain). The cancel is the
+    /// action's own method; when the helper reports it had not acted on a
+    /// cancel before the exit, a `NOTIFY_THEN_TERMINATE` is followed by a
+    /// `TERMINATE`, which the helper acts on after the exit, so the drain ends
+    /// within a second; a `TERMINATE` needs none.
     #[tokio::test(start_paused = true)]
     async fn a_timeout_before_the_reported_exit_is_a_timeout_either_way() {
-        for acted in [true, false] {
-            let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+        for (method, acted, followed) in [
+            (ntt(5), true, false),
+            (ntt(5), false, true),
+            (CancelMethod::Terminate, false, false),
+            (CancelMethod::Terminate, true, false),
+        ] {
+            let mut s = setup(method.clone(), Some(Duration::from_secs(1)));
             s.config.end_at_exit = true;
             s.helper.reader.mode = ReaderMode::Hold;
             s.helper.reader.after_cancel = [child_exited(acted)].into();
             s.helper.reader.exit_after_cancel = Some(143);
             let r = run(&mut s, None, &Default::default()).await;
-            assert_eq!(pipe(&s), [run_line(), cancel(&ntt(5), None)], "{acted}");
+            let mut expected = vec![run_line(), cancel(&method, None)];
+            if followed {
+                expected.push(cancel(&CancelMethod::Terminate, None));
+            }
+            assert_eq!(pipe(&s), expected, "{method:?} {acted}");
             assert_eq!(
                 (r.state, r.exit_code),
                 (ActionState::Timeout, Some(143)),
-                "{acted}"
+                "{method:?} {acted}"
+            );
+        }
+    }
+
+    /// A `childExited` the session can't account for is a protocol error:
+    /// one for a Run without `endAtExit`, a second one, and one whose
+    /// `childExited` or `canceled` is missing or not a bool.
+    #[tokio::test]
+    async fn an_unexpected_child_exited_is_a_protocol_error() {
+        let cases: Vec<(bool, Vec<serde_json::Value>)> = vec![
+            (false, vec![child_exited(false)]),
+            (true, vec![child_exited(false), child_exited(true)]),
+            (true, vec![serde_json::json!({"childExited": true})]),
+            (
+                true,
+                vec![serde_json::json!({"childExited": true, "canceled": "yes"})],
+            ),
+            (
+                true,
+                vec![serde_json::json!({"childExited": 1, "canceled": false})],
+            ),
+            (
+                true,
+                vec![serde_json::json!({"childExited": false, "canceled": false})],
+            ),
+        ];
+        for (end_at_exit, sent) in cases {
+            let mut s = setup(CancelMethod::Terminate, None);
+            s.config.end_at_exit = end_at_exit;
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            for v in &sent {
+                s.responses.send(v.clone()).unwrap();
+            }
+            s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+            let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let token = tokio_util::sync::CancellationToken::new();
+            let r =
+                run_via_helper(&mut s.helper, &s.config, &mut filter, "s", tx, None, &token).await;
+            assert!(
+                matches!(r, Err(SessionError::HelperCommunication(_))),
+                "{end_at_exit} {sent:?}: {r:?}"
             );
         }
     }

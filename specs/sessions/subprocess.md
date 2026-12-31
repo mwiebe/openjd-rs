@@ -420,7 +420,11 @@ the exit. `run_via_helper`:
    same-user action; it clears the slot when it returns;
 2. from then on writes no cancel for a bare token cancel, and writes the timeout's cancel as
    `TERMINATE`, the one cancel the helper acts on after the exit (rule 3: it kills the group and
-   ends the drain within `STDOUT_DRAIN_AFTER_KILL`);
+   ends the drain within `STDOUT_DRAIN_AFTER_KILL`); when the timeout's cancel went out as a
+   `NOTIFY_THEN_TERMINATE` before `childExited` was read and `childExited` says the helper had not
+   acted on a cancel, it follows with a `TERMINATE`, since the helper got the notify after the exit
+   and ignored it; a `childExited` it did not ask for, a second one, or one whose fields are not
+   bools is a `HelperCommunication` error;
 3. at `exited` gives the action the stop's state when the helper acted on a cancel before the
    exit; Timeout when the timeout counted, which it does once it came due after the responses
    queued at that moment were handled (rule 3; a timeout due behind a queued `exited` came after
@@ -470,8 +474,9 @@ The paths X must hold on, and the test of each:
 | Cross-user, a `TERMINATE` cancel reaching the helper after the exit | the group killed at once; the drain ends within 1 s, even while a process outside the group floods; the exit's own state | `a_terminate_after_the_exit_ends_the_drain_within_a_second` (real helper) |
 | Cross-user, a bare token cancel after `childExited` (read, or queued behind the token) | no cancel written | `a_token_cancel_after_the_reported_exit_writes_nothing` |
 | Cross-user, the timeout after `childExited` | written as `TERMINATE`; Timeout with the exit's code | `a_timeout_during_the_drain_writes_terminate_and_is_a_timeout` |
-| Cross-user, the timeout before `childExited` | the action's own method is written; Timeout whether the helper acted on it before the exit or got it during the drain | `a_timeout_before_the_reported_exit_is_a_timeout_either_way`, `timeout_fires_while_output_floods` |
-| Cross-user, the timeout behind a queued `exited` | nothing written; the exit's own state (without `end_at_exit`, Timeout as before) | `a_timeout_behind_a_queued_exit_is_not_acted_on` |
+| Cross-user, the timeout before `childExited` | the action's own method is written; Timeout whether the helper acted on it before the exit or got it during the drain; in the latter case (`canceled` false) a `NOTIFY_THEN_TERMINATE` is followed by a `TERMINATE` once `childExited` is read, so the drain ends within a second | `a_timeout_before_the_reported_exit_is_a_timeout_either_way`, `timeout_fires_while_output_floods` |
+| Cross-user, a malformed or unexpected `childExited` (without `endAtExit`, a second one, `childExited` or `canceled` not a bool) | a `HelperCommunication` error | `an_unexpected_child_exited_is_a_protocol_error` |
+| Cross-user, the timeout behind a queued `exited` | nothing written; the exit's own state (without `end_at_exit`, Timeout) | `a_timeout_behind_a_queued_exit_is_not_acted_on` |
 | Cross-user, without `end_at_exit` | Run carries no `endAtExit`; no `childExited`; the base drain; a descendant is left running | `run_carries_end_at_exit_only_with_it`, `test_helper_reports_child_exited_only_with_end_at_exit`, `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group` (the `false` row) |
 
 Every action records its exit in the `pid_slot`, when one is set, as the loop sees it

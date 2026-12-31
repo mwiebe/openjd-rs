@@ -481,7 +481,9 @@ them itself, because only it sees whether a cancel reached it before or after th
 command's exit. The Unix runner does it in `run_to_exit`, and the Windows runner in
 the same `run_command` loop as every other Run, gated by the flag:
 
-1. The exit is found without reaping the command: on POSIX a non-reaping
+1. The exit is found without reaping the command, at the top of each pass of the loop and
+   again before a cancel read in that pass is acted on, so a cancel that arrives after the exit
+   is never taken for one before it: on POSIX a non-reaping
    `waitid(WNOWAIT)` (`exited_unreaped`), which keeps the command a zombie, so its
    process id and process group id cannot be reused before the kill in rule 4; on
    Windows `try_wait`, with the `Child`'s process handle open until the run returns.
@@ -503,8 +505,9 @@ the same `run_command` loop as every other Run, gated by the flag:
 **Invariant C: with `endAtExit`, the helper sends `childExited` within one pass of its
 loop (at most 50 ms) after the command's exit, and `exited` within
 `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` of it, or within `DRAIN_AFTER_KILL` of a `TERMINATE`
-cancel during the drain. When it sends `exited`, no member of the command's process
-group (Windows: process tree) is alive, unless the command exited after a
+cancel during the drain. Before it sends `exited`, it has sent SIGKILL to every member of
+the command's process group (Windows: terminated every process in its tree), unless the
+command exited after a
 `NOTIFY_THEN_TERMINATE` cancel whose notify period is still running; then the group
 keeps that period and is killed when it ends.** A process that left the group
 (`setsid`) is out of a POSIX group kill's reach, as it is for a same-user action; it
@@ -523,7 +526,10 @@ The paths C must hold on, and the test of each (helper tests in
 | A `NOTIFY_THEN_TERMINATE` before the exit, the command exits on it | `canceled` true; the drain ends; the notify period continues detached and kills the rest when it ends | `a_notify_cancel_before_the_exit_keeps_its_grace` |
 | A `NOTIFY_THEN_TERMINATE` after the exit, a descendant floods | ignored (the descendant's `TERM` trap never runs); the 5 s bound; group killed | `a_notify_cancel_after_the_exit_is_not_acted_on_and_leaves_no_descendant` |
 | A `TERMINATE` after the exit, a process outside the group floods | the group killed; the drain ends 1 s later | `a_terminate_after_the_exit_ends_the_drain_within_a_second` |
-| The escalation at the end of a notify period, before the exit | the group killed; the drain bound 1 s from then | (none: same code as a `TERMINATE`) |
+| The escalation at the end of a notify period, a cancel acted on before the exit, a process outside the group floods | the group killed at the notify deadline; the drain bound 1 s from then | `test_helper_end_at_exit_escalation_bounds_the_drain` |
+| A cancel read in the same pass as the exit, after it | the exit is looked for again before the cancel is acted on (`note_exit`, both runners), so `canceled` is false and the cancel is handled as one after the exit | `test_helper_a_cancel_just_after_the_exit_is_after_it` (Linux) |
+| Output left in the pipe at the exit | read before the drain ends | `test_helper_end_at_exit_forwards_the_output_left_at_the_exit` |
+| The drain's bounds (EOF, 5 s, idle from the later of the exit and the last output, after a kill) | `drain_over` | `the_drain_ends_at_the_first_of_its_bounds` (helper unit test) |
 | Windows, the exit on its own, a descendant in the tree | the tree killed at the drain's end | `test_helper_end_at_exit_kills_the_tree_on_windows` (Windows only) |
 | Stdin closed during the run | stdin left out of the poll set; no spin | `test_helper_does_not_spin_after_its_stdin_closes` (Linux only) |
 | A Run without `endAtExit` | no `childExited`; the drain of the rules above; a descendant left running | `test_helper_reports_child_exited_only_with_end_at_exit`, `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group` (the `false` row) |

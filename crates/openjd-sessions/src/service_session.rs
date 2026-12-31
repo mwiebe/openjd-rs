@@ -871,9 +871,9 @@ impl ServiceSession {
     /// before [`exit_watch`](Self::exit_watch) carries the exit, which
     /// follows once the rest of `onRun`'s output has been read, for a bounded
     /// time (service-session.md, invariant H): from then on the instance is
-    /// not READY, though its exit is not yet published. It stays `false` for
-    /// a cross-user `onRun`, whose exit the cross-user helper reports only
-    /// when it returns, after its own drain of at most 5 s. Available after [`launch`](Self::launch);
+    /// not READY, though its exit is not yet published. For a cross-user
+    /// `onRun` it is set when the cross-user helper reports the exit, which it
+    /// does as soon as it sees it, before its own drain. Available after [`launch`](Self::launch);
     /// each launch installs a fresh channel.
     pub fn run_process_exit_watch(&self) -> Option<watch::Receiver<bool>> {
         self.run.as_ref().map(|r| r.process_exited_rx.clone())

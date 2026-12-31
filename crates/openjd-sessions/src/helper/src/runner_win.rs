@@ -159,6 +159,18 @@ pub fn run_command(
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
+            // With `end_at_exit` the exit wins over a cancel taken in the same pass:
+            // look for it before acting, so a cancel that came after the exit is not
+            // taken for one before it.
+            if end_at_exit {
+                note_exit(
+                    &mut child,
+                    &mut command_exit_status,
+                    &mut command_exit_deadline,
+                    end_at_exit,
+                    canceled,
+                )?;
+            }
             let exited = command_exit_status.is_some();
             match (&method, end_at_exit, exited) {
                 // With `end_at_exit`, a notify after the exit is not acted on.
@@ -195,23 +207,13 @@ pub fn run_command(
 
         // Command exit, not pipe closure, ends the action. A background descendant can
         // inherit either pipe and keep the reader threads blocked after this process exits.
-        if command_exit_status.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    command_exit_status = Some(status);
-                    command_exit_deadline =
-                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
-                    if end_at_exit {
-                        send(&Response::ChildExited {
-                            child_exited: true,
-                            canceled,
-                        });
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+        note_exit(
+            &mut child,
+            &mut command_exit_status,
+            &mut command_exit_deadline,
+            end_at_exit,
+            canceled,
+        )?;
 
         if command_exit_status.is_some() {
             // The action ends once the command's output settled: both pipes at EOF, or
@@ -278,6 +280,37 @@ pub fn run_command(
     }
 
     Ok(exit_code)
+}
+
+/// If the command has exited and no exit is recorded yet, record it, arm the drain
+/// deadline, and with `end_at_exit` send `childExited` with `canceled`, whether a
+/// cancel was acted on before the exit.
+fn note_exit(
+    child: &mut std::process::Child,
+    command_exit_status: &mut Option<std::process::ExitStatus>,
+    command_exit_deadline: &mut Option<std::time::Instant>,
+    end_at_exit: bool,
+    canceled: bool,
+) -> Result<(), String> {
+    if command_exit_status.is_some() {
+        return Ok(());
+    }
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            *command_exit_status = Some(status);
+            *command_exit_deadline =
+                Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+            if end_at_exit {
+                send(&Response::ChildExited {
+                    child_exited: true,
+                    canceled,
+                });
+            }
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Which child pipe a chunk came from; indexes the runner's per-stream framers.

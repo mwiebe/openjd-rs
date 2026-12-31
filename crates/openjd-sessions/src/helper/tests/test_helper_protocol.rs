@@ -953,3 +953,149 @@ fn test_helper_flushes_a_partial_line_after_a_terminate() {
         );
     }
 }
+
+/// With `endAtExit`, the output a command leaves in its pipe at its exit still
+/// reaches the session before `exited`: the drain does not end the moment the
+/// exit is seen.
+#[cfg(unix)]
+#[test]
+fn test_helper_end_at_exit_forwards_the_output_left_at_the_exit() {
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let rx = responses_on_a_thread(child.stdout.take().unwrap());
+    let script = "i=0; while [ $i -lt 200 ]; do echo line$i; i=$((i+1)); done; exit 0";
+    send_cmd(&mut stdin, &script_cmd_json(TEST_TOKEN, script, "", true));
+    let seen = responses_to_exit_within(&rx, Duration::from_secs(10));
+    if seen.is_none() {
+        let _ = child.kill();
+    }
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    let _ = child.wait();
+    let seen = seen.expect("no exit");
+    let outs: Vec<&str> = seen
+        .iter()
+        .filter_map(|v| v.get("out").and_then(|o| o.as_str()))
+        .collect();
+    assert_eq!(outs.len(), 200, "{outs:?}");
+    assert_eq!(outs.last(), Some(&"line199"));
+}
+
+/// With `endAtExit`, the escalation at the end of a notify period acted on
+/// before the exit bounds the drain to a second from then, even while a process
+/// outside the command's group keeps writing to the output: here the notify
+/// period is 1 s, so the action ends about 2 s after the cancel, not at the
+/// 5 s bound.
+#[cfg(unix)]
+#[test]
+fn test_helper_end_at_exit_escalation_bounds_the_drain() {
+    let dir = std::env::temp_dir().join(format!("openjd-helper-esc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid");
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let rx = responses_on_a_thread(child.stdout.take().unwrap());
+    let script = format!(
+        "trap 'exit 0' TERM; setsid sh -c 'echo $$ > \"{}\"; while :; do echo x; sleep 0.01; done' & \
+         while :; do sleep 0.05; done",
+        pid_file.display()
+    );
+    send_cmd(&mut stdin, &script_cmd_json(TEST_TOKEN, &script, "", true));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let canceled_at = Instant::now();
+    send_cmd(
+        &mut stdin,
+        &format!(
+            r#"{{"token":"{TEST_TOKEN}","cancel":"NOTIFY_THEN_TERMINATE","notifyPeriodInSeconds":1}}"#
+        ),
+    );
+    let seen = responses_to_exit_within(&rx, Duration::from_secs(10));
+    let took = canceled_at.elapsed();
+    if let Ok(text) = std::fs::read_to_string(&pid_file) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", text.trim()])
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_dir(&dir);
+    if seen.is_none() {
+        let _ = child.kill();
+    }
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    let _ = child.wait();
+    let seen = seen.expect("no exit");
+    assert!(
+        seen.contains(&serde_json::json!({"childExited": true, "canceled": true})),
+        "{:?}",
+        seen.iter()
+            .filter(|v| v.get("out").is_none())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        took >= Duration::from_millis(1500) && took < Duration::from_millis(3500),
+        "the action ended {took:?} after the cancel"
+    );
+}
+
+/// Whether process `pid` is a zombie: it has exited and not been reaped.
+#[cfg(target_os = "linux")]
+fn is_zombie(pid: u64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let rest = &stat[stat.rfind(')')? + 2..];
+            rest.split_whitespace().next().map(|state| state == "Z")
+        })
+        .unwrap_or(false)
+}
+
+/// With `endAtExit`, a cancel written once the command has exited (it is a
+/// zombie, which the helper keeps until its drain ends) is not taken for one
+/// before the exit, even when it arrives in the same pass of the helper's loop:
+/// `childExited` says `canceled:false`. A descendant keeps the drain going.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_a_cancel_just_after_the_exit_is_after_it() {
+    for cancel in [
+        format!(r#"{{"token":"{TEST_TOKEN}","cancel":"TERMINATE"}}"#),
+        format!(
+            r#"{{"token":"{TEST_TOKEN}","cancel":"NOTIFY_THEN_TERMINATE","notifyPeriodInSeconds":5}}"#
+        ),
+    ] {
+        for _ in 0..5 {
+            let mut child = spawn_helper_with_token(TEST_TOKEN);
+            let mut stdin = child.stdin.take().unwrap();
+            let rx = responses_on_a_thread(child.stdout.take().unwrap());
+            let script = "(while :; do echo x; sleep 0.01; done) & sleep 0.3; exit 0";
+            send_cmd(&mut stdin, &script_cmd_json(TEST_TOKEN, script, "", true));
+            let pid = rx
+                .recv_timeout(Duration::from_secs(10))
+                .ok()
+                .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+                .expect("no pid");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !is_zombie(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            send_cmd(&mut stdin, &cancel);
+            let seen = responses_to_exit_within(&rx, Duration::from_secs(10));
+            if seen.is_none() {
+                let _ = child.kill();
+            }
+            send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+            let _ = child.wait();
+            let seen = seen.expect("no exit");
+            assert!(
+                seen.contains(&serde_json::json!({"childExited": true, "canceled": false})),
+                "{cancel}: {:?}",
+                seen.iter()
+                    .filter(|v| v.get("out").is_none())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
