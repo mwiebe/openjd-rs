@@ -17,7 +17,9 @@
 
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
-use super::runner_common::{DRAIN_AFTER_KILL, EXIT_DRAIN_IDLE, OUTPUT_DRAIN_AFTER_COMMAND_EXIT};
+use super::runner_common::{
+    end_at_exit_drain_over, DRAIN_AFTER_KILL, OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+};
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -224,14 +226,16 @@ pub fn run_command(
             // Past the drain deadline the reader threads stay blocked and are detached
             // below; they exit when that descendant closes the pipe or next tries to send.
             let now = std::time::Instant::now();
-            let drain_over = command_exit_deadline.is_some_and(|deadline| now >= deadline)
-                || (end_at_exit
-                    && (kill_drain_deadline.is_some_and(|deadline| now >= deadline)
-                        || command_exit_deadline.is_some_and(|deadline| {
-                            let exit_at = deadline - OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
-                            let idle_from = last_output_at.map_or(exit_at, |t| t.max(exit_at));
-                            now >= idle_from + EXIT_DRAIN_IDLE
-                        })));
+            let drain_over = match command_exit_deadline {
+                Some(deadline) if end_at_exit => end_at_exit_drain_over(
+                    now,
+                    deadline - OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+                    last_output_at,
+                    readers_finished,
+                    kill_drain_deadline,
+                ),
+                deadline => deadline.is_some_and(|deadline| now >= deadline),
+            };
             if readers_finished || drain_over {
                 match escalation_deadline {
                     Some(deadline) => {

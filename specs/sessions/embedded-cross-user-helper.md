@@ -226,8 +226,8 @@ placeholder for some other encoding.
 `"endAtExit": true` on a Run command asks for the end-at-exit rules
 ([Ending at the command's exit](#ending-at-the-commands-exit)). The session
 sends it only for an action with `SubprocessConfig::end_at_exit` (a Service's
-`onRun` and each `onHealthCheck` invocation); every other Run line is
-unchanged. A helper that predates the field ignores it, as serde ignores an
+`onRun` and each `onHealthCheck` invocation); every other Run line has no
+`endAtExit` field. A helper that predates the field ignores it, as serde ignores an
 unknown field.
 
 ### Responses (helper → stdout)
@@ -529,7 +529,8 @@ The paths C must hold on, and the test of each (helper tests in
 | The escalation at the end of a notify period, a cancel acted on before the exit, a process outside the group floods | the group killed at the notify deadline; the drain bound 1 s from then | `test_helper_end_at_exit_escalation_bounds_the_drain` |
 | A cancel read in the same pass as the exit, after it | the exit is looked for again before the cancel is acted on (`note_exit`, both runners), so `canceled` is false and the cancel is handled as one after the exit | `test_helper_a_cancel_just_after_the_exit_is_after_it` (Linux) |
 | Output left in the pipe at the exit | read before the drain ends | `test_helper_end_at_exit_forwards_the_output_left_at_the_exit` |
-| The drain's bounds (EOF, 5 s, idle from the later of the exit and the last output, after a kill) | `drain_over` | `the_drain_ends_at_the_first_of_its_bounds` (helper unit test) |
+| The drain's bounds (EOF, 5 s, idle from the later of the exit and the last output, after a kill) | `runner_common::end_at_exit_drain_over`, the one copy both runners call | `the_drain_ends_at_the_first_of_its_bounds` (helper unit test, runs on every host) |
+| The escalation's deadline and the drain's end due in one pass | the escalation is handled first, so its SIGKILL comes before `exited` (both runners) | (none: a timing of microseconds) |
 | Windows, the exit on its own, a descendant in the tree | the tree killed at the drain's end | `test_helper_end_at_exit_kills_the_tree_on_windows` (Windows only) |
 | Stdin closed during the run | stdin left out of the poll set; no spin | `test_helper_does_not_spin_after_its_stdin_closes` (Linux only) |
 | A Run without `endAtExit` | no `childExited`; the drain of the rules above; a descendant left running | `test_helper_reports_child_exited_only_with_end_at_exit`, `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group` (the `false` row) |
@@ -694,7 +695,8 @@ Every cancel command the session writes comes from one builder,
 `cross_user_helper::helper_cancel_line(token, method, time_limit)`.
 `cancel_action` and `SessionCancelHandle::cancel` call it with the caller's
 `time_limit`; `run_via_helper`'s timeout and bare-token branches call it with
-no `time_limit`; and `run_via_helper` calls it for a cancel held before Run
+no `time_limit` and the action's method (with `end_at_exit`, after the helper has reported the
+exit, the timeout branch calls it with `TERMINATE` and the token branch not at all); and `run_via_helper` calls it for a cancel held before Run
 with that cancel's `time_limit` (see [Cancel before Run](#cancel-before-run)). It picks the wire method the way the same-user loop picks its
 signal (`subprocess.rs`):
 
@@ -785,7 +787,9 @@ A test-only `#[path]` include of `helper/src/protocol.rs` (as for
 
 Action timeouts use `tokio::time::sleep` in a `select!` branch within the
 async `run_via_helper`. When the timeout fires, a cancel command is written
-to the helper's stdin with `send_command`. No OS thread needed.
+to the helper's stdin with `send_command`. No OS thread needed. (With `end_at_exit`, once the helper has reported the command's exit the
+timeout and token branches write as [subprocess.md](subprocess.md) "Ending at the process's
+exit" says instead: the timeout's cancel is a `TERMINATE` and the token branch writes nothing.)
 
 The `select!` is `biased`, with the token cancel and timeout branches ahead of
 the helper's responses, as in the same-user loop (see
@@ -847,7 +851,7 @@ applies for a token cancel. The exit is classified `Timeout` if the timeout
 fired, otherwise `Canceled` when the watch channel fired, the token is
 cancelled, **or** a cancel held before Run was written.
 
-`run_via_helper` itself sends at most one cancel command per action, whichever
+Without `end_at_exit`, `run_via_helper` itself sends at most one cancel command per action, whichever
 of the timeout, a bare token cancel and a cancel held before Run comes first. As in the same-user loop,
 the timeout branch is disabled once a cancel has been delivered, so a cancel
 whose grace period outlasts the timeout still ends `Canceled`, and a later
@@ -856,6 +860,14 @@ the helper's escalation deadline). Once Run is written, `cancel_action` /
 `SessionCancelHandle` always write their own command, so a later handle cancel
 can still shorten or reset the helper's deadline; before Run the gate keeps only
 the latest one.
+
+With `end_at_exit` the helper's report decides instead ([subprocess.md](subprocess.md) "Ending at
+the process's exit"): a cancel the helper acted on before the exit (`"canceled":true`) turns the
+timeout off, whether or not the loop has seen that cancel's token
+(`a_cancel_the_helper_acted_on_turns_the_timeout_off_before_its_token`); after
+`"canceled":false` the timeout stays on, and `run_via_helper` may send a second cancel, one
+`TERMINATE` for a timeout during the drain, written once
+(`the_timeout_s_terminate_after_the_exit_is_written_once`).
 
 `cancel_action` / `SessionCancelHandle` fire the watch channel and write the
 pipe command (or have the run gate hold it) before canceling the token, so the token branch

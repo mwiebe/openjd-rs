@@ -5,7 +5,9 @@
 use super::protocol::{
     constant_time_eq, send, CancelMethod, Command as HelperCommand, Response, RunCommand,
 };
-use super::runner_common::{DRAIN_AFTER_KILL, EXIT_DRAIN_IDLE, OUTPUT_DRAIN_AFTER_COMMAND_EXIT};
+use super::runner_common::{
+    end_at_exit_drain_over, DRAIN_AFTER_KILL, EXIT_DRAIN_IDLE, OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+};
 use crate::framer::{fit_out_payload, LineFramer};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{killpg, Signal};
@@ -380,8 +382,17 @@ fn run_to_exit(child: &mut Child, io: &mut RunIo<'_, '_>) -> Result<i32, String>
     loop {
         let now = Instant::now();
         note_exit(child_pid, &mut exit_at, canceled)?;
+        // The escalation first, so a notify period that has run out by the drain's end
+        // is not handed to a detached thread.
+        if escalation_deadline.is_some_and(|deadline| now >= deadline) {
+            // Notify period over — escalate now.
+            let _ = killpg(child_pid, Signal::SIGKILL);
+            escalation_deadline = None;
+            kill_drain_deadline = Some(now + DRAIN_AFTER_KILL);
+        }
         if let Some(at) = exit_at {
-            if drain_over(now, at, last_output_at, io.stdout_done, kill_drain_deadline) {
+            if end_at_exit_drain_over(now, at, last_output_at, io.stdout_done, kill_drain_deadline)
+            {
                 io.framer.finish(&mut emit_out);
                 match escalation_deadline {
                     Some(deadline) => spawn_detached_escalation(child_pid, deadline),
@@ -392,12 +403,6 @@ fn run_to_exit(child: &mut Child, io: &mut RunIo<'_, '_>) -> Result<i32, String>
                 let status = child.wait().map_err(|e| e.to_string())?;
                 return Ok(status.code().unwrap_or(-1));
             }
-        }
-        if escalation_deadline.is_some_and(|deadline| now >= deadline) {
-            // Notify period over — escalate now.
-            let _ = killpg(child_pid, Signal::SIGKILL);
-            escalation_deadline = None;
-            kill_drain_deadline = Some(now + DRAIN_AFTER_KILL);
         }
 
         // The exit produces no fd event while a descendant holds the output, or once
@@ -464,25 +469,6 @@ fn note_exit(pid: Pid, exit_at: &mut Option<Instant>, canceled: bool) -> Result<
         });
     }
     Ok(())
-}
-
-/// Whether the end-at-exit drain is over at `now` (rule 2 of [`run_to_exit`]): the
-/// output reached EOF; `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` has passed since the exit at
-/// `exit_at`; `EXIT_DRAIN_IDLE` has passed with no output since the later of the exit
-/// and the last output read (`last_output_at`); or the bound after a hard kill
-/// (`kill_drain_deadline`) has passed.
-fn drain_over(
-    now: Instant,
-    exit_at: Instant,
-    last_output_at: Option<Instant>,
-    stdout_done: bool,
-    kill_drain_deadline: Option<Instant>,
-) -> bool {
-    let idle_from = last_output_at.map_or(exit_at, |t| t.max(exit_at));
-    stdout_done
-        || now >= exit_at + OUTPUT_DRAIN_AFTER_COMMAND_EXIT
-        || now >= idle_from + EXIT_DRAIN_IDLE
-        || kill_drain_deadline.is_some_and(|d| now >= d)
 }
 
 /// Whether the command `pid` has exited, without reaping it: a `waitid(WNOWAIT)`, so the
@@ -640,67 +626,6 @@ mod tests {
         // Still a zombie: the status is there to collect.
         assert!(exited_unreaped(pid).unwrap());
         assert_eq!(child.wait().unwrap().code(), Some(7));
-    }
-
-    /// The end-at-exit drain ends at EOF, 5 s after the exit, 50 ms with no output
-    /// counted from the later of the exit and the last output, or at the bound after
-    /// a hard kill; and not before any of these.
-    #[test]
-    fn the_drain_ends_at_the_first_of_its_bounds() {
-        let at = Instant::now();
-        let ms = |n: u64| std::time::Duration::from_millis(n);
-        // Nothing is due just after the exit.
-        assert!(!drain_over(at + ms(10), at, None, false, None));
-        assert!(drain_over(at + ms(10), at, None, true, None));
-        // Idle from the exit when the last output came before it.
-        assert!(!drain_over(
-            at + ms(49),
-            at,
-            Some(at - ms(1000)),
-            false,
-            None
-        ));
-        assert!(drain_over(
-            at + ms(50),
-            at,
-            Some(at - ms(1000)),
-            false,
-            None
-        ));
-        // Idle from the last output when it came after the exit.
-        assert!(!drain_over(at + ms(80), at, Some(at + ms(40)), false, None));
-        assert!(drain_over(at + ms(90), at, Some(at + ms(40)), false, None));
-        // Output that keeps coming is cut at 5 s.
-        assert!(!drain_over(
-            at + ms(4999),
-            at,
-            Some(at + ms(4990)),
-            false,
-            None
-        ));
-        assert!(drain_over(
-            at + ms(5000),
-            at,
-            Some(at + ms(4999)),
-            false,
-            None
-        ));
-        // The bound after a kill.
-        let kill = Some(at + ms(1000));
-        assert!(!drain_over(
-            at + ms(999),
-            at,
-            Some(at + ms(990)),
-            false,
-            kill
-        ));
-        assert!(drain_over(
-            at + ms(1000),
-            at,
-            Some(at + ms(999)),
-            false,
-            kill
-        ));
     }
 
     /// A running child reads as not exited.

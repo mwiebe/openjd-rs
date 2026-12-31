@@ -647,7 +647,7 @@ pub(crate) async fn run_via_helper(
     // With `end_at_exit` the helper applies the end-at-exit rules itself, since
     // only it sees the order of the command's exit and a cancel
     // (embedded-cross-user-helper.md "Ending at the command's exit"). Without
-    // it the Run line is unchanged.
+    // it the Run line has no `endAtExit` field.
     if config.end_at_exit {
         cmd["endAtExit"] = serde_json::Value::Bool(true);
     }
@@ -696,11 +696,13 @@ pub(crate) async fn run_via_helper(
     // `cancelled()` future stays ready forever after the token is canceled, so
     // without `token_seen` its `select!` branch would spin.
     let mut token_seen = false;
-    // Whether a cancel command has already reached the helper over the pipe —
+    // Whether a cancel command has already reached the helper over the pipe:
     // from the timeout branch, the external-token branch, the pending cancel
     // written after Run above, or `cancel_action` / `SessionCancelHandle`
     // (which write it directly once Run is written). Prevents a second,
-    // possibly conflicting, cancel command.
+    // possibly conflicting, cancel command, except that with end-at-exit the
+    // helper's report of the exit decides (the timeout branch's guard and the
+    // follow-up `TERMINATE` below).
     let mut cancel_delivered = pending_cancel_sent;
 
     let mut responses = HelperResponses {
@@ -780,9 +782,11 @@ pub(crate) async fn run_via_helper(
             // the same-user loop (`if !cancel_requested && !timed_out`), so a
             // cancel whose grace period outlasts the timeout stays Canceled
             // and the helper's escalation deadline isn't reset. With
-            // end-at-exit, a cancel the helper did not act on before the
-            // exit leaves the timeout on.
-            _ = &mut timeout_fut, if !timed_out && (!cancel_delivered || (exited.is_some() && !cancel_acted_before_exit)) => {
+            // end-at-exit the helper's report decides: a cancel it acted on
+            // before the exit turns the timeout off, whether or not this
+            // loop has seen that cancel's token (the report turns the token
+            // branch off), and one it did not act on leaves the timeout on.
+            _ = &mut timeout_fut, if !timed_out && !cancel_acted_before_exit && (!cancel_delivered || exited.is_some()) => {
                 timed_out = true;
                 cancel_delivered = true;
                 let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
@@ -1786,9 +1790,8 @@ mod run_via_helper_gate_tests {
         serde_json::json!({"childExited": true, "canceled": canceled})
     }
 
-    /// The Run line carries `"endAtExit": true` with `end_at_exit`, and no
-    /// such field without it, so the Run line of every other action is
-    /// unchanged.
+    /// The Run line carries `"endAtExit": true` with `end_at_exit`, and has
+    /// no such field without it.
     #[tokio::test]
     async fn run_carries_end_at_exit_only_with_it() {
         for end_at_exit in [true, false] {
@@ -2048,6 +2051,82 @@ mod run_via_helper_gate_tests {
                 (ActionState::Timeout, Some(143)),
                 "{method:?} {acted}"
             );
+        }
+    }
+
+    /// A cancel the helper acted on before the exit decides the action even
+    /// when the session reads the helper's report before its loop sees that
+    /// cancel's token (the canceller writes the watch, then the helper command,
+    /// and cancels the token last): the timeout stays off, nothing is written,
+    /// and the action is Canceled.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_the_helper_acted_on_turns_the_timeout_off_before_its_token() {
+        let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+        s.config.end_at_exit = true;
+        s.cancel_tx.send(None).unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+        s.responses.send(child_exited(true)).unwrap();
+        let responses = s.responses.clone();
+        let later_token = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            later_token.cancel();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let _ = responses.send(serde_json::json!({"exited": 143}));
+        });
+        let r = run(&mut s, None, &token).await;
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!((r.state, r.exit_code), (ActionState::Canceled, Some(143)));
+    }
+
+    /// The `TERMINATE` the session writes for a timeout after the helper
+    /// reported the exit is written once, however much output follows: each
+    /// further one would push the helper's drain bound a second later.
+    #[tokio::test(start_paused = true)]
+    async fn the_timeout_s_terminate_after_the_exit_is_written_once() {
+        // The timeout's NOTIFY went out before the report (the follow-up).
+        {
+            let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+            s.config.end_at_exit = true;
+            s.helper.reader.mode = ReaderMode::Hold;
+            s.helper.reader.after_cancel = [
+                child_exited(false),
+                serde_json::json!({"out": "a"}),
+                serde_json::json!({"out": "b"}),
+                serde_json::json!({"out": "c"}),
+            ]
+            .into();
+            s.helper.reader.exit_after_cancel = Some(0);
+            let r = run(&mut s, None, &Default::default()).await;
+            assert_eq!(
+                pipe(&s),
+                [
+                    run_line(),
+                    cancel(&ntt(5), None),
+                    cancel(&CancelMethod::Terminate, None)
+                ]
+            );
+            assert_eq!(r.state, ActionState::Timeout);
+        }
+        // The report read first, the timeout during the drain.
+        {
+            let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+            s.config.end_at_exit = true;
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            s.responses.send(child_exited(false)).unwrap();
+            s.helper.reader.after_cancel = [
+                serde_json::json!({"out": "a"}),
+                serde_json::json!({"out": "b"}),
+            ]
+            .into();
+            s.helper.reader.exit_after_cancel = Some(0);
+            let r = run(&mut s, None, &Default::default()).await;
+            assert_eq!(
+                pipe(&s),
+                [run_line(), cancel(&CancelMethod::Terminate, None)]
+            );
+            assert_eq!(r.state, ActionState::Timeout);
         }
     }
 
