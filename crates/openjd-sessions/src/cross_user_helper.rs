@@ -1740,6 +1740,15 @@ mod run_via_helper_gate_tests {
         Line::Run("work".into())
     }
 
+    /// Wait up to 10 s for `watch` to say the command exited; fails the test
+    /// otherwise, rather than hang it.
+    async fn wait_for_exit(watch: &mut tokio::sync::watch::Receiver<bool>) {
+        tokio::time::timeout(Duration::from_secs(10), watch.wait_for(|exited| *exited))
+            .await
+            .expect("the exit was never on the slot")
+            .unwrap();
+    }
+
     /// The helper's report of the command's exit, before its drain.
     fn child_exited(canceled: bool) -> serde_json::Value {
         serde_json::json!({"childExited": true, "canceled": canceled})
@@ -1787,7 +1796,7 @@ mod run_via_helper_gate_tests {
         let check = {
             let slot = slot.clone();
             async move {
-                watch.wait_for(|exited| *exited).await.unwrap();
+                wait_for_exit(&mut watch).await;
                 let seen = crate::subprocess::recorded_process_exited(&slot);
                 responses.send(serde_json::json!({"exited": 4})).unwrap();
                 seen
@@ -1866,7 +1875,7 @@ mod run_via_helper_gate_tests {
             let later = {
                 let token = token.clone();
                 async move {
-                    watch.wait_for(|exited| *exited).await.unwrap();
+                    wait_for_exit(&mut watch).await;
                     token.cancel();
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     responses.send(serde_json::json!({"exited": 0})).unwrap();
@@ -3344,6 +3353,15 @@ mod real_helper_end_at_exit_tests {
         false
     }
 
+    /// Wait up to 10 s for `watch` to say the command exited; fails the test
+    /// otherwise, rather than hang it.
+    async fn wait_for_exit(watch: &mut tokio::sync::watch::Receiver<bool>) {
+        tokio::time::timeout(Duration::from_secs(10), watch.wait_for(|exited| *exited))
+            .await
+            .expect("the exit was never on the slot")
+            .unwrap();
+    }
+
     /// A config that runs `/bin/sh -c script` in `dir`.
     fn sh_config(
         script: String,
@@ -3423,7 +3441,7 @@ mod real_helper_end_at_exit_tests {
         let mut watch = slot.exited_watch();
         let started = std::time::Instant::now();
         let seen = async {
-            watch.wait_for(|exited| *exited).await.unwrap();
+            wait_for_exit(&mut watch).await;
             started.elapsed()
         };
         let no_token = tokio_util::sync::CancellationToken::new();
@@ -3470,7 +3488,7 @@ mod real_helper_end_at_exit_tests {
         let mut writer = cancel_writer(&helper);
         let mut watch = slot.exited_watch();
         let cancel_after_exit = async {
-            watch.wait_for(|exited| *exited).await.unwrap();
+            wait_for_exit(&mut watch).await;
             write_cancel(
                 &mut writer,
                 &crate::runner::CancelMethod::NotifyThenTerminate {
@@ -3515,7 +3533,7 @@ mod real_helper_end_at_exit_tests {
         let mut writer = cancel_writer(&helper);
         let mut watch = slot.exited_watch();
         let cancel_after_exit = async {
-            watch.wait_for(|exited| *exited).await.unwrap();
+            wait_for_exit(&mut watch).await;
             let at = std::time::Instant::now();
             write_cancel(&mut writer, &crate::runner::CancelMethod::Terminate);
             at
