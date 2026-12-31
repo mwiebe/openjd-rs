@@ -579,3 +579,265 @@ impl ChildWaitExt for std::process::Child {
         }
     }
 }
+
+/// A Run command for `script` (POSIX `sh -c`, Windows `cmd /C`) in the current
+/// directory, with `"endAtExit"` set as given.
+fn script_cmd_json(token: &str, posix: &str, windows: &str, end_at_exit: bool) -> String {
+    let cwd = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let (command, args) = if cfg!(windows) {
+        ("cmd", vec!["/C".to_string(), windows.to_string()])
+    } else {
+        ("/bin/sh", vec!["-c".to_string(), posix.to_string()])
+    };
+    serde_json::json!({
+        "token": token,
+        "command": command,
+        "args": args,
+        "cwd": cwd,
+        "endAtExit": end_at_exit,
+    })
+    .to_string()
+}
+
+/// The responses up to and including the one with an `exited` or `error` key.
+fn responses_to_exit(reader: &mut BufReader<std::process::ChildStdout>) -> Vec<serde_json::Value> {
+    let mut seen = Vec::new();
+    loop {
+        let line = read_line(reader);
+        assert!(
+            !line.is_empty(),
+            "the helper closed its output after {seen:?}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let done = v.get("exited").is_some() || v.get("error").is_some();
+        seen.push(v);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// With `endAtExit` the helper sends `{"childExited":true,"canceled":false}`
+/// once, after `pid` and before `exited`; without it, never.
+#[test]
+fn test_helper_reports_child_exited_only_with_end_at_exit() {
+    for end_at_exit in [true, false] {
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(TEST_TOKEN, "exit 3", "exit 3", end_at_exit),
+        );
+        let seen = responses_to_exit(&mut stdout);
+        let reports: Vec<_> = seen
+            .iter()
+            .filter(|v| v.get("childExited").is_some())
+            .collect();
+        if end_at_exit {
+            assert_eq!(
+                reports,
+                [&serde_json::json!({"childExited": true, "canceled": false})],
+                "{seen:?}"
+            );
+            assert!(seen[0].get("pid").is_some(), "{seen:?}");
+        } else {
+            assert!(reports.is_empty(), "{seen:?}");
+        }
+        assert_eq!(
+            seen.last()
+                .and_then(|v| v.get("exited"))
+                .and_then(|v| v.as_i64()),
+            Some(3)
+        );
+        send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+        child.wait().unwrap();
+    }
+}
+
+/// With `endAtExit`, `childExited` says whether a cancel was acted on before
+/// the exit: a `TERMINATE` while the command runs gives `"canceled":true`.
+#[test]
+fn test_helper_child_exited_says_a_cancel_came_first() {
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let cmd = script_cmd_json(
+        TEST_TOKEN,
+        "sleep 300",
+        "powershell -Command Start-Sleep 300",
+        true,
+    );
+    send_cmd(&mut stdin, &cmd);
+    let pid_line = read_line(&mut stdout);
+    assert!(pid_line.contains("pid"), "{pid_line}");
+    std::thread::sleep(Duration::from_millis(300));
+    send_cmd(
+        &mut stdin,
+        &format!(r#"{{"token":"{TEST_TOKEN}","cancel":"TERMINATE"}}"#),
+    );
+    let seen = responses_to_exit(&mut stdout);
+    assert!(
+        seen.contains(&serde_json::json!({"childExited": true, "canceled": true})),
+        "{seen:?}"
+    );
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    child.wait().unwrap();
+}
+
+/// With `endAtExit` the drain after the exit ends once the output has been
+/// idle for a moment, though a descendant still holds it, and what the
+/// command left running in its process group is killed; without it, the drain
+/// lasts its 5 s bound and the descendant is left running.
+#[cfg(unix)]
+#[test]
+fn test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group() {
+    for end_at_exit in [true, false] {
+        let dir = std::env::temp_dir().join(format!(
+            "openjd-helper-test-{}-{end_at_exit}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let script = format!("sleep 30 & echo $! > '{}'; exit 0", pid_file.display());
+        let start = Instant::now();
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(TEST_TOKEN, &script, "", end_at_exit),
+        );
+        responses_to_exit(&mut stdout);
+        let elapsed = start.elapsed();
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        // The kill is sent before `exited`; give the kernel a moment.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while end_at_exit && alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let survived = alive();
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::fs::remove_file(&pid_file);
+        let _ = std::fs::remove_dir(&dir);
+        send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+        child.wait().unwrap();
+        if end_at_exit {
+            assert!(!survived, "the descendant outlived the action");
+            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        } else {
+            assert!(survived, "the descendant was killed without endAtExit");
+            assert!(elapsed >= Duration::from_secs(4), "{elapsed:?}");
+        }
+    }
+}
+
+/// With `endAtExit` on Windows, what the command left running in its process
+/// tree is killed at the drain's end.
+#[cfg(windows)]
+#[test]
+fn test_helper_end_at_exit_kills_the_tree_on_windows() {
+    let dir = std::env::temp_dir().join(format!("openjd-helper-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid.txt");
+    let mut child = spawn_helper_with_token(TEST_TOKEN);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let script = format!(
+        "powershell -NoProfile -Command \"$p = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','60','127.0.0.1'; $p.Id | Out-File -Encoding ascii '{}'; exit 1\"",
+        pid_file.display()
+    );
+    send_cmd(&mut stdin, &script_cmd_json(TEST_TOKEN, "", &script, true));
+    let seen = responses_to_exit(&mut stdout);
+    assert_eq!(
+        seen.last()
+            .and_then(|v| v.get("exited"))
+            .and_then(|v| v.as_i64()),
+        Some(1),
+        "{seen:?}"
+    );
+    let pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .to_string();
+    let alive = || {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid)
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let survived = alive();
+    if survived {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid])
+            .output();
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_dir(&dir);
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    child.wait().unwrap();
+    assert!(!survived, "the descendant {pid} outlived the action");
+}
+
+/// The helper's CPU time in clock ticks (user plus system), from
+/// `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    // Fields after the command name, which is in parentheses.
+    let rest = &stat[stat.rfind(')').unwrap() + 2..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // utime and stime are fields 14 and 15 of the whole line, 12 and 13 here.
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
+/// Once the session closes the helper's stdin during a run, the helper stops
+/// polling it rather than spinning on its POLLHUP: over a second of a command
+/// that sleeps, it uses next to no CPU time.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_does_not_spin_after_its_stdin_closes() {
+    for end_at_exit in [false, true] {
+        let mut child = spawn_helper_with_token(TEST_TOKEN);
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        send_cmd(
+            &mut stdin,
+            &script_cmd_json(TEST_TOKEN, "sleep 1.5", "", end_at_exit),
+        );
+        let pid_line = read_line(&mut stdout);
+        assert!(pid_line.contains("pid"), "{pid_line}");
+        drop(stdin);
+        std::thread::sleep(Duration::from_millis(200));
+        let before = cpu_ticks(child.id());
+        std::thread::sleep(Duration::from_secs(1));
+        let used = cpu_ticks(child.id()) - before;
+        let _ = responses_to_exit(&mut stdout);
+        child.wait().unwrap();
+        // A spin uses about 100 ticks a second.
+        assert!(used < 20, "endAtExit {end_at_exit}: {used} ticks in 1 s");
+    }
+}

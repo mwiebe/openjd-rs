@@ -407,35 +407,31 @@ Run lifecycle constraint 10; Template Schemas §9.4 `COMMAND`):
    descendant gets the grace the method gives. After a timeout during the drain, rule 3's kill of
    the group at the timeout takes the place of this terminate.
 
-A cross-user action runs through the helper, which leaves the child's process group running
-after an exit it was not asked to stop, and whose exit `run_via_helper` learns only from the
-helper's report. On POSIX, with `end_at_exit`, `run_via_helper` has the helper run a second
-command, as the same user, that SIGKILLs the reported child's process group
-(`end_rest_of_group`; never for a pid below 2), in these cases:
+A cross-user action runs through the helper, which applies these same rules itself: `run_via_helper`
+sends `"endAtExit": true` on the Run command, and the helper reports the exit with `childExited` as
+soon as it sees it, before it drains what is left, then ends the drain and the group by rules 1 to 4
+([embedded-cross-user-helper.md](embedded-cross-user-helper.md) "Ending at the command's exit",
+invariant C). Only the helper sees the order of the command's exit and a cancel, so it decides
+rules 1, 3 and 4, and tells `run_via_helper` in `childExited` whether it acted on a cancel before
+the exit. `run_via_helper`:
 
-1. the helper reports the exit and no cancel or timeout was asked for: the action gets the exit's
-   own state;
-2. a cancel or the timeout comes while the report is already queued, before any cancel is
-   written to the helper (`exited_before_the_stop`, through `handle_queued`): the action gets the
-   exit's own state;
-3. a cancel that is written to the helper as `TERMINATE` (`terminate_is_sent`: the method is
-   `TERMINATE`, or its notify period limited by the cancel's latest time limit is under a second
-   and, after a timeout, whose cancel carries no time limit, also without one): the
-   action is Canceled or Timeout (even when the cancel reached the helper after the child exited);
-   the helper killed the group already if the cancel reached it before it reported the exit, and
-   ignores one that came after.
+1. on `childExited`, records the exit on the `pid_slot` (`PidSlot::mark_exited`), so
+   `recorded_process_exited` and `exited_watch` report it while the helper drains, as for a
+   same-user action; it clears the slot when it returns;
+2. from then on writes no cancel for a bare token cancel, and writes the timeout's cancel as
+   `TERMINATE`, the one cancel the helper acts on after the exit (rule 3: it kills the group and
+   ends the drain within `STDOUT_DRAIN_AFTER_KILL`);
+3. at `exited` gives the action the stop's state when the helper acted on a cancel before the
+   exit; Timeout when the timeout counted, which it does once it came due after the responses
+   queued at that moment were handled (rule 3; a timeout due behind a queued `exited` came after
+   the action completed); and otherwise the exit's own state, whatever cancel was asked for after
+   the exit.
 
-It does not kill the group after a cancel written as `NOTIFY_THEN_TERMINATE`, whose grace the
-helper's own escalation ends at the notify deadline. So these cases leave the group running and
-report a stop, not the exit's own state: such a cancel that reaches the helper after it reported
-the exit, either written by `cancel_action` before `run_via_helper` read the report (including a
-`TERMINATE` cancel followed by a `NOTIFY_THEN_TERMINATE` one, since the last cancel's method
-decides), or written by `run_via_helper` itself when more than `PRE_CANCEL_RESPONSE_LIMIT`
-responses were queued ahead of the report. After a timeout whose cancel is a
-`NOTIFY_THEN_TERMINATE`, a `TERMINATE` cancel from `cancel_action` that reaches the helper after
-the report does not lead to a kill either: the group keeps the timeout's notify period, or, when
-that cancel came after the report too, keeps running. An idle helper ignores a cancel. On Windows a cross-user action's descendants are not
-ended at its exit.
+A cancel `cancel_action` writes once the helper has seen the exit is handled by the helper alone:
+a `NOTIFY_THEN_TERMINATE` is ignored and what is left of the group is killed at the drain's end, and
+a `TERMINATE` kills it at once. Either way no member of the group outlives the action. On Windows the helper kills
+the process tree, with the root identity pinned at spawn; its process handle stays open until the
+action returns, so the command's process id is not reused before that kill.
 
 **Invariant X: with `end_at_exit`, once the command has exited, `run_subprocess` returns within
 `STDOUT_GRACE_TIME` of the exit (plus the group terminate), and the exit is on the `pid_slot`
@@ -444,10 +440,9 @@ before the drain ends: then it returns Timeout, with the exit's code, within
 `STDOUT_DRAIN_AFTER_KILL` of the timeout, and the group is terminated as on any timeout.** A
 cancel or timeout due in the poll that sees the exit, before the exit is collected, and a cancel
 first due after the exit, change nothing; one acted on before the exit decides the state as it does
-for any action. A cross-user action returns its exit's own state only in cases 1 and 2 above, and
-there `run_via_helper` learns of the exit only from the helper's report, which the helper sends
-once its own drain has ended: a timeout before the report is acted on (Timeout), and one behind a
-queued report (case 2) comes after the Action completed. Without `end_at_exit` the base's rule
+for any action. A cross-user action with `end_at_exit` holds X too: the helper reports the exit at once, so it
+is on the `pid_slot` from `childExited`, and the helper's drain has the same bounds (its invariant
+C). Without `end_at_exit` the base's rule
 holds unchanged: the run ends within `STDOUT_GRACE_TIME` of the exit, a cancel or timeout during
 the drain is acted on, and a descendant is left running.
 
@@ -469,10 +464,15 @@ The paths X must hold on, and the test of each:
 | `Child::wait` fails | the loop ends; the final wait collects or terminates | (base) |
 | No `end_at_exit`, a descendant holds the output | the base drain: EOF or 5 s, no idle end, descendant kept | `an_action_that_does_not_end_at_exit_drains_until_eof`, `test_run_subprocess_ends_when_command_exits_with_stdout_still_open` |
 | The exit on the slot | `PidGuard::exited` at the `command_wait` branch, for every action; `waited` after the final wait | `the_exit_is_on_the_slot_before_the_drain_ends`, `the_exit_is_on_the_slot_without_end_at_exit` |
-| Cross-user (POSIX), the exit on its own | `end_rest_of_group` through the helper | `an_end_at_exit_command_s_group_is_killed_after_its_own_exit`, `real_helper_group_kill_tests::*` |
-| Cross-user, the timeout before the helper reports the exit (the helper still drains, or the command still runs) | the timeout's cancel is written; state Timeout. The helper kills the group (or, for `NOTIFY_THEN_TERMINATE`, notifies it), but its own drain still ends at EOF or 5 s after the exit, not 1 s after the timeout | `timeout_fires_while_output_floods` (with and without `end_at_exit`) |
-| Cross-user, a cancel or the timeout behind a queued exit (case 2) | `exited_before_the_stop` | `a_cancel_behind_a_queued_exit_is_not_acted_on_with_end_at_exit`, `a_timeout_behind_a_queued_exit_is_not_acted_on_with_end_at_exit` |
-| Cross-user, a cancel written as `TERMINATE` (case 3) | `terminate_is_sent`, then `end_rest_of_group` | `an_end_at_exit_command_s_group_is_killed_after_its_own_exit` (the cancel rows) |
+| Cross-user, the exit on its own | the helper reports `childExited` (the slot is marked), ends the drain at EOF, 50 ms idle or 5 s, kills the group (Windows: tree), then `exited`; the exit's own state | `the_exit_is_on_the_slot_while_a_descendant_holds_the_output`, `a_descendant_of_an_end_at_exit_command_is_killed_after_its_exit` (real helper); `child_exited_marks_the_slot_before_the_action_ends`; helper `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group`, `test_helper_end_at_exit_kills_the_tree_on_windows` |
+| Cross-user, a cancel acted on before the exit | `childExited` says `canceled`; the method's handling of the group (a pending notify period continues detached); the stop's state | `a_notify_cancel_before_the_exit_keeps_its_grace` (real helper), `the_state_at_the_exit_follows_the_helper_s_cancel_flag`, helper `test_helper_child_exited_says_a_cancel_came_first` |
+| Cross-user, a `NOTIFY_THEN_TERMINATE` cancel reaching the helper after the exit | ignored by the helper; the group killed at the drain's end; the exit's own state | `a_notify_cancel_after_the_exit_is_not_acted_on_and_leaves_no_descendant` (real helper), `the_state_at_the_exit_follows_the_helper_s_cancel_flag` |
+| Cross-user, a `TERMINATE` cancel reaching the helper after the exit | the group killed at once; the drain ends within 1 s, even while a process outside the group floods; the exit's own state | `a_terminate_after_the_exit_ends_the_drain_within_a_second` (real helper) |
+| Cross-user, a bare token cancel after `childExited` (read, or queued behind the token) | no cancel written | `a_token_cancel_after_the_reported_exit_writes_nothing` |
+| Cross-user, the timeout after `childExited` | written as `TERMINATE`; Timeout with the exit's code | `a_timeout_during_the_drain_writes_terminate_and_is_a_timeout` |
+| Cross-user, the timeout before `childExited` | the action's own method is written; Timeout whether the helper acted on it before the exit or got it during the drain | `a_timeout_before_the_reported_exit_is_a_timeout_either_way`, `timeout_fires_while_output_floods` |
+| Cross-user, the timeout behind a queued `exited` | nothing written; the exit's own state (without `end_at_exit`, Timeout as before) | `a_timeout_behind_a_queued_exit_is_not_acted_on` |
+| Cross-user, without `end_at_exit` | Run carries no `endAtExit`; no `childExited`; the base drain; a descendant is left running | `run_carries_end_at_exit_only_with_it`, `test_helper_reports_child_exited_only_with_end_at_exit`, `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group` (the `false` row) |
 
 Every action records its exit in the `pid_slot`, when one is set, as the loop sees it
 (`PidState::Exited`), so `recorded_process_exited` reports it while the rest is read, and the

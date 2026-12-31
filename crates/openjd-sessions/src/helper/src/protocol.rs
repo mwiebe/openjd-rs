@@ -22,6 +22,15 @@ pub struct RunCommand {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub cwd: String,
+    /// `"endAtExit": true` asks for the end-at-exit rules (see
+    /// specs/sessions/embedded-cross-user-helper.md "Ending at the command's exit"):
+    /// a `childExited` response as soon as the command exits, a drain that also
+    /// ends on idle output, cancels after the exit ignored except `TERMINATE`, and
+    /// what is left of the command's process group (tree on Windows) killed at the
+    /// drain's end unless a notify period is still pending. Absent or `false`
+    /// gives the rules every other action has.
+    #[serde(default, rename = "endAtExit")]
+    pub end_at_exit: bool,
 }
 
 /// Cancel method, matching the OpenJD spec's `cancelationMethod` semantics:
@@ -67,10 +76,26 @@ impl Command {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Response {
-    Pid { pid: u32 },
-    Out { out: String },
-    Exited { exited: i32 },
-    Error { error: String },
+    Pid {
+        pid: u32,
+    },
+    Out {
+        out: String,
+    },
+    /// Sent once, with `endAtExit` only, when the helper first sees the command's
+    /// exit, before it drains what is left of the output. `canceled` is whether a
+    /// cancel was acted on before the exit. `Exited` still ends the action.
+    ChildExited {
+        #[serde(rename = "childExited")]
+        child_exited: bool,
+        canceled: bool,
+    },
+    Exited {
+        exited: i32,
+    },
+    Error {
+        error: String,
+    },
 }
 
 impl<'de> Deserialize<'de> for Command {
@@ -170,6 +195,36 @@ mod tests {
         // its budget math silently, so pin the shape here.
         let json = serde_json::to_string(&Response::Out { out: "x".into() }).unwrap();
         assert_eq!(json, r#"{"out":"x"}"#);
+    }
+
+    #[test]
+    fn child_exited_response_serializes_with_its_cancel_flag() {
+        let json = serde_json::to_string(&Response::ChildExited {
+            child_exited: true,
+            canceled: false,
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"childExited":true,"canceled":false}"#);
+    }
+
+    #[test]
+    fn end_at_exit_is_read_from_run_and_defaults_to_false() {
+        for (line, expected) in [
+            (
+                r#"{"token":"t","command":"x","args":[],"cwd":"/","endAtExit":true}"#,
+                true,
+            ),
+            (
+                r#"{"token":"t","command":"x","args":[],"cwd":"/","endAtExit":false}"#,
+                false,
+            ),
+            (r#"{"token":"t","command":"x","args":[],"cwd":"/"}"#, false),
+        ] {
+            match serde_json::from_str::<Command>(line).unwrap() {
+                Command::Run { run, .. } => assert_eq!(run.end_at_exit, expected, "{line}"),
+                _ => panic!("expected Run"),
+            }
+        }
     }
 
     #[test]

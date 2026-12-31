@@ -2320,4 +2320,132 @@ mod service {
         ss.end().await.unwrap();
         assert_eq!(ss.state(), ServiceSessionState::Ended);
     }
+
+    /// Whether the target user's process `pid` is gone within 3 s. The test
+    /// user cannot signal it, so a live process answers `kill -0` with EPERM
+    /// and a gone one with ESRCH.
+    fn gone_within_3s(pid: i32) -> bool {
+        for _ in 0..150 {
+            if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+                == Err(nix::errno::Errno::ESRCH)
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The process id an action run as the target user wrote to `path`.
+    async fn read_pid(path: &std::path::Path) -> i32 {
+        for _ in 0..500 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse() {
+                    return pid;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no pid in {}", path.display());
+    }
+
+    /// A cross-user `onRun` whose leader exits while a descendant holds its
+    /// output: `run_process_exit_watch` is `true` within a second of the
+    /// exit, well under the helper's 5 s drain bound, the exit is published
+    /// soon after (the drain's idle end), and the descendant, which runs as
+    /// the target user, does not survive it (How Jobs Are Run lifecycle
+    /// constraint 10).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn test_cross_user_service_on_run_exit_is_seen_at_once() {
+        let user = require_target_user();
+        let on_run = sh_ntt(
+            "echo openjd_service_ready: ok; sleep 60 & echo $! > '{{Session.WorkingDirectory}}/pid'; \
+             sleep 1; exit 3",
+            5,
+        );
+        let check = ServiceHealthCheck::Stdout {
+            readiness_timeout_seconds: 60,
+            health_interval_seconds: None,
+            failure_threshold: 3,
+        };
+        let mut ss = service_session(user.clone(), service(on_run, check, None));
+        let health = ss.start().await.unwrap();
+        assert!(health.is_ready(), "{health:?}: {:?}", ss.run_exit());
+        let ready_at = std::time::Instant::now();
+        let mut exited = ss.run_process_exit_watch().expect("launched");
+        tokio::time::timeout(Duration::from_secs(10), exited.wait_for(|e| *e))
+            .await
+            .expect("the exit was never seen")
+            .unwrap();
+        let seen_after_ready = ready_at.elapsed();
+        let exit = tokio::time::timeout(Duration::from_secs(10), ss.wait_exit())
+            .await
+            .expect("the exit was never published")
+            .unwrap();
+        let published_after_ready = ready_at.elapsed();
+        let pid = read_pid(&ss.session().working_directory().join("pid")).await;
+        assert!(
+            gone_within_3s(pid),
+            "the descendant {pid} survived the exit"
+        );
+        assert_eq!(exit.exit_code, Some(3), "stdout: {}", exit.stdout);
+        // The leader exits about 1 s after READY.
+        assert!(
+            seen_after_ready < Duration::from_millis(2000),
+            "the exit was seen {seen_after_ready:?} after READY"
+        );
+        assert!(
+            published_after_ready < Duration::from_millis(3000),
+            "the exit was published {published_after_ready:?} after READY"
+        );
+        ss.end().await.unwrap();
+    }
+
+    /// A `NOTIFY_THEN_TERMINATE` cancel of a cross-user `onRun` that reaches
+    /// the helper after the leader exited, while a descendant keeps the drain
+    /// going, is not acted on: the descendant's `TERM` trap never runs, and
+    /// it does not survive the drain's end.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn test_cross_user_service_notify_cancel_after_the_exit_leaves_no_descendant() {
+        let user = require_target_user();
+        let on_run = sh_ntt(
+            "d='{{Session.WorkingDirectory}}'; echo openjd_service_ready: ok; \
+             (trap \"echo x > '$d/got-term'\" TERM; while :; do echo x; sleep 0.02; done) & \
+             echo $! > \"$d/pid\"; sleep 1; exit 0",
+            30,
+        );
+        let check = ServiceHealthCheck::Stdout {
+            readiness_timeout_seconds: 60,
+            health_interval_seconds: None,
+            failure_threshold: 3,
+        };
+        let mut ss = service_session(user.clone(), service(on_run, check, None));
+        let health = ss.start().await.unwrap();
+        assert!(health.is_ready(), "{health:?}: {:?}", ss.run_exit());
+        let mut exited = ss.run_process_exit_watch().expect("launched");
+        tokio::time::timeout(Duration::from_secs(10), exited.wait_for(|e| *e))
+            .await
+            .expect("the exit was never seen")
+            .unwrap();
+        // The exit is not published yet: the descendant keeps the drain going.
+        assert!(ss.cancel_run(None), "no onRun to cancel");
+        let exit = tokio::time::timeout(Duration::from_secs(15), ss.wait_exit())
+            .await
+            .expect("the exit was never published")
+            .unwrap();
+        let dir = ss.session().working_directory().to_path_buf();
+        let pid = read_pid(&dir.join("pid")).await;
+        assert!(
+            gone_within_3s(pid),
+            "the descendant {pid} survived the drain"
+        );
+        assert!(
+            !dir.join("got-term").exists(),
+            "the notify after the exit was acted on"
+        );
+        assert_eq!(exit.exit_code, Some(0));
+        ss.end().await.unwrap();
+    }
 }

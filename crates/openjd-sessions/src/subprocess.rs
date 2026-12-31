@@ -380,9 +380,25 @@ impl Default for PidSlot {
 impl PidSlot {
     /// A receiver that becomes `true` once `run_subprocess` has collected
     /// the recorded process's exit, whatever still holds its output, and
-    /// before it returns the result.
+    /// before it returns the result; for a cross-user action, once the
+    /// helper has reported the exit (`childExited`, [`mark_exited`](Self::mark_exited)).
     pub(crate) fn exited_watch(&self) -> tokio::sync::watch::Receiver<bool> {
         self.exited.subscribe()
+    }
+
+    /// Records the exit of a process the cross-user helper runs, which
+    /// reported it (`childExited`) before draining what is left of its
+    /// output: [`PidState::Exited`], and `true` on
+    /// [`exited_watch`](Self::exited_watch).
+    pub(crate) fn mark_exited(&self) {
+        *lock_slot(self) = PidState::Exited;
+        self.exited.send_replace(true);
+    }
+
+    /// Records that no process runs ([`PidState::Idle`]), once a cross-user
+    /// action has returned; `exited_watch` keeps its value.
+    pub(crate) fn clear(&self) {
+        *lock_slot(self) = PidState::Idle;
     }
 }
 
@@ -395,7 +411,9 @@ pub(crate) enum PidState {
     /// This process runs, and has not been waited for.
     Running(i32),
     /// The process has exited and been waited for, and the run is reading
-    /// what is left of its output ([`SubprocessConfig::end_at_exit`]).
+    /// what is left of its output ([`SubprocessConfig::end_at_exit`]); for
+    /// a cross-user action, the helper has reported the exit and is reading
+    /// what is left ([`PidSlot::mark_exited`]).
     Exited,
 }
 
@@ -2576,6 +2594,16 @@ mod tests {
         assert_eq!(
             crate::helper_runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
             STDOUT_GRACE_TIME
+        );
+        // The helper's end-at-exit drain uses the same idle end and the same
+        // bound after a kill as `run_subprocess`'s.
+        assert_eq!(
+            crate::helper_runner_common::EXIT_DRAIN_IDLE,
+            EXIT_DRAIN_IDLE
+        );
+        assert_eq!(
+            crate::helper_runner_common::DRAIN_AFTER_KILL,
+            STDOUT_DRAIN_AFTER_KILL
         );
     }
 

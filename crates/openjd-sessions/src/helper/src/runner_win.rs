@@ -17,7 +17,7 @@
 
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
-use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
+use super::runner_common::{DRAIN_AFTER_KILL, EXIT_DRAIN_IDLE, OUTPUT_DRAIN_AFTER_COMMAND_EXIT};
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -42,6 +42,16 @@ const OUT_QUEUE_CHUNKS: usize = 256;
 /// If `job` is `Some`, the spawned workload is explicitly assigned to it.
 /// In practice the workload would already inherit the helper's job, but
 /// the explicit assignment makes the invariant testable.
+///
+/// With `cmd.end_at_exit` the run follows the end-at-exit rules, as the Unix
+/// runner's `run_to_exit` does (embedded-cross-user-helper.md "Ending at the
+/// command's exit"): `childExited` is sent at the exit; the drain also ends
+/// after `EXIT_DRAIN_IDLE` with no output and `DRAIN_AFTER_KILL` after a tree
+/// kill; from the exit on a `NOTIFY_THEN_TERMINATE` cancel is not acted on and
+/// a `TERMINATE` cancel kills the tree; and at the drain's end what is left of
+/// the tree is killed, unless the notify period of a cancel acted on before the
+/// exit is still pending. `child` keeps its process handle open until the run
+/// returns, so the command's process id is not reused before that kill.
 pub fn run_command(
     cmd: &RunCommand,
     cancel_rx: &mpsc::Receiver<CancelMethod>,
@@ -136,15 +146,43 @@ pub fn run_command(
     // Kills pass the creation time read at spawn as the root identity, so they
     // still find the command's descendants after the command itself has exited.
     let root_identity = process_creation_time(child_pid);
+    let end_at_exit = cmd.end_at_exit;
     let mut escalation_deadline: Option<std::time::Instant> = None;
     let mut command_exit_status = None;
     let mut command_exit_deadline: Option<std::time::Instant> = None;
     let mut readers_finished = false;
+    // With `end_at_exit`: whether a cancel was acted on before the exit, the
+    // drain's bound after a tree kill, and when output last came.
+    let mut canceled = false;
+    let mut kill_drain_deadline: Option<std::time::Instant> = None;
+    let mut last_output_at: Option<std::time::Instant> = None;
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
-            if let Some(deadline) = handle_cancel(child_pid, root_identity, &method) {
-                escalation_deadline = Some(deadline);
+            let exited = command_exit_status.is_some();
+            match (&method, end_at_exit, exited) {
+                // With `end_at_exit`, a notify after the exit is not acted on.
+                (CancelMethod::NotifyThenTerminate { .. }, true, true) => {}
+                // A terminate after the exit kills what is left of the tree.
+                (CancelMethod::Terminate, true, true) => {
+                    kill_process_tree(child_pid, root_identity);
+                    escalation_deadline = None;
+                    kill_drain_deadline = Some(std::time::Instant::now() + DRAIN_AFTER_KILL);
+                }
+                _ => {
+                    canceled = true;
+                    match handle_cancel(child_pid, root_identity, &method) {
+                        Some(deadline) => escalation_deadline = Some(deadline),
+                        // With `end_at_exit`, a tree kill ends a pending notify
+                        // period and bounds the drain.
+                        None if end_at_exit => {
+                            escalation_deadline = None;
+                            kill_drain_deadline =
+                                Some(std::time::Instant::now() + DRAIN_AFTER_KILL);
+                        }
+                        None => {}
+                    }
+                }
             }
         }
 
@@ -152,6 +190,7 @@ pub fn run_command(
         if escalation_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             kill_process_tree(child_pid, root_identity);
             escalation_deadline = None;
+            kill_drain_deadline = Some(std::time::Instant::now() + DRAIN_AFTER_KILL);
         }
 
         // Command exit, not pipe closure, ends the action. A background descendant can
@@ -162,6 +201,12 @@ pub fn run_command(
                     command_exit_status = Some(status);
                     command_exit_deadline =
                         Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+                    if end_at_exit {
+                        send(&Response::ChildExited {
+                            child_exited: true,
+                            canceled,
+                        });
+                    }
                 }
                 Ok(None) => {}
                 Err(e) => return Err(e.to_string()),
@@ -170,16 +215,31 @@ pub fn run_command(
 
         if command_exit_status.is_some() {
             // The action ends once the command's output settled: both pipes at EOF, or
-            // the drain deadline while a descendant still holds one. A notify period
-            // still pending at that point continues as a detached escalation, as the
-            // same-user path's delayed terminate does. Past the drain deadline the
-            // reader threads stay blocked and are detached below; they exit when that
-            // descendant closes the pipe or next tries to send.
-            let drain_over =
-                command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
+            // the drain deadline while a descendant still holds one; with `end_at_exit`
+            // also once no output has come for `EXIT_DRAIN_IDLE`, or `DRAIN_AFTER_KILL`
+            // after a tree kill. A notify period still pending at that point continues
+            // as a detached escalation, as the same-user path's delayed terminate does.
+            // Past the drain deadline the reader threads stay blocked and are detached
+            // below; they exit when that descendant closes the pipe or next tries to send.
+            let now = std::time::Instant::now();
+            let drain_over = command_exit_deadline.is_some_and(|deadline| now >= deadline)
+                || (end_at_exit
+                    && (kill_drain_deadline.is_some_and(|deadline| now >= deadline)
+                        || command_exit_deadline.is_some_and(|deadline| {
+                            let exit_at = deadline - OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
+                            let idle_from = last_output_at.map_or(exit_at, |t| t.max(exit_at));
+                            now >= idle_from + EXIT_DRAIN_IDLE
+                        })));
             if readers_finished || drain_over {
-                if let Some(deadline) = escalation_deadline {
-                    spawn_detached_escalation(child_pid, root_identity, deadline);
+                match escalation_deadline {
+                    Some(deadline) => {
+                        spawn_detached_escalation(child_pid, root_identity, deadline);
+                    }
+                    // With `end_at_exit`, what is left of the tree is killed.
+                    None if end_at_exit => {
+                        kill_process_tree(child_pid, root_identity);
+                    }
+                    None => {}
                 }
                 break;
             }
@@ -193,7 +253,10 @@ pub fn run_command(
 
         // Read output with a short timeout so cancel and command exit remain responsive.
         match out_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-            Ok((stream, chunk)) => emit_chunk(&mut framers, stream, &chunk),
+            Ok((stream, chunk)) => {
+                emit_chunk(&mut framers, stream, &chunk);
+                last_output_at = Some(std::time::Instant::now());
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 readers_finished = true;

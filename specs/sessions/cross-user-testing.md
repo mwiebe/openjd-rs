@@ -143,6 +143,19 @@ process user.
 | `test_cross_user_tempdir_cleanup` | Cleanup works when target user has created files inside |
 | `test_cross_user_tempdir_disjoint_fails` | TempDir with disjoint user (no shared group) fails or has wrong group |
 
+### Service Session Tests (5)
+
+In `mod service` of `test_cross_user.rs`: a `ServiceSession` (RFC 0009) whose actions run as the
+target user.
+
+| Test | Validates |
+|---|---|
+| `test_cross_user_service_on_run_is_ready_and_canceled_with_terminate` | `onRun` runs as the target user, becomes READY on its `STDOUT` line, and `end` cancels it with its declared `TERMINATE` |
+| `test_cross_user_service_on_run_is_canceled_after_its_notify_period` | `end` cancels a `NOTIFY_THEN_TERMINATE` `onRun` with its declared notify period |
+| `test_cross_user_service_command_check_is_canceled_when_on_run_exits` | a `COMMAND` check runs as the target user, and an invocation in flight at `onRun`'s exit is canceled with its own method |
+| `test_cross_user_service_on_run_exit_is_seen_at_once` | `run_process_exit_watch` is `true` within a second of `onRun`'s exit though a descendant holds its output, and the descendant does not survive the exit ([embedded-cross-user-helper.md](embedded-cross-user-helper.md) "Ending at the command's exit") |
+| `test_cross_user_service_notify_cancel_after_the_exit_leaves_no_descendant` | a `NOTIFY_THEN_TERMINATE` cancel that reaches the helper after `onRun` exited is not acted on, and no descendant survives the drain |
+
 ## Entry Script
 
 `scripts/run_cross_user_tests.sh` orchestrates the full test run:

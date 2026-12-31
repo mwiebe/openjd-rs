@@ -461,15 +461,13 @@ What is left running is handled by the rule that applies to how the leader exite
    ends. Constraint 10: "The scheduler does not wait for a descendant that is still running before
    it treats `onRun` as exited; Service failure and restart steps 3 and 6, and constraint 7, say when
    it should be terminated". Step 3 terminates it before a relaunch in the same Service Session,
-   and the drain ends before any relaunch can begin. For a cross-user `onRun` on POSIX the same
-   holds: the helper leaves a descendant running after its child exits on its own
-   ([embedded-cross-user-helper.md](embedded-cross-user-helper.md)), so `run_via_helper`, once the
-   helper reports that exit, has the helper run a second command as the same user that SIGKILLs
-   the child's process group (`end_rest_of_group`), before the action returns
-   (`a_descendant_of_an_end_at_exit_command_is_killed_after_its_exit`; the cases, and the races
-   it leaves after a `NOTIFY_THEN_TERMINATE` cancel, are in [subprocess.md](subprocess.md)
-   "Ending at the process's exit"). On Windows a cross-user `onRun`'s descendants are not ended
-   at its exit.
+   and the drain ends before any relaunch can begin. For a cross-user `onRun` the same holds,
+   on POSIX and Windows: the Run command carries `endAtExit`, and the helper kills what is left of
+   the group (tree) at its drain's end before it reports `exited`
+   ([embedded-cross-user-helper.md](embedded-cross-user-helper.md) "Ending at the command's exit",
+   invariant C; `a_descendant_of_an_end_at_exit_command_is_killed_after_its_exit`), including after
+   a `NOTIFY_THEN_TERMINATE` cancel that reaches it once the command has exited, which it does not
+   act on.
 2. **The leader exited because it was canceled** (its cancelation method, a stop, Ctrl-C): nothing
    more is done at the exit. Constraint 10: "Canceling `onRun` while its process runs reaches a
    descendant only as the cancelation method in use says." So a descendant gets the method's own
@@ -543,11 +541,16 @@ stays `true`, so a scheduler can stop treating the instance as READY there and d
 once it is published (constraint 10: once the process has exited, "the scheduler has learned of
 the exit"). `openjd run` does so (invariant W, the drain rows).
 
-A cross-user `onRun` runs through the helper ([cross-user.md](cross-user.md)), which records no
-process id. The helper ends it at its child's exit after a drain of at most 5 s (with no 50 ms
-idle end), so a descendant that holds the output does not keep it running; but its exit is taken only once the helper returns,
-its verdicts during that drain are decided by the poll order alone, and its
-`run_process_exit_watch()` stays `false`.
+A cross-user `onRun` runs through the helper ([cross-user.md](cross-user.md)), which reports the
+child's exit (`childExited`) as soon as it sees it, before its drain, which has the same bounds as
+`run_subprocess`'s (5 s, and the 50 ms idle end). `run_via_helper` records that report on the
+`pid_slot` ([subprocess.md](subprocess.md) "Ending at the process's exit"), so
+`recorded_process_exited`, the hold and `run_process_exit_watch()` follow the exit as for a
+same-user `onRun`: the instance stops counting as READY within one pass of the helper's loop
+(50 ms) of the exit, not at the drain's end
+(`real_helper_end_at_exit_tests::the_exit_is_on_the_slot_while_a_descendant_holds_the_output`;
+through a `ServiceSession` run as another user, `test_cross_user_service_on_run_exit_is_seen_at_once`
+in the cross-user container tests).
 
 The tests of the drain and the hold, one per path where H must hold:
 

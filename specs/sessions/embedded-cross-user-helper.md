@@ -210,6 +210,8 @@ helper (it spawned it).
 ```json
 {"token": "<TOKEN>", "command": "bash", "args": ["-c", "echo hello"], "env": {"PATH": "/usr/bin"}, "cwd": "/sessions/abc"}
 
+{"token": "<TOKEN>", "command": "bash", "args": ["-c", "serve"], "env": {}, "cwd": "/sessions/abc", "endAtExit": true}
+
 {"token": "<TOKEN>", "cancel": "NOTIFY_THEN_TERMINATE", "notifyPeriodInSeconds": 5}
 
 {"token": "<TOKEN>", "cancel": "TERMINATE"}
@@ -221,12 +223,21 @@ helper (it spawned it).
 [Authentication Token](#authentication-token) section; it is not a
 placeholder for some other encoding.
 
+`"endAtExit": true` on a Run command asks for the end-at-exit rules
+([Ending at the command's exit](#ending-at-the-commands-exit)). The session
+sends it only for an action with `SubprocessConfig::end_at_exit` (a Service's
+`onRun` and each `onHealthCheck` invocation); every other Run line is
+unchanged. A helper that predates the field ignores it, as serde ignores an
+unknown field.
+
 ### Responses (helper → stdout)
 
 ```json
 {"pid": 1234}
 
 {"out": "hello"}
+
+{"childExited": true, "canceled": false}
 
 {"exited": 0}
 
@@ -237,6 +248,11 @@ placeholder for some other encoding.
 
 Only one command runs at a time. The protocol is implicitly sequential:
 send a command, read responses until `exited` or `error`, then send the next.
+
+`childExited` is sent only for a Run with `endAtExit`, once, when the helper
+first sees the command's exit and before it drains what is left of the
+output; `canceled` is whether the helper acted on a cancel before the exit.
+`exited` still ends the action.
 
 ## Helper Implementation
 
@@ -400,7 +416,17 @@ Key details:
   over its `mpsc::Receiver`, so token validation for it stays in
   `main.rs` where stdin is actually read.
 - `runner_common.rs` holds the 5-second `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` both runners
-  use; a test in `subprocess.rs` pins it to the same-user `STDOUT_GRACE_TIME`.
+  use, and the end-at-exit `EXIT_DRAIN_IDLE` (50 ms) and `DRAIN_AFTER_KILL` (1 s); a test in
+  `subprocess.rs` pins them to the same-user `STDOUT_GRACE_TIME`, `EXIT_DRAIN_IDLE` and
+  `STDOUT_DRAIN_AFTER_KILL`.
+- Once stdin reads EOF (the session closed it), the runner leaves it out of the poll set. A
+  closed pipe reports `POLLHUP` on every `poll(2)`, so polling it would make the loop spin at
+  full CPU for the rest of the command; a `POLLHUP` on stdin is read, so its EOF is seen
+  (`test_helper_does_not_spin_after_its_stdin_closes`). The main loop then reads EOF and the
+  helper exits once the command's action ends.
+- The rules above are those of a Run without `endAtExit` (`run_until_drained`). A Run with it
+  follows [Ending at the command's exit](#ending-at-the-commands-exit) (`run_to_exit`), which
+  shares the stdin, output and framing code.
 
 ### Windows runner: command exit and output in either order
 
@@ -440,6 +466,70 @@ runner's.
 Every kill passes the command's creation time read at spawn as the root identity, so a
 kill issued after the command exited still reaches its descendants (see subprocess.md
 § Root identity).
+
+These are the rules of a Run without `endAtExit`. With it, the same loop also follows
+[Ending at the command's exit](#ending-at-the-commands-exit): it sends `childExited` at
+rule 3 or 4's exit, ends the drain on idle output or a second after a tree kill, acts
+after the exit on a `TERMINATE` cancel only, and kills what is left of the tree at the
+drain's end.
+
+### Ending at the command's exit
+
+A Run with `"endAtExit": true` follows the same-user rules of
+[subprocess.md](subprocess.md) "Ending at the process's exit". The helper applies
+them itself, because only it sees whether a cancel reached it before or after the
+command's exit. The Unix runner does it in `run_to_exit`, and the Windows runner in
+the same `run_command` loop as every other Run, gated by the flag:
+
+1. The exit is found without reaping the command: on POSIX a non-reaping
+   `waitid(WNOWAIT)` (`exited_unreaped`), which keeps the command a zombie, so its
+   process id and process group id cannot be reused before the kill in rule 4; on
+   Windows `try_wait`, with the `Child`'s process handle open until the run returns.
+   The helper sends `{"childExited": true, "canceled": <bool>}` at once, before it drains.
+2. The drain ends at the first of: EOF (both pipes on Windows); `EXIT_DRAIN_IDLE`
+   (50 ms) with no output since the later of the exit and the last chunk read;
+   `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` (5 s) after the exit; `DRAIN_AFTER_KILL` (1 s)
+   after a hard kill (a `TERMINATE` cancel or the escalation at the end of a notify
+   period), before or after the exit.
+3. From the exit on, a `NOTIFY_THEN_TERMINATE` cancel is not acted on, and a
+   `TERMINATE` cancel kills the group (Windows: tree) at once, so rule 2 ends the drain
+   within a second. Before the exit a cancel is acted on as for any Run, and sets
+   `canceled`.
+4. At the drain's end, what is left of the group is SIGKILLed (Windows: the tree is
+   killed with the root identity pinned at spawn), unless the notify period of a cancel
+   acted on before the exit is still pending, which then continues as a detached
+   escalation, as for any Run. Only then is the command reaped and `exited` sent.
+
+**Invariant C: with `endAtExit`, the helper sends `childExited` within one pass of its
+loop (at most 50 ms) after the command's exit, and `exited` within
+`OUTPUT_DRAIN_AFTER_COMMAND_EXIT` of it, or within `DRAIN_AFTER_KILL` of a `TERMINATE`
+cancel during the drain. When it sends `exited`, no member of the command's process
+group (Windows: process tree) is alive, unless the command exited after a
+`NOTIFY_THEN_TERMINATE` cancel whose notify period is still running; then the group
+keeps that period and is killed when it ends.** A process that left the group
+(`setsid`) is out of a POSIX group kill's reach, as it is for a same-user action; it
+can still hold the output, which rule 2's bounds end.
+
+The paths C must hold on, and the test of each (helper tests in
+`src/helper/tests/test_helper_protocol.rs`, real-helper tests in
+`cross_user_helper.rs`'s `real_helper_end_at_exit_tests`):
+
+| Path | What happens | Test |
+|------|--------------|------|
+| The exit on its own, no descendant | `childExited` (`canceled` false), EOF ends the drain, the group kill finds nothing, `exited` | `test_helper_reports_child_exited_only_with_end_at_exit` |
+| The exit on its own, a descendant holds the output idle | `childExited`; the 50 ms idle end; group killed; `exited` | `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group`, `the_exit_is_on_the_slot_while_a_descendant_holds_the_output` |
+| The exit on its own, a descendant left the output | EOF ends the drain; group killed | `a_descendant_of_an_end_at_exit_command_is_killed_after_its_exit` |
+| A `TERMINATE` before the exit | the group killed; `childExited` with `canceled` true; drain at most 1 s | `test_helper_child_exited_says_a_cancel_came_first` |
+| A `NOTIFY_THEN_TERMINATE` before the exit, the command exits on it | `canceled` true; the drain ends; the notify period continues detached and kills the rest when it ends | `a_notify_cancel_before_the_exit_keeps_its_grace` |
+| A `NOTIFY_THEN_TERMINATE` after the exit, a descendant floods | ignored (the descendant's `TERM` trap never runs); the 5 s bound; group killed | `a_notify_cancel_after_the_exit_is_not_acted_on_and_leaves_no_descendant` |
+| A `TERMINATE` after the exit, a process outside the group floods | the group killed; the drain ends 1 s later | `a_terminate_after_the_exit_ends_the_drain_within_a_second` |
+| The escalation at the end of a notify period, before the exit | the group killed; the drain bound 1 s from then | (none: same code as a `TERMINATE`) |
+| Windows, the exit on its own, a descendant in the tree | the tree killed at the drain's end | `test_helper_end_at_exit_kills_the_tree_on_windows` (Windows only) |
+| Stdin closed during the run | stdin left out of the poll set; no spin | `test_helper_does_not_spin_after_its_stdin_closes` (Linux only) |
+| A Run without `endAtExit` | no `childExited`; the drain of the rules above; a descendant left running | `test_helper_reports_child_exited_only_with_end_at_exit`, `test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group` (the `false` row) |
+
+The session side of the protocol is in [subprocess.md](subprocess.md) "Ending at the
+process's exit".
 
 ### Windows runner: Job Object kill-on-close
 
