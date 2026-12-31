@@ -434,7 +434,9 @@ if the session has registered it then (`cancel_requested`: the cancel watch, the
 held before Run). The cancellers set the watch before they write to the helper, so no report from
 the helper can overtake that order; it is the same-user loop's guard (`!cancel_requested &&
 !timed_out`). What the timeout writes then depends only on the helper's report of the exit so far
-(`TimeoutState::next_write`):
+(`TimeoutState::next_write`), and is decided at the top of every pass of the loop, so it doesn't
+matter which branch read the report (a response, the token branch's queue check, or the timeout's
+own):
 
 1. no report yet, and no cancel came first: the action's own method;
 2. no report yet, and a cancel came first: nothing until the report;
@@ -459,6 +461,9 @@ report read before the timeout, queued when it comes due, and sent after it):
 | 6. The timeout before any cancel, `cancel_action` after | the method; Timeout | `a_timeout_after_a_cancel_follows_whether_the_helper_acted_on_it` |
 | 7. The `TERMINATE` that follows a notify the helper got after the exit | written only after the queue is handled, never behind a queued `exited`; on POSIX an idle helper drops a cancel, and on Windows a cancel applies only to the Run it follows | `the_timeout_writes_nothing_behind_a_queued_exited`; helper `test_helper_a_cancel_between_two_runs_does_not_reach_the_second` (both platforms) |
 | 8. The timeout after `canceled:false` was read | `TERMINATE`, once however much output follows; Timeout | `invariant_s_path_table`, `the_timeout_s_terminate_after_the_exit_is_written_once` |
+| 9. The report read by the token branch's queue check while the timeout is due | decided at the top of the next pass, as for any read | (by construction: one decision site; no deterministic test, it needs a preemption between two branches) |
+| 10. A bare token cancel after the timeout's cancel went out | nothing more (a second notify would reset the helper's escalation deadline) | `a_token_cancel_after_the_timeout_s_cancel_writes_nothing` |
+| 11. The timeout with the helper's stdout already closed (with or without a queued report) | Timeout, as without `end_at_exit` (embedded-cross-user-helper.md "Helper exit during an action") | `a_timeout_behind_a_closed_stdout_is_a_timeout_with_end_at_exit` |
 
 A cancel `cancel_action` writes once the helper has seen the exit is handled by the helper alone:
 a `NOTIFY_THEN_TERMINATE` is ignored and what is left of the group is killed at the drain's end, and

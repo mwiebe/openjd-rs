@@ -718,13 +718,18 @@ fn test_helper_end_at_exit_ends_an_idle_drain_and_kills_the_group() {
             .trim()
             .parse()
             .unwrap();
+        // A killed process nobody has reaped yet (in a PID namespace whose PID 1
+        // doesn't reap) is a zombie, and counts as gone.
         let alive = || {
-            std::process::Command::new("kill")
+            let running = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .stderr(Stdio::null())
                 .status()
                 .unwrap()
-                .success()
+                .success();
+            running
+                && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| stat.contains(") Z "))
         };
         // The kill is sent before `exited`; give the kernel a moment.
         let deadline = Instant::now() + Duration::from_secs(2);

@@ -61,7 +61,10 @@ mod tests {
         let now = Instant::now();
         let first = first_kill_bound(None, now);
         assert_eq!(first, Some(now + DRAIN_AFTER_KILL));
-        assert_eq!(first_kill_bound(first, now + Duration::from_millis(700)), first);
+        assert_eq!(
+            first_kill_bound(first, now + Duration::from_millis(700)),
+            first
+        );
     }
 
     /// The end-at-exit drain ends at EOF, 5 s after the exit, 50 ms with no output

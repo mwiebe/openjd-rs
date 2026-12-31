@@ -742,6 +742,22 @@ pub(crate) async fn run_via_helper(
     };
 
     loop {
+        // Invariant S's decision, made once per pass whichever branch read the
+        // helper's report (a response, the token branch's queue check or the
+        // timeout's own), so no read of the report can bypass it.
+        if timeout.due
+            && timeout
+                .next_write(responses.child_exited, &config.cancel_method)
+                .is_some()
+        {
+            if let Some(result) =
+                write_timeout_stop(helper, &mut responses, &mut timeout, &cancel_requested)?
+            {
+                return Ok(result);
+            }
+            timed_out = responses.timed_out;
+            cancel_delivered |= timeout.written.is_some();
+        }
         // From the helper's report of the exit (`childExited`, end-at-exit
         // only), a cancel is not acted on (subprocess.md invariant X).
         let exited = responses.child_exited;
@@ -786,13 +802,9 @@ pub(crate) async fn run_via_helper(
             // it does, from the order the session fixed (invariant S).
             _ = &mut timeout_fut, if !timed_out && !timeout.due && (config.end_at_exit || !cancel_delivered) => {
                 if config.end_at_exit {
+                    // Decided at the top of the next pass.
                     timeout.due = true;
                     timeout.after_cancel = cancel_requested();
-                    if let Some(result) = write_timeout_stop(helper, &mut responses, &mut timeout, &cancel_requested)? {
-                        return Ok(result);
-                    }
-                    timed_out = responses.timed_out;
-                    cancel_delivered |= timeout.written.is_some();
                     continue;
                 }
                 timed_out = true;
@@ -810,15 +822,6 @@ pub(crate) async fn run_via_helper(
                 let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
                 if let Some(result) = responses.handle(resp, stop)? {
                     return Ok(result);
-                }
-                // A report of the exit can decide a timeout that came due
-                // before it (invariant S).
-                if timeout.due && timeout.next_write(responses.child_exited, &config.cancel_method).is_some() {
-                    if let Some(result) = write_timeout_stop(helper, &mut responses, &mut timeout, &cancel_requested)? {
-                        return Ok(result);
-                    }
-                    timed_out = responses.timed_out;
-                    cancel_delivered |= timeout.written.is_some();
                 }
             }
         }
@@ -882,7 +885,13 @@ fn write_timeout_stop(
     timeout: &mut TimeoutState,
     cancel_requested: &dyn Fn() -> bool,
 ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
-    let stop = crate::subprocess::stop_requested_state(responses.timed_out, cancel_requested());
+    // The timeout has come due and counts, unless a cancel came first: a closed
+    // stdout in the queue gives that stop, as without end-at-exit. A queued
+    // `exited` after `childExited` keeps its own state (`handle`).
+    let stop = crate::subprocess::stop_requested_state(
+        responses.timed_out || !timeout.after_cancel,
+        cancel_requested(),
+    );
     if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
         return Ok(Some(result));
     }
@@ -2380,6 +2389,69 @@ mod run_via_helper_gate_tests {
             };
             assert_eq!(r.state, state, "{label}");
         }
+    }
+
+    /// With end-at-exit, a timeout that comes due when the helper's stdout has
+    /// closed is a Timeout, as without it, not a helper error; with or without
+    /// a report of the exit queued before the close.
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_behind_a_closed_stdout_is_a_timeout_with_end_at_exit() {
+        for (end_at_exit, report) in [(false, false), (true, false), (true, true)] {
+            let mut s = setup(ntt(5), Some(Duration::ZERO));
+            s.config.end_at_exit = end_at_exit;
+            s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+            if report {
+                s.responses.send(child_exited(false)).unwrap();
+            }
+            // Move the queue to a channel whose sender is gone: the helper's
+            // stdout is closed.
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let old = std::mem::replace(&mut s.helper.reader.rx, rx);
+            let mut old = old;
+            while let Ok(v) = old.try_recv() {
+                tx.send(v).unwrap();
+            }
+            drop(tx);
+            let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+            let (mtx, _mrx) = tokio::sync::mpsc::unbounded_channel();
+            let token = tokio_util::sync::CancellationToken::new();
+            let r = run_via_helper(
+                &mut s.helper,
+                &s.config,
+                &mut filter,
+                "s",
+                mtx,
+                None,
+                &token,
+            )
+            .await;
+            let r = r.unwrap_or_else(|e| panic!("{end_at_exit} {report}: {e:?}"));
+            assert_eq!(r.state, ActionState::Timeout, "{end_at_exit} {report}");
+            assert_eq!(pipe(&s), [run_line()], "{end_at_exit} {report}");
+        }
+    }
+
+    /// A bare token cancel after the timeout's cancel went out writes nothing
+    /// more: a second `NOTIFY_THEN_TERMINATE` would reset the helper's
+    /// escalation deadline.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_cancel_after_the_timeout_s_cancel_writes_nothing() {
+        let mut s = setup(ntt(5), Some(Duration::from_secs(1)));
+        s.config.end_at_exit = true;
+        s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        let responses = s.responses.clone();
+        let later = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            later.cancel();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = responses.send(child_exited(true));
+            let _ = responses.send(serde_json::json!({"exited": 143}));
+        });
+        let r = run(&mut s, None, &token).await;
+        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(5), None)]);
+        assert_eq!(r.state, ActionState::Timeout);
     }
 
     /// The timeout's follow-up `TERMINATE` is never written behind a queued
