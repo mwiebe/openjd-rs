@@ -308,6 +308,28 @@ fn values_naming_no_environment_of_the_job() {
             ),
             "the Job has no Environment 'E' declared by EnvironmentTemplate[2]",
         ),
+        (
+            // The right document, labelled, with a name it does not declare.
+            elsewhere(
+                Document::EnvironmentTemplate {
+                    index: 0,
+                    label: Some("queue/one".to_string()),
+                },
+                "U",
+            ),
+            "the Job has no Environment 'U' declared by EnvironmentTemplate[0] labelled 'queue/one'",
+        ),
+        (
+            // The right document, unlabelled, with a name it does not declare.
+            elsewhere(
+                Document::EnvironmentTemplate {
+                    index: 1,
+                    label: None,
+                },
+                "E",
+            ),
+            "the Job has no Environment 'E' declared by EnvironmentTemplate[1]",
+        ),
     ] {
         let err = job.job_environment_symbol_table(&entry).unwrap_err();
         assert_eq!(
