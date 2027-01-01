@@ -2263,6 +2263,19 @@ mod run_via_helper_gate_tests {
                 vec![t.clone()],
                 ActionState::Timeout,
             ),
+            // Path 12: the timeout comes due with no cancel first, and the
+            // report, queued with it, says the helper acted on a cancel before
+            // the exit (one that registered just after the due moment, whose
+            // write is not on this pipe): nothing is written, and the timeout
+            // counts wherever `exited` is read.
+            (
+                false,
+                ntt(5),
+                true,
+                When::Queued,
+                vec![],
+                ActionState::Timeout,
+            ),
             // The helper acted on the timeout's own cancel before the exit.
             (
                 false,
