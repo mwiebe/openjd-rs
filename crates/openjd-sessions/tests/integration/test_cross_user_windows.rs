@@ -664,7 +664,7 @@ async fn test_cross_user_request_over_the_limit_fails_to_start() {
     };
     let mut session = make_session(require_windows_user());
     let id = session
-        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None, &Default::default())
         .await
         .unwrap();
 
@@ -684,7 +684,7 @@ async fn test_cross_user_request_over_the_limit_fails_to_start() {
     );
 
     let stdout = session
-        .exit_environment(&id, None, false, None)
+        .exit_environment(&id, None, false, None, &Default::default())
         .await
         .unwrap();
     assert_eq!(
