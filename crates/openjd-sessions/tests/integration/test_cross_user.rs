@@ -2647,11 +2647,12 @@ async fn test_cross_user_large_request_on_enter_and_on_exit() {
             &crate::symbol_tables::empty_symbol_table(),
             None,
             None,
+            &Default::default(),
         )
         .await
         .unwrap();
     let on_exit = session
-        .exit_environment(&id, None, true, Some(&big_env))
+        .exit_environment(&id, None, true, Some(&big_env), &Default::default())
         .await;
     let on_exit_state = session.action_status().map(|a| a.state);
 
@@ -2661,6 +2662,7 @@ async fn test_cross_user_large_request_on_enter_and_on_exit() {
             &crate::symbol_tables::empty_symbol_table(),
             None,
             Some(&big_env),
+            &Default::default(),
         )
         .await
         .map(|(_, stdout)| stdout);
@@ -2722,7 +2724,7 @@ async fn test_cross_user_request_over_the_limit_fails_to_start() {
     };
     let mut session = make_session(require_target_user());
     let id = session
-        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None, &Default::default())
         .await
         .unwrap();
 
@@ -2742,7 +2744,7 @@ async fn test_cross_user_request_over_the_limit_fails_to_start() {
     );
 
     let stdout = session
-        .exit_environment(&id, None, false, None)
+        .exit_environment(&id, None, false, None, &Default::default())
         .await
         .unwrap();
     assert_eq!(

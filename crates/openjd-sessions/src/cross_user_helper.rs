@@ -3051,15 +3051,6 @@ mod cancel_line_tests {
     }
 }
 
-/// A helper command as one JSON line, newline included.
-fn command_line(payload: &serde_json::Value) -> Result<Vec<u8>, SessionError> {
-    let mut line = serde_json::to_vec(payload).map_err(|e| {
-        SessionError::HelperCommunication(format!("Failed to write to helper stdin: {e}"))
-    })?;
-    line.push(b'\n');
-    Ok(line)
-}
-
 /// What `Begin` on an ordinary `out` line of the helper path comes to.
 ///
 /// The helper resolves every `@` directive the parser reads as one (a parity
