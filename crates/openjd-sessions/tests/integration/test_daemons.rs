@@ -4900,8 +4900,9 @@ async fn a_daemon_carries_the_orphan_token() {
 /// - The stop comes during the re-entry's onExit: the onExit runs to
 ///   completion and 'Slow' is not entered again (`Stopped`); an onExit that
 ///   then fails on its own is `ReentryFailed` with `canceled: false`.
-/// - The stop, or a plain cancel, comes during the re-entry's onEnter: it is
-///   canceled, `ReentryFailed` with `canceled: true`.
+/// - The stop, a plain cancel, or a cancel of the Session-wide token (an
+///   interruption in `openjd run`) comes during the re-entry's onEnter: it
+///   is canceled, `ReentryFailed` with `canceled: true`.
 /// - A wait that nothing else would end: the stop cancels it, `Stopped`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_of_the_daemon_gate_is_kept_and_lets_an_on_exit_finish() {
@@ -4942,13 +4943,27 @@ async fn a_stop_of_the_daemon_gate_is_kept_and_lets_an_on_exit_finish() {
             .count()
     };
 
-    // How the stop (or, for "enter-cancel", a plain cancel) reaches the
-    // wait: "race", "exit 0", "exit 5", "enter-stop" or "enter-cancel".
-    let cases =
-        std::iter::repeat_n("race", 20).chain(["exit 0", "exit 5", "enter-stop", "enter-cancel"]);
+    // How the stop (or, for "enter-cancel", a plain cancel, and for
+    // "enter-token", the Session-wide token) reaches the wait: "race",
+    // "exit 0", "exit 5", "enter-stop", "enter-cancel" or "enter-token".
+    let cases = std::iter::repeat_n("race", 20).chain([
+        "exit 0",
+        "exit 5",
+        "enter-stop",
+        "enter-cancel",
+        "enter-token",
+    ]);
     for case in cases {
         let root = TempDir::new().unwrap();
-        let mut s = session(&root);
+        // "enter-token": the Session-wide cancel token, as `openjd run`'s
+        // interruption cancels it.
+        let session_token = tokio_util::sync::CancellationToken::new();
+        start_jitter();
+        let mut s = Session::with_config(SessionConfig {
+            cancel_token: Some(session_token.clone()),
+            ..session_config(&root)
+        })
+        .unwrap();
         let id = s
             .enter_environment(
                 &env(),
@@ -4962,7 +4977,9 @@ async fn a_stop_of_the_daemon_gate_is_kept_and_lets_an_on_exit_finish() {
         match case {
             "exit 0" => std::fs::write(dir.join("exit_mode"), "0").unwrap(),
             "exit 5" => std::fs::write(dir.join("exit_mode"), "5").unwrap(),
-            "enter-stop" | "enter-cancel" => std::fs::write(dir.join("enter_mode"), "").unwrap(),
+            "enter-stop" | "enter-cancel" | "enter-token" => {
+                std::fs::write(dir.join("enter_mode"), "").unwrap()
+            }
             _ => {}
         }
         let handle = s.cancel_handle();
@@ -4993,6 +5010,8 @@ async fn a_stop_of_the_daemon_gate_is_kept_and_lets_an_on_exit_finish() {
             }
             if case == "enter-cancel" {
                 assert!(handle.cancel(None, false), "{case}: nothing to cancel");
+            } else if case == "enter-token" {
+                session_token.cancel();
             } else {
                 handle.stop_daemon_gate();
             }

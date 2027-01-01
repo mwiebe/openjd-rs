@@ -441,7 +441,9 @@ enter ([../sessions/daemons.md](../sessions/daemons.md)); the runner adds four t
   1. `Err(SessionError::EnvironmentDaemonFailed)`: a daemon FAILED refuses the call before any
      action runs. The error is the call's, with no `Process exited with code` line, which would
      be an earlier action's (`a_daemon_failed_in_the_wait_prints_no_earlier_actions_exit_code`).
-     The runner reports it whether or not the run has stopped.
+     It is reported whether or not the run has stopped, as after an interruption, which cancels
+     the wait but does not stop the gate; a daemon FAILED that a wait would read after the stop
+     is not, since the stop is read first (case 4).
   2. `ReentryFailed` with `canceled: false`: a re-entry's `onEnter` or `onExit` (§4.6 item 4)
      failed on its own. Its error is the call's, with that action's exit code, whether or not
      the run has stopped (`a_failed_re_entry_in_the_gate_is_the_calls_error`,

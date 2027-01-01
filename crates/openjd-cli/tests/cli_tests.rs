@@ -16710,7 +16710,7 @@ steps:
     ///   and no exit code line;
     /// - "exitfail": the onExit runs to completion and then fails on its own
     ///   (exit 5, `ReentryFailed` with `canceled: false`): its failure is the
-    ///   call's error, with its exit code, as before the stop existed;
+    ///   call's error, with its exit code;
     /// - "enter": the onEnter is canceled (`ReentryFailed` with `canceled:
     ///   true`): no error and no exit code line, and the Results are printed.
     #[test]

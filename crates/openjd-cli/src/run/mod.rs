@@ -214,10 +214,6 @@ enum TaskRun {
     Aborted,
 }
 
-/// An entry's error, and whether an action ran for it: a FAILED daemon
-/// refuses an entry before any action runs (Template Schemas §4.6 item 5),
-/// so the Session's last action status is then an earlier action's, and the
-/// run prints no exit code for it.
 /// What the Task future of [`RunContext::run_task`] ended with.
 enum TaskAttempt {
     /// The Task ran, with this result (canceled at once after a canceled
@@ -228,6 +224,10 @@ enum TaskAttempt {
     Held(DaemonWait),
 }
 
+/// An entry's error, and whether an action ran for it: a FAILED daemon
+/// refuses an entry before any action runs (Template Schemas §4.6 item 5),
+/// so the Session's last action status is then an earlier action's, and the
+/// run prints no exit code for it.
 enum EntryError {
     /// Refused before any action ran.
     Refused(openjd_sessions::SessionError),
