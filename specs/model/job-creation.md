@@ -401,14 +401,15 @@ requirements](#step-8-combined-host-requirements)).
      7933315) creates a job with an empty range from a whole-field expression that
      gives an empty list, such as `"{{ [1, 2][5:] }}"`, for every task parameter
      type. Without `CONTROL_FLOW` openjd-rs rejects it, because Template Schemas
-     §3.4.1 requires at least one
-     element in a range list, and both implementations reject a literal `range: []` at
-     template validation. The specification does not say directly that the minimum
+     §3.4.1 requires at least one element in a range list, and both implementations
+     reject a literal `range: []` at template validation. The specification does not say directly that the minimum
      applies to the list a whole-field expression gives (as of openjd-specifications
      commit 3f0b756). With `ENV_PARAMS`, §3.3 makes a whole-field `anyOf`/`allOf` that
      gives an empty list an error at job creation. Both implementations reject an empty
      `range_expr`: Expression Language §2.2.1 requires at least one value. With
-     `CONTROL_FLOW` openjd-rs accepts both, as an empty parameter space (above).
+     `CONTROL_FLOW` openjd-rs accepts both an empty list and an empty `range_expr`
+     value (such as `range_expr('1-3')[5:9]`), as an empty parameter space (above);
+     a range string with no values is still a parse error.
 
      **Divergence from the Python reference:** openjd-model-for-python 0.14 does
      not apply §1.3.2 to range list elements of any type, with or without EXPR. It
