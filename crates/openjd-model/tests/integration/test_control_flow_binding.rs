@@ -182,11 +182,26 @@ fn a_list_literal_that_flattens_to_nothing() {
 
 #[test]
 fn an_empty_format_string_range_is_zero_tasks() {
+    // With EXPR alone a whole-field range that gives no elements fails Job
+    // creation (Expression Language §1.3.12); with CONTROL_FLOW the Step has
+    // zero Tasks (RFC 0011 §Empty parameter spaces), for an empty list and an
+    // empty `range_expr` alike.
     for x in [
         "{name: X, type: INT, range: '{{[]}}'}",
+        "{name: X, type: INT, range: \"{{range_expr('1-3')[5:9]}}\"}",
+        "{name: X, type: 'CHUNK[INT]', range: \"{{range_expr('1-3')[5:9]}}\", chunks: {defaultTaskCount: 1, rangeConstraint: NONCONTIGUOUS}}",
         "{name: X, type: FLOAT, range: '{{[]}}'}",
         "{name: X, type: STRING, range: '{{[]}}'}",
+        "{name: X, type: PATH, range: '{{[]}}'}",
     ] {
+        let err = Fixture::new(&one_param(EXPR_ONLY, "", x), &[])
+            .create()
+            .expect_err(x);
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Task parameter 'X' range has no elements after resolution",
+            "{x}"
+        );
         let job = Fixture::new(&one_param(CF, "", x), &[]).job();
         assert_eq!(step(&job, "S").tasks_known(), Some(0), "{x}");
     }

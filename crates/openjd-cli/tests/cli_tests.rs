@@ -6725,8 +6725,10 @@ steps:
         );
     }
 
-    /// A Step with zero Tasks in a template without CONTROL_FLOW prints
-    /// nothing new.
+    /// Without CONTROL_FLOW a range that resolves to no elements fails Job
+    /// creation (Expression Language §1.3.12, openjd-rs #705), so a Step
+    /// can't have zero Tasks, and none of CONTROL_FLOW's zero-Task lines is
+    /// printed.
     #[test]
     fn zero_tasks_without_control_flow_prints_nothing_new() {
         let job = write(
@@ -6744,7 +6746,12 @@ steps:
 "#,
         );
         let (code, stdout, stderr) = run_cli(&["run", job.path().to_str().unwrap()]);
-        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(
+            stderr,
+            "ERROR: Validation error: Task parameter 'I' range has no elements after resolution\n",
+            "stdout: {stdout}"
+        );
         assert!(!stdout.contains("has 0 tasks"), "stdout: {stdout}");
     }
 

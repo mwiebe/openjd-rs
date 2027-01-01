@@ -326,9 +326,10 @@ requirements](#step-8-combined-host-requirements)).
      attributes[j]: must have at least one of anyOf or allOf after resolution.`
 
      With `CONTROL_FLOW` two of these rules are relaxed, both decided in
-     `ranges::RangeRules`. A list literal emptied by drops or empty lists is not an
-     error: the result follows the rules for a format-string range and may be empty
-     (RFC 0011 §Empty parameter spaces). The 1024-element limit applies only to a
+     `ranges::RangeRules`. A range with no elements after resolution is not an error,
+     whether it is a list literal emptied by drops or empty lists or a whole-field
+     expression that gives an empty list or `range_expr`: it gives an empty parameter
+     space (RFC 0011 §Empty parameter spaces). The 1024-element limit applies only to a
      list literal's items as written, which the structure pass checks, and not to
      resolved values (RFC 0011 §Range length), so neither a flattened list nor a
      whole-field list expression is capped.
